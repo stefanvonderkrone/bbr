@@ -20,9 +20,10 @@ Enforcement: `tools/check_bitbucket_paths.py`, run by `zig build test`. It fails
 
 ## Summary Cache fields
 
-The Summary Cache holds only Repository Summary and PullRequest Summary fields and the account field.
+The Summary Cache holds only the fields in `allowlist`.
+These are the version, the account field, the Workspace name, and some Repository Summary and PullRequest Summary fields.
 The account field is the SHA-256 digest of the Credential email.
 The Summary Cache holds no Credential and no description.
-A Summary Cache of another account or another Workspace gives an empty result.
+`readSummaryCache` in `src/tui/presentation_adapter.zig` gives an empty result for a Summary Cache of another account or another Workspace.
 
-Enforcement: the `comptime` block after `allowlist` in `src/bitbucket/summary_cache.zig` has a `@compileError` for a record field outside the allowlist, and the error names the field. The test "M24 cache a saved Summary Cache holds no Credential or description" in the same file. The `M24 cache` tests in `src/tui/presentation_adapter.zig` check the empty result for another account and for a missing, broken, or foreign Summary Cache. `zig build test` runs them.
+Enforcement: `zig build test`. The `comptime` block after `allowlist` in `src/bitbucket/summary_cache.zig` fails the build on a record field outside the allowlist. The `@compileError` names the field. The test "M24 cache a saved Summary Cache holds no Credential or description" in the same file checks the saved bytes. The `M24 cache` tests in `src/tui/presentation_adapter.zig` check the empty result. They cover another account and a missing, broken, or foreign Summary Cache.
