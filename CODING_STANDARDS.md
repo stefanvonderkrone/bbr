@@ -56,13 +56,13 @@ No check: a line check cannot see an error set, and a list of call names misses 
 
 A new migration test that fakes a database at version 7 or later uses `downgradeTo`, not its own SQL.
 
-No check: a test can build any database with its own SQL, and no check reads the fixtures of a test. Related checked rule: [Migration test fixtures](docs/rules/persist-and-bitbucket.md#migration-test-fixtures).
+No check: a test can build any database with its own SQL. No check reads the fixtures of a test. Related checked rule: [Migration test fixtures](docs/rules/persist-and-bitbucket.md#migration-test-fixtures).
 
 ### A migration step keeps its name and its tables
 
-A step name never changes after a build applies it, because a renamed step runs again on every store that recorded the old name. A later step never creates a table named `posted_drafts` or `file_read_receipts` again, because `reconcile` reads those tables as the names of steps 10 and 11.
+A step name never changes after a build applies it. Otherwise the renamed step runs again on every store that recorded the old name. A later step never creates a table named `posted_drafts` or `file_read_receipts` again. `reconcile` reads those tables as the names of steps 10 and 11.
 
-No check: a check cannot see which names an earlier build applied, and `stepError` does not parse the tables that a step creates. Related checked rule: [Named schema migration steps](docs/rules/persist-and-bitbucket.md#named-schema-migration-steps).
+No check: a check cannot see which names an earlier build applied. Also, `stepError` does not parse the tables that a step creates. Related checked rule: [Named schema migration steps](docs/rules/persist-and-bitbucket.md#named-schema-migration-steps).
 
 ## Build and checks
 
