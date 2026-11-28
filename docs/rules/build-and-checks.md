@@ -87,18 +87,6 @@ A CLI check under `zig build test-cli` gets no Credentials, Profile, or XDG home
 
 Enforcement: `build.zig` clears the environment of each `test-cli` run and sets `BBR_TEST_CLI=1`. `cli_env` exits without that marker, so a direct `python3 tests/...` run fails.
 
-## Named schema migration steps
-
-Every schema migration is one named `Step` in `SqliteStore.migrations` in `src/persist/sqlite_store.zig`. [ADR-0018](../adr/0018-a-schema-migration-step-has-a-name-that-the-store-records.md) gives the reasons. A new step appends one `Step`. Only the first `legacy_version` steps write `user_version`, which stops at 11. `migrateStep` runs each step in a `BEGIN IMMEDIATE` transaction. Inside it, `reconcile` records the names that a store from before named steps applied, and the step runs only when its name is not in `schema_steps`. A step has no `BEGIN`, `COMMIT`, or `user_version` of its own. `SqliteStore.open` sets the busy timeout before it migrates. A store that records every name opens without a write lock.
-
-Enforcement: `stepError` in `src/persist/sqlite_store.zig` feeds a `@compileError` that fails the build on an empty, invalid, or repeated name, on a list without every legacy step, and on `COMMIT` or `user_version` in step SQL outside literals and comments. Its error names the step or its index, and the fix. The test "M22 read steps reject invalid names lists and migration-owned SQL at comptime" checks each case. A `BEGIN` in a step fails every open at runtime, because the step already runs in a transaction. The `M22 read` tests in `src/persist/sqlite_store.zig` check the `user_version` limit, steps from two branches, the reconcile of old stores, the open without a write lock, a step that another process applied, and the busy timeout. `tests/store_migration_race_cli_test.py`, run by `zig build test-cli`, starts four bbr processes at once on each new store and on each store in the old M22 shape. It expects every open to succeed and the names of a store that one bbr made. `zig build test` runs them.
-
-## Migration test fixtures
-
-A migration test that fakes a database at version 7 or later uses `downgradeTo` in `src/persist/sqlite_store.zig`. It undoes legacy steps and deletes their names from `schema_steps`. A test that fakes a store from before named steps also drops `schema_steps`. A fixture below version 7 applies the legacy step SQL and `user_version` directly, as `preTicketStore` does. Each legacy step has its inverse in `downgrades`.
-
-Enforcement: the `comptime` block after `downgrades` in `src/persist/sqlite_store.zig` fails to compile when `SqliteStore.legacy_version` has no entry. `downgradeTo` fails with `error.SchemaVersionStale` when `migrate` ends at another version. The tests "v8 migration preserves every authored Draft field and lifecycle state" and "M22 read a version 10 database migrates to version 11, keeps its Drafts, and reopens once" call `downgradeTo`. `zig build test` runs them.
-
 ## Schema version in a CLI check
 
 A CLI check that needs the current schema version or step names reads them from a store that the built bbr makes. It does not write the number or the names.

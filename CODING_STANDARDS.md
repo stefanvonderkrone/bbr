@@ -50,6 +50,20 @@ A `catch` whose error set contains `error.Canceled` names `error.Canceled`. The 
 
 No check: a line check cannot see an error set, and a list of call names misses a `try` through another function. The compiler rejects a missing `error.Canceled` prong only when the `switch` has no `else`. Related checked rule: [A catch captures and records its cause](docs/rules/diagnostics.md#a-catch-captures-and-records-its-cause).
 
+## Persist and Bitbucket
+
+### A new migration test fakes an old store with downgradeTo
+
+A new migration test that fakes a database at version 7 or later uses `downgradeTo`, not its own SQL.
+
+No check: a test can build any database with its own SQL, and no check reads the fixtures of a test. Related checked rule: [Migration test fixtures](docs/rules/persist-and-bitbucket.md#migration-test-fixtures).
+
+### A migration step keeps its name and its tables
+
+A step name never changes after a build applies it, because a renamed step runs again on every store that recorded the old name. A later step never creates a table named `posted_drafts` or `file_read_receipts` again, because `reconcile` reads those tables as the names of steps 10 and 11.
+
+No check: a check cannot see which names an earlier build applied, and `stepError` does not parse the tables that a step creates. Related checked rule: [Named schema migration steps](docs/rules/persist-and-bitbucket.md#named-schema-migration-steps).
+
 ## Build and checks
 
 ### Buffer builds in benchmarks set cell metrics
@@ -57,18 +71,6 @@ No check: a line check cannot see an error set, and a list of call names misses 
 A benchmark Buffer build sets `cell_metrics` to `tui.terminal_cell_metrics`. A build that omits `cell_metrics` gets the `.bytes` default of `BuildOptions` in `src/tui/buffer.zig`. No file keeps its own copy of the vaxis adapter.
 
 No check: `tools/check_benchmark_metrics.py` looks for the `.bytes` name, so it cannot see a default that a build gets by omission, or a second copy of the adapter. Related checked rule: [Benchmark cell metrics](docs/rules/build-and-checks.md#benchmark-cell-metrics).
-
-### A new migration test fakes an old store with downgradeTo
-
-A new migration test that fakes a database at version 7 or later uses `downgradeTo`, not its own SQL.
-
-No check: a test can build any database with its own SQL, and no check reads the fixtures of a test. Related checked rule: [Migration test fixtures](docs/rules/build-and-checks.md#migration-test-fixtures).
-
-### A migration step keeps its name and its tables
-
-A step name never changes after a build applies it, because a renamed step runs again on every store that recorded the old name. A later step never creates a table named `posted_drafts` or `file_read_receipts` again, because `reconcile` reads those tables as the names of steps 10 and 11.
-
-No check: a check cannot see which names an earlier build applied, and `stepError` does not parse the tables that a step creates. Related checked rule: [Named schema migration steps](docs/rules/build-and-checks.md#named-schema-migration-steps).
 
 ### A check writes no schema version
 
