@@ -108,6 +108,16 @@ In Presentation, `failMaintenance` and `failDroppedInput` write the one record o
 
 Enforcement: `Handle.record` in `src/diagnostics.zig` drops `error.Reported` in every build. `Sink.record` is private, so no record reaches the Sink another way. `SqliteStore.native` returns an error union, so a plain SQLite error after a recorded result does not compile. The `diagnostics` tests in `src/diagnostics.zig`, `src/tui/presentation.zig`, `src/tui/presentation_runtime.zig`, `src/tui/app.zig`, `src/api/cli.zig`, `src/main.zig`, and `src/bitbucket/client.zig` read exactly one record per failure at each boundary kind. So do `tests/record_once_cli_test.py`, `tests/config_load_cli_test.py`, and `tests/store_message_cli_test.py`. `zig build test` runs them.
 
+## An out_of_memory message has a record
+
+Code in `src/tui/` records the cause before it shows `out_of_memory`. A dropped user input calls `failDroppedInput`. Maintenance work calls `failMaintenance`. Other code calls `reportFailure` before the message.
+
+A site is an `.out_of_memory` value or a call of a wrapper. A wrapper is a function with a site that returns an `ActionError`. A function whose body is one statement with a site is also a wrapper. Each call of a wrapper is a site. The body of the wrapper is not a site.
+
+A record covers a later site in its block or its switch prong. A record in a prong that names `error.OutOfMemory` covers from the start of its `switch`. A record that runs only on a branch of its statement covers the rest of that statement.
+
+Enforcement: `tools/check_diagnostics.py` counts the sites without a record in each function. It fails when a count differs from `tools/oom_message_baseline.txt`. A new site fails. A fixed site fails until its count goes down. A site can move inside its function. `python3 tools/check_diagnostics.py --write-oom-baseline` rewrites the file. The check does not follow a call into a function that is not a wrapper. It also counts a worker failure that `recordFailures` already recorded. `tests/check_diagnostics_test.py` tests the check. `zig build test` runs both.
+
 ## A failed Buffer build has its record from the worker boundary
 
 A failed Buffer build carries its cause as `evidence` in the `DisclosureBuild`.
