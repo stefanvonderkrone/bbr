@@ -466,6 +466,9 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "{ switch (err) { error.OutOfMemory => self.reportFailure(.x, .y, err, @src()), error.TooLong => {} } self.showError(.out_of_memory); }",
             "switch (err) { error.OutOfMemory => self.failDroppedInput(err, @src()) }",
             "{ self.failMaintenance(.cache_staging, .buffer_build, err, @src()); }",
+            "{ switch (err) { error.OutOfMemory => { self.reportFailure(.x, .y, err, @src()); }, error.TooLong => {} } self.showError(.out_of_memory); }",
+            "{ job.evidence = bbr.diagnostic.Failure.capture(.x, .y, .{}, .{ .zig = err }, @src()); job.failure = .out_of_memory; }",
+            "switch (err) { .launch_failed => {}, .out_of_memory => {} }",
         ):
             with self.subTest(handler=handler):
                 method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"
@@ -484,9 +487,15 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "x() catch |err| switch (err) { error.TooLong => self.reportFailure(.x, .y, err, @src()), error.OutOfMemory => self.showError(.out_of_memory) };",
             "x() catch |err| { switch (err) { error.TooLong => self.reportFailure(.x, .y, err, @src()), error.OutOfMemory => {} } self.showError(.out_of_memory); };",
             "self.showError(.out_of_memory);\n        self.reportFailure(.x, .y, err, @src());",
+            "if (on) self.reportFailure(.x, .y, err, @src()) else self.showError(.out_of_memory);",
+            "x() catch |err| { switch (err) { error.OutOfMemory => if (on) self.reportFailure(.x, .y, err, @src()), error.TooLong => {} } self.showError(.out_of_memory); };",
+            "x() catch |err| switch (err) { error.OutOfMemory => self.reportFailure(.x, .y, err, @src()), error.TooLong => self.showError(.out_of_memory) };",
+            "x() catch |err| { const failure = Failure.capture(.x, .y, .{}, .{ .zig = err }, @src()); self.showError(.out_of_memory); };",
+            "self.saveComposer(published);\n        x() catch |err| { self.showError(ActionError.out_of_memory); };",
         ):
             with self.subTest(body=body):
-                found = self.check(presentation(RECORDING, f"    fn queueRefresh(self: *Presentation) void {{\n        {body}\n    }}"))
+                save = "    fn saveComposer(self: *Presentation, published: *Published) void {\n        self.reportFailure(.x, .y, error.Canceled, @src());\n    }"
+                found = self.check(presentation(RECORDING, save, f"    fn queueRefresh(self: *Presentation) void {{\n        {body}\n    }}"))
                 self.assertEqual(len(found), 1)
                 self.assertIn("queueRefresh shows out_of_memory", found[0])
 
@@ -530,6 +539,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "            error.OutOfMemory => return self.reviewSearchAllocationFailed(),",
             "        };",
             "        self.showError(normalizeActionError(err));",
+            "        self.withErrorOrigin(.review_search, reviewSearchAllocationFailed, .{self});",
             "    }",
             "};",
             "fn normalizeActionError(err: BufferTransactionError) ActionError {",
@@ -541,7 +551,18 @@ class OutOfMemoryMessageTest(unittest.TestCase):
         ))
         found = self.check(presentation(RECORDING, wrappers))
         self.assertEqual(len(found), 1)
-        self.assertIn("openReviewSearchOccurrence shows out_of_memory without a record. Found 2, allowed 0, at lines 14, 16.", found[0])
+        self.assertIn("openReviewSearchOccurrence shows out_of_memory without a record. Found 3, allowed 0, at lines 14, 16, 17.", found[0])
+
+    def test_a_struct_return_type_is_not_the_body(self):
+        method = "\n".join((
+            "    fn progress(self: *Presentation) struct { done: usize, total: usize } {",
+            "        x() catch |err| self.showError(.out_of_memory);",
+            "        return .{ .done = 0, .total = 0 };",
+            "    }",
+        ))
+        found = self.check(presentation(RECORDING, method))
+        self.assertEqual(len(found), 1)
+        self.assertIn("progress shows out_of_memory", found[0])
 
     def test_test_code_is_not_a_site(self):
         text = presentation(RECORDING) + "\n".join((

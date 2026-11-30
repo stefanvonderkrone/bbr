@@ -112,11 +112,13 @@ Enforcement: `Handle.record` in `src/diagnostics.zig` drops `error.Reported` in 
 
 Code in `src/tui/` records the cause before it shows `out_of_memory`. A dropped user input calls `failDroppedInput`. Maintenance work calls `failMaintenance`. Other code calls `reportFailure` before the message.
 
-A site is an `.out_of_memory` value or a call of a wrapper. A wrapper is a function with a site that returns an `ActionError`. A function whose body is one statement with a site is also a wrapper. Each call of a wrapper is a site. The body of the wrapper is not a site.
+A site is an `.out_of_memory` value or a use of a wrapper. A prong pattern such as `.out_of_memory =>` is not a site. A function is a wrapper when the file uses it and it has a site without a record. It must also return an `ActionError` or have a body of one statement with no block. Each use of a wrapper is a site. The body of the wrapper is not a site.
 
-A record covers a later site in its block or its switch prong. A record in a prong that names `error.OutOfMemory` covers from the start of its `switch`. A record that runs only on a branch of its statement covers the rest of that statement.
+A record is a `reportFailure` call, a `.failure` or `.record` call, or a `Failure.capture` that code stores as `evidence`. A call of a void function that takes an `anyerror` cause and records is also a record. Examples are `failDroppedInput`, `failMaintenance`, and `settleMaintenance`.
 
-Enforcement: `tools/check_diagnostics.py` counts the sites without a record in each function. It fails when a count differs from `tools/oom_message_baseline.txt`. A new site fails. A fixed site fails until its count goes down. A site can move inside its function. `python3 tools/check_diagnostics.py --write-oom-baseline` rewrites the file. The check does not follow a call into a function that is not a wrapper. It also counts a worker failure that `recordFailures` already recorded. `tests/check_diagnostics_test.py` tests the check. `zig build test` runs both.
+A record covers a later site in its block or its switch prong. A record in a prong that names `error.OutOfMemory` also covers the sites after its `switch`. A record that runs only on a branch of its statement covers the rest of that branch.
+
+Enforcement: `tools/check_diagnostics.py` counts the sites without a record in each function. It fails when a count differs from `tools/oom_message_baseline.txt`. A new site fails. A fixed site fails until its count goes down. A site can move inside its function. A fix and a new site in the same function keep the count, so the check misses that pair. `python3 tools/check_diagnostics.py --write-oom-baseline` rewrites the file. The check does not follow a call into a function that is not a wrapper. It also counts a worker failure that `recordFailures` already recorded. `tests/check_diagnostics_test.py` tests the check. `zig build test` runs both.
 
 ## A failed Buffer build has its record from the worker boundary
 

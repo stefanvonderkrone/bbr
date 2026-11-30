@@ -273,8 +273,10 @@ def recording_helpers(text):
 
 OOM_SOURCES = "src/tui/"
 OOM_BASELINE = "tools/oom_message_baseline.txt"
-OOM_SITE = re.compile(r"(?<![\w.])\.\s*out_of_memory\b")
-OOM_RECORD = re.compile(RECORD.pattern + r"|\bFailure\s*\.\s*capture\s*\(")
+# A value, not a prong pattern such as `.out_of_memory => {`.
+OOM_SITE = re.compile(r"(?:\bActionError\s*|(?<![\w.]))\.\s*out_of_memory\b(?!(?:\s*,\s*\.\w+)*\s*=>)")
+# A worker stores its Failure as `evidence`, and the worker boundary records it.
+OOM_RECORD = re.compile(RECORD.pattern + r"|\bevidence\s*=\s*[\w.]*\bFailure\s*\.\s*capture\s*\(")
 # Text before a record call that runs it every time its block or prong runs.
 PLAIN_PREFIX = re.compile(r"\s*(?:return\s+|_\s*=\s*|(?:(?:const|var)\s+)?[\w.]+\s*(?::[^=;]*)?=\s*)?(?:[\w.]+\s*\.\s*)?$")
 OOM_FIX = (
@@ -287,26 +289,35 @@ OOM_HEADER = (
 )
 
 
+def group_end(text, start):
+    """The index after the bracket group that opens at `start`."""
+    depth = 0
+    for index in range(start, len(text)):
+        depth += text[index] in OPENS
+        depth -= text[index] in CLOSES
+        if depth == 0:
+            return index + 1
+    return len(text)
+
+
 def function_bodies(text):
-    """`(name, body_start, body_end, return_type)` of each function, with `body_start` at its `{`."""
+    """`(name, body_start, body_end, return_type, parameters)` of each function, with `body_start` at its `{`.
+
+    A `struct`, `enum`, `union`, `opaque`, or `error` set in the return type is
+    not the body.
+    """
     for declaration in re.finditer(r"\bfn\s+(\w+)\s*\(", text):
-        end = declaration.end()
-        depth = 1
-        while end < len(text) and depth:
-            depth += text[end] in OPENS
-            depth -= text[end] in CLOSES
-            end += 1
-        body = re.match(r"[^;{]*?(?:error\s*\{[^}]*\}[^;{]*?)?\{", text[end:])
-        if body is None:
-            continue
-        start = end + body.end() - 1
-        close = start + 1
-        depth = 1
-        while close < len(text) and depth:
-            depth += text[close] == "{"
-            depth -= text[close] == "}"
-            close += 1
-        yield declaration[1], start, close, text[end:start]
+        end = group_end(text, declaration.end() - 1)
+        start = end
+        while True:
+            brace = re.compile(r"[;{]").search(text, start)
+            if brace is None or brace[0] == ";":
+                break
+            if re.search(r"\b(?:struct|enum|union|opaque|error)\s*(?:\([^()]*\))?\s*$", text[end : brace.start()]):
+                start = group_end(text, brace.start())
+                continue
+            yield declaration[1], brace.start(), group_end(text, brace.start()), text[end : brace.start()], text[declaration.end() : end - 1]
+            break
 
 
 def covers(text, record, site, statement_only):
@@ -314,17 +325,20 @@ def covers(text, record, site, statement_only):
 
     A depth-0 `,` ends a prong, and a close below depth 0 ends the block. A
     record that runs only when its statement takes a branch covers the rest of
-    that statement only.
+    that branch only.
     """
     depth = 0
-    for char in text[record:site]:
+    for index in range(record, site):
+        char = text[index]
         if char in OPENS:
             depth += 1
         elif char in CLOSES:
             depth -= 1
             if depth < 0:
                 return False
-        elif depth == 0 and (char == "," or (char == ";" and statement_only)):
+        elif depth == 0 and char == ",":
+            return False
+        elif depth == 0 and statement_only and (char == ";" or re.match(r"\Welse\W", text[index - 1 : index + 5])):
             return False
     return True
 
@@ -337,7 +351,10 @@ def statement_start(text, position, floor):
 
 
 def out_of_memory_prong_switch(text, position, floor):
-    """The start of the `switch` when `position` is in a prong that names `error.OutOfMemory`."""
+    """The start and the end of the `switch` when `position` is in a prong that names `error.OutOfMemory`.
+
+    The prong is the expression after its `=>`, or the block there.
+    """
     depth = 0
     for index in range(position - 1, floor, -1):
         char = text[index]
@@ -347,12 +364,15 @@ def out_of_memory_prong_switch(text, position, floor):
             if depth:
                 depth -= 1
                 continue
+            if char == "{" and re.search(r"=>\s*$", text[floor:index]):
+                continue
             head = re.search(r"\bswitch\s*\([^{};]*\)\s*$", text[floor:index])
             if char != "{" or head is None:
                 return None
-            body = text[index + 1 : position]
-            heads = [item.partition("=>")[0] for item in prongs(body)]
-            return floor + head.start() if "error.OutOfMemory" in heads[-1] else None
+            heads = [item.partition("=>")[0] for item in prongs(text[index + 1 : position])]
+            if "error.OutOfMemory" not in heads[-1]:
+                return None
+            return floor + head.start(), group_end(text, index)
     return None
 
 
@@ -361,14 +381,31 @@ def one_statement(body):
     return "{" not in body and body.count(";") == 1 and body.rstrip().endswith(";")
 
 
+def oom_recording_helpers(text, functions, record):
+    """The void functions that take an `anyerror` cause and record, such as failDroppedInput."""
+    helpers = set()
+    while True:
+        pattern = record
+        if helpers:
+            pattern = re.compile(record.pattern + r"|\b(?:" + "|".join(sorted(helpers)) + r")\s*\(")
+        found = set()
+        for name, start, end, returned, parameters in functions:
+            cause = re.search(r":\s*anyerror\b", parameters)
+            if returned.strip() == "void" and cause and pattern.search(text, start, end):
+                found.add(name)
+        if found <= helpers:
+            return pattern
+        helpers |= found
+
+
 def bare_out_of_memory(text):
     """The offset and the function of each site that shows `out_of_memory` without a record.
 
-    A site is an `.out_of_memory` value, or a call of a wrapper. A wrapper is a
+    A site is an `.out_of_memory` value, or a use of a wrapper. A wrapper is a
     function with a bare site that returns an ActionError, or whose body is one
-    statement with no block. A wrapper body is not a site, so each call of it
-    counts once. A record covers a later site in its block or prong. A record
-    in an `error.OutOfMemory` prong covers from the start of its switch.
+    statement with no block, and that the file uses. A wrapper body is not a
+    site, so each use of it counts once. A record covers a later site in its block or prong. A record
+    in an `error.OutOfMemory` prong covers the sites after its switch.
     """
     functions = list(function_bodies(text))
 
@@ -379,24 +416,24 @@ def bare_out_of_memory(text):
     def declared(position):
         return re.search(r"\bfn\s+$", text[max(0, position - 8) : position]) is not None
 
-    record = OOM_RECORD
-    helpers = recording_helpers(text)
-    if helpers:
-        record = re.compile(record.pattern + r"|\b(?:" + "|".join(map(re.escape, helpers)) + r")\s*\(")
+    record = oom_recording_helpers(text, functions, OOM_RECORD)
     starts = []
     for match in record.finditer(text):
         function = owner(match.start())
         if function is None or declared(match.start()):
             continue
-        for start in (match.start(), out_of_memory_prong_switch(text, match.start(), function[1])):
-            if start is not None:
-                prefix = text[statement_start(text, start, function[1]) : start]
-                starts.append((function[1], start, PLAIN_PREFIX.fullmatch(prefix) is None))
+        prefix = text[statement_start(text, match.start(), function[1]) : match.start()]
+        branch = PLAIN_PREFIX.fullmatch(prefix) is None
+        starts.append((function[1], match.start(), match.start(), branch))
+        switch = None if branch else out_of_memory_prong_switch(text, match.start(), function[1])
+        if switch is not None:
+            prefix = text[statement_start(text, switch[0], function[1]) : switch[0]]
+            starts.append((function[1], switch[0], switch[1], PLAIN_PREFIX.fullmatch(prefix) is None))
 
     def recorded(position, function):
         return any(
-            body == function[1] and start < position and covers(text, start, position, branch)
-            for body, start, branch in starts
+            body == function[1] and after <= position and covers(text, start, position, branch)
+            for body, start, after, branch in starts
         )
 
     def bare(pattern):
@@ -410,12 +447,13 @@ def bare_out_of_memory(text):
     while True:
         site = OOM_SITE.pattern
         if wrappers:
-            site += r"|(?<![\w.])(?:self\s*\.\s*)?(?:" + "|".join(sorted(wrappers)) + r")\s*\("
+            site += r"|(?<!\w)(?:" + "|".join(sorted(wrappers)) + r")\b(?!\s*:)"
         sites = list(bare(re.compile(site)))
         found = {
             function[0]
             for position, function in sites
             if re.search(r"\bActionError\b", function[3]) or one_statement(text[function[1] + 1 : function[2] - 1])
+            if len(re.findall(r"(?<!\w)" + function[0] + r"\b(?!\s*:)", text)) > 1
         }
         if found <= wrappers:
             return [(position, function[0]) for position, function in sites if function[0] not in wrappers]
