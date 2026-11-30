@@ -273,8 +273,9 @@ def recording_helpers(text):
 
 OOM_SOURCES = "src/tui/"
 OOM_BASELINE = "tools/oom_message_baseline.txt"
-# A value, not a prong pattern such as `.out_of_memory => {`.
-OOM_SITE = re.compile(r"(?:\bActionError\s*|(?<![\w.]))\.\s*out_of_memory\b(?!(?:\s*,\s*\.\w+)*\s*=>)")
+OOM_SITE = re.compile(r"(?:\b[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
+# The rest of a prong pattern list after one of its names, up to its `=>`.
+PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*\.\w+)*\s*=>")
 # A worker stores its Failure as `evidence`, and the worker boundary records it.
 OOM_RECORD = re.compile(RECORD.pattern + r"|\bevidence\s*=\s*[\w.]*\bFailure\s*\.\s*capture\s*\(")
 # Text before a record call that runs it every time its block or prong runs.
@@ -350,6 +351,42 @@ def statement_start(text, position, floor):
     return max(index + 1, arrow + 2 if arrow >= 0 else floor)
 
 
+def prong_head(body):
+    """The pattern list of the last prong in `body`, a `switch` body up to a point in that prong.
+
+    The list starts after the value of the prong before it. A block value can
+    end without a `,`.
+    """
+    depth = 0
+    arrows = []
+    for index, char in enumerate(body):
+        depth += char in OPENS
+        depth -= char in CLOSES
+        if depth == 0 and body.startswith("=>", index):
+            arrows.append(index)
+    if not arrows:
+        return ""
+    if len(arrows) == 1:
+        return body[: arrows[0]]
+    value = body[arrows[-2] + 2 : arrows[-1]]
+    stripped = value.lstrip()
+    if stripped.startswith("{"):
+        return stripped[group_end(stripped, 0) :]
+    return ",".join(list(prongs(value))[1:])
+
+
+def prong_pattern(text, match):
+    """Whether the `.out_of_memory` of `match` is a name in a prong pattern list, such as `.out_of_memory => {`.
+
+    A name of a pattern list follows the `{` of its `switch`, a `,`, or the `}`
+    of a block prong. A value after `=>` or `else` is not a name.
+    """
+    index = match.start() - 1
+    while index >= 0 and text[index].isspace():
+        index -= 1
+    return index >= 0 and text[index] in "{}," and PRONG_PATTERN_REST.match(text, match.end()) is not None
+
+
 def out_of_memory_prong_switch(text, position, floor):
     """The start and the end of the `switch` when `position` is in a prong that names `error.OutOfMemory`.
 
@@ -369,8 +406,7 @@ def out_of_memory_prong_switch(text, position, floor):
             head = re.search(r"\bswitch\s*\([^{};]*\)\s*$", text[floor:index])
             if char != "{" or head is None:
                 return None
-            heads = [item.partition("=>")[0] for item in prongs(text[index + 1 : position])]
-            if "error.OutOfMemory" not in heads[-1]:
+            if not re.search(r"\berror\s*\.\s*OutOfMemory\b", prong_head(text[index + 1 : position])):
                 return None
             return floor + head.start(), group_end(text, index)
     return None
@@ -438,6 +474,8 @@ def bare_out_of_memory(text):
 
     def bare(pattern):
         for match in pattern.finditer(text):
+            if prong_pattern(text, match):
+                continue
             function = owner(match.start())
             statement = text[max(text.rfind(mark, 0, match.start()) for mark in ";{}") : match.start()]
             if function and not declared(match.start()) and not re.search(r"\btesting\s*\.", statement) and not recorded(match.start(), function):

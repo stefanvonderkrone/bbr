@@ -414,6 +414,16 @@ RECORDING = "\n".join((
     "    }",
 ))
 
+MAINTENANCE = "\n".join((
+    "    fn failMaintenance(self: *Presentation, step: Step, operation: Operation, err: anyerror, comptime source: SourceLocation) void {",
+    "        self.reportFailure(operation, .prepare, err, source);",
+    "        self.showMaintenanceError(step, .out_of_memory);",
+    "    }",
+    "    fn settleMaintenance(self: *Presentation, err: anyerror) void {",
+    "        self.failMaintenance(.cache_staging, .buffer_build, err, @src());",
+    "    }",
+))
+
 # acceptAcceptedDisclosure before 292ec149 showed the failed copy with no record.
 ACCEPTED_DISCLOSURE = "\n".join((
     "    fn acceptAcceptedDisclosure(self: *Presentation, published: *Published, job: *DisclosureBuild) void {",
@@ -457,6 +467,11 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             self.assertIn(fix, found[0])
         fixed = ACCEPTED_DISCLOSURE.replace("self.showError(.out_of_memory);", "self.failDroppedInput(err, @src());")
         self.assertEqual(self.check(presentation(RECORDING, fixed)), [])
+        recorded = ACCEPTED_DISCLOSURE.replace(
+            "self.showError(.out_of_memory);",
+            "self.reportFailure(.completion, .admission, err, @src());\n                self.showError(.out_of_memory);",
+        )
+        self.assertEqual(self.check(presentation(RECORDING, recorded)), [])
 
     def test_a_record_before_the_message_in_its_block_or_prong_is_allowed(self):
         for handler in (
@@ -464,21 +479,26 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "switch (err) { error.OutOfMemory => { self.reportFailure(.x, .y, err, @src()); self.showError(.out_of_memory); } }",
             "{ self.reportFailure(.x, .y, err, @src()); self.showError(switch (err) { error.TooLong => .too_long, error.OutOfMemory => .out_of_memory }); }",
             "{ switch (err) { error.OutOfMemory => self.reportFailure(.x, .y, err, @src()), error.TooLong => {} } self.showError(.out_of_memory); }",
-            "switch (err) { error.OutOfMemory => self.failDroppedInput(err, @src()) }",
-            "{ self.failMaintenance(.cache_staging, .buffer_build, err, @src()); }",
             "{ switch (err) { error.OutOfMemory => { self.reportFailure(.x, .y, err, @src()); }, error.TooLong => {} } self.showError(.out_of_memory); }",
+            "{ switch (err) { error.OutOfMemory, error.TooLong => { self.reportFailure(.x, .y, err, @src()); } } self.showError(.out_of_memory); }",
+            "{ switch (err) { error.TooLong => {} error.OutOfMemory => { self.reportFailure(.x, .y, err, @src()); } } self.showError(.out_of_memory); }",
             "{ job.evidence = bbr.diagnostic.Failure.capture(.x, .y, .{}, .{ .zig = err }, @src()); job.failure = .out_of_memory; }",
             "switch (err) { .launch_failed => {}, .out_of_memory => {} }",
+            "switch (err) { .launch_failed => {} .out_of_memory => {} }",
         ):
             with self.subTest(handler=handler):
                 method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"
-                maintenance = "\n".join((
-                    "    fn failMaintenance(self: *Presentation, step: Step, operation: Operation, err: anyerror, comptime source: SourceLocation) void {",
-                    "        self.reportFailure(operation, .prepare, err, source);",
-                    "        self.showMaintenanceError(step, .out_of_memory);",
-                    "    }",
-                ))
-                self.assertEqual(self.check(presentation(RECORDING, maintenance, method)), [])
+                self.assertEqual(self.check(presentation(RECORDING, MAINTENANCE, method)), [])
+
+    def test_a_call_of_a_recording_helper_is_a_record(self):
+        for handler in (
+            "switch (err) { error.OutOfMemory => { self.failDroppedInput(err, @src()); self.showError(.out_of_memory); } }",
+            "{ self.failMaintenance(.cache_staging, .buffer_build, err, @src()); self.showError(.out_of_memory); }",
+            "{ self.settleMaintenance(err); self.showError(.out_of_memory); }",
+        ):
+            with self.subTest(handler=handler):
+                method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"
+                self.assertEqual(self.check(presentation(RECORDING, MAINTENANCE, method)), [])
 
     def test_a_record_outside_the_block_or_prong_of_the_message_does_not_count(self):
         for body in (
@@ -492,6 +512,10 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "x() catch |err| switch (err) { error.OutOfMemory => self.reportFailure(.x, .y, err, @src()), error.TooLong => self.showError(.out_of_memory) };",
             "x() catch |err| { const failure = Failure.capture(.x, .y, .{}, .{ .zig = err }, @src()); self.showError(.out_of_memory); };",
             "self.saveComposer(published);\n        x() catch |err| { self.showError(ActionError.out_of_memory); };",
+            "x() catch |err| { switch (err) { error.OutOfMemory => {} error.TooLong => { self.reportFailure(.x, .y, err, @src()); } } self.showError(.out_of_memory); };",
+            "self.showError(switch (kind) { .copy => .out_of_memory, .move => .too_long });",
+            "self.fatal_error = FatalError.out_of_memory;",
+            "self.replacement_error = ReplacementError.out_of_memory;",
         ):
             with self.subTest(body=body):
                 save = "    fn saveComposer(self: *Presentation, published: *Published) void {\n        self.reportFailure(.x, .y, error.Canceled, @src());\n    }"
