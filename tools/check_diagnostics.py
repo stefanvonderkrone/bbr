@@ -271,6 +271,189 @@ def recording_helpers(text):
     return set(helpers) - set(pending)
 
 
+OOM_SOURCES = "src/tui/"
+OOM_BASELINE = "tools/oom_message_baseline.txt"
+OOM_SITE = re.compile(r"(?<![\w.])\.\s*out_of_memory\b")
+OOM_RECORD = re.compile(RECORD.pattern + r"|\bFailure\s*\.\s*capture\s*\(")
+# Text before a record call that runs it every time its block or prong runs.
+PLAIN_PREFIX = re.compile(r"\s*(?:return\s+|_\s*=\s*|(?:(?:const|var)\s+)?[\w.]+\s*(?::[^=;]*)?=\s*)?(?:[\w.]+\s*\.\s*)?$")
+OOM_FIX = (
+    "Call failDroppedInput(err, @src()) for a dropped user input, failMaintenance(step, operation, err, @src()) "
+    "for maintenance work, or reportFailure(operation, phase, err, @src()) before the message."
+)
+OOM_HEADER = (
+    "Sites that show out_of_memory without a record, per `path function`. "
+    "tools/check_diagnostics.py fails when a count changes. Lower only."
+)
+
+
+def function_bodies(text):
+    """`(name, body_start, body_end, return_type)` of each function, with `body_start` at its `{`."""
+    for declaration in re.finditer(r"\bfn\s+(\w+)\s*\(", text):
+        end = declaration.end()
+        depth = 1
+        while end < len(text) and depth:
+            depth += text[end] in OPENS
+            depth -= text[end] in CLOSES
+            end += 1
+        body = re.match(r"[^;{]*?(?:error\s*\{[^}]*\}[^;{]*?)?\{", text[end:])
+        if body is None:
+            continue
+        start = end + body.end() - 1
+        close = start + 1
+        depth = 1
+        while close < len(text) and depth:
+            depth += text[close] == "{"
+            depth -= text[close] == "}"
+            close += 1
+        yield declaration[1], start, close, text[end:start]
+
+
+def covers(text, record, site, statement_only):
+    """Whether `site` is after `record` in the block or prong of `record`.
+
+    A depth-0 `,` ends a prong, and a close below depth 0 ends the block. A
+    record that runs only when its statement takes a branch covers the rest of
+    that statement only.
+    """
+    depth = 0
+    for char in text[record:site]:
+        if char in OPENS:
+            depth += 1
+        elif char in CLOSES:
+            depth -= 1
+            if depth < 0:
+                return False
+        elif depth == 0 and (char == "," or (char == ";" and statement_only)):
+            return False
+    return True
+
+
+def statement_start(text, position, floor):
+    """The index after the last `;`, `{`, `}`, `,`, or `=>` before `position`."""
+    index = max(text.rfind(mark, floor, position) for mark in (";", "{", "}", ","))
+    arrow = text.rfind("=>", floor, position)
+    return max(index + 1, arrow + 2 if arrow >= 0 else floor)
+
+
+def out_of_memory_prong_switch(text, position, floor):
+    """The start of the `switch` when `position` is in a prong that names `error.OutOfMemory`."""
+    depth = 0
+    for index in range(position - 1, floor, -1):
+        char = text[index]
+        if char in CLOSES:
+            depth += 1
+        elif char in OPENS:
+            if depth:
+                depth -= 1
+                continue
+            head = re.search(r"\bswitch\s*\([^{};]*\)\s*$", text[floor:index])
+            if char != "{" or head is None:
+                return None
+            body = text[index + 1 : position]
+            heads = [item.partition("=>")[0] for item in prongs(body)]
+            return floor + head.start() if "error.OutOfMemory" in heads[-1] else None
+    return None
+
+
+def one_statement(body):
+    """Whether `body` is one statement with no block, such as `self.showError(.out_of_memory);`."""
+    return "{" not in body and body.count(";") == 1 and body.rstrip().endswith(";")
+
+
+def bare_out_of_memory(text):
+    """The offset and the function of each site that shows `out_of_memory` without a record.
+
+    A site is an `.out_of_memory` value, or a call of a wrapper. A wrapper is a
+    function with a bare site that returns an ActionError, or whose body is one
+    statement with no block. A wrapper body is not a site, so each call of it
+    counts once. A record covers a later site in its block or prong. A record
+    in an `error.OutOfMemory` prong covers from the start of its switch.
+    """
+    functions = list(function_bodies(text))
+
+    def owner(position):
+        inside = [function for function in functions if function[1] < position < function[2]]
+        return max(inside, key=lambda function: function[1]) if inside else None
+
+    def declared(position):
+        return re.search(r"\bfn\s+$", text[max(0, position - 8) : position]) is not None
+
+    record = OOM_RECORD
+    helpers = recording_helpers(text)
+    if helpers:
+        record = re.compile(record.pattern + r"|\b(?:" + "|".join(map(re.escape, helpers)) + r")\s*\(")
+    starts = []
+    for match in record.finditer(text):
+        function = owner(match.start())
+        if function is None or declared(match.start()):
+            continue
+        for start in (match.start(), out_of_memory_prong_switch(text, match.start(), function[1])):
+            if start is not None:
+                prefix = text[statement_start(text, start, function[1]) : start]
+                starts.append((function[1], start, PLAIN_PREFIX.fullmatch(prefix) is None))
+
+    def recorded(position, function):
+        return any(
+            body == function[1] and start < position and covers(text, start, position, branch)
+            for body, start, branch in starts
+        )
+
+    def bare(pattern):
+        for match in pattern.finditer(text):
+            function = owner(match.start())
+            statement = text[max(text.rfind(mark, 0, match.start()) for mark in ";{}") : match.start()]
+            if function and not declared(match.start()) and not re.search(r"\btesting\s*\.", statement) and not recorded(match.start(), function):
+                yield match.start(), function
+
+    wrappers = set()
+    while True:
+        site = OOM_SITE.pattern
+        if wrappers:
+            site += r"|(?<![\w.])(?:self\s*\.\s*)?(?:" + "|".join(sorted(wrappers)) + r")\s*\("
+        sites = list(bare(re.compile(site)))
+        found = {
+            function[0]
+            for position, function in sites
+            if re.search(r"\bActionError\b", function[3]) or one_statement(text[function[1] + 1 : function[2] - 1])
+        }
+        if found <= wrappers:
+            return [(position, function[0]) for position, function in sites if function[0] not in wrappers]
+        wrappers |= found
+
+
+def bare_out_of_memory_counts(root):
+    """The lines of the bare `out_of_memory` sites of each function, keyed `path function`."""
+    found = {}
+    for path, lines in zig_files(root, ("src",), literals=False):
+        if not path.as_posix().startswith(OOM_SOURCES):
+            continue
+        text, line_of = joined(production(lines))
+        for position, function in bare_out_of_memory(text):
+            found.setdefault(f"{path} {function}", []).append(line_of(position))
+    return found
+
+
+def bare_out_of_memory_changes(root):
+    """A function may not gain a bare site, and a fixed site leaves the baseline."""
+    baseline = count_baseline.read(root / OOM_BASELINE)
+    found = bare_out_of_memory_counts(root)
+    for key in sorted(set(baseline) | set(found)):
+        allowed = baseline.get(key, 0)
+        lines = found.get(key, [])
+        path, function = key.split()
+        if len(lines) > allowed:
+            yield (
+                f"{path}:{lines[-1]}: {function} shows out_of_memory without a record. Found {len(lines)}, allowed {allowed}, "
+                f"at lines {', '.join(map(str, lines))}. {OOM_FIX}"
+            )
+        elif len(lines) < allowed:
+            yield (
+                f"{path}: {function} shows out_of_memory without a record. Found {len(lines)}, allowed {allowed}. "
+                f"Lower its count in {OOM_BASELINE} to {len(lines)}."
+            )
+
+
 class Ratchet(NamedTuple):
     baseline: str
     write_flag: str
@@ -366,6 +549,7 @@ def violations(root):
                 yield f"{path}:{number}: pass the SQLite result through SqliteStore.native before conversion or disposal."
     for ratchet in RATCHETS:
         yield from ratchet_changes(root, ratchet)
+    yield from bare_out_of_memory_changes(root)
     for path, lines in zig_files(root, ("src",), literals=True):
         for number, line in enumerate(lines, 1):
             if "bbr-submit-response.log" in line:
@@ -378,6 +562,12 @@ def main():
             root = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[1]
             count_baseline.write(root / ratchet.baseline, ratchet.header, counts(root, ratchet.scan))
             return 0
+    if len(sys.argv) > 1 and sys.argv[1] == "--write-oom-baseline":
+        root = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[1]
+        found = {key: len(lines) for key, lines in bare_out_of_memory_counts(root).items()}
+        count_baseline.write(root / OOM_BASELINE, OOM_HEADER, found)
+        print(f"{sum(found.values())} sites in {len(found)} functions.")
+        return 0
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
     found = list(violations(root))
     for message in found:

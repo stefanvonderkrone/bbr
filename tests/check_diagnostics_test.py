@@ -400,5 +400,160 @@ class DiagnosticsCheckTest(unittest.TestCase):
         self.assertEqual(list(checker.violations(ROOT)), [])
 
 
+def presentation(*methods):
+    return "pub const Presentation = struct {\n" + "\n".join(methods) + "\n};\n"
+
+
+RECORDING = "\n".join((
+    "    fn reportFailure(self: *Presentation, operation: Operation, phase: Phase, err: anyerror, comptime source: SourceLocation) void {",
+    "        self.reportEvidence(Failure.capture(operation, phase, .{}, .{ .zig = err }, source));",
+    "    }",
+    "    fn failDroppedInput(self: *Presentation, err: anyerror, comptime source: SourceLocation) void {",
+    "        self.reportFailure(.completion, .admission, err, source);",
+    "        self.showError(.out_of_memory);",
+    "    }",
+))
+
+# acceptAcceptedDisclosure before 292ec149 showed the failed copy with no record.
+ACCEPTED_DISCLOSURE = "\n".join((
+    "    fn acceptAcceptedDisclosure(self: *Presentation, published: *Published, job: *DisclosureBuild) void {",
+    "        var disclosures = job.disclosures.clone(self.allocator) catch |err| switch (err) {",
+    "            error.OutOfMemory => {",
+    "                disclosures.deinit(self.allocator);",
+    "                if (job.kind == .clear_input or job.kind == .open_input) self.failPendingInput(published);",
+    "                self.showError(.out_of_memory);",
+    "                return;",
+    "            },",
+    "        };",
+    "    }",
+))
+
+QUEUE = "\n".join((
+    "    fn queueRefresh(self: *Presentation) void {",
+    "        self.prepare();",
+    "        self.commands.ensureUnusedCapacity(self.allocator, 1) catch |err| switch (err) {",
+    "            error.OutOfMemory => self.showError(.out_of_memory),",
+    "        };",
+    "    }",
+))
+
+
+class OutOfMemoryMessageTest(unittest.TestCase):
+    def check(self, text, baseline=""):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "src/tui/presentation.zig"
+            source.parent.mkdir(parents=True)
+            source.write_text(text)
+            (root / "tools").mkdir()
+            (root / checker.OOM_BASELINE).write_text(baseline)
+            return list(checker.violations(root))
+
+    def test_old_accepted_disclosure_without_a_record_is_rejected(self):
+        found = self.check(presentation(RECORDING, ACCEPTED_DISCLOSURE))
+        self.assertEqual(len(found), 1)
+        self.assertIn("src/tui/presentation.zig:14: acceptAcceptedDisclosure shows out_of_memory without a record", found[0])
+        for fix in ("failDroppedInput", "failMaintenance", "reportFailure"):
+            self.assertIn(fix, found[0])
+        fixed = ACCEPTED_DISCLOSURE.replace("self.showError(.out_of_memory);", "self.failDroppedInput(err, @src());")
+        self.assertEqual(self.check(presentation(RECORDING, fixed)), [])
+
+    def test_a_record_before_the_message_in_its_block_or_prong_is_allowed(self):
+        for handler in (
+            "{ self.reportFailure(.completion, .admission, err, @src()); self.showError(.out_of_memory); }",
+            "switch (err) { error.OutOfMemory => { self.reportFailure(.x, .y, err, @src()); self.showError(.out_of_memory); } }",
+            "{ self.reportFailure(.x, .y, err, @src()); self.showError(switch (err) { error.TooLong => .too_long, error.OutOfMemory => .out_of_memory }); }",
+            "{ switch (err) { error.OutOfMemory => self.reportFailure(.x, .y, err, @src()), error.TooLong => {} } self.showError(.out_of_memory); }",
+            "switch (err) { error.OutOfMemory => self.failDroppedInput(err, @src()) }",
+            "{ self.failMaintenance(.cache_staging, .buffer_build, err, @src()); }",
+        ):
+            with self.subTest(handler=handler):
+                method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"
+                maintenance = "\n".join((
+                    "    fn failMaintenance(self: *Presentation, step: Step, operation: Operation, err: anyerror, comptime source: SourceLocation) void {",
+                    "        self.reportFailure(operation, .prepare, err, source);",
+                    "        self.showMaintenanceError(step, .out_of_memory);",
+                    "    }",
+                ))
+                self.assertEqual(self.check(presentation(RECORDING, maintenance, method)), [])
+
+    def test_a_record_outside_the_block_or_prong_of_the_message_does_not_count(self):
+        for body in (
+            "x() catch |err| return self.reportFailure(.x, .y, err, @src());\n        self.showError(.out_of_memory);",
+            "if (a) { self.reportFailure(.x, .y, err, @src()); }\n        self.showError(.out_of_memory);",
+            "x() catch |err| switch (err) { error.TooLong => self.reportFailure(.x, .y, err, @src()), error.OutOfMemory => self.showError(.out_of_memory) };",
+            "x() catch |err| { switch (err) { error.TooLong => self.reportFailure(.x, .y, err, @src()), error.OutOfMemory => {} } self.showError(.out_of_memory); };",
+            "self.showError(.out_of_memory);\n        self.reportFailure(.x, .y, err, @src());",
+        ):
+            with self.subTest(body=body):
+                found = self.check(presentation(RECORDING, f"    fn queueRefresh(self: *Presentation) void {{\n        {body}\n    }}"))
+                self.assertEqual(len(found), 1)
+                self.assertIn("queueRefresh shows out_of_memory", found[0])
+
+    def test_a_baseline_site_is_allowed_and_a_new_site_in_its_function_is_rejected(self):
+        baseline = "1 src/tui/presentation.zig queueRefresh\n"
+        self.assertEqual(self.check(presentation(RECORDING, QUEUE), baseline), [])
+        second = QUEUE.replace("        self.prepare();\n", "        if (!self.prepare()) self.showError(.out_of_memory);\n")
+        found = self.check(presentation(RECORDING, second), baseline)
+        self.assertEqual(len(found), 1)
+        self.assertIn("Found 2, allowed 1, at lines 10, 12.", found[0])
+
+    def test_a_stale_baseline_entry_is_rejected(self):
+        found = self.check(presentation(RECORDING), "1 src/tui/presentation.zig queueRefresh\n")
+        self.assertEqual(len(found), 1)
+        self.assertIn("queueRefresh shows out_of_memory without a record. Found 0, allowed 1.", found[0])
+        self.assertIn(f"Lower its count in {checker.OOM_BASELINE} to 0.", found[0])
+
+    def test_a_site_moves_inside_its_function_but_not_to_another_function(self):
+        baseline = "1 src/tui/presentation.zig queueRefresh\n"
+        moved = "\n".join((
+            "    fn queueRefresh(self: *Presentation) void {",
+            "        self.commands.ensureUnusedCapacity(self.allocator, 1) catch |err| switch (err) {",
+            "            error.OutOfMemory => self.showError(.out_of_memory),",
+            "        };",
+            "        self.prepare();",
+            "    }",
+        ))
+        self.assertEqual(self.check(presentation(RECORDING, moved), baseline), [])
+        found = self.check(presentation(RECORDING, QUEUE.replace("queueRefresh", "queueRecoveryCheck")), baseline)
+        self.assertEqual(len(found), 2)
+        self.assertIn("queueRecoveryCheck shows out_of_memory without a record. Found 1, allowed 0", found[0])
+        self.assertIn("queueRefresh shows out_of_memory without a record. Found 0, allowed 1.", found[1])
+
+    def test_each_call_of_a_wrapper_is_a_site_and_its_body_is_not(self):
+        wrappers = "\n".join((
+            "    fn reviewSearchAllocationFailed(self: *Presentation) void {",
+            "        self.showError(.out_of_memory);",
+            "    }",
+            "    fn openReviewSearchOccurrence(self: *Presentation) void {",
+            "        x() catch |err| switch (err) {",
+            "            error.OutOfMemory => return self.reviewSearchAllocationFailed(),",
+            "        };",
+            "        self.showError(normalizeActionError(err));",
+            "    }",
+            "};",
+            "fn normalizeActionError(err: BufferTransactionError) ActionError {",
+            "    return switch (err) {",
+            "        error.OutOfMemory => .out_of_memory,",
+            "    };",
+            "}",
+            "const Rest = struct {",
+        ))
+        found = self.check(presentation(RECORDING, wrappers))
+        self.assertEqual(len(found), 1)
+        self.assertIn("openReviewSearchOccurrence shows out_of_memory without a record. Found 2, allowed 0, at lines 14, 16.", found[0])
+
+    def test_test_code_is_not_a_site(self):
+        text = presentation(RECORDING) + "\n".join((
+            "fn expectDroppedInputRecord(presentation: *Presentation) !void {",
+            "    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);",
+            "}",
+            'test "status" {',
+            "    presentation.showError(.out_of_memory);",
+            "}",
+        ))
+        self.assertEqual(self.check(text), [])
+
+
 if __name__ == "__main__":
     unittest.main()
