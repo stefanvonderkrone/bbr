@@ -485,6 +485,9 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "{ job.evidence = bbr.diagnostic.Failure.capture(.x, .y, .{}, .{ .zig = err }, @src()); job.failure = .out_of_memory; }",
             "switch (err) { .launch_failed => {}, .out_of_memory => {} }",
             "switch (err) { .launch_failed => {} .out_of_memory => {} }",
+            "switch (err) {\n            .out_of_memory,\n            .launch_failed,\n            .too_long,\n            => {},\n        }",
+            "switch (err) {\n            .launch_failed,\n            .out_of_memory,\n            .too_long,\n            => {},\n        }",
+            "switch (err) {\n            .launch_failed,\n            .too_long,\n            .out_of_memory,\n            => {},\n        }",
         ):
             with self.subTest(handler=handler):
                 method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"

@@ -205,7 +205,7 @@ No later check restores the canceled location.
 `dropEnrichments` calls `failDroppedInput` for that case too.
 The completion of a failed enrichment build shows `buffer_build_failed` for that case.
 
-No check: the tests cover only the current retries. A new retry that shows `out_of_memory` without a record passes `tools/check_diagnostics.py`, because the check accepts a `catch` that names `error.OutOfMemory` in a switch prong and drops it. Related checked rule: [A failure has one record](docs/rules/diagnostics.md#a-failure-has-one-record).
+No check: the tests cover only the current retries. `tools/check_diagnostics.py` rejects a new `out_of_memory` message without a record in a function. But it cannot tell a dropped input from maintenance work, so it cannot pick the helper. It also does not follow a call into a function that is not a wrapper. Related checked rule: [An out_of_memory message has a record](docs/rules/diagnostics.md#an-out_of_memory-message-has-a-record).
 
 ### Make Line row identities through LineOwner.of
 

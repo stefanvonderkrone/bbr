@@ -275,7 +275,7 @@ OOM_SOURCES = "src/tui/"
 OOM_BASELINE = "tools/oom_message_baseline.txt"
 OOM_SITE = re.compile(r"(?:\b[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
 # The rest of a prong pattern list after one of its names, up to its `=>`.
-PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*\.\w+)*\s*=>")
+PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*\.\w+)*\s*,?\s*=>")
 # A worker stores its Failure as `evidence`, and the worker boundary records it.
 OOM_RECORD = re.compile(RECORD.pattern + r"|\bevidence\s*=\s*[\w.]*\bFailure\s*\.\s*capture\s*\(")
 # Text before a record call that runs it every time its block or prong runs.
