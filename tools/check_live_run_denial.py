@@ -61,7 +61,6 @@ ALLOWED = [
     "$TMPDIR/rest-m32-env/run.sh zig build test --summary failures",
     "./zig-out/bin/bbr-bench",
     "grep bbr src/main.zig",
-    "python3 tests/auth_cli_test.py zig-out/bin/bbr",
     "python3 tools/check_live_run_denial.py",
 ]
 # Steps in build.zig that never read the Credential or call Bitbucket.

@@ -16,8 +16,7 @@
     { "action": "shell", "resource": "*zig build * run *", "effect": "deny" },
     { "action": "shell", "resource": "*zig build *check*", "effect": "deny" },
     { "action": "shell", "resource": "*zig build *bench-file-acquisition*", "effect": "deny" },
-    { "action": "shell", "resource": "*zig run *", "effect": "deny" },
-    { "action": "shell", "resource": "python3 tests/*_test.py zig-out/bin/bbr", "effect": "allow" }
+    { "action": "shell", "resource": "*zig run *", "effect": "deny" }
   ],
   "agents": {
     "ocr-review": {
