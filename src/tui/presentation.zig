@@ -4782,10 +4782,10 @@ const Published = struct {
     /// build that fails with another error than `OutOfMemory` fails the
     /// same way again. So it marks the index failed. A Comment Overview
     /// action builds a failed index again. Examples are showing it, a
-    /// filter toggle, and a query edit. These input changes and an
-    /// Authenticated Account change also mark a failed index stale. Then
-    /// `refreshOverview` builds it again. A File Tree Filter change builds
-    /// only the listing over a failed index.
+    /// filter toggle, and a query edit. A Draft, Draft state,
+    /// ScopeProjection, or Authenticated Account change also marks a failed
+    /// index stale. Then `refreshOverview` builds it again. A File Tree
+    /// Filter change builds only the listing over a failed index.
     overview_index_state: enum { current, stale, failed },
     /// Only the Overview destination with this generation can publish.
     overview_destination_generation: u64,
@@ -5804,11 +5804,11 @@ const Published = struct {
         return frame_mod.overviewRects(self.geometry).entries.height;
     }
 
-    /// Builds the index when it is stale or failed, then the listing for
-    /// `state`, and publishes both and `state` in one infallible step. A
-    /// failure keeps the previous ones. The listing arena owns the Directory
-    /// path of the File Tree Filter, so the path lives as long as the
-    /// published listing.
+    /// Builds the index when it is stale or failed, then builds the listing
+    /// for `state`. Then it publishes both and `state` in one infallible
+    /// step. A failure keeps the previous ones. The listing arena owns the
+    /// Directory path of the File Tree Filter. So the path lives as long as
+    /// the published listing.
     fn rebuildOverview(self: *Published, authenticated_account_uuid: ?[]const u8, borrowed: comment_overview.State) buffer_mod.BuildError!void {
         try self.publishOverview(try self.stageOverviewIndex(authenticated_account_uuid), borrowed);
     }
@@ -11793,10 +11793,10 @@ pub const Presentation = struct {
     }
 
     /// Rebuilds a stale index after any input while the Comment Overview
-    /// shows, so every Draft change path reaches the listing. The File Tree
-    /// Filter follows the File Tree cursor here, so every cursor move path,
-    /// such as a key, a click, the wheel, or a collapse, sets it. A failed
-    /// index fails the same way again, so a filter change builds only the
+    /// shows. So every Draft change path reaches the listing. The File Tree
+    /// Filter follows the File Tree cursor here. So every cursor move path
+    /// sets it, such as a key, a click, the wheel, or a collapse. A failed
+    /// index fails the same way again. So a filter change builds only the
     /// listing over it.
     fn refreshOverview(self: *Presentation) void {
         const published = self.published orelse return;
@@ -39315,6 +39315,7 @@ test "M29 overview a failed listing build over a failed index records once and r
     try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
     const record = try takeOnlyTestRecord(&presentation);
     try testing.expectEqual(bbr.diagnostic.Operation.comment_overview, record.operation);
+    try testing.expectEqual(bbr.diagnostic.Phase.prepare, record.phase);
     try testing.expectEqual(error.OutOfMemory, record.cause.zig);
 
     try presentation.dispatch(.ensure_focused_enrichment);

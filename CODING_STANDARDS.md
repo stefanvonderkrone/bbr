@@ -216,7 +216,7 @@ A change from the Comment Overview to the Diff Pane calls it when it cannot allo
 `queueOverviewDestination` calls it when an Overview destination cannot queue, also from the `.overview_destination` prong of `retryContentBuild`.
 `acceptViewBuild` calls it when the admission of an Overview destination cannot copy the disclosures.
 `failOverviewBuild` records the cause when a Comment Overview action cannot build its index, its File Tree, or its listing. It shows `out_of_memory` for an allocation failure and `buffer_build_failed` for another error.
-Each of these records has the operation `.comment_overview` and the phase `.prepare`. The test "M29 overview a failed Comment Overview input records the failure once" checks the record of each input.
+Each record of `failOverviewBuild` has the operation `.comment_overview` and the phase `.prepare`. The other Comment Overview sites above call `failDroppedInput`, so their records have the operation `.completion` and the phase `.admission`. The test "M29 overview a failed Comment Overview input records the failure once" checks the record of each input.
 A build that fails with another error than `OutOfMemory` fails the same way again. So it marks the index failed.
 A Comment Overview action builds a failed index again. Examples are showing it, a filter toggle, and a query edit. So each failed action has its own record.
 A Draft, Draft state, ScopeProjection, or Authenticated Account change marks a failed index stale. Then `refreshOverview` builds it again.
