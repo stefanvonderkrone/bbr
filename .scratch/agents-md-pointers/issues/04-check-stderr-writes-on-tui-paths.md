@@ -45,7 +45,19 @@ The operator asked for this ticket after the M27 stderr fix.
 
 ### 2026-12-01 review
 
-- Only `benchmarkBufferSearch` is `pub`. The other `benchmark*` functions, such as `benchmarkNavigationRestoration` and `benchmarkSearchSelection`, are private. `benchmarkBufferSearch` and the other benchmark functions call them. The check exempts every function whose name starts with `benchmark`, `pub` or not. The rule section states the prefix gap.
+- Only `benchmarkBufferSearch` is `pub`. The other benchmark functions are private. `benchmarkBufferSearch` and the other benchmark functions call them. Each of the ten functions prints with `std.debug.print`.
+- The check exempts each benchmark function by its full name, not by a `benchmark` prefix. A prefix lets a new function such as `benchmarkRender` write to stderr without review. A new benchmark function then needs a review and a new entry. These are the ten exempt functions in `src/tui/presentation.zig`:
+  - `benchmarkBufferSearch`
+  - `benchmarkInitialSession`
+  - `benchmarkNavigationRestoration`
+  - `benchmarkSearchSelection`
+  - `benchmarkHiddenSearchNavigation`
+  - `benchmarkDisclosureHandoff`
+  - `benchmarkAuthoredSearchInput`
+  - `benchmarkCacheFrames`
+  - `benchmarkReviewDestination`
+  - `benchmarkSidebar`
+- This list replaces the prefix gap of the 2026-11-23 triage. The rule section states no prefix gap.
 - Three production writes in `src/tui/app.zig` match the check. Each one is an exempt site, and the rule section names its reason:
   - `runPresentation` writes a failed draft load to `std.Io.File.stderr()`. The terminal is not in raw mode yet.
   - `externalEditSmoke` prints with `std.debug.print` after a failed terminal restoration, then exits. The TUI no longer owns the screen. The message names the retained file. Only the `external-edit-smoke` command in `src/main.zig` calls this function.
