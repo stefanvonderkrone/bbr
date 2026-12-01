@@ -38604,10 +38604,14 @@ fn testOverviewJumpSession(backing: std.mem.Allocator, id: u64) !*session_mod.Se
 }
 
 fn testOverviewJumpPresentation(store: *bbr.review.InMemoryStore, id: u64) !Presentation {
+    return testOverviewJumpPresentationIn(testing.allocator, store, id);
+}
+
+fn testOverviewJumpPresentationIn(allocator: Allocator, store: *bbr.review.InMemoryStore, id: u64) !Presentation {
     const key = try OwnedReviewIdentity.init("workspace", "repo", id);
     try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "draft reply", .parent = .{ .comment = 3 } });
     try store.store().put(key.storeKey(), .{ .local_id = 2, .kind = .comment, .body = "review draft" });
-    return Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 2 }, .{
+    return Presentation.init(allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 2 }, .{
         .initial = .{ .key = key, .session = try testOverviewJumpSession(testing.allocator, id) },
         .geometry = .{ .cols = 100, .rows = 16 },
     });
@@ -38848,6 +38852,8 @@ test "M29 overview a failed DiffPane change during a Draft jump shows the Submis
     try presentation.dispatch(.{ .action = .show_comment_overview });
     try presentation.dispatch(.{ .action = .submit });
     const published = presentation.published.?;
+    presentation.diagnostic_state = .on;
+    _ = drainTestCommands(&presentation);
     var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
     const trees = published.trees;
     published.trees = ArenaRing(2).init(failing.allocator());
@@ -38857,6 +38863,7 @@ test "M29 overview a failed DiffPane change during a Draft jump shows the Submis
     try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
     try testing.expectEqual(ActionError.out_of_memory, presentation.projection().action_error.?);
     try testing.expect(presentation.projection().submission_tree != null);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
 }
 
 fn takeOverviewDestination(presentation: *Presentation) !*DisclosureBuild {
@@ -39137,6 +39144,118 @@ test "M29 overview an allocation failure during a query edit keeps the previous 
     try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
     try testing.expectEqualStrings("", testOverviewQuery(&presentation));
     try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
+}
+
+test "M29 overview a failed Comment Overview input records the failure once" {
+    const Failure = enum { show_index, show_tree, show_listing, hide_tree, change_listing, restore_listing };
+    for (std.enums.values(Failure)) |failure| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try testOverviewPresentation(&store, 3);
+        defer presentation.deinit();
+        presentation.diagnostic_state = .on;
+        const published = presentation.published.?;
+        switch (failure) {
+            .show_index, .show_tree, .show_listing => {},
+            .hide_tree, .change_listing => try presentation.dispatch(.{ .action = .show_comment_overview }),
+            .restore_listing => {
+                try presentation.dispatch(.{ .action = .show_comment_overview });
+                try typeOverviewKey(&presentation, "/");
+                try typeOverviewKey(&presentation, "review");
+            },
+        }
+        _ = drainTestCommands(&presentation);
+        const pane = presentation.projection().review.?.frame.main_pane;
+        if (failure == .show_index) published.overview_index_stale = true;
+        var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+        const ring = switch (failure) {
+            .show_index => &published.overview_indexes,
+            .show_tree, .hide_tree => &published.trees,
+            .show_listing, .change_listing, .restore_listing => &published.overview_listings,
+        };
+        const kept = ring.*;
+        ring.* = ArenaRing(2).init(failing.allocator());
+        defer {
+            ring.deinit();
+            ring.* = kept;
+        }
+        try presentation.dispatch(switch (failure) {
+            .show_index, .show_tree, .show_listing => .{ .action = .show_comment_overview },
+            .hide_tree => .{ .action = .show_diff_pane },
+            .change_listing => .{ .action = .toggle_overview_unresolved },
+            .restore_listing => .{ .key = .{ .codepoint = keymap_mod.special.escape } },
+        });
+        try testing.expectEqual(pane, presentation.projection().review.?.frame.main_pane);
+        try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+        try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+    }
+}
+
+test "M29 overview a failed index build that is not an allocation failure shows buffer_build_failed" {
+    const Path = enum { show, change, refresh };
+    for (std.enums.values(Path)) |path| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try testOverviewPresentation(&store, 3);
+        defer presentation.deinit();
+        presentation.diagnostic_state = .on;
+        const published = presentation.published.?;
+        if (path != .show) try presentation.dispatch(.{ .action = .show_comment_overview });
+        _ = drainTestCommands(&presentation);
+        // Emphasis that does not cover its line fails the index build with
+        // error.InvalidEmphasis.
+        const entry = published.emphasis_cache.entries.getPtr(&published.session.diff.files[0].hunks[0]).?;
+        const kept = entry.*;
+        defer entry.* = kept;
+        const mismatch = [_]buffer_mod.Segment{.{ .text = "?", .emphasis = true }};
+        var broken: [8][]const buffer_mod.Segment = undefined;
+        for (broken[0..kept.len]) |*line| line.* = &mismatch;
+        entry.* = broken[0..kept.len];
+        published.overview_index_stale = true;
+        try presentation.dispatch(switch (path) {
+            .show => .{ .action = .show_comment_overview },
+            .change => .{ .action = .toggle_overview_unresolved },
+            .refresh => .ensure_focused_enrichment,
+        });
+        try testing.expectEqual(@as(?ActionError, .buffer_build_failed), presentation.projection().action_error);
+        // A failed change leaves the index stale, so the refresh at the end
+        // of the same event fails once more.
+        try testing.expectEqual(@as(usize, if (path == .change) 2 else 1), drainTestCommands(&presentation));
+    }
+}
+
+test "M29 overview a failed Overview destination records the dropped input once" {
+    const Failure = enum { direct_queue, retry_queue, admission };
+    for (std.enums.values(Failure)) |failure| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var once: FailOnceAllocator = .{ .child = testing.allocator };
+        var presentation = try testOverviewJumpPresentationIn(once.allocator(), &store, 1);
+        defer presentation.deinit();
+        presentation.diagnostic_state = .on;
+        const published = presentation.published.?;
+        try presentation.dispatch(.{ .action = .show_comment_overview });
+        try selectOverviewOwner(&presentation, .{ .comment = 7 });
+        if (failure == .direct_queue) published.disclosure_inputs_current = false;
+        try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+        if (failure != .direct_queue) {
+            const job = if (failure == .retry_queue) job: {
+                const pending = presentation.commands.orderedRemove(0).build_buffer_disclosure;
+                try dispatchView(&presentation, .{ .resize = .{ .cols = 90, .rows = 20 } });
+                try presentation.commands.insert(presentation.allocator, 0, .{ .build_buffer_disclosure = pending });
+                break :job try takeOverviewDestination(&presentation);
+            } else try takeOverviewDestination(&presentation);
+            _ = drainTestCommands(&presentation);
+            job.build();
+            try testing.expect(job.disclosures.len > 0);
+            if (failure == .retry_queue) published.disclosure_inputs_current = false else once.armed = true;
+            try presentation.dispatch(.{ .buffer_disclosure_built = job });
+            if (failure == .admission) try testing.expect(once.failed);
+        }
+        try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+        try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+        try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+    }
 }
 
 test "M29 overview u, d, a, and o change the listing, and g d and g o keep the query, the toggles, and the order" {
