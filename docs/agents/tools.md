@@ -8,7 +8,7 @@ They also deny `zig run` and each `zig build` step that reads the Credential, su
 The `read` rules in `opencode.jsonc` deny the read of an `.env` file and of `auth.toml`, because they can hold the Credential.
 Run `python3 tools/check_live_run_denial.py` after a change to those rules.
 The check reads only the top-level `shell` and `read` rules. It does not read the rules in `agents`.
-A new top-level `shell` rule or `read` deny rule needs an entry in `DENIED`, `ALLOWED`, `READ_DENIED`, or `READ_ALLOWED`, or the check fails.
+A new top-level `shell` rule or `read` deny rule needs an entry in a list of the check. The lists are `DENIED`, `ALLOWED`, `READ_DENIED`, and `READ_ALLOWED`. Without an entry, the check fails.
 The rules match command text, so they block only common forms. [The live run rule](../rules/build-and-checks.md#no-live-bbr-run-by-an-agent) names forms that stay open.
 The local Markdown tracker needs no external issue service.
 
