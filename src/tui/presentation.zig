@@ -4779,11 +4779,13 @@ const Published = struct {
     overview_listing: comment_overview.Listing,
     /// A Draft, Draft state, or ScopeProjection change marks the index
     /// stale. The index rebuilds only while the Comment Overview shows. A
-    /// build that fails with an error other than OutOfMemory fails the same
-    /// way until an input changes, so it marks the index failed. Only a
-    /// Comment Overview action, such as showing it, a filter toggle, or a
-    /// query edit, builds a failed index again. A File Tree Filter change
-    /// builds only the listing over the failed index.
+    /// build that fails with another error than `OutOfMemory` fails the
+    /// same way again. So it marks the index failed. A Comment Overview
+    /// action builds a failed index again. Examples are showing it, a
+    /// filter toggle, and a query edit. These input changes and an
+    /// Authenticated Account change also mark a failed index stale. Then
+    /// `refreshOverview` builds it again. A File Tree Filter change builds
+    /// only the listing over a failed index.
     overview_index_state: enum { current, stale, failed },
     /// Only the Overview destination with this generation can publish.
     overview_destination_generation: u64,
@@ -5802,10 +5804,11 @@ const Published = struct {
         return frame_mod.overviewRects(self.geometry).entries.height;
     }
 
-    /// Builds the index when it is stale, then the listing for `state`, and
-    /// publishes both and `state` in one infallible step. A failure keeps the
-    /// previous ones. The listing arena owns the Directory path of the File
-    /// Tree Filter, so the path lives as long as the published listing.
+    /// Builds the index when it is stale or failed, then the listing for
+    /// `state`, and publishes both and `state` in one infallible step. A
+    /// failure keeps the previous ones. The listing arena owns the Directory
+    /// path of the File Tree Filter, so the path lives as long as the
+    /// published listing.
     fn rebuildOverview(self: *Published, authenticated_account_uuid: ?[]const u8, borrowed: comment_overview.State) buffer_mod.BuildError!void {
         try self.publishOverview(try self.stageOverviewIndex(authenticated_account_uuid), borrowed);
     }

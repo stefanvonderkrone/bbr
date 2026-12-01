@@ -182,7 +182,7 @@ These sites are maintenance work, and each has its `MaintenanceStep`:
 - The Review Search retry, `retryReviewSearchQuery`, of a query whose scan could not queue.
 - A failed enrichment build in `acceptBufferDisclosure` that cancels no pending reading location, `pending_review_location`, and a failed cache update build. `DisclosureBuild.Kind.isMaintenance` names these two build kinds, and its exhaustive switch makes a new build kind choose.
 - A non-speculative result that `dropEnrichments` drops when it cancels no pending reading location.
-- The Comment Overview rebuild, `refreshOverview`, that `dispatch` runs after each event. An allocation failure keeps the index stale or the File Tree Filter changed. So the rebuild of the next event runs again. A failure with another error shows `buffer_build_failed` and marks the index failed. The rebuild skips a failed index, because it fails the same way again. The test "M29 overview a failed index build that is not an allocation failure shows buffer_build_failed" fails when a later event records it again. The test "M29 overview a failed Comment Overview refresh keeps the message of another path" in `src/tui/presentation.zig` fails when the failure replaces the message of another path.
+- The Comment Overview rebuild, `refreshOverview`, that `dispatch` runs after each event. An allocation failure keeps the index stale or the File Tree Filter changed. So the rebuild of the next event runs again. A failure with another error shows `buffer_build_failed` and marks the index failed. The rebuild does not build a failed index again, because it fails the same way again. A File Tree Filter change still builds the listing over the failed index. The test "M29 overview a failed index build that is not an allocation failure shows buffer_build_failed" fails when a later event records it again. The test "M29 overview a failed Comment Overview refresh keeps the message of another path" in `src/tui/presentation.zig` fails when the failure replaces the message of another path.
 
 `dropEnrichments` records with operation `.completion` and phase `.admission`.
 A speculative-only drop records the failure without a message.
@@ -217,8 +217,11 @@ A change from the Comment Overview to the Diff Pane calls it when it cannot allo
 `acceptViewBuild` calls it when the admission of an Overview destination cannot copy the disclosures.
 `failOverviewBuild` records the cause when a Comment Overview action cannot build its index, its File Tree, or its listing. It shows `out_of_memory` for an allocation failure and `buffer_build_failed` for another error.
 Each of these records has the operation `.comment_overview` and the phase `.prepare`. The test "M29 overview a failed Comment Overview input records the failure once" checks the record of each input.
-Only a Comment Overview action, such as showing it, a filter toggle, or a query edit, builds a failed index again. So each failed action has its own record.
-A File Tree Filter change builds only the listing over the failed index, so it writes no record.
+A build that fails with another error than `OutOfMemory` fails the same way again. So it marks the index failed.
+A Comment Overview action builds a failed index again. Examples are showing it, a filter toggle, and a query edit. So each failed action has its own record.
+A Draft, Draft state, ScopeProjection, or Authenticated Account change marks a failed index stale. Then `refreshOverview` builds it again.
+A File Tree Filter change builds only the listing over the failed index. It writes a record only when that build fails.
+The test "M29 overview a File Tree cursor move after a failed index build changes the listing and writes no record" fails when a File Tree Filter change builds the failed index again. The test "M29 overview a failed listing build over a failed index records once and runs again on the next event" fails when the listing build drops its allocation failure.
 A reopened query keeps `needs_scan` after a failure, and the focus check retries it. So `openReviewSearch` runs `retryReviewSearchQuery`, which is maintenance work.
 An enrichment failure can cancel the pending reading location from a refresh or Reconciliation.
 That cancellation drops part of the refresh or Reconciliation.
