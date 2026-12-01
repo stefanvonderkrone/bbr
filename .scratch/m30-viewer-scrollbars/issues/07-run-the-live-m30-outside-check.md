@@ -304,7 +304,7 @@ Each window starts at the CPU time of the end of the window before it. The CPU t
 Each scan used 6 to 12 seconds of CPU time within 10 seconds of wall time. Then the process used no CPU time.
 Run 1 and run 3 showed `160576 matches · 234723 candidates`.
 This is the same query result as in ticket 01, so the scan did the full work.
-After run 1 and run 3, `o` isolated a File (`1/57`) at once. During finding 4, `o` did nothing.
+After run 1, `o` isolated a File (`1/57`) at once. During finding 4, `o` did nothing.
 The RSS was 3.6 to 9.8 GB after the scans.
 This is likely the Batch memory of tickets 02 to 04 of that effort. The agent did not measure what the RSS holds.
 

@@ -8,12 +8,11 @@ Source: [M30 ticket 07, finding 5](../../m30-viewer-scrollbars/issues/07-run-the
 
 `Ctrl-U` does not clear the Review Search input.
 In a shell and in many terminal inputs, `Ctrl-U` deletes the text before the cursor.
-[Ticket 01](01-clear-an-accepted-buffer-search-query.md) reports that `Ctrl-U` in the Buffer Search input repeats the accepted query.
+In the Buffer Search input, `Ctrl-U` clears the query. [Ticket 01](01-clear-an-accepted-buffer-search-query.md) reports that `Enter` then repeats the accepted query.
 
 ## What to decide
 
-- Whether `Ctrl-U` clears every text input of bbr through one shared input handler.
-  Such inputs are Review Search, Buffer Search, and the List Overlays.
+- Whether `Ctrl-U` clears the Review Search query, as in Buffer Search and the Help search.
 - The help Overlay entry for it.
 
 ## Comments
@@ -41,16 +40,22 @@ Two tests in `src/tui/presentation.zig` lock `ctrl-u` as a scroll key:
 
 So the clear key differs between the two search inputs, and `ctrl-u` scrolls the list.
 
+Each text input has its own branch in `applyKey`, and no shared input handler exists.
+In the Buffer Search input and the Help search input, `ctrl-u` clears the query.
+In the Composer, `ctrl-u` erases to the start of the line.
+The List Overlays have no `ctrl-u` branch.
+This ticket changes Review Search only.
+
 Product question. In Review Search, does `ctrl-u` clear the query or scroll the Results list half a page up?
 
 Options:
 
 1. Keep the current keys. `ctrl-k` clears, and `ctrl-u` scrolls. Add `ctrl-k clear` to a visible hint, because Review Search shows no key hint now.
-2. `ctrl-u` clears the query in every text input. In Review Search, `PageUp` keeps the half-page scroll up. `PageDown` and `ctrl-d` keep the half-page scroll down. Keep `ctrl-k` as a second clear key.
+2. `ctrl-u` clears the query in Review Search, as in Buffer Search and the Help search. In Review Search, `PageUp` keeps the half-page scroll up. `PageDown` and `ctrl-d` keep the half-page scroll down. Keep `ctrl-k` as a second clear key.
 3. `ctrl-u` clears when the query is not empty and scrolls when it is empty. This is one key with two meanings, and the user cannot predict it.
 
-Recommended answer: option 2.
-One clear key in every text input matches the shell, the Composer, Buffer Search, and the Help search.
+Recommended answer. Option 2.
+Then `ctrl-u` clears the query in all three search inputs, as in a shell.
 `PageUp` already scrolls the Results list half a page up, so the list keeps every scroll direction.
 The arrow keys, `ctrl-n`, and `ctrl-p` still move the selection.
 The cost is two changed authored tests.
