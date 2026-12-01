@@ -16,7 +16,6 @@ On PullRequest A, only the one current Thread has a `●` mark, so the track hid
 - Whether a hidden Thread gets a mark, and on which row. The row of the collapsed Outdated group is the likely choice.
 - What a press on that mark does. It can move to the group row, or it can open the group and move to the Thread.
 - Whether a resolved Thread inside a collapsed group needs the same treatment.
-- A closed `opposite_version` disclosure has the same gap. It is out of scope here and needs its own ticket.
 
 ## Comments
 
@@ -41,7 +40,7 @@ The Draft case is a second gap that the finding did not name.
 Note. A closed `opposite_version` disclosure has the same gap.
 In the unified WholeFile scope, `emitVersionDisclosure` in `src/tui/buffer.zig` puts the Threads and Drafts of the other File version behind it.
 `rowMarks` gives no mark to that disclosure row, so those Threads and Drafts stay unmarked.
-The options below do not change it.
+The options below do not change it. [Ticket 14](14-mark-a-thread-behind-a-closed-version-disclosure.md) owns that gap.
 
 Product question. Does a closed Outdated section give a Scroll Mark, and of which kind?
 
