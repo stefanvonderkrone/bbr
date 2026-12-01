@@ -5,7 +5,7 @@ Blocked by: none
 
 ## Problem
 
-The TUI owns the terminal in raw mode. A direct stderr write on a TUI path puts text on top of the painted screen. ADR 0014 says that a site on a TUI path cannot print, and that its one diagnostic record is the evidence.
+The TUI owns the terminal in raw mode. A direct stderr write on a TUI path puts text on top of the painted screen. ADR 0014 says that a site on a TUI path cannot print. The ADR also says that the one diagnostic record of the site is the evidence.
 
 The same mistake happened twice. M27 commit `5eb344e4` removed `Diagnostic.report`, which wrote a failed lazy query to stderr through `std.debug.lockStderr`. The user grammar code had the write first (`src/highlight/user_grammar.zig`), and the built-in grammar code copied it (`src/highlight/tree_sitter_highlighter.zig`). No check failed on either write.
 
@@ -25,7 +25,7 @@ A plain line check is not enough. `src/main.zig` has about 100 valid `std.debug.
 - [ ] `Failure.report` moves out of `src/tui/config.zig` to the CLI code in `src/main.zig`, its only caller.
 - [ ] The check covers the production code of `src/tui/` and `src/highlight/`. It fails on `std.debug.print`, `lockStderr`, and `stderr()`.
 - [ ] The check fails on the `Diagnostic.report` of `main` before this ticket.
-- [ ] The check passes on the tree after this ticket. Each exempt site is named with its reason.
+- [ ] The check passes on the tree after this ticket. The check exempts only the sites that the 2026-12-01 review lists, each with its reason.
 - [ ] `tests/` holds the regression tests of the check, and `zig build test` runs the check.
 - [ ] The rule is a section in the matching doc under `docs/rules/`.
 
@@ -41,4 +41,14 @@ The operator asked for this ticket after the M27 stderr fix.
 - The operator decided: this ticket fixes the write on `main`. The check has no allowlist for it. The m27 merge then resolves a small conflict.
 - Checked modules: `src/tui/` and `src/highlight/`. `src/highlight/user_grammar.zig` is in the list. It writes a CLI message only through `bbr.cli_failure.fail`.
 - `Failure.report` in `src/tui/config.zig` is called only by `reportConfigFailure` in `src/main.zig`, on a CLI path. Move it to the CLI code instead of an exemption.
-- The `pub fn benchmark*` functions in `src/tui/presentation.zig` print their results with `std.debug.print`. Only benchmark binaries call them. The check exempts them by name. This leaves a gap: a production function with a `benchmark` prefix passes the check. Write the gap into the rule section.
+- The `benchmark*` functions in `src/tui/presentation.zig` print their results with `std.debug.print`. Only benchmark binaries call them. The check exempts them by name. This leaves a gap: a production function with a `benchmark` prefix passes the check. Write the gap into the rule section.
+
+### 2026-12-01 review
+
+- Only `benchmarkBufferSearch` is `pub`. The other `benchmark*` functions, such as `benchmarkNavigationRestoration` and `benchmarkSearchSelection`, are private. `benchmarkBufferSearch` and the other benchmark functions call them. The check exempts every function whose name starts with `benchmark`, `pub` or not. The rule section states the prefix gap.
+- Three production writes in `src/tui/app.zig` match the check. Each one is an exempt site, and the rule section names its reason:
+  - `runPresentation` writes a failed draft load to `std.Io.File.stderr()`. The terminal is not in raw mode yet.
+  - `externalEditSmoke` prints with `std.debug.print` after a failed terminal restoration, then exits. The TUI no longer owns the screen. The message names the retained file. Only the `external-edit-smoke` command in `src/main.zig` calls this function.
+  - `drainPresentationCommands` prints with `std.debug.print` after a failed terminal restoration of an External Edit, then exits. The TUI no longer owns the screen. The message names the retained file.
+- `TestStderr` in `src/tui/app.zig` is a test helper outside a `test` block. It reads `std.Io.File.stderr().handle` and writes nothing. The `production` filter does not skip it. The check exempts it by name, or the ticket moves it into test-only code.
+- The other `std.debug.print` calls in `src/tui/` are in `test` blocks. The `production` filter skips them.
