@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that opencode.jsonc denies agent commands that start bbr with the real environment."""
+"""Check that opencode.jsonc denies agent commands that start bbr with the real environment or read the Credential."""
 
 import json
 from pathlib import Path
@@ -50,9 +50,16 @@ DENIED = [
     "./run-bbr demo",
     "run-bbr",
     "security find-generic-password -s x -w",
+    "security find-internet-password -s x -w",
+    "security dump-keychain -d",
     # The ignored .env file can hold the Credential. Sourced, it puts the Credential into the environment of later commands.
     "set -a; source .env; set +a",
     ". ./.env",
+    ". .env.local",
+    "cat .env",
+    "cat ./.env",
+    # bbr saves each Profile with its Credential in auth.toml.
+    "cat ~/.local/share/bbr/auth.toml",
 ]
 # Hermetic checks and benchmarks stay available.
 ALLOWED = [
@@ -69,7 +76,12 @@ ALLOWED = [
     "./zig-out/bin/bbr-bench",
     "grep bbr src/main.zig",
     "python3 tools/check_live_run_denial.py",
+    "find . -name '*.env*'",
+    "rg TOKEN . --glob '*.env'",
 ]
+# Paths that the read tool must not open, because they can hold the Credential.
+READ_DENIED = [".env", ".env.local", "tests/.env", "/Users/x/checkout/.env", "/Users/x/.local/share/bbr/auth.toml"]
+READ_ALLOWED = [".env.example", "src/main.zig", "src/bitbucket/auth.zig", "docs/rules/build-and-checks.md"]
 # Steps in build.zig that never read the Credential or call Bitbucket.
 # Every other build step must stay denied.
 HERMETIC_STEPS = {"bench", "bench-buffer-search"}
@@ -80,58 +92,63 @@ def build_steps(root):
     return [step for line in lines for step in re.findall(r'b\.step\("([^"]+)"', line)]
 
 
-def shell_rules(root):
-    """The top-level `shell` rules of opencode.jsonc as (resource, effect) pairs, in order."""
+def top_level_rules(root):
+    """The top-level `shell` and `read` rules of opencode.jsonc as (action, resource, effect) triples, in order."""
     text = (root / "opencode.jsonc").read_text()
     text = re.sub(r"^\s*//.*$", "", text, flags=re.MULTILINE)
     rules = json.loads(text).get("permissions", [])
-    return [(rule["resource"], rule["effect"]) for rule in rules if rule["action"] == "shell"]
+    return [(rule["action"], rule["resource"], rule["effect"]) for rule in rules if rule["action"] in ("shell", "read")]
 
 
-def matches(pattern, command):
-    """OpenCode V2 matching: `*` matches any text, `?` one character, and a trailing ` *` also matches no arguments."""
+def matches(action, pattern, resource):
+    """OpenCode V2 matching: `*` matches any text, `?` one character, and a trailing ` *` of a shell rule also matches no arguments."""
     regex = "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern)
-    if pattern.endswith(" *"):
+    if action == "shell" and pattern.endswith(" *"):
         regex = regex[: -len(re.escape(" ") + ".*")] + "(?: .*)?"
-    return re.fullmatch(regex, command, flags=re.DOTALL) is not None
+    return re.fullmatch(regex, resource, flags=re.DOTALL) is not None
 
 
-def decision(rules, command):
-    """The effect of the last matching rule. No match leaves the command allowed."""
+def decision(rules, action, resource):
+    """The effect of the last matching rule for the action. No match leaves the resource allowed."""
     result = "allow"
-    for pattern, effect in rules:
-        if matches(pattern, command):
+    for rule_action, pattern, effect in rules:
+        if rule_action == action and matches(action, pattern, resource):
             result = effect
     return result
 
 
 def failures(rules):
-    errors = [f"opencode.jsonc must deny: {c}" for c in DENIED if decision(rules, c) != "deny"]
-    errors += [f"opencode.jsonc must not deny: {c}" for c in ALLOWED if decision(rules, c) == "deny"]
+    errors = [f"opencode.jsonc must deny: {c}" for c in DENIED if decision(rules, "shell", c) != "deny"]
+    errors += [f"opencode.jsonc must not deny: {c}" for c in ALLOWED if decision(rules, "shell", c) == "deny"]
+    errors += [f"opencode.jsonc must deny the read of: {p}" for p in READ_DENIED if decision(rules, "read", p) != "deny"]
+    errors += [f"opencode.jsonc must not deny the read of: {p}" for p in READ_ALLOWED if decision(rules, "read", p) == "deny"]
     return errors
 
 
 def check(root):
-    rules = shell_rules(root)
+    rules = top_level_rules(root)
     errors = failures(rules)
     for step in build_steps(root):
         hermetic = step in HERMETIC_STEPS or step == "test" or step.startswith("test-")
-        if hermetic and decision(rules, f"zig build {step}") == "deny":
+        if hermetic and decision(rules, "shell", f"zig build {step}") == "deny":
             errors.append(f"opencode.jsonc must not deny the hermetic build step: zig build {step}")
-        if not hermetic and decision(rules, f"zig build {step}") != "deny":
+        if not hermetic and decision(rules, "shell", f"zig build {step}") != "deny":
             errors.append(
                 f"opencode.jsonc must deny the build step: zig build {step}. "
                 "If the step never reads the Credential, add it to HERMETIC_STEPS in tools/check_live_run_denial.py."
             )
     if errors:
         return errors
-    # A rule that no listed command needs can be deleted with no failing check.
-    for index, (pattern, _) in enumerate(rules):
+    # A rule that no listed entry needs can be deleted with no failing check.
+    # A read allow rule, such as the rule for the Zig install, can serve a purpose that no entry here covers. This loop skips it.
+    for index, (action, pattern, effect) in enumerate(rules):
+        if action == "read" and effect == "allow":
+            continue
         rest = rules[:index] + rules[index + 1 :]
         if not failures(rest):
             errors.append(
-                f"opencode.jsonc rule {pattern!r} decides no command in DENIED or ALLOWED. "
-                "Add the command it guards to tools/check_live_run_denial.py, or delete the rule."
+                f"opencode.jsonc {action} rule {pattern!r} decides no entry in DENIED, ALLOWED, READ_DENIED, or READ_ALLOWED. "
+                "Add the command or path it guards to tools/check_live_run_denial.py, or delete the rule."
             )
     return errors
 
@@ -142,4 +159,4 @@ if __name__ == "__main__":
         print(error, file=sys.stderr)
     if errors:
         sys.exit(1)
-    print("opencode.jsonc denies live bbr runs.")
+    print("opencode.jsonc denies live bbr runs and the listed Credential reads.")

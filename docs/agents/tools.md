@@ -5,8 +5,9 @@ The project does not disable the servers, because a V2 override must repeat the 
 Context7 remains available for library documentation.
 The `shell` rules in `opencode.jsonc` deny the commands that start bbr, such as `bbr`, `zig build run`, and `zig-out/bin/bbr`.
 They also deny `zig run` and each `zig build` step that reads the Credential, such as `zig build check`.
+The `read` rules in `opencode.jsonc` deny the read of an `.env` file and of `auth.toml`, because they can hold the Credential.
 Run `python3 tools/check_live_run_denial.py` after a change to those rules.
-A new rule needs a command in its `DENIED` or `ALLOWED` list, or the check fails.
+A new rule needs an entry in a `DENIED` or `ALLOWED` list of the check, or the check fails.
 The local Markdown tracker needs no external issue service.
 
 For a task that needs one of these servers, ask the operator to allow its tools for the session.

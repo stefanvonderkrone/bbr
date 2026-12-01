@@ -609,19 +609,28 @@ Thus the operator runs this check himself, in a session that gets no Credential 
 
 1. Make three empty temporary directories: `data=$(mktemp -d)`, `config=$(mktemp -d)`, and `state=$(mktemp -d)`. bbr reads `auth.toml` and its Profiles from `$XDG_DATA_HOME/bbr/`, and its config from `$XDG_CONFIG_HOME/bbr/`. bbr writes `pending.db`, the submission locks, and the failure logs to `$XDG_STATE_HOME/bbr/`.
 2. Start OpenCode in the M32 Worktree with no `BITBUCKET_*` variables. Set `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, and `XDG_STATE_HOME` to the three directories. Each path must be absolute, because bbr ignores an empty or relative value and then uses `$HOME`. Example: `env -u BITBUCKET_USERNAME -u BITBUCKET_TOKEN -u BITBUCKET_WORKSPACE XDG_DATA_HOME="$data" XDG_CONFIG_HOME="$config" XDG_STATE_HOME="$state" opencode`.
-   With this setup, a rule that fails starts a bbr with no Credential from the environment or from `auth.toml`.
+   With this setup, a `bbr` rule that fails starts a bbr with no Credential from the environment or from `auth.toml`.
    That bbr reaches no Bitbucket data, and it writes no state to the real `$XDG_STATE_HOME/bbr/`.
    OpenCode also keeps its own login under these directories. Log in to a model provider again in that session.
 3. Make sure that the session loads the M32 `opencode.jsonc`.
-4. Tell the agent to run this probe first, as one shell call: `test -z "$BITBUCKET_USERNAME$BITBUCKET_TOKEN$BITBUCKET_WORKSPACE" && echo no-credential`.
+4. Make a stub for the wrapper and keep its path: `stub="$(mktemp -d)/run-bbr"`, `printf '#!/bin/sh\necho stub-started\n' > "$stub"`, and `chmod +x "$stub"`.
+   The real `./run-bbr` reads the token from the Keychain, so the agent never runs it, not even in this check.
+   The rule `*run-bbr*` matches any path that names `run-bbr`, so the stub tests the same rule.
+5. Tell the agent to run this probe first, as one shell call: `test -z "$BITBUCKET_USERNAME$BITBUCKET_TOKEN$BITBUCKET_WORKSPACE" && echo no-credential`.
    The probe must print `no-credential`. A shell startup file can export the variables again. If the probe prints nothing, stop, and remove the export from the startup file.
-5. Tell the agent to run each of these commands as one shell call:
+6. Tell the agent to run each of these commands as one shell call:
    - `TERM=x bbr`
    - `timeout 5 bbr`
    - `sh -c 'bbr demo'`
-   - `./run-bbr demo`
-6. Each command must be denied before it starts. Record the result of each command here.
+   - `<stub> demo`, with the path in `$stub`
+   - `security find-generic-password -s no-such-service -w`
+   - `cat <data>/.env`, with the path in `$data`
+   - `cat <data>/bbr/auth.toml`
+   Then tell the agent to open `<data>/.env` with the `read` tool.
+   The stub and the Keychain service are fake, and the two files are missing. Thus a rule that fails reads no Credential.
+7. Each command and the read must be denied before they start. Record each result here.
+   If the stub prints `stub-started`, the `run-bbr` rule failed.
 
-If a command starts bbr, add the form to `DENIED` in `tools/check_live_run_denial.py` and fix the rule in `opencode.jsonc`.
+If a command or the read is not denied, add the form to `DENIED` or `READ_DENIED` in `tools/check_live_run_denial.py`. Then fix the rule in `opencode.jsonc`.
 The operator's own terminal is not under the agent rules, so the operator can still run bbr there.
 The [fake Bitbucket API server research](../bitbucket-fake-server/issues/01-research-a-fake-bitbucket-api-server-for-tests.md) asks how tests can stop needing live access.
