@@ -51,10 +51,13 @@ The REST paths in `src/bitbucket/client.zig`, under `base_url`:
 The research must confirm this table against the code, because the table is a summary.
 It must also cover the `next` links of paged responses, rate limits with `Retry-After`, and error bodies.
 
-## Research file
+## Answer
 
-A parallel agent writes the findings to `/Volumes/Work/t3-code/bitbucket-fake-server-research.md`.
-Copy that file to `research/fake-server.md` in this directory, and link it here under `## Answer`.
+The findings are in [research/fake-server.md](../research/fake-server.md).
+The research recommends a small stateful fake server in Python stdlib with synthetic data only.
+bbr accepts its base URL only for a loopback `http://` URL and an env Credential.
+The first slice is a read-only TUI startup against the fake server.
+Triage decides the slices.
 
 ## Points to answer
 
