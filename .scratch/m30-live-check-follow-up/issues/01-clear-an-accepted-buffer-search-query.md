@@ -13,8 +13,8 @@ Only a query with no hits removes the marks and the highlights.
 
 ## What to decide
 
-- Which input clears the query, its highlights, and its marks. Candidates are `Esc` in the DiffPane, an empty accepted query, or a separate Action such as `:noh` in Vim.
-- Whether `n` and `N` still work after a clear, as in Vim, or need a new query.
+- Which input clears the query, its highlights, and its marks. Candidates are `Esc` in the DiffPane, an empty accepted query, or a separate Action.
+- Whether `n` and `N` still work after a clear, or need a new query.
 - The help Overlay entry and the Keymap Action for it.
 
 ## Comments
@@ -41,15 +41,21 @@ Product question. Which input drops the accepted query, its highlights, and its 
 Options:
 
 1. `Esc` in the DiffPane, when no Selection is active. This is one key, and `Esc` already clears the Selection there. A user who presses `Esc` to end a Selection can lose the highlights by mistake.
-2. A new Action, `clear_buffer_search`, in the Command Palette and the help Overlay, with no default key or with a free two-key chord. This is the Vim `:noh` model. It changes no current key.
+2. A new Action, `clear_buffer_search`, in the Command Palette and the help Overlay. It has no default key or a free two-key chord. It changes no current key.
 3. An empty `Enter` clears the query. This breaks M21 user story 36, so `/` then `Enter` no longer repeats the search.
 
 Recommended answer: option 2, with the Command Palette entry "clear Buffer Search" and the default chord `g /`.
-It keeps M21 and every current key, and `n` and `N` after the clear do nothing until the next query, as after `:noh` with no prior search.
-The agent must check that `g /` is free in `src/tui/keymap.zig`, because `validateBindings` rejects a prefix conflict.
+It keeps M21 and every current key.
+After the clear, `n` and `N` do nothing until the next accepted query.
+`traverseBufferSearchBy` in `src/tui/presentation.zig` returns at once when `accepted_batch` is null.
+So the keys move no cursor and show no status message.
+The agent must check that `g /` is free in `src/tui/keymap.zig`. `validateBindings` rejects a prefix conflict.
 
 Proposal for the agent after the answer:
 
 - Add the Action to `Action` and the `.diff` contexts in `src/tui/keymap.zig`, with its help text.
-- In `src/tui/presentation.zig`, free `accepted_query`, `accepted_batch`, `accepted_ranges`, and `accepted_navigation_rows`, set `active` to null, and queue the disclosure build that the cancel path uses, so the revealed disclosures close.
-- Add a Presentation test that accepts a query, runs the Action, and checks that the projected hit Scroll Marks and the highlights are empty.
+- In `src/tui/presentation.zig`, free `accepted_query`, `accepted_batch`, `accepted_ranges`, and `accepted_navigation_rows`.
+  Set `active` to null.
+  Queue the disclosure build that the cancel path uses, so the revealed disclosures close.
+- Add a Presentation test that accepts a query and runs the Action.
+  The test checks that the projected hit Scroll Marks and the highlights are empty, and that `n` moves no cursor.

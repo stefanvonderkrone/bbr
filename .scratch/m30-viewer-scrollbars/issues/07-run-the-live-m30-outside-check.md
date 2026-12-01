@@ -35,7 +35,7 @@ Run each step in a terminal with 30 rows, then repeat it in a terminal with 80 r
 
 ## Acceptance criteria
 
-- [x] Every checked mark sits in the track cell of a real item of its kind, at 30 and at 80 rows.
+- [x] Every checked mark sits in the track cell of a real item of its kind. This holds at 30 and at 80 rows.
 - [x] Every drag reaches the first and the last row of its scroll bar. Finding 1 failed this criterion. [Ticket 12](12-drag-a-one-cell-thumb-to-the-last-row.md) fixes it, and its live check shows the last row (`02fbc285`).
 - [x] A drag past the window edges pins the scroll at the end.
 - [x] The thumb and the marks follow File isolation, the Layout switch, and the resize.
@@ -155,7 +155,7 @@ Per step:
   To clear the query, press `/`, type the query, then press `Ctrl-U` in the same input.
   The source shows that an empty query in a later input falls back to the accepted query.
   That is a reading of the source, not a run.
-  If the hit marks and the highlights stay after `/` and `Ctrl-U`, record it, and record whether the highlights also stay.
+  If the hit marks and the highlights stay after `/` and `Ctrl-U`, record it. Also record whether the highlights stay.
 - Steps 6 to 8. The pointer column does not matter during a Scroll Drag.
   The drag follows the pointer row over the other Pane, the status, and outside the window.
 - Step 9. The Review Search Results list scroll bar is the `│` thumb in the padding ring right of the list.
@@ -197,9 +197,9 @@ The operator made the two Drafts of step 2.
 - PullRequest A has about 111,700 Buffer rows, two local Drafts, one current unresolved Thread, and six outdated unresolved Threads.
   It has no resolved Thread. So the runner checked the `✓` mark on PullRequest B, which has 18 resolved inline Threads.
 
-The runner did not use `j` and `k` alone to find an item in a cell, because one cell holds up to about 4,500 rows.
+The runner did not use `j` and `k` alone to find an item in a cell. One cell holds up to about 4,500 rows.
 It went to the item with Buffer Search, `]`, or `10j` steps instead, and read the thumb there.
-The thumb covers the cell of every visible row, so the item is in the cell when the thumb sits on the mark cell.
+The thumb covers the cell of every visible row. So the item is in the cell when the thumb sits on the mark cell.
 
 ### Results
 
@@ -222,19 +222,19 @@ The thumb covers the cell of every visible row, so the item is in the cell when 
 
 Step 3: each press on a mark off the thumb moved the thumb over the pressed cell.
 Step 4: after each press, `j` and then `n` went to a real hit, and the thumb stayed on the pressed cell.
-Step 10: with an isolated File, the track showed one `━` mark and no other marks, and a drag reached the last row of that File.
+Step 10: with an isolated File, the track showed one `━` mark and no other marks. A drag reached the last row of that File.
 Step 13: three wheel notches moved the DiffPane and three notches back restored it. The wheel over the track did nothing.
 The branch changes no production wheel code.
 
 ### Findings
 
-1. A drag that stops on the last track cell does not reach the last row when the thumb is one cell long.
+1. A drag that stops on the last track cell does not reach the last row. This happens when the thumb is one cell long.
    `dragScrollBar` maps the pointer cell to the first row of that cell.
    On PullRequest A, one cell holds about 4,500 rows at 30 rows and about 1,500 rows at 80 rows.
    The last row comes only when the pointer goes past the track, onto the border or further.
    The 30-row File Tree shows the same behavior. A longer thumb, as in the 80-row File Tree and in an isolated File, reaches the last row.
    Ticket [12](12-drag-a-one-cell-thumb-to-the-last-row.md) fixes this finding.
-   2026-11-16: Ticket 12 is resolved. `view.dragOffset` maps the pointer of every Scroll Drag through `view.thumbOffset`, the inverse of `view.thumb`. A drag to the last track cell of a one-cell DiffPane thumb at 30 rows on a large local Review now shows the last row.
+   2026-11-16: Ticket 12 is resolved. `view.dragOffset` maps the pointer of every Scroll Drag through `view.thumbOffset`, the inverse of `view.thumb`. The check used a large local Review at 30 rows, with a one-cell DiffPane thumb. A drag to the last track cell now shows the last row.
 2. No input clears an accepted Buffer Search query.
    `/`, `Ctrl-U`, and `Enter` repeat the accepted query. `Esc` and a motion keep the highlights.
    The hit marks follow the highlights in every case, as the SPEC asks.
@@ -282,12 +282,13 @@ Setup:
   This commit holds the rebuild cascade fix (`f6378a45`) and the cache update fix (`143ffe9c`). The 2026-11-11 run used `5ec0ed3`, which holds neither.
 - `bbr local fb701b1 1836261` in this repository: 479 Files and 187,827 Buffer rows.
   This is the local Review of [Review Search Batch memory ticket 01](../../review-search-batch-memory/issues/01-find-why-review-search-holds-gigabytes.md). It needs no Credential.
-- tmux 3.7 at 160 × 80, `env -i` with an empty private `HOME` and private XDG directories, and a copy of the binary in a temporary directory.
+- tmux 3.7 at 160 × 80, and `env -i` with an empty private `HOME` and private XDG directories.
+  The agent ran a copy of the binary from a temporary directory.
 - The machine had a load average of 19 on 18 cores from other work. This changes the wall time of the scan, not the idle CPU time.
 
 Method:
 The agent read the cumulative CPU time of the bbr process (`ps -o time`, all threads) and the RSS every 5 seconds.
-Each window starts at the CPU time of the end of the window before it. The CPU time delta over a window is exact. The `%cpu` column of `ps` is a decaying average, so the agent used it only to see when the scan ended.
+Each window starts at the CPU time of the end of the window before it. The CPU time delta over a window is exact. The `%cpu` column of `ps` is a decaying average. So the agent used it only to see when the scan ended.
 
 | Window | Wall time | CPU time used | RSS at the end |
 | --- | --- | --- | --- |
@@ -300,27 +301,33 @@ Each window starts at the CPU time of the end of the window before it. The CPU t
 | Run 3: `ctrl-k`, then `e`, including the scan | 45 s | 6.33 s, all in the first 10 s | 9.8 GB |
 | Run 3: `Esc`, then idle | 61 s | 0.00 s | 8.6 GB |
 
-Each scan used 6 to 12 seconds of CPU time within 10 seconds of wall time, and then the process used no CPU time.
-Run 1 and run 3 showed `160576 matches · 234723 candidates`, the same query result as ticket 01, so the scan did the full work.
+Each scan used 6 to 12 seconds of CPU time within 10 seconds of wall time. Then the process used no CPU time.
+Run 1 and run 3 showed `160576 matches · 234723 candidates`.
+This is the same query result as in ticket 01, so the scan did the full work.
 After run 1 and run 3, `o` isolated a File (`1/57`) at once. During finding 4, `o` did nothing.
-The RSS of 3.6 to 9.8 GB after the scans is the Batch memory of tickets 02 to 04 of that effort, not CPU.
+The RSS was 3.6 to 9.8 GB after the scans.
+This is likely the Batch memory of tickets 02 to 04 of that effort. The agent did not measure what the RSS holds.
 
 Limits of this recheck:
 
 - The 2026-11-11 run used PullRequest A on Bitbucket. This recheck used a local Review, because no agent may open the real PullRequest. A remote File Enrichment can differ.
-- The longest idle window was 61 s, and the total time after the first scan was about 5.5 minutes. Finding 4 used 100 percent CPU from the scan on, so this window covers its start.
+- The longest window with no scan was 61 s.
+  The run 1 scan window used all its CPU time in its first 10 s. So about 112 s of that window had no CPU time.
+  The windows after the run 1 scan window sum to 297 s. With the 112 s, about 409 s passed after the first scan. All windows sum to 459 s.
+  Finding 4 used 100 percent CPU from the scan on, so this time covers its start.
 
 Result for [Review Search Batch memory ticket 04](../../review-search-batch-memory/issues/04-share-immutable-batch-chunks.md):
-its criterion "Recheck M30 finding 4 at 80 rows" asks for a recheck after the chunk change, which is not built yet.
-This run shows that the head without that change also has no idle CPU after Review Search on the local Review.
+Its criterion "Recheck M30 finding 4 at 80 rows" asks for a recheck after the chunk change. That change does not exist yet.
+This run shows that the head without that change also has no idle CPU after Review Search. This holds on the local Review.
 So the whole Batch copy costs seconds of scan time here, not minutes. The inference in ticket 04 that the copy explains finding 4 is not confirmed.
 The likely cause of finding 4 is the rebuild cascade that `f6378a45` fixed (inferred, not proved on PullRequest A).
 
 ### Notes for ticket 08
 
-- On PullRequest A, almost every track cell has a File header, so `━` replaces the border in 22 of 25 cells at 30 rows and in 67 of 76 cells at 80 rows.
+- On PullRequest A, almost every track cell has a File header.
+  At 30 rows, `━` replaces the border in 22 of 25 cells. At 80 rows, it replaces the border in 67 of 76 cells.
   The right border reads as a column of `━`.
-- The `━` mark is dim and not bold, so the bold `✎`, `●`, and `◆` marks stay easy to see in that column.
+- The `━` mark is dim and not bold. So the bold `✎`, `●`, and `◆` marks stay easy to see in that column.
 - A mark on the thumb takes the thumb style, so it keeps its glyph and loses its color.
   A one-cell thumb on a `━` cell shows a bold `━`, not `┃`. In a crowded track, the thumb is hard to find.
 - A common query, such as `enum` with 775 hits, puts `◆` in every cell, and the other marks disappear.
