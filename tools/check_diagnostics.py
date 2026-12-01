@@ -423,8 +423,13 @@ def one_statement(body):
 
 
 def on_branch(text, position, floor):
-    """Whether the call at `position` runs only when its statement takes a branch, as after `if (on)`."""
+    """Whether the call at `position` runs only when its statement takes a branch, as after `if (on)`.
+
+    A chain can break the line before the `.` of the call, as in `self.diagnostic\\n.failure(`.
+    """
     prefix = text[statement_start(text, position, floor) : position]
+    if text.startswith(".", position):
+        prefix = prefix.rstrip()
     while BRACKET_GROUP.search(prefix):
         prefix = BRACKET_GROUP.sub("\0", prefix)
     return PLAIN_PREFIX.fullmatch(prefix.replace("\0", "()")) is None
