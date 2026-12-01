@@ -506,12 +506,40 @@ class OutOfMemoryMessageTest(unittest.TestCase):
                 method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"
                 self.assertEqual(self.check(presentation(RECORDING, MAINTENANCE, method)), [])
 
+    def test_a_failure_or_record_call_is_a_record_and_a_helper_can_use_it(self):
+        helpers = "\n".join((
+            "    fn noteDrop(self: *Presentation, err: anyerror) void {",
+            "        _ = self.diagnostic.failure(.read, .{ .zig = err }, @src());",
+            "    }",
+            "    fn keepDrop(self: *Presentation, err: anyerror) void {",
+            "        self.sink.record(err);",
+            "        if (self.closing) return;",
+            "        self.prepare();",
+            "    }",
+        ))
+        for handler in (
+            "{ _ = self.diagnostic.failure(.read, .{ .zig = err }, @src()); self.showError(.out_of_memory); }",
+            "{ _ = self.diagnostic.withLeaf(&slot).failure(.read, .{ .zig = err }, @src()); self.showError(.out_of_memory); }",
+            "{ x.record(err); self.showError(.out_of_memory); }",
+            "{ self.items[0].record(err); self.showError(.out_of_memory); }",
+            "{ self.noteDrop(err); self.showError(.out_of_memory); }",
+            "{ self.keepDrop(err); self.showError(.out_of_memory); }",
+        ):
+            with self.subTest(handler=handler):
+                method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"
+                self.assertEqual(self.check(presentation(RECORDING, helpers, method)), [])
+
     def test_a_helper_that_records_only_on_a_branch_is_not_a_record(self):
         for body in (
             "if (self.enabled) self.reportFailure(.x, .y, err, @src());",
             "if (self.enabled) { self.reportFailure(.x, .y, err, @src()); }",
             "switch (err) { error.OutOfMemory => self.reportFailure(.x, .y, err, @src()), else => {} }",
             "if (self.enabled) self.settleMaintenance(err);",
+            "if (self.enabled) x.record(err);",
+            "if (self.off) return;\n        self.reportFailure(.x, .y, err, @src());",
+            "const sink = self.sink orelse return;\n        self.reportFailure(.x, .y, err, @src());",
+            "for (self.items) |item| if (item.off) return;\n        self.reportFailure(.x, .y, err, @src());",
+            "defer self.reportFailure(.x, .y, err, @src());",
         ):
             with self.subTest(body=body):
                 helper = f"    fn maybeRecord(self: *Presentation, err: anyerror) void {{\n        {body}\n    }}"
@@ -528,6 +556,9 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "x() catch |err| { switch (err) { error.TooLong => self.reportFailure(.x, .y, err, @src()), error.OutOfMemory => {} } self.showError(.out_of_memory); };",
             "self.showError(.out_of_memory);\n        self.reportFailure(.x, .y, err, @src());",
             "if (on) self.reportFailure(.x, .y, err, @src()) else self.showError(.out_of_memory);",
+            "if (on) x.record(err);\n        self.showError(.out_of_memory);",
+            "if (on) _ = self.diagnostic.failure(.read, .{ .zig = err }, @src());\n        self.showError(.out_of_memory);",
+            "x() catch |err| { defer self.reportFailure(.x, .y, err, @src()); self.showError(.out_of_memory); };",
             "x() catch |err| { switch (err) { error.OutOfMemory => if (on) self.reportFailure(.x, .y, err, @src()), error.TooLong => {} } self.showError(.out_of_memory); };",
             "x() catch |err| switch (err) { error.OutOfMemory => self.reportFailure(.x, .y, err, @src()), error.TooLong => self.showError(.out_of_memory) };",
             "x() catch |err| { const failure = Failure.capture(.x, .y, .{}, .{ .zig = err }, @src()); self.showError(.out_of_memory); };",

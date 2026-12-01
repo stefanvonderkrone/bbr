@@ -278,8 +278,13 @@ OOM_SITE = re.compile(r"(?:\b[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
 PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*(?:\w+\s*)?(?:\.\s*\w+)+)*\s*,?\s*=>")
 # A worker stores its Failure as `evidence`, and the worker boundary records it.
 OOM_RECORD = re.compile(RECORD.pattern + r"|\bevidence\s*=\s*[\w.]*\bFailure\s*\.\s*capture\s*\(")
-# Text before a record call that runs it every time its block or prong runs.
-PLAIN_PREFIX = re.compile(r"\s*(?:return\s+|_\s*=\s*|(?:(?:const|var)\s+)?[\w.]+\s*(?::[^=;]*)?=\s*)?(?:[\w.]+\s*\.\s*)?$")
+# Text before a record call that runs it every time its block or prong runs. A
+# bracket group of the receiver is `()`, as in `diagnostic.withLeaf().` or `items().`.
+PLAIN_PREFIX = re.compile(
+    r"\s*(?:return\s+|_\s*=\s*|(?:(?:const|var)\s+)?[\w.]+\s*(?::[^=;]*)?=\s*)?"
+    r"(?:(?!(?:if|while|for|switch)\b)[\w.]+(?:\(\)[\w.]*)*(?:\s*\.\s*)?)?$"
+)
+BRACKET_GROUP = re.compile(r"\([^()\[\]]*\)|\[[^()\[\]]*\]")
 OOM_FIX = (
     "Call failDroppedInput(err, @src()) for a dropped user input, failMaintenance(step, operation, err, @src()) "
     "for maintenance work, or reportFailure(operation, phase, err, @src()) before the message."
@@ -419,13 +424,17 @@ def one_statement(body):
 
 def on_branch(text, position, floor):
     """Whether the call at `position` runs only when its statement takes a branch, as after `if (on)`."""
-    return PLAIN_PREFIX.fullmatch(text[statement_start(text, position, floor) : position]) is None
+    prefix = text[statement_start(text, position, floor) : position]
+    while BRACKET_GROUP.search(prefix):
+        prefix = BRACKET_GROUP.sub("\0", prefix)
+    return PLAIN_PREFIX.fullmatch(prefix.replace("\0", "()")) is None
 
 
 def oom_recording_helpers(text, functions, record):
     """The void functions that take an `anyerror` cause and record on every path, such as failDroppedInput.
 
-    A record covers the end of the body by the rule of `covers`.
+    A record covers the end of the body by the rule of `covers`, and no
+    `return` comes before it.
     """
     helpers = set()
     while True:
@@ -436,7 +445,8 @@ def oom_recording_helpers(text, functions, record):
         for name, start, end, returned, parameters in functions:
             cause = re.search(r":\s*anyerror\b", parameters)
             if returned.strip() == "void" and cause and any(
-                covers(text, match.start(), end - 1, on_branch(text, match.start(), start))
+                not re.search(r"\breturn\b", text[start + 1 : match.start()])
+                and covers(text, match.start(), end - 1, on_branch(text, match.start(), start))
                 for match in pattern.finditer(text, start + 1, end)
             ):
                 found.add(name)
