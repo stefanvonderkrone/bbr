@@ -8,7 +8,7 @@ Source: [ticket 07, finding 3](07-run-the-live-m30-outside-check.md#findings)
 ## Problem
 
 An outdated unresolved Thread in a collapsed Outdated group has no `●` Scroll Mark.
-`scroll_marks.rowMarks` marks only a visible root ReviewCard and a resolved Thread disclosure.
+`rowMarks` gives no mark to a closed Outdated section.
 On PullRequest A, only the one current Thread has a `●` mark, so the track hides the other unresolved Threads.
 
 ## What to decide
@@ -16,7 +16,7 @@ On PullRequest A, only the one current Thread has a `●` mark, so the track hid
 - Whether a hidden Thread gets a mark, and on which row. The row of the collapsed Outdated group is the likely choice.
 - What a press on that mark does. It can move to the group row, or it can open the group and move to the Thread.
 - Whether a resolved Thread inside a collapsed group needs the same treatment.
-- Whether a closed `opposite_version` disclosure in the unified WholeFile scope needs a mark too.
+- A closed `opposite_version` disclosure has the same gap. It is out of scope here and needs its own ticket.
 
 ## Comments
 
@@ -60,5 +60,6 @@ Proposal for the agent after the answer:
 
 - Give the outdated `Disclosure` in `src/tui/buffer.zig` the counts of Drafts, unresolved Threads, and resolved Threads, next to `count`.
 - In `rowMarks`, give a closed `.outdated` disclosure row one mark of the highest kind with a count above 0.
-- Change the SPEC sentence and the mark table.
+- Change the SPEC sentence, the mark table, the Row marks section, and the Test plan bullet.
+- Change the test "M30 scrollbar rowMarks gives a hidden Thread and a closed Outdated section no mark" in `src/tui/scroll_marks.zig`.
   Add a `rowMarks` test with a closed section that holds one unresolved Thread and one Draft.

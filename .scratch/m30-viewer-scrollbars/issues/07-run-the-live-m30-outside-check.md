@@ -240,7 +240,7 @@ The branch changes no production wheel code.
    The hit marks follow the highlights in every case, as the SPEC asks.
    Only a query with no hits removes the marks and the highlights.
 3. An outdated unresolved Thread in a collapsed Outdated group has no `●` mark.
-   `scroll_marks.rowMarks` marks only a visible root ReviewCard and a resolved Thread disclosure.
+   `rowMarks` gives no mark to a closed Outdated section.
    On PullRequest A, only the one current Thread has a `●` mark.
 4. In the 80-row Session, a Review Search for `e` started File Enrichment of the Files.
    After that, a worker used 100 percent CPU for more than 25 minutes.
@@ -280,7 +280,7 @@ Setup:
 
 - bbr commit `f43c2b40`, ReleaseFast. `bbr --version`: `bbr 2026.11.28-0+gf43c2b40ef78`.
   This commit holds the rebuild cascade fix (`f6378a45`) and the cache update fix (`143ffe9c`). The 2026-11-11 run used `5ec0ed3`, which holds neither.
-- `bbr local fb701b1 1836261` in this repository: 479 Files and 187,827 Buffer rows.
+- `bbr local fb701b1 1836261` in this repository shows 479 Files and 187,827 Buffer rows.
   This is the local Review of [Review Search Batch memory ticket 01](../../review-search-batch-memory/issues/01-find-why-review-search-holds-gigabytes.md). It needs no Credential.
 - tmux 3.7 at 160 × 80, and `env -i` with an empty private `HOME` and private XDG directories.
   The agent ran a copy of the binary from a temporary directory.
@@ -303,7 +303,7 @@ Each window starts at the CPU time of the end of the window before it. The CPU t
 
 Each scan used 6 to 12 seconds of CPU time within 10 seconds of wall time. Then the process used no CPU time.
 Run 1 and run 3 showed `160576 matches · 234723 candidates`.
-This is the same query result as in ticket 01, so the scan did the full work.
+This is the same query result as in Review Search Batch memory ticket 01. So the scan did the full work.
 After run 1, `o` isolated a File (`1/57`) at once. During finding 4, `o` did nothing.
 The RSS was 3.6 to 9.8 GB after the scans.
 This is likely the Batch memory of tickets 02 to 04 of that effort. The agent did not measure what the RSS holds.
