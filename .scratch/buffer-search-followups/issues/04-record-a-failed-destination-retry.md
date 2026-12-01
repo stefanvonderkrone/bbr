@@ -175,7 +175,12 @@ The record of `reviewSearchAllocationFailed` has the operation `.review_search`.
 These helpers do not call `failDroppedInput`, because its operation `.completion` is wrong for a direct key.
 No test reads the record of a direct prong. The red tests read the same helpers through the completion paths.
 
-The fourth prong of `toggleDisclosure` is not a caller of `reviewSearchAllocationFailed`. It shows `out_of_memory` when `queueAcceptedDisclosure` fails, and it still writes no record. This ticket does not change it.
+Two more `error.OutOfMemory` prongs of `toggleDisclosure` do not call `reviewSearchAllocationFailed`.
+One prong shows `out_of_memory` when `queueAcceptedDisclosure` fails.
+The other prong shows `out_of_memory` when `DisclosureKeys.create` fails, after it removes the queued command.
+Both prongs still write no record.
+They are not destination paths, so they are out of the scope of this ticket.
+The baseline of the branch `oom-record-check` keeps them, as the row of `toggleDisclosure` in the table of [Completion](#completion) shows.
 
 ### The two admissions of acceptViewBuild
 
@@ -193,7 +198,8 @@ Decision: this ticket adds no check.
 The branch `oom-record-check` adds a check in `tools/check_diagnostics.py` with the baseline `tools/oom_message_baseline.txt`.
 That check counts the `out_of_memory` sites without a record in each function, and it fails when a count goes up. It is the broad option of this ticket.
 The narrower rule has the same blind spot for paths 1 and 2.
-After this fix, the shared helpers record. So a new caller of a helper cannot show `out_of_memory` without a record, and a check of the helper callers finds nothing more.
+After this fix, the shared helpers record. So a new caller of a helper cannot show `out_of_memory` without a record.
+A check of the helper callers finds nothing more.
 
 ### The card failure model
 
@@ -217,7 +223,7 @@ Branch `fix-destination-retry-records`, from `main` at `75019080`.
 How the tests reach each path:
 
 - Path 1 and path 3 set `disclosure_inputs_current = false` before the completion. The build is then stale, and `DisclosureBuild.create` fails in the retry.
-- Path 2 and path 4 empty the command queue to a capacity of 0 and fail the next allocation of a `FailingAllocator`. The queue of the destination is the first allocation of that completion.
+- Path 2 and path 4 empty the command queue to a capacity of 0. Then the next allocation of a `FailingAllocator` fails. The queue of the destination is the first allocation of that completion.
 - Path 4 uses an inline Draft on a line that the diff does not have. So the Draft sits in the collapsed outdated section, and the first card destination build finds no row.
 - The `.no_review_item` case of the guard test sets `destination_row = null` on the second build after the worker ran. No fixture makes the second build find no row, because that build opens the disclosure that the first build reported.
 
@@ -227,7 +233,8 @@ Checks on the fix commit:
 - `zig fmt --check src build.zig tests` passes.
 - `python3 tools/check_agent_docs.py`, `python3 tools/check_doc_symbols.py .`, `python3 tools/check_action_errors.py`, and `python3 tools/check_diagnostics.py` pass.
 
-Effect on the baseline of the branch `oom-record-check`: the second of the two branches to merge must lower these rows in `tools/oom_message_baseline.txt`.
+This fix changes the baseline `tools/oom_message_baseline.txt` of the branch `oom-record-check`.
+The second of the two branches to merge must lower these rows.
 
 | Function in `src/tui/presentation.zig` | Old count | New count |
 | --- | --- | --- |
