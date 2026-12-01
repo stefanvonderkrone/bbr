@@ -39143,7 +39143,7 @@ test "M29 overview an allocation failure during a query edit keeps the previous 
 }
 
 test "M29 overview a failed Comment Overview input records the failure once" {
-    const Failure = enum { show_index, show_tree, show_listing, hide_tree, change_listing, restore_listing };
+    const Failure = enum { show_index, show_tree, show_listing, hide_tree, file_jump, change_listing, restore_listing };
     for (std.enums.values(Failure)) |failure| {
         var store = bbr.review.InMemoryStore.init(testing.allocator);
         defer store.deinit();
@@ -39154,6 +39154,10 @@ test "M29 overview a failed Comment Overview input records the failure once" {
         switch (failure) {
             .show_index, .show_tree, .show_listing => {},
             .hide_tree, .change_listing => try presentation.dispatch(.{ .action = .show_comment_overview }),
+            .file_jump => {
+                try presentation.dispatch(.{ .action = .show_comment_overview });
+                try presentation.dispatch(.{ .action = .open_file_finder });
+            },
             .restore_listing => {
                 try presentation.dispatch(.{ .action = .show_comment_overview });
                 try typeOverviewKey(&presentation, "/");
@@ -39166,7 +39170,7 @@ test "M29 overview a failed Comment Overview input records the failure once" {
         var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
         const ring = switch (failure) {
             .show_index => &published.overview_indexes,
-            .show_tree, .hide_tree => &published.trees,
+            .show_tree, .hide_tree, .file_jump => &published.trees,
             .show_listing, .change_listing, .restore_listing => &published.overview_listings,
         };
         const kept = ring.*;
@@ -39178,6 +39182,7 @@ test "M29 overview a failed Comment Overview input records the failure once" {
         try presentation.dispatch(switch (failure) {
             .show_index, .show_tree, .show_listing => .{ .action = .show_comment_overview },
             .hide_tree => .{ .action = .show_diff_pane },
+            .file_jump => .{ .key = .{ .codepoint = keymap_mod.special.enter } },
             .change_listing => .{ .action = .toggle_overview_unresolved },
             .restore_listing => .{ .key = .{ .codepoint = keymap_mod.special.escape } },
         });
