@@ -182,7 +182,7 @@ These sites are maintenance work, and each has its `MaintenanceStep`:
 - The Review Search retry, `retryReviewSearchQuery`, of a query whose scan could not queue.
 - A failed enrichment build in `acceptBufferDisclosure` that cancels no pending reading location, `pending_review_location`, and a failed cache update build. `DisclosureBuild.Kind.isMaintenance` names these two build kinds, and its exhaustive switch makes a new build kind choose.
 - A non-speculative result that `dropEnrichments` drops when it cancels no pending reading location.
-- The Comment Overview rebuild, `refreshOverview`, that `dispatch` runs after each event. A failed rebuild keeps the index stale or the File Tree Filter changed, so the rebuild of the next event runs again. The test "M29 overview a failed Comment Overview refresh keeps the message of another path" in `src/tui/presentation.zig` fails when the failure replaces the message of another path.
+- The Comment Overview rebuild, `refreshOverview`, that `dispatch` runs after each event. An allocation failure keeps the index stale or the File Tree Filter changed. So the rebuild of the next event runs again. A failure with another error shows `buffer_build_failed` and marks the index failed. The rebuild skips a failed index, because it fails the same way again. The test "M29 overview a failed index build that is not an allocation failure shows buffer_build_failed" fails when a later event records it again. The test "M29 overview a failed Comment Overview refresh keeps the message of another path" in `src/tui/presentation.zig` fails when the failure replaces the message of another path.
 
 `dropEnrichments` records with operation `.completion` and phase `.admission`.
 A speculative-only drop records the failure without a message.
@@ -215,7 +215,8 @@ A Buffer Search query edit calls it when its input build cannot queue or fails i
 The Comment Overview calls it when a change of the Main Pane, a filter, or the query cannot allocate.
 `queueOverviewDestination` calls it when an Overview destination cannot queue, also from the `.overview_destination` prong of `retryContentBuild`.
 `acceptViewBuild` calls it when the admission of an Overview destination cannot copy the disclosures.
-`failOverviewBuild` records an index build that fails with another error and shows `buffer_build_failed`, because no allocation failed.
+For an index or listing build, `failOverviewBuild` records an error other than out of memory and shows `buffer_build_failed`.
+A user input builds a failed index again, so each failed input has its own record.
 A reopened query keeps `needs_scan` after a failure, and the focus check retries it. So `openReviewSearch` runs `retryReviewSearchQuery`, which is maintenance work.
 An enrichment failure can cancel the pending reading location from a refresh or Reconciliation.
 That cancellation drops part of the refresh or Reconciliation.
