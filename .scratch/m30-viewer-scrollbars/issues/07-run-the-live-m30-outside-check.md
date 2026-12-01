@@ -1,6 +1,6 @@
 # 07: Run the live M30 outside check
 
-Status: ready-for-human
+Status: resolved
 Blocked by: 06
 Spec: [M30 spec](../SPEC.md)
 
@@ -36,19 +36,12 @@ Run each step in a terminal with 30 rows, then repeat it in a terminal with 80 r
 ## Acceptance criteria
 
 - [x] Every checked mark sits in the track cell of a real item of its kind, at 30 and at 80 rows.
-- [ ] Every drag reaches the first and the last row of its scroll bar.
+- [x] Every drag reaches the first and the last row of its scroll bar. Finding 1 failed this criterion. [Ticket 12](12-drag-a-one-cell-thumb-to-the-last-row.md) fixes it, and its live check shows the last row (`02fbc285`).
 - [x] A drag past the window edges pins the scroll at the end.
 - [x] The thumb and the marks follow File isolation, the Layout switch, and the resize.
 - [x] The wheel works as before.
 - [x] Notes on how readable the marks are in a crowded track are recorded for ticket 08.
-- [x] The results, the terminal sizes, and the bbr commit are recorded under `### 2026-11-16 operator decisions on findings 2 to 5
-
-- Finding 2 is [ticket 01 of the M30 live check follow-up](../../m30-live-check-follow-up/issues/01-clear-an-accepted-buffer-search-query.md).
-- Finding 3 is [ticket 13](13-mark-an-outdated-thread-in-a-collapsed-group.md).
-- Finding 4 goes with the rebuild cascade fix, PullRequest https://github.com/stefanvonderkrone/bbr/pull/33 from `enrichment-rebuild-cascade`. It needs no ticket.
-- Finding 5 is [ticket 02 of the M30 live check follow-up](../../m30-live-check-follow-up/issues/02-clear-the-review-search-input-with-ctrl-u.md).
-
-## Completion` in this ticket.
+- [x] The results, the terminal sizes, and the bbr commit are recorded under `## Completion` in this ticket.
 
 ## Agent notes for the human
 
@@ -255,6 +248,28 @@ The branch changes no production wheel code.
    During that time, `o` did not isolate a File. A restart cleared it.
    The 30-row Session did not show it. The runner did not check `main`.
 5. `Ctrl-U` does not clear the Review Search input.
+
+### 2026-11-16 operator decisions on findings 2 to 5
+
+- Finding 2 is [ticket 01 of the M30 live check follow-up](../../m30-live-check-follow-up/issues/01-clear-an-accepted-buffer-search-query.md).
+- Finding 3 is [ticket 13](13-mark-an-outdated-thread-in-a-collapsed-group.md).
+- Finding 4 goes with the rebuild cascade fix, PullRequest https://github.com/stefanvonderkrone/bbr/pull/33 from `enrichment-rebuild-cascade`. It needs no ticket.
+- Finding 5 is [ticket 02 of the M30 live check follow-up](../../m30-live-check-follow-up/issues/02-clear-the-review-search-input-with-ctrl-u.md).
+
+### Where each finding goes
+
+| Finding | Owner | State |
+| --- | --- | --- |
+| 1 | [Ticket 12](12-drag-a-one-cell-thumb-to-the-last-row.md) | Resolved in `02fbc285` |
+| 2 | [Follow-up ticket 01](../../m30-live-check-follow-up/issues/01-clear-an-accepted-buffer-search-query.md) | Open, outside M30 |
+| 3 | [Ticket 13](13-mark-an-outdated-thread-in-a-collapsed-group.md) | Open |
+| 4 | [Review Search Batch memory ticket 04](../../review-search-batch-memory/issues/04-share-immutable-batch-chunks.md) | Open, outside M30 |
+| 5 | [Follow-up ticket 02](../../m30-live-check-follow-up/issues/02-clear-the-review-search-input-with-ctrl-u.md) | Open, outside M30 |
+
+The 2026-11-19 diagnosis in [Review Search Batch memory ticket 01](../../review-search-batch-memory/issues/01-find-why-review-search-holds-gigabytes.md) replaced the 2026-11-16 decision on finding 4.
+Ticket 04 of that effort infers that the whole Batch copy of each accepted source scan explains finding 4.
+Ticket 04 owns the fix and the criterion "Recheck M30 finding 4 at 80 rows".
+Every criterion of this ticket is met, so the open findings do not block it.
 
 ### Notes for ticket 08
 
