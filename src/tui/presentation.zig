@@ -39219,9 +39219,10 @@ test "M29 overview a failed index build that is not an allocation failure shows 
             .refresh => .ensure_focused_enrichment,
         });
         try testing.expectEqual(@as(?ActionError, .buffer_build_failed), presentation.projection().action_error);
-        // A failed change leaves the index stale, so the refresh at the end
-        // of the same event fails once more.
-        try testing.expectEqual(@as(usize, if (path == .change) 2 else 1), drainTestCommands(&presentation));
+        try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+        try presentation.dispatch(.ensure_focused_enrichment);
+        try testing.expectEqual(@as(?ActionError, .buffer_build_failed), presentation.projection().action_error);
+        try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
     }
 }
 
