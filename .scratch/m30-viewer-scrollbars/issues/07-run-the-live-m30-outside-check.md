@@ -263,13 +263,58 @@ The branch changes no production wheel code.
 | 1 | [Ticket 12](12-drag-a-one-cell-thumb-to-the-last-row.md) | Resolved in `02fbc285` |
 | 2 | [Follow-up ticket 01](../../m30-live-check-follow-up/issues/01-clear-an-accepted-buffer-search-query.md) | Open, outside M30 |
 | 3 | [Ticket 13](13-mark-an-outdated-thread-in-a-collapsed-group.md) | Open |
-| 4 | [Review Search Batch memory ticket 04](../../review-search-batch-memory/issues/04-share-immutable-batch-chunks.md) | Open, outside M30 |
+| 4 | [Review Search Batch memory ticket 04](../../review-search-batch-memory/issues/04-share-immutable-batch-chunks.md) | Open, outside M30. Not seen again on 2026-12-01, see the recheck below |
 | 5 | [Follow-up ticket 02](../../m30-live-check-follow-up/issues/02-clear-the-review-search-input-with-ctrl-u.md) | Open, outside M30 |
 
 The 2026-11-19 diagnosis in [Review Search Batch memory ticket 01](../../review-search-batch-memory/issues/01-find-why-review-search-holds-gigabytes.md) replaced the 2026-11-16 decision on finding 4.
 Ticket 04 of that effort infers that the whole Batch copy of each accepted source scan explains finding 4.
 Ticket 04 owns the fix and the criterion "Recheck M30 finding 4 at 80 rows".
 Every criterion of this ticket is met, so the open findings do not block it.
+
+### 2026-12-01 recheck of finding 4
+
+An agent ran the Review Search scenario of finding 4 again on the M30 head.
+Finding 4 did not come back. After each Review Search, bbr used no CPU time while it was idle.
+
+Setup:
+
+- bbr commit `f43c2b40`, ReleaseFast. `bbr --version`: `bbr 2026.11.28-0+gf43c2b40ef78`.
+  This commit holds the rebuild cascade fix (`f6378a45`) and the cache update fix (`143ffe9c`). The 2026-11-11 run used `5ec0ed3`, which holds neither.
+- `bbr local fb701b1 1836261` in this repository: 479 Files and 187,827 Buffer rows.
+  This is the local Review of [Review Search Batch memory ticket 01](../../review-search-batch-memory/issues/01-find-why-review-search-holds-gigabytes.md). It needs no Credential.
+- tmux 3.7 at 160 × 80, `env -i` with an empty private `HOME` and private XDG directories, and a copy of the binary in a temporary directory.
+- The machine had a load average of 19 on 18 cores from other work. This changes the wall time of the scan, not the idle CPU time.
+
+Method:
+The agent read the cumulative CPU time of the bbr process (`ps -o time`, all threads) and the RSS every 5 seconds.
+Each window starts at the CPU time of the end of the window before it. The CPU time delta over a window is exact. The `%cpu` column of `ps` is a decaying average, so the agent used it only to see when the scan ended.
+
+| Window | Wall time | CPU time used | RSS at the end |
+| --- | --- | --- | --- |
+| Idle after the load, before Review Search | 40 s | 0.00 s | 394 MB |
+| Run 1: `g f`, then `e`, including the scan | 122 s | 11.98 s, all in the first 10 s | 7.6 GB |
+| Run 1: `Enter` on the first result, then idle | 60 s | 0.25 s, the `Enter` build | 4.4 GB |
+| Run 1: `o` twice, then idle | 40 s | 0.00 s | 4.9 GB |
+| Run 2: query `ee` by mistake, including the scan | 31 s | 6.86 s, all in the first 10 s | 4.6 GB |
+| Run 2: `Esc`, then idle | 60 s | 0.00 s | 3.6 GB |
+| Run 3: `ctrl-k`, then `e`, including the scan | 45 s | 6.33 s, all in the first 10 s | 9.8 GB |
+| Run 3: `Esc`, then idle | 61 s | 0.00 s | 8.6 GB |
+
+Each scan used 6 to 12 seconds of CPU time within 10 seconds of wall time, and then the process used no CPU time.
+Run 1 and run 3 showed `160576 matches · 234723 candidates`, the same query result as ticket 01, so the scan did the full work.
+After run 1 and run 3, `o` isolated a File (`1/57`) at once. During finding 4, `o` did nothing.
+The RSS of 3.6 to 9.8 GB after the scans is the Batch memory of tickets 02 to 04 of that effort, not CPU.
+
+Limits of this recheck:
+
+- The 2026-11-11 run used PullRequest A on Bitbucket. This recheck used a local Review, because no agent may open the real PullRequest. A remote File Enrichment can differ.
+- The longest idle window was 61 s, and the total time after the first scan was about 5.5 minutes. Finding 4 used 100 percent CPU from the scan on, so this window covers its start.
+
+Result for [Review Search Batch memory ticket 04](../../review-search-batch-memory/issues/04-share-immutable-batch-chunks.md):
+its criterion "Recheck M30 finding 4 at 80 rows" asks for a recheck after the chunk change, which is not built yet.
+This run shows that the head without that change also has no idle CPU after Review Search on the local Review.
+So the whole Batch copy costs seconds of scan time here, not minutes. The inference in ticket 04 that the copy explains finding 4 is not confirmed.
+The likely cause of finding 4 is the rebuild cascade that `f6378a45` fixed (inferred, not proved on PullRequest A).
 
 ### Notes for ticket 08
 
