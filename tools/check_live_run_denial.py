@@ -46,6 +46,13 @@ DENIED = [
     "sh -c 'bbr demo'",
     "bash -c 'zig build check -- repo 1'",
     "zig-out/bin/bbr-file-acquisition-bench",
+    # The ignored wrapper run-bbr reads the token from the Keychain and starts bbr with it.
+    "./run-bbr demo",
+    "run-bbr",
+    "security find-generic-password -s x -w",
+    # The ignored .env file can hold the Credential. Sourced, it puts the Credential into the environment of later commands.
+    "set -a; source .env; set +a",
+    ". ./.env",
 ]
 # Hermetic checks and benchmarks stay available.
 ALLOWED = [

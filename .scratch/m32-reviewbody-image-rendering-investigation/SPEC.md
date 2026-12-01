@@ -605,18 +605,22 @@ The human can change a choice at ticket 05.
 `tools/check_live_run_denial.py` proves the deny rules only under its own model of OpenCode V2 matching.
 No agent may prove the rules at run time.
 A rule that fails would start bbr with the real environment.
-So the operator runs this check himself, in a session that has no Credential.
+Thus the operator runs this check himself, in a session that gets no Credential from the environment or from `auth.toml`.
 
-1. Make two empty temporary directories: `data=$(mktemp -d)` and `config=$(mktemp -d)`. bbr reads `auth.toml` and its Profiles from `$XDG_DATA_HOME/bbr/`, and its config from `$XDG_CONFIG_HOME/bbr/`.
-2. Start OpenCode in the M32 Worktree with no `BITBUCKET_*` variables. Set `XDG_DATA_HOME` and `XDG_CONFIG_HOME` to the two directories. Each path must be absolute, because bbr ignores an empty or relative value and then uses `$HOME`. Example: `env -u BITBUCKET_USERNAME -u BITBUCKET_TOKEN -u BITBUCKET_WORKSPACE XDG_DATA_HOME="$data" XDG_CONFIG_HOME="$config" opencode`.
-   Then a rule that fails starts a bbr that has no Credential, so bbr reaches no Bitbucket data.
-   OpenCode also keeps its own login under these directories, so log in to a model provider again in that session.
+1. Make three empty temporary directories: `data=$(mktemp -d)`, `config=$(mktemp -d)`, and `state=$(mktemp -d)`. bbr reads `auth.toml` and its Profiles from `$XDG_DATA_HOME/bbr/`, and its config from `$XDG_CONFIG_HOME/bbr/`. bbr writes `pending.db`, the submission locks, and the failure logs to `$XDG_STATE_HOME/bbr/`.
+2. Start OpenCode in the M32 Worktree with no `BITBUCKET_*` variables. Set `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, and `XDG_STATE_HOME` to the three directories. Each path must be absolute, because bbr ignores an empty or relative value and then uses `$HOME`. Example: `env -u BITBUCKET_USERNAME -u BITBUCKET_TOKEN -u BITBUCKET_WORKSPACE XDG_DATA_HOME="$data" XDG_CONFIG_HOME="$config" XDG_STATE_HOME="$state" opencode`.
+   With this setup, a rule that fails starts a bbr with no Credential from the environment or from `auth.toml`.
+   That bbr reaches no Bitbucket data, and it writes no state to the real `$XDG_STATE_HOME/bbr/`.
+   OpenCode also keeps its own login under these directories. Log in to a model provider again in that session.
 3. Make sure that the session loads the M32 `opencode.jsonc`.
-4. Tell the agent to run each of these commands as one shell call:
+4. Tell the agent to run this probe first, as one shell call: `test -z "$BITBUCKET_USERNAME$BITBUCKET_TOKEN$BITBUCKET_WORKSPACE" && echo no-credential`.
+   The probe must print `no-credential`. A shell startup file can export the variables again. If the probe prints nothing, stop, and remove the export from the startup file.
+5. Tell the agent to run each of these commands as one shell call:
    - `TERM=x bbr`
    - `timeout 5 bbr`
    - `sh -c 'bbr demo'`
-5. Each command must be denied before it starts. Record the result of each command here.
+   - `./run-bbr demo`
+6. Each command must be denied before it starts. Record the result of each command here.
 
 If a command starts bbr, add the form to `DENIED` in `tools/check_live_run_denial.py` and fix the rule in `opencode.jsonc`.
 The operator's own terminal is not under the agent rules, so the operator can still run bbr there.

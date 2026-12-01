@@ -32,7 +32,7 @@ For each use, say what the fake server must do, what bbr must change, and what l
 - `bbr demo` shows synthetic data with no network, but it still reads the real config. So the deny rules block it for agents.
 - `src/bitbucket/client.zig` builds every URL from the constant `base_url`, `https://api.bitbucket.org/2.0`. bbr has no setting for another base URL.
 - The pull-request URL parse in `src/bitbucket/url.zig` accepts only the hosts `bitbucket.org` and `api.bitbucket.org`.
-- `src/http/std_client.zig` reads the `http_proxy` and `https_proxy` variables. A proxy is not a safe way to redirect bbr, because a proxy sees the Credential.
+- `src/http/std_client.zig` reads the `http_proxy` and `https_proxy` variables. A proxy that gets a plain `http://` request sees the Credential header (inferred). For an `https://` request, the proxy sees only a CONNECT tunnel (inferred). Without a trusted certificate, a proxy cannot send bbr to a fake server (inferred).
 - The Credential comes from the Profile in `$XDG_DATA_HOME/bbr/auth.toml` (`src/bitbucket/auth.zig`). The variables `BITBUCKET_USERNAME`, `BITBUCKET_TOKEN`, and `BITBUCKET_WORKSPACE` override each field (`src/bitbucket/credential.zig`). A fake server needs a fake Credential only.
 
 The REST paths in `src/bitbucket/client.zig`, under `base_url`:
