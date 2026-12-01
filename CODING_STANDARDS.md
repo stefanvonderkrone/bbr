@@ -212,10 +212,10 @@ These retries call it: `retryViewBuild`, `retryAcceptedDisclosure`, `retryStaleB
 So does `replaceReviewSearchQuery` when a query edit cannot allocate or queue its scan.
 A Buffer Search query edit calls it when its input build cannot queue or fails its admission. The calls are in `acceptBufferSearchScanned`, `failBufferSearchScan`, and `acceptBufferDisclosure`.
 `acceptAcceptedDisclosure` also calls it when the admission of any of its builds cannot copy the disclosures.
-The Comment Overview calls it when a change of the Main Pane, a filter, or the query cannot allocate.
+The Comment Overview calls it when a change of the Main Pane cannot allocate its File Tree or its listing.
 `queueOverviewDestination` calls it when an Overview destination cannot queue, also from the `.overview_destination` prong of `retryContentBuild`.
 `acceptViewBuild` calls it when the admission of an Overview destination cannot copy the disclosures.
-For an index or listing build, `failOverviewBuild` records an error other than out of memory and shows `buffer_build_failed`.
+`failOverviewBuild` records the cause of an index or listing failure. It shows `out_of_memory` for an allocation failure and `buffer_build_failed` for another error.
 Only a Comment Overview action, such as showing it, a filter toggle, or a query edit, builds a failed index again. So each failed action has its own record.
 A File Tree Filter change builds only the listing over the failed index, so it writes no record.
 A reopened query keeps `needs_scan` after a failure, and the focus check retries it. So `openReviewSearch` runs `retryReviewSearchQuery`, which is maintenance work.

@@ -11769,15 +11769,14 @@ pub const Presentation = struct {
         self.clearError();
     }
 
-    /// A failed index or listing build keeps the previous ones.
+    /// A failed index or listing build keeps the previous ones. No later
+    /// check does the input again, so its failure replaces the shown message.
     fn failOverviewBuild(self: *Presentation, err: buffer_mod.BuildError, comptime source: std.builtin.SourceLocation) void {
-        switch (err) {
-            error.OutOfMemory => self.failDroppedInput(err, source),
-            error.LayoutUnsupported, error.InvalidSpan, error.InvalidEmphasis => {
-                self.reportFailure(.comment_overview, .prepare, err, source);
-                self.showError(.buffer_build_failed);
-            },
-        }
+        self.reportFailure(.comment_overview, .prepare, err, source);
+        self.showError(switch (err) {
+            error.OutOfMemory => .out_of_memory,
+            error.LayoutUnsupported, error.InvalidSpan, error.InvalidEmphasis => .buffer_build_failed,
+        });
     }
 
     /// A failure keeps the Main Pane and writes no record.
