@@ -599,3 +599,20 @@ The human can change a choice at ticket 05.
   ADR-0014 belongs to M27, and the operator assigned ADR-0015 to M32.
 - M32I-8: The Zig 0.16 flate panic also reaches UserGrammar `readArchive`. Ticket 06 now names every production flate caller and links the [UserGrammar flate ticket](../user-grammar-archive-decoder-panic/issues/01-stop-the-flate-panic-in-readarchive.md).
 - M32I-1, M32I-15: The [Credential transport ticket](../credential-transport-hardening/issues/01-port-the-http-credential-fixes-to-main.md) owns the pre-existing redirect, proxy, and `next` link fixes, outside the M32 decision chain.
+
+### 2026-12-01 live run denial check by the operator
+
+`tools/check_live_run_denial.py` proves the deny rules only under its own model of OpenCode V2 matching.
+No agent may prove the rules at run time, because a rule that fails would start bbr with the real environment.
+So the operator runs this check himself.
+
+1. Open an OpenCode session in the M32 Worktree, so that the session loads the M32 `opencode.jsonc`.
+2. Tell the agent to run each of these commands as one shell call:
+   - `TERM=x bbr`
+   - `timeout 5 bbr`
+   - `sh -c 'bbr demo'`
+3. Each command must be denied before it starts. Record the result of each command here.
+
+If a command starts bbr, add the form to `DENIED` in `tools/check_live_run_denial.py` and fix the rule in `opencode.jsonc`.
+The operator's own terminal is not under the agent rules, so the operator can still run bbr there.
+The [fake Bitbucket API server research](../bitbucket-fake-server/issues/01-research-a-fake-bitbucket-api-server-for-tests.md) asks how tests can stop needing live access.
