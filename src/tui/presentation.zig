@@ -4780,8 +4780,10 @@ const Published = struct {
     /// A Draft, Draft state, or ScopeProjection change marks the index
     /// stale. The index rebuilds only while the Comment Overview shows. A
     /// build that fails with an error other than OutOfMemory fails the same
-    /// way until an input changes, so it marks the index failed. Only a user
-    /// input builds a failed index again.
+    /// way until an input changes, so it marks the index failed. Only a
+    /// Comment Overview action, such as showing it, a filter toggle, or a
+    /// query edit, builds a failed index again. A File Tree Filter change
+    /// builds only the listing over the failed index.
     overview_index_state: enum { current, stale, failed },
     /// Only the Overview destination with this generation can publish.
     overview_destination_generation: u64,
@@ -5834,7 +5836,8 @@ const Published = struct {
     }
 
     /// Builds the listing for `borrowed` over the `staged` index, or over
-    /// the published index without one.
+    /// the published index without one. Only a staged index makes the
+    /// index current.
     fn publishOverview(self: *Published, staged: ?comment_overview.Index, borrowed: comment_overview.State) !void {
         errdefer if (staged != null) self.overview_indexes.abort();
         const index = staged orelse self.overview_index;
@@ -5847,11 +5850,13 @@ const Published = struct {
         };
         const listing = try comment_overview.buildListing(allocator, &index, &state);
         const selected = try keptOverviewSelection(allocator, self.overview_index.records, self.overview_listing, index.records, listing, state.selected);
-        if (index_staged) self.overview_indexes.commit();
+        if (index_staged) {
+            self.overview_indexes.commit();
+            self.overview_index_state = .current;
+        }
         self.overview_listings.commit();
         self.overview_index = index;
         self.overview_listing = listing;
-        self.overview_index_state = .current;
         self.overview = state;
         self.overview.selected = selected;
         self.followOverviewSelection();
@@ -11789,14 +11794,15 @@ pub const Presentation = struct {
     /// shows, so every Draft change path reaches the listing. The File Tree
     /// Filter follows the File Tree cursor here, so every cursor move path,
     /// such as a key, a click, the wheel, or a collapse, sets it. A failed
-    /// index fails the same way again, so the rebuild skips it.
+    /// index fails the same way again, so a filter change builds only the
+    /// listing over it.
     fn refreshOverview(self: *Presentation) void {
         const published = self.published orelse return;
-        if (published.main_pane != .comment_overview or published.overview_index_state == .failed) return;
+        if (published.main_pane != .comment_overview) return;
         var state = published.overview;
         state.apply(.{ .file_tree_filter = if (published.sidebarEntry()) |entry| entry.identity else null });
-        if (published.overview_index_state == .current and sameFileTreeFilter(state.file_tree_filter, published.overview.file_tree_filter)) return;
-        published.rebuildOverview(self.authenticatedAccountUuid(), state) catch |err| switch (err) {
+        if (published.overview_index_state != .stale and sameFileTreeFilter(state.file_tree_filter, published.overview.file_tree_filter)) return;
+        (if (published.overview_index_state == .failed) published.publishOverview(null, state) else published.rebuildOverview(self.authenticatedAccountUuid(), state)) catch |err| switch (err) {
             error.OutOfMemory => self.failMaintenance(.overview_refresh, .comment_overview, err, @src()),
             error.LayoutUnsupported, error.InvalidSpan, error.InvalidEmphasis => {
                 self.reportFailure(.comment_overview, .prepare, err, @src());

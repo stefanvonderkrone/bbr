@@ -216,7 +216,8 @@ The Comment Overview calls it when a change of the Main Pane, a filter, or the q
 `queueOverviewDestination` calls it when an Overview destination cannot queue, also from the `.overview_destination` prong of `retryContentBuild`.
 `acceptViewBuild` calls it when the admission of an Overview destination cannot copy the disclosures.
 For an index or listing build, `failOverviewBuild` records an error other than out of memory and shows `buffer_build_failed`.
-A user input builds a failed index again, so each failed input has its own record.
+Only a Comment Overview action, such as showing it, a filter toggle, or a query edit, builds a failed index again. So each failed action has its own record.
+A File Tree Filter change builds only the listing over the failed index, so it writes no record.
 A reopened query keeps `needs_scan` after a failure, and the focus check retries it. So `openReviewSearch` runs `retryReviewSearchQuery`, which is maintenance work.
 An enrichment failure can cancel the pending reading location from a refresh or Reconciliation.
 That cancellation drops part of the refresh or Reconciliation.
