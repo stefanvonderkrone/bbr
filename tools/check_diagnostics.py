@@ -273,7 +273,7 @@ def recording_helpers(text):
 
 OOM_SOURCES = "src/tui/"
 OOM_BASELINE = "tools/oom_message_baseline.txt"
-OOM_SITE = re.compile(r"(?:\b[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
+OOM_SITE = re.compile(r"(?:\b(?:\w+\s*\.\s*)*[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
 # The rest of a prong pattern list after one of its names, up to its `=>`.
 PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*(?:\w+\s*)?(?:\.\s*\w+)+)*\s*,?\s*=>")
 # A worker stores its Failure as `evidence`, and the worker boundary records it.
@@ -439,22 +439,23 @@ def oom_recording_helpers(text, functions, record):
     """The void functions that take an `anyerror` cause and record on every path, such as failDroppedInput.
 
     A record covers the end of the body by the rule of `covers`, and no
-    `return` comes before it.
+    `return` comes before it. A name with more than one declaration is a
+    helper only when each declaration records.
     """
     helpers = set()
     while True:
         pattern = record
         if helpers:
             pattern = re.compile(record.pattern + r"|\b(?:" + "|".join(sorted(helpers)) + r")\s*\(")
-        found = set()
+        records = {}
         for name, start, end, returned, parameters in functions:
             cause = re.search(r":\s*anyerror\b", parameters)
-            if returned.strip() == "void" and cause and any(
+            records[name] = records.get(name, True) and bool(returned.strip() == "void" and cause and any(
                 not re.search(r"\breturn\b", text[start + 1 : match.start()])
                 and covers(text, match.start(), end - 1, on_branch(text, match.start(), start))
                 for match in pattern.finditer(text, start + 1, end)
-            ):
-                found.add(name)
+            ))
+        found = {name for name, recorded in records.items() if recorded}
         if found <= helpers:
             return pattern
         helpers |= found

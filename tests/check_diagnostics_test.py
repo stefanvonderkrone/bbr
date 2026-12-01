@@ -491,6 +491,8 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "switch (kind) { .out_of_memory, ActionError.too_long => {}, else => {} }",
             "switch (kind) { ActionError.out_of_memory, .launch_failed => {}, else => {} }",
             "switch (kind) { .launch_failed, .out_of_memory, tui.ActionError.too_long => {}, else => {} }",
+            "switch (kind) { tui.ActionError.out_of_memory => {}, else => {} }",
+            "switch (kind) { .launch_failed, bbr.tui.ActionError.out_of_memory => {}, else => {} }",
         ):
             with self.subTest(handler=handler):
                 method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"
@@ -529,6 +531,28 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             with self.subTest(handler=handler):
                 method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"
                 self.assertEqual(self.check(presentation(RECORDING, helpers, method)), [])
+
+    def test_a_helper_name_is_a_record_only_when_each_declaration_of_it_records(self):
+        helper = "\n".join((
+            "    fn noteDrop(self: *Presentation, err: anyerror) void {",
+            "        self.reportFailure(.x, .y, err, @src());",
+            "    }",
+        ))
+        other = "\n".join((
+            "const Other = struct {",
+            "    fn noteDrop(self: *Other, err: anyerror) void {",
+            "        BODY",
+            "    }",
+            "    fn queueRefresh(self: *Other) void {",
+            "        x() catch |err| { self.noteDrop(err); self.showError(.out_of_memory); };",
+            "    }",
+            "};",
+        ))
+        found = self.check(presentation(RECORDING, helper) + other.replace("BODY", "self.dropped += 1;"))
+        self.assertEqual(len(found), 1)
+        self.assertIn("queueRefresh shows out_of_memory", found[0])
+        recorded = other.replace("BODY", "self.sink.record(err);")
+        self.assertEqual(self.check(presentation(RECORDING, helper) + recorded), [])
 
     def test_a_helper_that_records_only_on_a_branch_is_not_a_record(self):
         for body in (
@@ -573,6 +597,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "x() catch |err| { switch (err) { error.OutOfMemory => {} error.TooLong => { self.reportFailure(.x, .y, err, @src()); } } self.showError(.out_of_memory); };",
             "self.showError(switch (kind) { .copy => .out_of_memory, .move => .too_long });",
             "self.showError(switch (kind) { .copy => .out_of_memory, Kind.move => .too_long });",
+            "self.showError(switch (kind) { .copy => tui.ActionError.out_of_memory, .move => .too_long });",
             "self.fatal_error = FatalError.out_of_memory;",
             "self.replacement_error = ReplacementError.out_of_memory;",
         ):
