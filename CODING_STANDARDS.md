@@ -212,6 +212,10 @@ These retries call it: `retryViewBuild`, `retryAcceptedDisclosure`, `retryStaleB
 So does `replaceReviewSearchQuery` when a query edit cannot allocate or queue its scan.
 A Buffer Search query edit calls it when its input build cannot queue or fails its admission. The calls are in `acceptBufferSearchScanned`, `failBufferSearchScan`, and `acceptBufferDisclosure`.
 `acceptAcceptedDisclosure` also calls it when the admission of any of its builds cannot copy the disclosures.
+The Comment Overview calls it when a change of the Main Pane, a filter, or the query cannot allocate.
+`queueOverviewDestination` calls it when an Overview destination cannot queue, also from the `.overview_destination` prong of `retryContentBuild`.
+`acceptViewBuild` calls it when the admission of an Overview destination cannot copy the disclosures.
+`failOverviewBuild` records an index build that fails with another error and shows `buffer_build_failed`, because no allocation failed.
 A reopened query keeps `needs_scan` after a failure, and the focus check retries it. So `openReviewSearch` runs `retryReviewSearchQuery`, which is maintenance work.
 An enrichment failure can cancel the pending reading location from a refresh or Reconciliation.
 That cancellation drops part of the refresh or Reconciliation.

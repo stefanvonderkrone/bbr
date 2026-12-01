@@ -5801,14 +5801,14 @@ const Published = struct {
     /// publishes both and `state` in one infallible step. A failure keeps the
     /// previous ones. The listing arena owns the Directory path of the File
     /// Tree Filter, so the path lives as long as the published listing.
-    fn rebuildOverview(self: *Published, authenticated_account_uuid: ?[]const u8, borrowed: comment_overview.State) !void {
+    fn rebuildOverview(self: *Published, authenticated_account_uuid: ?[]const u8, borrowed: comment_overview.State) buffer_mod.BuildError!void {
         try self.publishOverview(try self.stageOverviewIndex(authenticated_account_uuid), borrowed);
     }
 
     /// Builds the index into the next index arena when it is stale. Without
     /// a stale index it stages nothing and returns null. `publishOverview`
     /// commits or aborts a staged index.
-    fn stageOverviewIndex(self: *Published, authenticated_account_uuid: ?[]const u8) !?comment_overview.Index {
+    fn stageOverviewIndex(self: *Published, authenticated_account_uuid: ?[]const u8) buffer_mod.BuildError!?comment_overview.Index {
         if (!self.overview_index_stale) return null;
         const allocator = self.overview_indexes.begin();
         errdefer self.overview_indexes.abort();
@@ -5849,7 +5849,7 @@ const Published = struct {
         self.frame_revision += 1;
     }
 
-    fn changeOverview(self: *Published, authenticated_account_uuid: ?[]const u8, change: comment_overview.Change) !void {
+    fn changeOverview(self: *Published, authenticated_account_uuid: ?[]const u8, change: comment_overview.Change) buffer_mod.BuildError!void {
         var state = self.overview;
         state.apply(change);
         try self.rebuildOverview(authenticated_account_uuid, state);
@@ -8769,8 +8769,10 @@ pub const Presentation = struct {
     }
 
     fn landOnCard(self: *Presentation, published: *Published, row: usize) void {
-        self.showDiffPane(published);
-        if (published.main_pane != .diff_pane) return self.failCardDestination(published, .out_of_memory);
+        self.showDiffPane(published) catch |err| {
+            self.reportFailure(.completion, .admission, err, @src());
+            return self.failCardDestination(published, .out_of_memory);
+        };
         published.pending_review_location = null;
         if (published.buffer_search.active != null) {
             published.buffer_search.active = null;
@@ -9094,7 +9096,7 @@ pub const Presentation = struct {
             .toggle_directory, .focus_file => self.activateSidebarEntry(published),
             .focus_next_pane => self.togglePaneFocus(published),
             .show_comment_overview => _ = self.showCommentOverview(published, null),
-            .show_diff_pane => self.showDiffPane(published),
+            .show_diff_pane => self.showDiffPane(published) catch |err| self.failDroppedInput(err, @src()),
             .open_overview_entry => self.openOverviewEntry(published),
             .edit_overview_query => openOverviewQuery(published),
             .toggle_overview_unresolved => self.changeOverview(published, .unresolved_only),
@@ -10015,18 +10017,8 @@ pub const Presentation = struct {
             else
                 .{ .file_index = file_index, .relation = .old, .old_line = anchor.from };
         };
-        self.commands.ensureUnusedCapacity(self.allocator, 1) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
-        };
-        const job = DisclosureBuild.create(published, destination.preferences, .{ .base = published.disclosure_keys, .add = required }, published.search_generation) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
-        };
+        self.commands.ensureUnusedCapacity(self.allocator, 1) catch |err| return self.failDroppedInput(err, @src());
+        const job = DisclosureBuild.create(published, destination.preferences, .{ .base = published.disclosure_keys, .add = required }, published.search_generation) catch |err| return self.failDroppedInput(err, @src());
         job.kind = .overview_destination;
         published.overview_destination_generation +%= 1;
         job.overview_destination_id = published.overview_destination_generation;
@@ -10816,12 +10808,7 @@ pub const Presentation = struct {
                 self.showError(.overview_entry_unavailable);
                 return;
             }
-            disclosures.appendSlice(self.allocator, job.disclosures) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
-            };
+            disclosures.appendSlice(self.allocator, job.disclosures) catch |err| return self.failDroppedInput(err, @src());
         }
         const parent_reposted = if (job.new_draft) |draft| published.persistPreparedDraft(self.dependencies.reviews, draft) catch |err| {
             self.reportFailure(.composer, .write, err, @src());
@@ -11688,8 +11675,7 @@ pub const Presentation = struct {
     fn showCommentOverview(self: *Presentation, published: *Published, reveal: ?review_card.Owner) ?comment_overview.Filters {
         if (published.main_pane == .comment_overview and reveal == null) return .initEmpty();
         const staged = published.stageOverviewIndex(self.authenticatedAccountUuid()) catch |err| {
-            self.reportFailure(.comment_overview, .prepare, err, @src());
-            self.showError(.out_of_memory);
+            self.failOverviewBuild(err, @src());
             return null;
         };
         var state = published.overview;
@@ -11708,7 +11694,7 @@ pub const Presentation = struct {
         const tree = published.stageFileTree(.comment_overview, state.file_tree_filter orelse .root) catch |err| switch (err) {
             error.OutOfMemory => {
                 if (staged != null) published.overview_indexes.abort();
-                self.showError(.out_of_memory);
+                self.failDroppedInput(err, @src());
                 return null;
             },
         };
@@ -11716,7 +11702,7 @@ pub const Presentation = struct {
         published.publishOverview(staged, state) catch |err| switch (err) {
             error.OutOfMemory => {
                 published.trees.abort();
-                self.showError(.out_of_memory);
+                self.failDroppedInput(err, @src());
                 return null;
             },
         };
@@ -11740,8 +11726,7 @@ pub const Presentation = struct {
     /// input open with the edited query.
     fn closeOverviewQuery(self: *Presentation, published: *Published, restore: ?comment_overview.Change) void {
         if (restore) |change| published.changeOverview(self.authenticatedAccountUuid(), change) catch |err| {
-            self.reportFailure(.comment_overview, .prepare, err, @src());
-            self.showError(.out_of_memory);
+            self.failOverviewBuild(err, @src());
             return;
         };
         published.overview_query_input = null;
@@ -11764,21 +11749,27 @@ pub const Presentation = struct {
         published.navigation.count = 0;
         if (published.main_pane != .comment_overview) return;
         published.changeOverview(self.authenticatedAccountUuid(), change) catch |err| {
-            self.reportFailure(.comment_overview, .prepare, err, @src());
-            self.showError(.out_of_memory);
+            self.failOverviewBuild(err, @src());
             return;
         };
         self.clearError();
     }
 
-    fn showDiffPane(self: *Presentation, published: *Published) void {
-        if (published.main_pane == .diff_pane) return;
-        const tree = published.stageFileTree(.diff_pane, if (published.sidebarEntry()) |entry| entry.identity else null) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
+    /// A failed index or listing build keeps the previous ones.
+    fn failOverviewBuild(self: *Presentation, err: buffer_mod.BuildError, comptime source: std.builtin.SourceLocation) void {
+        switch (err) {
+            error.OutOfMemory => self.failDroppedInput(err, source),
+            error.LayoutUnsupported, error.InvalidSpan, error.InvalidEmphasis => {
+                self.reportFailure(.comment_overview, .prepare, err, source);
+                self.showError(.buffer_build_failed);
             },
-        };
+        }
+    }
+
+    /// A failure keeps the Main Pane and writes no record.
+    fn showDiffPane(self: *Presentation, published: *Published) error{OutOfMemory}!void {
+        if (published.main_pane == .diff_pane) return;
+        const tree = try published.stageFileTree(.diff_pane, if (published.sidebarEntry()) |entry| entry.identity else null);
         published.trees.commit();
         published.tree = tree;
         published.showMainPane(.diff_pane);
@@ -11795,7 +11786,13 @@ pub const Presentation = struct {
         var state = published.overview;
         state.apply(.{ .file_tree_filter = if (published.sidebarEntry()) |entry| entry.identity else null });
         if (!published.overview_index_stale and sameFileTreeFilter(state.file_tree_filter, published.overview.file_tree_filter)) return;
-        published.rebuildOverview(self.authenticatedAccountUuid(), state) catch |err| self.failMaintenance(.overview_refresh, .comment_overview, err, @src());
+        published.rebuildOverview(self.authenticatedAccountUuid(), state) catch |err| switch (err) {
+            error.OutOfMemory => self.failMaintenance(.overview_refresh, .comment_overview, err, @src()),
+            error.LayoutUnsupported, error.InvalidSpan, error.InvalidEmphasis => {
+                self.reportFailure(.comment_overview, .prepare, err, @src());
+                self.showMaintenanceError(.overview_refresh, .buffer_build_failed);
+            },
+        };
     }
 
     fn sameFileTreeFilter(a: ?file_tree.Identity, b: ?file_tree.Identity) bool {
@@ -14229,8 +14226,7 @@ pub const Presentation = struct {
             )),
             // A File Jump always shows the DiffPane.
             .file => |index| if (self.published) |published| {
-                self.showDiffPane(published);
-                if (published.main_pane != .diff_pane) return;
+                self.showDiffPane(published) catch |err| return self.failDroppedInput(err, @src());
                 published.focus = .diff;
                 self.focusFile(published, index);
             },
