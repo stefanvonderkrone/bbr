@@ -8383,13 +8383,30 @@ pub const Presentation = struct {
         else
             null;
         self.queueCardDestination(published, owner, required, isolated, 0) catch |err| switch (err) {
-            error.OutOfMemory => self.failCardDestination(published, .out_of_memory),
+            error.OutOfMemory => self.failCardDestination(published, .{ .dropped = err }, @src()),
         };
     }
 
-    fn failCardDestination(self: *Presentation, published: *Published, err: ActionError) void {
+    /// Why a card destination ends without a jump.
+    const CardDestinationFailure = union(enum) {
+        /// The destination work cannot allocate. The cause has no record yet.
+        dropped: anyerror,
+        /// The build failed. The worker boundary has its record.
+        buffer_build_failed,
+        /// The second build finds no row for the card. No error caused it.
+        no_review_item,
+    };
+
+    fn failCardDestination(self: *Presentation, published: *Published, failure: CardDestinationFailure, comptime source: std.builtin.SourceLocation) void {
         published.pending_card_destination = null;
-        self.showError(err);
+        switch (failure) {
+            .dropped => |err| {
+                self.reportFailure(.buffer_build, .prepare, err, source);
+                self.showError(.out_of_memory);
+            },
+            .buffer_build_failed => self.showError(.buffer_build_failed),
+            .no_review_item => self.showError(.no_review_item),
+        }
         if (self.submission_tree) |tree| if (OwnedReviewIdentity.eql(tree.key, published.key)) {
             tree.hidden = false;
         };
@@ -9589,7 +9606,7 @@ pub const Presentation = struct {
             }
             const isolated = if (published.isolated_file != null) source.file_index else null;
             self.queueReviewSearchDestination(published, preferences, isolated, required, source.file_index) catch |err| switch (err) {
-                error.OutOfMemory => return self.reviewSearchAllocationFailed(),
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
             return;
         }
@@ -9631,7 +9648,7 @@ pub const Presentation = struct {
             if (!found) required.append(.outdated_review);
         }
         self.queueReviewSearchDestination(published, preferences, isolated, required, null) catch |err| switch (err) {
-            error.OutOfMemory => return self.reviewSearchAllocationFailed(),
+            error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
         };
     }
 
@@ -9649,7 +9666,8 @@ pub const Presentation = struct {
         self.commands.insertAssumeCapacity(0, .{ .build_buffer_disclosure = job });
     }
 
-    fn reviewSearchAllocationFailed(self: *Presentation) void {
+    fn reviewSearchAllocationFailed(self: *Presentation, err: anyerror, comptime source: std.builtin.SourceLocation) void {
+        self.reportFailure(.review_search, .prepare, err, source);
         self.showError(.out_of_memory);
     }
 
@@ -10356,7 +10374,7 @@ pub const Presentation = struct {
             if (job.kind == .view) published.pending_view = null;
             if (job.kind == .draft_save) published.pending_draft_save = null;
             if (job.kind == .draft_mutation) published.pending_draft_mutation = null;
-            if (job.kind == .card_destination) return self.failCardDestination(published, .buffer_build_failed);
+            if (job.kind == .card_destination) return self.failCardDestination(published, .buffer_build_failed, @src());
             const dropped_location = releaseEnrichments(published, job.enrichments.items);
             const speculative = job.kind == .enrichment and EnrichedFile.allSpeculative(job.enrichments.items);
             if (!job.kind.isMaintenance() or dropped_location) {
@@ -10377,8 +10395,7 @@ pub const Presentation = struct {
             disclosures.appendSlice(self.allocator, job.disclosures) catch |err| switch (err) {
                 error.OutOfMemory => {
                     published.review_search.destination_pending = false;
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.reviewSearchAllocationFailed(err, @src());
                 },
             };
             if (job.review_snapshot.?.occurrences[job.destination_occurrence.?].location == .source and
@@ -10396,13 +10413,13 @@ pub const Presentation = struct {
                     // isolation left out. Build once more with it.
                     const required = job.projection.?.body_disclosures.get(job.destination_card.?) orelse SearchDisclosureSet{};
                     self.queueCardDestination(published, job.destination_card.?, required, null, 1) catch |err| switch (err) {
-                        error.OutOfMemory => self.failCardDestination(published, .out_of_memory),
+                        error.OutOfMemory => self.failCardDestination(published, .{ .dropped = err }, @src()),
                     };
-                } else self.failCardDestination(published, .no_review_item);
+                } else self.failCardDestination(published, .no_review_item, @src());
                 return;
             }
             disclosures.appendSlice(self.allocator, job.disclosures) catch |err| switch (err) {
-                error.OutOfMemory => return self.failCardDestination(published, .out_of_memory),
+                error.OutOfMemory => return self.failCardDestination(published, .{ .dropped = err }, @src()),
             };
         }
         const parent_reposted = if (job.new_draft) |draft| published.persistPreparedDraft(self.dependencies.reviews, draft) catch |err| {
@@ -10661,7 +10678,7 @@ pub const Presentation = struct {
                 },
             },
             .card_destination => self.queueCardDestination(published, job.destination_card.?, job.target.add, job.isolated_file, job.destination_attempt) catch |err| switch (err) {
-                error.OutOfMemory => self.failCardDestination(published, .out_of_memory),
+                error.OutOfMemory => self.failCardDestination(published, .{ .dropped = err }, @src()),
             },
             else => self.retryViewBuild(published, job),
         }
@@ -13386,7 +13403,7 @@ pub const Presentation = struct {
             var updated: std.ArrayList(buffer_mod.DisclosureKey) = .empty;
             defer updated.deinit(self.allocator);
             updated.appendSlice(self.allocator, baseline.items()) catch |err| switch (err) {
-                error.OutOfMemory => return self.reviewSearchAllocationFailed(),
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
             var found: ?usize = null;
             for (updated.items, 0..) |entry, index| if (std.meta.eql(entry, key)) {
@@ -13401,10 +13418,10 @@ pub const Presentation = struct {
             if (expanded) {
                 if (found) |index| _ = updated.orderedRemove(index);
             } else if (found == null) updated.append(self.allocator, key) catch |err| switch (err) {
-                error.OutOfMemory => return self.reviewSearchAllocationFailed(),
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
             saved = updated.toOwnedSlice(self.allocator) catch |err| switch (err) {
-                error.OutOfMemory => return self.reviewSearchAllocationFailed(),
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
         }
         defer if (saved) |keys| self.allocator.free(keys);
