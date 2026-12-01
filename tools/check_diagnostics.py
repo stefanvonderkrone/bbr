@@ -275,7 +275,7 @@ OOM_SOURCES = "src/tui/"
 OOM_BASELINE = "tools/oom_message_baseline.txt"
 OOM_SITE = re.compile(r"(?:\b[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
 # The rest of a prong pattern list after one of its names, up to its `=>`.
-PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*\.\w+)*\s*,?\s*=>")
+PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*(?:\w+\s*)?(?:\.\s*\w+)+)*\s*,?\s*=>")
 # A worker stores its Failure as `evidence`, and the worker boundary records it.
 OOM_RECORD = re.compile(RECORD.pattern + r"|\bevidence\s*=\s*[\w.]*\bFailure\s*\.\s*capture\s*\(")
 # Text before a record call that runs it every time its block or prong runs.
@@ -417,8 +417,16 @@ def one_statement(body):
     return "{" not in body and body.count(";") == 1 and body.rstrip().endswith(";")
 
 
+def on_branch(text, position, floor):
+    """Whether the call at `position` runs only when its statement takes a branch, as after `if (on)`."""
+    return PLAIN_PREFIX.fullmatch(text[statement_start(text, position, floor) : position]) is None
+
+
 def oom_recording_helpers(text, functions, record):
-    """The void functions that take an `anyerror` cause and record, such as failDroppedInput."""
+    """The void functions that take an `anyerror` cause and record on every path, such as failDroppedInput.
+
+    A record covers the end of the body by the rule of `covers`.
+    """
     helpers = set()
     while True:
         pattern = record
@@ -427,7 +435,10 @@ def oom_recording_helpers(text, functions, record):
         found = set()
         for name, start, end, returned, parameters in functions:
             cause = re.search(r":\s*anyerror\b", parameters)
-            if returned.strip() == "void" and cause and pattern.search(text, start, end):
+            if returned.strip() == "void" and cause and any(
+                covers(text, match.start(), end - 1, on_branch(text, match.start(), start))
+                for match in pattern.finditer(text, start + 1, end)
+            ):
                 found.add(name)
         if found <= helpers:
             return pattern
@@ -458,13 +469,11 @@ def bare_out_of_memory(text):
         function = owner(match.start())
         if function is None or declared(match.start()):
             continue
-        prefix = text[statement_start(text, match.start(), function[1]) : match.start()]
-        branch = PLAIN_PREFIX.fullmatch(prefix) is None
+        branch = on_branch(text, match.start(), function[1])
         starts.append((function[1], match.start(), match.start(), branch))
         switch = None if branch else out_of_memory_prong_switch(text, match.start(), function[1])
         if switch is not None:
-            prefix = text[statement_start(text, switch[0], function[1]) : switch[0]]
-            starts.append((function[1], switch[0], switch[1], PLAIN_PREFIX.fullmatch(prefix) is None))
+            starts.append((function[1], switch[0], switch[1], on_branch(text, switch[0], function[1])))
 
     def recorded(position, function):
         return any(

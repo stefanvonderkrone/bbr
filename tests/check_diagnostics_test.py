@@ -488,6 +488,9 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "switch (err) {\n            .out_of_memory,\n            .launch_failed,\n            .too_long,\n            => {},\n        }",
             "switch (err) {\n            .launch_failed,\n            .out_of_memory,\n            .too_long,\n            => {},\n        }",
             "switch (err) {\n            .launch_failed,\n            .too_long,\n            .out_of_memory,\n            => {},\n        }",
+            "switch (kind) { .out_of_memory, ActionError.too_long => {}, else => {} }",
+            "switch (kind) { ActionError.out_of_memory, .launch_failed => {}, else => {} }",
+            "switch (kind) { .launch_failed, .out_of_memory, tui.ActionError.too_long => {}, else => {} }",
         ):
             with self.subTest(handler=handler):
                 method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"
@@ -503,6 +506,20 @@ class OutOfMemoryMessageTest(unittest.TestCase):
                 method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"
                 self.assertEqual(self.check(presentation(RECORDING, MAINTENANCE, method)), [])
 
+    def test_a_helper_that_records_only_on_a_branch_is_not_a_record(self):
+        for body in (
+            "if (self.enabled) self.reportFailure(.x, .y, err, @src());",
+            "if (self.enabled) { self.reportFailure(.x, .y, err, @src()); }",
+            "switch (err) { error.OutOfMemory => self.reportFailure(.x, .y, err, @src()), else => {} }",
+            "if (self.enabled) self.settleMaintenance(err);",
+        ):
+            with self.subTest(body=body):
+                helper = f"    fn maybeRecord(self: *Presentation, err: anyerror) void {{\n        {body}\n    }}"
+                method = "    fn queueRefresh(self: *Presentation) void {\n        x() catch |err| { self.maybeRecord(err); self.showError(.out_of_memory); };\n    }"
+                found = self.check(presentation(RECORDING, MAINTENANCE, helper, method))
+                self.assertEqual(len(found), 1)
+                self.assertIn("queueRefresh shows out_of_memory", found[0])
+
     def test_a_record_outside_the_block_or_prong_of_the_message_does_not_count(self):
         for body in (
             "x() catch |err| return self.reportFailure(.x, .y, err, @src());\n        self.showError(.out_of_memory);",
@@ -517,6 +534,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "self.saveComposer(published);\n        x() catch |err| { self.showError(ActionError.out_of_memory); };",
             "x() catch |err| { switch (err) { error.OutOfMemory => {} error.TooLong => { self.reportFailure(.x, .y, err, @src()); } } self.showError(.out_of_memory); };",
             "self.showError(switch (kind) { .copy => .out_of_memory, .move => .too_long });",
+            "self.showError(switch (kind) { .copy => .out_of_memory, Kind.move => .too_long });",
             "self.fatal_error = FatalError.out_of_memory;",
             "self.replacement_error = ReplacementError.out_of_memory;",
         ):
