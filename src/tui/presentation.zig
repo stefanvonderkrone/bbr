@@ -4777,9 +4777,12 @@ const Published = struct {
     overview_listings: ArenaRing(2),
     overview_index: comment_overview.Index,
     overview_listing: comment_overview.Listing,
-    /// A Draft, Draft state, or ScopeProjection change marks the index stale.
-    /// The index rebuilds only while the Comment Overview shows.
-    overview_index_stale: bool,
+    /// A Draft, Draft state, or ScopeProjection change marks the index
+    /// stale. The index rebuilds only while the Comment Overview shows. A
+    /// build that fails with an error other than OutOfMemory fails the same
+    /// way until an input changes, so it marks the index failed. Only a user
+    /// input builds a failed index again.
+    overview_index_state: enum { current, stale, failed },
     /// Only the Overview destination with this generation can publish.
     overview_destination_generation: u64,
 
@@ -4870,7 +4873,7 @@ const Published = struct {
         published.overview_query_input = null;
         published.overview_index = .{};
         published.overview_listing = .{};
-        published.overview_index_stale = true;
+        published.overview_index_state = .stale;
         published.overview_destination_generation = 0;
         published.worker_frame = null;
         published.code_highlighting = .{};
@@ -5140,7 +5143,7 @@ const Published = struct {
 
     fn setDraftState(self: *Published, temp_id: bbr.review.TempId, state: bbr.review.DraftState) void {
         self.review.setState(temp_id, state);
-        self.overview_index_stale = true;
+        self.overview_index_state = .stale;
         // Workers only release references. A sole Published owner can update
         // DraftState before the next handoff. Retained snapshots stay immutable.
         if (self.disclosure_inputs_current and self.disclosure_inputs.content_owner == null and self.disclosure_inputs.references.load(.acquire) == 1) {
@@ -5265,7 +5268,7 @@ const Published = struct {
             .temp_id = draft.local_id,
             .resolution = .{ .resolved = .{ .state = .current, .scope = draft.effectiveScope() } },
         });
-        self.overview_index_stale = true;
+        self.overview_index_state = .stale;
         return reposted;
     }
 
@@ -5276,7 +5279,7 @@ const Published = struct {
         const draft = self.review.get(mutation.temp_id) orelse return error.DraftEditConflict;
         const owned = try mutation.clone(self.review_arena.allocator());
         // The store write can fail after a partial change, so mark first.
-        self.overview_index_stale = true;
+        self.overview_index_state = .stale;
         switch (owned.change) {
             .body => |body| {
                 store.editDraftBody(self.key.storeKey(), .{
@@ -5805,14 +5808,14 @@ const Published = struct {
         try self.publishOverview(try self.stageOverviewIndex(authenticated_account_uuid), borrowed);
     }
 
-    /// Builds the index into the next index arena when it is stale. Without
-    /// a stale index it stages nothing and returns null. `publishOverview`
+    /// Builds the index into the next index arena when it is stale or
+    /// failed. With a current index it stages nothing and returns null. `publishOverview`
     /// commits or aborts a staged index.
     fn stageOverviewIndex(self: *Published, authenticated_account_uuid: ?[]const u8) buffer_mod.BuildError!?comment_overview.Index {
-        if (!self.overview_index_stale) return null;
+        if (self.overview_index_state == .current) return null;
         const allocator = self.overview_indexes.begin();
         errdefer self.overview_indexes.abort();
-        return try comment_overview.buildIndex(allocator, .{
+        return comment_overview.buildIndex(allocator, .{
             .diff = self.session.diff,
             .threads = self.session.threads,
             .drafts = self.review.drafts.items,
@@ -5821,7 +5824,13 @@ const Published = struct {
             .authenticated_account_uuid = authenticated_account_uuid,
             .emphasis_cache = &self.emphasis_cache,
             .cell_metrics = self.cell_metrics,
-        });
+        }) catch |err| {
+            switch (err) {
+                error.OutOfMemory => {},
+                error.LayoutUnsupported, error.InvalidSpan, error.InvalidEmphasis => self.overview_index_state = .failed,
+            }
+            return err;
+        };
     }
 
     /// Builds the listing for `borrowed` over the `staged` index, or over
@@ -5842,7 +5851,7 @@ const Published = struct {
         self.overview_listings.commit();
         self.overview_index = index;
         self.overview_listing = listing;
-        self.overview_index_stale = false;
+        self.overview_index_state = .current;
         self.overview = state;
         self.overview.selected = selected;
         self.followOverviewSelection();
@@ -11779,13 +11788,14 @@ pub const Presentation = struct {
     /// Rebuilds a stale index after any input while the Comment Overview
     /// shows, so every Draft change path reaches the listing. The File Tree
     /// Filter follows the File Tree cursor here, so every cursor move path,
-    /// such as a key, a click, the wheel, or a collapse, sets it.
+    /// such as a key, a click, the wheel, or a collapse, sets it. A failed
+    /// index fails the same way again, so the rebuild skips it.
     fn refreshOverview(self: *Presentation) void {
         const published = self.published orelse return;
-        if (published.main_pane != .comment_overview) return;
+        if (published.main_pane != .comment_overview or published.overview_index_state == .failed) return;
         var state = published.overview;
         state.apply(.{ .file_tree_filter = if (published.sidebarEntry()) |entry| entry.identity else null });
-        if (!published.overview_index_stale and sameFileTreeFilter(state.file_tree_filter, published.overview.file_tree_filter)) return;
+        if (published.overview_index_state == .current and sameFileTreeFilter(state.file_tree_filter, published.overview.file_tree_filter)) return;
         published.rebuildOverview(self.authenticatedAccountUuid(), state) catch |err| switch (err) {
             error.OutOfMemory => self.failMaintenance(.overview_refresh, .comment_overview, err, @src()),
             error.LayoutUnsupported, error.InvalidSpan, error.InvalidEmphasis => {
@@ -11805,7 +11815,7 @@ pub const Presentation = struct {
     /// Overview Index rebuilds.
     fn forgetAuthenticatedAccount(self: *Presentation) void {
         self.authenticated_account_uuid = null;
-        if (self.published) |published| published.overview_index_stale = true;
+        if (self.published) |published| published.overview_index_state = .stale;
     }
 
     fn authenticatedAccountUuid(self: *const Presentation) ?[]const u8 {
@@ -12079,7 +12089,7 @@ pub const Presentation = struct {
                 };
                 if (self.published) |current| if (OwnedReviewIdentity.eql(current.key, editor.key)) {
                     current.review.setState(editor.temp_id, .{ .posted = comment_id });
-                    current.overview_index_stale = true;
+                    current.overview_index_state = .stale;
                 };
                 const key = editor.key;
                 self.unknown_resolution = null;
@@ -38442,7 +38452,7 @@ test "M29 overview an allocation failure in the index or listing build keeps the
 
     try presentation.dispatch(.{ .action = .show_comment_overview });
     const before = presentation.projection().review.?.frame.overview;
-    published.overview_index_stale = true;
+    published.overview_index_state = .stale;
     const listings = published.overview_listings;
     published.overview_listings = ArenaRing(2).init(failing.allocator());
     try presentation.dispatch(.{ .action = .down });
@@ -38456,7 +38466,7 @@ test "M29 overview an allocation failure in the index or listing build keeps the
 
     try presentation.dispatch(.{ .action = .down });
     after = presentation.projection().review.?.frame.overview;
-    try testing.expect(!published.overview_index_stale);
+    try testing.expect(published.overview_index_state == .current);
     try testing.expect(before.records.ptr != after.records.ptr);
     try testing.expectEqual(@as(?usize, 2), after.selected);
 }
@@ -38471,7 +38481,7 @@ test "M29 overview a failed Comment Overview refresh keeps the message of anothe
     showTestError(&presentation, .draft, .persistence_failed);
 
     var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
-    published.overview_index_stale = true;
+    published.overview_index_state = .stale;
     const listings = published.overview_listings;
     published.overview_listings = ArenaRing(2).init(failing.allocator());
     defer {
@@ -38480,7 +38490,7 @@ test "M29 overview a failed Comment Overview refresh keeps the message of anothe
     }
     try presentation.dispatch(.ensure_focused_enrichment);
     try testing.expectEqual(ActionError.persistence_failed, presentation.projection().action_error.?);
-    try testing.expect(published.overview_index_stale);
+    try testing.expect(published.overview_index_state == .stale);
 
     try presentation.dispatch(.{ .action = .down });
     try testing.expectEqual(ActionError.out_of_memory, presentation.projection().action_error.?);
@@ -39166,7 +39176,7 @@ test "M29 overview a failed Comment Overview input records the failure once" {
         }
         _ = drainTestCommands(&presentation);
         const pane = presentation.projection().review.?.frame.main_pane;
-        if (failure == .show_index) published.overview_index_stale = true;
+        if (failure == .show_index) published.overview_index_state = .stale;
         var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
         const ring = switch (failure) {
             .show_index => &published.overview_indexes,
@@ -39212,7 +39222,7 @@ test "M29 overview a failed index build that is not an allocation failure shows 
         var broken: [8][]const buffer_mod.Segment = undefined;
         for (broken[0..kept.len]) |*line| line.* = &mismatch;
         entry.* = broken[0..kept.len];
-        published.overview_index_stale = true;
+        published.overview_index_state = .stale;
         try presentation.dispatch(switch (path) {
             .show => .{ .action = .show_comment_overview },
             .change => .{ .action = .toggle_overview_unresolved },
@@ -39746,7 +39756,7 @@ test "M29 overview an allocation failure in the Review Search route keeps the pr
     const published = presentation.published.?;
     try selectReviewSearchOwner(&presentation, "review 2", .{ .comment = 12 });
     const before = presentation.projection().review.?.frame;
-    try testing.expect(published.overview_index_stale);
+    try testing.expect(published.overview_index_state == .stale);
 
     var fail_index: usize = 0;
     while (true) : (fail_index += 1) {
@@ -39774,7 +39784,7 @@ test "M29 overview an allocation failure in the Review Search route keeps the pr
         try testing.expectEqual(before.file_tree.entries.ptr, after.file_tree.entries.ptr);
         try testing.expectEqual(before.file_tree.cursor, after.file_tree.cursor);
         try testing.expectEqual(before.overview.listing.entries.ptr, after.overview.listing.entries.ptr);
-        try testing.expect(published.overview_index_stale);
+        try testing.expect(published.overview_index_state == .stale);
         try testing.expectEqual(@as(?review_card.Owner, null), published.overview.selected);
         published.overview_indexes.deinit();
         published.trees.deinit();
