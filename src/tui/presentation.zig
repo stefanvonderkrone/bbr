@@ -39280,6 +39280,46 @@ test "M29 overview a File Tree cursor move after a failed index build changes th
     try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
 }
 
+test "M29 overview a failed listing build over a failed index records once and runs again on the next event" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewTreePresentation(&store);
+    defer presentation.deinit();
+    presentation.diagnostic_state = .on;
+    const published = presentation.published.?;
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    _ = drainTestCommands(&presentation);
+    // Emphasis that does not cover its line fails the index build with
+    // error.InvalidEmphasis.
+    const entry = published.emphasis_cache.entries.getPtr(&published.session.diff.files[0].hunks[0]).?;
+    const kept_emphasis = entry.*;
+    defer entry.* = kept_emphasis;
+    const mismatch = [_]buffer_mod.Segment{.{ .text = "?", .emphasis = true }};
+    var broken: [8][]const buffer_mod.Segment = undefined;
+    for (broken[0..kept_emphasis.len]) |*line| line.* = &mismatch;
+    entry.* = broken[0..kept_emphasis.len];
+    published.overview_index_state = .stale;
+    try presentation.dispatch(.ensure_focused_enrichment);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    const kept_listings = published.overview_listings;
+    published.overview_listings = ArenaRing(2).init(failing.allocator());
+    try presentation.dispatch(.{ .action = .down });
+    published.overview_listings.deinit();
+    published.overview_listings = kept_listings;
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    const record = try takeOnlyTestRecord(&presentation);
+    try testing.expectEqual(bbr.diagnostic.Operation.comment_overview, record.operation);
+    try testing.expectEqual(error.OutOfMemory, record.cause.zig);
+
+    try presentation.dispatch(.ensure_focused_enrichment);
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 2 }, .{ .comment = 3 } });
+    try testing.expectEqualStrings("src", presentation.projection().review.?.frame.overview.filter_path);
+    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+}
+
 test "M29 overview a failed Overview destination records the dropped input once" {
     const Failure = enum { direct_queue, retry_queue, admission };
     for (std.enums.values(Failure)) |failure| {
