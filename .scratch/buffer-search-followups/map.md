@@ -31,4 +31,4 @@ Both fixes change the same branch of `acceptBufferSearch` and the same accept ru
 
 ## Decisions so far
 
-None.
+- Ticket 04 is resolved. The shared helpers `reviewSearchAllocationFailed` and `failCardDestination` record each `error.OutOfMemory` cause once. The direct prongs and the two admissions record too. The ticket adds no check, because the branch `oom-record-check` adds one. See [ticket 04](issues/04-record-a-failed-destination-retry.md#triage-decisions).
