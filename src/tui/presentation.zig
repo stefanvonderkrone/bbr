@@ -11708,7 +11708,7 @@ pub const Presentation = struct {
         const tree = published.stageFileTree(.comment_overview, state.file_tree_filter orelse .root) catch |err| switch (err) {
             error.OutOfMemory => {
                 if (staged != null) published.overview_indexes.abort();
-                self.failDroppedInput(err, @src());
+                self.failOverviewBuild(err, @src());
                 return null;
             },
         };
@@ -11716,7 +11716,7 @@ pub const Presentation = struct {
         published.publishOverview(staged, state) catch |err| switch (err) {
             error.OutOfMemory => {
                 published.trees.abort();
-                self.failDroppedInput(err, @src());
+                self.failOverviewBuild(err, @src());
                 return null;
             },
         };
@@ -11769,7 +11769,7 @@ pub const Presentation = struct {
         self.clearError();
     }
 
-    /// A failed index or listing build keeps the previous ones. No later
+    /// A failed index, File Tree, or listing build keeps the previous ones. No later
     /// check does the input again, so its failure replaces the shown message.
     fn failOverviewBuild(self: *Presentation, err: buffer_mod.BuildError, comptime source: std.builtin.SourceLocation) void {
         self.reportFailure(.comment_overview, .prepare, err, source);
@@ -39203,7 +39203,14 @@ test "M29 overview a failed Comment Overview input records the failure once" {
         });
         try testing.expectEqual(pane, presentation.projection().review.?.frame.main_pane);
         try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
-        try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+        const record = try takeOnlyTestRecord(&presentation);
+        const overview_build = switch (failure) {
+            .show_index, .show_tree, .show_listing, .change_listing, .restore_listing => true,
+            .hide_tree, .file_jump => false,
+        };
+        try testing.expectEqual(if (overview_build) bbr.diagnostic.Operation.comment_overview else .completion, record.operation);
+        try testing.expectEqual(if (overview_build) bbr.diagnostic.Phase.prepare else .admission, record.phase);
+        try testing.expectEqual(error.OutOfMemory, record.cause.zig);
     }
 }
 
@@ -40723,6 +40730,25 @@ fn drainTestCommands(presentation: *Presentation) usize {
         command.deinit();
     }
     return records;
+}
+
+/// Drains the commands and returns the one record among them.
+fn takeOnlyTestRecord(presentation: *Presentation) !bbr.diagnostic.Failure {
+    var only: ?bbr.diagnostic.Failure = null;
+    var records: usize = 0;
+    while (presentation.takeCommand()) |next| {
+        var command = next;
+        defer command.deinit();
+        switch (command) {
+            .report_diagnostic => |failure| {
+                records += 1;
+                only = failure;
+            },
+            else => {},
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), records);
+    return only.?;
 }
 
 test "M21 kernel a Review Search query edit shows the failure of its cache staging" {
