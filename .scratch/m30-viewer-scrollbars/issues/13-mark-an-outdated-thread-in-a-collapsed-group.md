@@ -1,6 +1,6 @@
 # 13: Mark an outdated Thread in a collapsed group
 
-Status: needs-triage
+Status: ready-for-human
 Blocked by: none
 Spec: [M30 spec](../SPEC.md)
 Source: [ticket 07, finding 3](07-run-the-live-m30-outside-check.md#findings)
@@ -22,3 +22,33 @@ On PullRequest A, only the one current Thread has a `●` mark, so the track hid
 ### 2026-11-16 filed
 
 The operator filed this ticket from finding 3 of the live M30 outside check.
+
+### 2026-12-01 triage
+
+Status: `ready-for-human`, because the fix changes the M30 SPEC.
+
+Cause. The behavior is the M30 SPEC, not a defect.
+The [SPEC](../SPEC.md) says "A hidden Thread and a closed "Outdated" section give no mark".
+`scroll_marks.rowMarks` in `src/tui/scroll_marks.zig` gives a row mark only for a File header, a `resolved_thread` disclosure, a root ReviewCard header, and a Draft header.
+A closed Outdated section is one `disclosure` row with `DisclosureKind.outdated`.
+`src/tui/buffer.zig` gives that row only a total `count` of the outdated Threads and Drafts, and it emits no card rows while the section is closed.
+So the closed section hides its unresolved Threads, its resolved Threads, and its Drafts from the track.
+The Draft case is a second gap that the finding did not name.
+
+Product question. Does a closed Outdated section give a Scroll Mark, and of which kind?
+
+Options:
+
+1. No mark. Keep the SPEC.
+2. One mark on the Outdated disclosure row, of the highest priority kind in the section: Draft, then unresolved Thread, then resolved Thread. This matches the collapsed resolved Thread, which gives one mark on its disclosure row.
+3. One mark only for an unresolved Thread in the section.
+
+Recommended answer: option 2.
+The track then shows every Draft and unresolved Thread of the Review, open or closed, and the mark rule stays "the visible row that holds the item".
+A press on the mark keeps the M30 press design: it moves the scroll to the cell, and it does not open the section. [Ticket 10](10-jump-to-the-item-of-a-pressed-scroll-mark.md) owns a press that opens the item.
+
+Proposal for the agent after the answer:
+
+- Give the outdated `Disclosure` in `src/tui/buffer.zig` the counts of Drafts, unresolved Threads, and resolved Threads, next to `count`.
+- In `rowMarks`, give a closed `.outdated` disclosure row one mark of the highest kind with a count above 0.
+- Change the SPEC sentence and the mark table, and add a `rowMarks` test with a closed section that holds one unresolved Thread and one Draft.

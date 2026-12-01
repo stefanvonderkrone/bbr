@@ -1,6 +1,6 @@
 # 01: Clear an accepted Buffer Search query
 
-Status: needs-triage
+Status: ready-for-human
 Blocked by: none
 Source: [M30 ticket 07, finding 2](../../m30-viewer-scrollbars/issues/07-run-the-live-m30-outside-check.md#findings)
 
@@ -22,3 +22,34 @@ Only a query with no hits removes the marks and the highlights.
 ### 2026-11-16 filed
 
 The operator filed this ticket from finding 2 of the live M30 outside check.
+
+### 2026-12-01 triage
+
+Status: `ready-for-human`, because the fix changes an M21 product decision.
+
+Cause. The behavior is the M21 design, not a defect.
+[M21 ticket 02](../../m21-buffer-review-search/issues/02-define-buffer-search-interaction.md) says that `ctrl-u` clears the query input and that an empty `Enter` reuses the prior accepted query.
+User story 36 of the [M21 spec](../../m21-buffer-review-search/SPEC.md) asks for that reuse.
+In `src/tui/presentation.zig`, `acceptBufferSearch` calls `traverseBufferSearchBy` when the input query is empty, and it keeps `accepted_query` and `accepted_batch`.
+No other path sets `accepted_query` to null while the Session lives.
+`Esc` in the DiffPane is bound to `clear_selection` in `src/tui/keymap.zig`.
+A motion clears only the active Search Occurrence, as M21 asks.
+So bbr has no Action that drops the accepted query.
+
+Product question. Which input drops the accepted query, its highlights, and its hit Scroll Marks?
+
+Options:
+
+1. `Esc` in the DiffPane, when no Selection is active. This is one key, and `Esc` already clears the Selection there. A user who presses `Esc` to end a Selection can lose the highlights by mistake.
+2. A new Action, `clear_buffer_search`, in the Command Palette and the help Overlay, with no default key or with a free two-key chord. This is the Vim `:noh` model. It changes no current key.
+3. An empty `Enter` clears the query. This breaks M21 user story 36, so `/` then `Enter` no longer repeats the search.
+
+Recommended answer: option 2, with the Command Palette entry "clear Buffer Search" and the default chord `g /`.
+It keeps M21 and every current key, and `n` and `N` after the clear do nothing until the next query, as after `:noh` with no prior search.
+The agent must check that `g /` is free in `src/tui/keymap.zig`, because `validateBindings` rejects a prefix conflict.
+
+Proposal for the agent after the answer:
+
+- Add the Action to `Action` and the `.diff` contexts in `src/tui/keymap.zig`, with its help text.
+- In `src/tui/presentation.zig`, free `accepted_query`, `accepted_batch`, `accepted_ranges`, and `accepted_navigation_rows`, set `active` to null, and queue the disclosure build that the cancel path uses, so the revealed disclosures close.
+- Add a Presentation test that accepts a query, runs the Action, and checks that the projected hit Scroll Marks and the highlights are empty.
