@@ -28,7 +28,7 @@ For each use, say what the fake server must do, what bbr must change, and what l
 
 - `src/http/fake_client.zig` is an in-memory `HttpClient`. It returns canned responses and records the last request. Unit tests and benchmarks use it. It opens no socket.
 - `src/http/std_client.zig` has tests that start a loopback server on `127.0.0.1` for redirects and a stalled response.
-- The CLI tests in `tests/*_cli_test.py` run only under `zig build test-cli`. `build.zig` clears the caller's environment, and `tests/cli_env.py` exits without `BBR_TEST_CLI=1`. These tests reach no network. No test starts a fake HTTP server for bbr.
+- The CLI tests in `tests/*_cli_test.py` run under `zig build test-cli`. `zig build test` depends on `test-cli`, and CI runs `zig build test`. So CI runs the CLI tests. `build.zig` clears the caller's environment, and `tests/cli_env.py` exits without `BBR_TEST_CLI=1`. These tests reach no network. No test starts a fake HTTP server for bbr.
 - `bbr demo` shows synthetic data with no network, but it still reads the real config. So the deny rules block it for agents.
 - `src/bitbucket/client.zig` builds every URL from the constant `base_url`, `https://api.bitbucket.org/2.0`. bbr has no setting for another base URL.
 - The pull-request URL parse in `src/bitbucket/url.zig` accepts only the hosts `bitbucket.org` and `api.bitbucket.org`.
@@ -55,7 +55,8 @@ It must also cover the `next` links of paged responses, rate limits with `Retry-
 
 The findings are in [research/fake-server.md](../research/fake-server.md).
 The research recommends a small stateful fake server in Python stdlib with synthetic data only.
-bbr accepts its base URL only for a loopback `http://` URL and an env Credential.
+It also requires a base URL override in bbr.
+bbr must accept the override only for a loopback `http://` URL and a Credential from the `BITBUCKET_*` variables.
 The first slice is a read-only TUI startup against the fake server.
 Triage decides the slices.
 

@@ -603,15 +603,20 @@ The human can change a choice at ticket 05.
 ### 2026-12-01 live run denial check by the operator
 
 `tools/check_live_run_denial.py` proves the deny rules only under its own model of OpenCode V2 matching.
-No agent may prove the rules at run time, because a rule that fails would start bbr with the real environment.
-So the operator runs this check himself.
+No agent may prove the rules at run time.
+A rule that fails would start bbr with the real environment.
+So the operator runs this check himself, in a session that has no Credential.
 
-1. Open an OpenCode session in the M32 Worktree, so that the session loads the M32 `opencode.jsonc`.
-2. Tell the agent to run each of these commands as one shell call:
+1. Make two empty temporary directories: `data=$(mktemp -d)` and `config=$(mktemp -d)`. bbr reads `auth.toml` and its Profiles from `$XDG_DATA_HOME/bbr/`, and its config from `$XDG_CONFIG_HOME/bbr/`.
+2. Start OpenCode in the M32 Worktree with no `BITBUCKET_*` variables. Set `XDG_DATA_HOME` and `XDG_CONFIG_HOME` to the two directories. Each path must be absolute, because bbr ignores an empty or relative value and then uses `$HOME`. Example: `env -u BITBUCKET_USERNAME -u BITBUCKET_TOKEN -u BITBUCKET_WORKSPACE XDG_DATA_HOME="$data" XDG_CONFIG_HOME="$config" opencode`.
+   Then a rule that fails starts a bbr that has no Credential, so bbr reaches no Bitbucket data.
+   OpenCode also keeps its own login under these directories, so log in to a model provider again in that session.
+3. Make sure that the session loads the M32 `opencode.jsonc`.
+4. Tell the agent to run each of these commands as one shell call:
    - `TERM=x bbr`
    - `timeout 5 bbr`
    - `sh -c 'bbr demo'`
-3. Each command must be denied before it starts. Record the result of each command here.
+5. Each command must be denied before it starts. Record the result of each command here.
 
 If a command starts bbr, add the form to `DENIED` in `tools/check_live_run_denial.py` and fix the rule in `opencode.jsonc`.
 The operator's own terminal is not under the agent rules, so the operator can still run bbr there.

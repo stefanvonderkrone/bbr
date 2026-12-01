@@ -17,7 +17,7 @@
 - `zig build test` runs the unit tests, the line checks in `tools/`, and the CLI tests. Check its exit code.
 - `zig fmt --check src build.zig tests` checks the format.
 - After a change to an agent doc or a ticket, run `python3 tools/check_agent_docs.py`.
-- Never start `bbr` with the real environment, not even with `--help`. Read [the live run rule](docs/rules/build-and-checks.md#no-live-bbr-run-by-an-agent) before you run `bbr` or a `zig build` step that is not a test.
+- Never start `bbr` with the real environment, not even with `--help`. Read [the live run rule](docs/rules/build-and-checks.md#no-live-bbr-run-by-an-agent) before you run `bbr` or a `zig build` step that reads the Credential.
 
 ## Rules
 

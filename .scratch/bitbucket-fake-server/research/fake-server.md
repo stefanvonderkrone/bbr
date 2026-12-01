@@ -1,6 +1,6 @@
 # A fake Bitbucket Cloud API server for bbr
 
-Research date: 1 December 2026. Repository: `bbr` at `/Volumes/Work/t3-code/zig-tui-pull-request-reviewer`, branch `main`.
+Research date: 1 December 2026. Repository: `bbr`, branch `m32-reviewbody-image-rendering-investigation`.
 
 Each claim has a tag. **Verified** means that I read the cited file or page. **Inferred** means that I reasoned from the cited sources and did not run or test the claim.
 This document uses `<workspace>`, `<repo>`, `<id>`, and `<comment-id>` as placeholders. It names no real Workspace, Repository, PullRequest, or Comment.
@@ -8,7 +8,7 @@ This document uses `<workspace>`, `<repo>`, `<id>`, and `<comment-id>` as placeh
 ## Summary
 
 - bbr talks to Bitbucket only through the `HttpClient` interface (`src/http/client.zig:39-51`). `StdHttpClient` is the only real transport (`src/http/std_client.zig:1-3`). Git calls are local only. (Verified)
-- The API base URL is a compile-time constant, `base_url = "https://api.bitbucket.org/2.0"` (`src/bitbucket/client.zig:22`). No environment variable or config value changes it. The `run-bbr` script sets `BITBUCKET_URL`, but bbr does not read it (`.scratch/m19-operational-hardening-product-gates/issues/09-define-the-integrated-m19-contract.md:68`, and no source file reads it). (Verified)
+- The API base URL is a compile-time constant, `base_url = "https://api.bitbucket.org/2.0"` (`src/bitbucket/client.zig:22`). No environment variable or config value changes it. (Verified by grep. No source file reads such a variable.)
 - Unit tests already avoid the network with `FakeHttpClient` (`src/http/fake_client.zig`). It returns canned responses by call order or by URL substring. It has no state, so a POST does not change a later GET. It cannot serve the real binary. (Verified)
 - CLI tests (`zig build test-cli`) avoid the network with a proxy trick. They set `https_proxy` to an invalid `socks5://` URL or to a closed loopback port, so the request fails before it leaves the machine (`tests/api_auth_cli_test.py:25-26`, `tests/record_once_cli_test.py:29-35`). So no CLI test checks a successful response. (Verified)
 - Recommendation: a small stateful fake server in Python stdlib (`http.server`) that serves synthetic data, plus a runtime base URL override that bbr accepts only for a loopback `http://` URL. A wrapper starts the fake server and runs bbr with a fake Credential and isolated XDG homes. The agent deny rules then allow only the wrapper. Details are in [Recommendation](#recommendation).
@@ -94,13 +94,13 @@ All paths are under `https://api.bitbucket.org/2.0`. `{ws}` is the Credential's 
 - `FakeHttpClient` (`src/http/fake_client.zig:31-180`): a fixed status and body, or a scripted list of `Canned` responses matched by call index or by a URL substring (`request_key`). It records the last 32 URLs and methods, can inject a transport error and phase, can hold a response until a test releases it, and fails after `max_calls`. It is in the core module, so benchmarks compile it too (`src/root.zig:11`). It has no state: a POST to `/comments` does not add a Comment to the next list. (Verified)
 - Loopback server in Zig tests: `src/http/std_client.zig:385-470` opens a `127.0.0.1:0` listener with `std.Io.net` and serves raw HTTP to `StdHttpClient`. This shows that `zig build test` can run a loopback server without extra tools. (Verified)
 - Fixtures: `src/bitbucket/testdata/` holds two JSON files, one PullRequest and one Comment list, that `client.zig` tests load. Test strings in `src/bitbucket/client.zig`, `src/bitbucket/url.zig`, and `src/git/remote.zig` use names that look like real Workspaces and Repositories. Do not copy these files or names into a fake server's data set. Write new synthetic data. (Verified that the files and names exist. That they are real is inferred.)
-- CLI tests: `zig build test-cli` runs each `tests/*_cli_test.py` with the built binary, a cleared environment, `PATH`, and `BBR_TEST_CLI=1` (`build.zig:286-287`, `495-530`, `tests/cli_env.py:7-11`). The tests that reach the HTTP layer stop it with an invalid or refused proxy (see Summary). CI runs `zig build test` but not `zig build test-cli` (`.github/workflows/ci.yml:71-92`). (Verified)
+- CLI tests: `zig build test-cli` runs each `tests/*_cli_test.py` with the built binary, a cleared environment, `PATH`, and `BBR_TEST_CLI=1` (`build.zig:286-287`, `495-530`, `tests/cli_env.py:7-11`). The tests that reach the HTTP layer stop it with an invalid or refused proxy (see Summary). `zig build test` depends on `test-cli` (`build.zig:461`), and CI runs `zig build test` (`.github/workflows/ci.yml:80`). So CI runs the CLI tests. (Verified)
 - `src/api/cli.zig` tests drive the real verb handlers with `FakeHttpClient` (`src/api/cli.zig:547`, `652`, `1083-1565`, `docs/rules/cli.md:33-37`). (Verified)
 - Benchmarks: `zig build bench` and `bench-buffer-search` use synthetic data. `bench-file-acquisition remote <repo> <id>` builds a `StdHttpClient` and calls the live API (`src/benchmark/file_acquisition.zig:65-96`, `build.zig:116-129`). (Verified)
 - Live checks: `zig build check`, `check-blobs`, `check-acquisition`, `check-mutation`, and `check-verdict` run the binary against the live API (`build.zig:147-185`). The last three need `BBR_ALLOW_LIVE_ACQUISITION_GATE=1` or `BBR_ALLOW_LIVE_MUTATION=1` (`src/main.zig:599-601`, `660-662`, `699-701`). (Verified)
 - Offline paths: `bbr demo` runs the TUI on a built-in diff and Comment set with no network (`src/main.zig:1411-1440`). LocalReview runs on local Git only (ADR-0004). These cover TUI paint and navigation but not the Bitbucket adapter. (Verified)
 - Base URL: not configurable. `base_url` is a `const` (`src/bitbucket/client.zig:22`), and 32 other uses in the non-test code of `client.zig` concatenate it at compile time or format it in. `Client.init(http, cred)` is the only constructor (`src/bitbucket/client.zig:157-159`). `StdHttpClient` and `Client` are built at 11 sites in `src/main.zig` (lines 271, 525, 540, 554, 636, 668, 707, 781, 887, 1110, 1275), at `src/api/cli.zig:345`, and at `src/benchmark/file_acquisition.zig:78`. (Verified)
-- Agent deny rules: the project `opencode.jsonc` has no rule about `bbr`. Its denies cover only the Atlassian, Chrome DevTools, and Confluence MCP tools (`opencode.jsonc:4-8`). So the rules that block a live `bbr` run sit outside the repo. (Verified for the repo. Where the rules live is not known.)
+- Agent deny rules: on this branch, `opencode.jsonc:9-19` has `shell` deny rules for `bbr`, a path to a `bbr` binary, a `VAR=value` prefix, a `timeout` prefix, `sh -c` text that names `bbr`, `zig build run`, the `zig build` check steps, `bench-file-acquisition`, and `zig run`. `tools/check_live_run_denial.py` fails when a command in its `DENIED` list is not denied or a command in its `ALLOWED` list is denied. The CI step `Check the live bbr run denial` runs it (`.github/workflows/ci.yml:30`). `docs/rules/build-and-checks.md` ("No live bbr run by an agent") states the rule. `main` does not have these rules or the check yet. (Verified)
 
 ## 3. Options
 
@@ -111,8 +111,8 @@ Two variants: Python stdlib `http.server` with `ThreadingHTTPServer`, or Zig `st
 - Fidelity: as high as the data and handlers that we write. It can hold state, so a POSTed Comment shows up in the next list, a Task changes state, and a Reviewer Verdict changes the PullRequest. It can produce numbered and opaque `next` links, `size`, 400 above `pagelen` maximums, `fields` filtering, 401 for a wrong Credential, 429 with `Retry-After`, 5xx, a 302 diff redirect, slow responses, and dropped connections. It exercises the real `StdHttpClient` over plain HTTP, but not TLS. (Inferred)
 - Effort: medium. About 35 routes (section 1), but most are CRUD on 6 object kinds: Workspace, Repository, Branch, PullRequest, Comment, Task. Plus users and members. The `q` subset parse is small. (Inferred)
 - Python: the existing CLI tests are Python stdlib, and `zig build test` already needs `python3` (`build.zig:217-225`, `addTestScripts`). A `*_cli_test.py` can start the server in a thread on port 0. A manual session runs `python3 tools/fake_bitbucket.py --port 0` and reads the chosen port. (Verified for the existing Python use. The rest is inferred.)
-- Zig: no second language for the data model, and a test in `zig build test` can run the server in-process the way `std_client.zig` tests do, so CI covers it without `test-cli`. But a stateful router with JSON in Zig is more code than the same in Python, and every change rebuilds. (Inferred)
-- Fit with CI: today CI does not run `test-cli`. End-to-end CLI tests against the fake need either a new CI step (`zig build test-cli`) or a `*_test.py` form that `zig build test` runs. The current naming rule gives the binary only to `*_cli_test.py` (`build.zig:519-529`). (Verified for the rule. The need is inferred.)
+- Zig: no second language for the data model, and a test in `zig build test` can run the server in-process the way `std_client.zig` tests do, so it runs in-process without a subprocess. But a stateful router with JSON in Zig is more code than the same in Python, and every change rebuilds. (Inferred)
+- Fit with CI: CI runs `zig build test`, which depends on `test-cli` (`build.zig:461`). So a new `*_cli_test.py` against the fake runs in CI with no new CI step. The naming rule gives the binary only to `*_cli_test.py` (`build.zig:519-529`). (Verified)
 
 ### (b) Record and replay of real responses
 
@@ -170,22 +170,22 @@ Later slices: Comment and Task mutations with state, Reviewer Verdicts, Workspac
 
 ## Checks that keep agents on the fake
 
-- Deny rule: deny `bbr *`, `zig-out/bin/bbr *`, `./run-bbr*`, `zig build run*`, `zig build check*`, and `zig build bench-file-acquisition* remote*`. Allow only `tools/fake-bbr *`. One allowed entry point is easier to match than a glob over environment variables in the command string. (Inferred)
+- Deny rules: keep the `shell` deny rules in `opencode.jsonc:9-19`. Add a deny rule for `*run-bbr*` and an allow rule for `tools/fake-bbr *` after the denies, because the last matching rule wins. Add `./run-bbr` to `DENIED` and `tools/fake-bbr demo` to `ALLOWED` in `tools/check_live_run_denial.py`, so its CI step proves both rules. One allowed entry point is easier to match than a glob over environment variables in the command string. (Inferred)
 - In bbr: the loopback-only guard and the env-Credential-only guard from the first slice. They hold even when an agent finds a command form that the deny rules miss, as long as the agent has no real Credential in its environment. (Inferred)
 - In the wrapper: the closed-port `https_proxy`, fake Credential values, and temporary XDG homes, so no saved Profile is visible. (Inferred)
 - In the fake server: answer 401 to any Credential except the fake one, so a real token sent by mistake gets no data. (Inferred)
 - In tests: a CLI test that runs the wrapper with a real-looking `https://api.bitbucket.org/2.0` override and expects bbr to refuse it. (Inferred)
-- In CI: add `zig build test-cli` to `.github/workflows/ci.yml`, so the fake tests run on each push. (Inferred)
+- In CI: no change. CI runs `zig build test`, which runs each `*_cli_test.py`, so the fake tests run on each push. (Verified from `build.zig:461` and `.github/workflows/ci.yml:80`.)
 - In fixtures: a check in `tools/` that fails when fake data uses a Workspace or Repository name other than the synthetic placeholders. (Inferred)
 
 ## Sources
 
-Repository files (all read on `main`, 1 December 2026):
+Repository files (all read on the branch `m32-reviewbody-image-rendering-investigation`, 1 December 2026):
 
 - `src/bitbucket/client.zig`, `src/bitbucket/credential.zig`, `src/bitbucket/url.zig`, `src/bitbucket/IMPLEMENTATION.md`, `src/bitbucket/GLOSSARY.md`
 - `src/http/client.zig`, `src/http/fake_client.zig`, `src/http/std_client.zig`
 - `src/main.zig`, `src/api/cli.zig`, `src/benchmark/file_acquisition.zig`, `src/git/client.zig`, `src/git/remote.zig`, `src/root.zig`
-- `build.zig`, `.github/workflows/ci.yml`, `opencode.jsonc`, `tests/cli_env.py`, `tests/api_auth_cli_test.py`, `tests/record_once_cli_test.py`
+- `build.zig`, `.github/workflows/ci.yml`, `opencode.jsonc`, `tools/check_live_run_denial.py`, `docs/rules/build-and-checks.md`, `tests/cli_env.py`, `tests/api_auth_cli_test.py`, `tests/record_once_cli_test.py`
 - `docs/adr/0003-swappable-seams-std-http-sqlite-treesitter.md`, `docs/rules/cli.md`
 
 External:
