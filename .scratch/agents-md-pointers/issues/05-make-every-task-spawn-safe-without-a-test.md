@@ -36,7 +36,7 @@ Make the wrapper safe in every build mode, so that a spawn needs no test for its
 
 A prototype on `origin/main` at 2026-11-23 showed the following:
 
-- 24 of the 26 spawn instantiations pass a `Handle` by value, directly or inside `bitbucket.client.Client`, `highlight.highlighter.Highlighter`, or `tui.file_enrichment.Request`. Two spawns in `src/tui/app.zig` pass no `Handle`. They are the `pickerTickWorker` spawn in `syncPickerTick` and the `std.Io.sleep` timeout spawn in `loadSessionWithin`. The strip leaves their arguments as they are. A compile-time ban of every by-value `Handle` therefore needs a type split of those types. The strip needs no change at a spawn site.
+- Most spawns pass a `Handle` by value, directly or inside `bitbucket.client.Client`, `highlight.highlighter.Highlighter`, or `tui.file_enrichment.Request`. Some spawns pass no `Handle`. Examples are the `pickerTickWorker` spawn in `syncPickerTick` and the `std.Io.sleep` timeout spawn in `loadSessionWithin`. The `serveOne` spawns in `src/http/std_client.zig` also pass none. The strip leaves their arguments as they are. A compile-time ban of every by-value `Handle` therefore needs a type split of those types. The strip needs no change at a spawn site.
 - With the strip, `zig build` and `zig build test` pass. The full run took 3 min 17 s.
 - No spawn argument is a single-item pointer to a type that holds a `Handle`. The compile error of step 2 passes on the current tree. The `PagedLists` Slot pointers and the `*?Leaf` slot pointers are not rejected.
 
@@ -68,7 +68,7 @@ fn stripSlots(subject: anytype) void {
 
 - A release build that passes a slot by mistake loses that evidence without a message. Today the same mistake lets two tasks overwrite each other's evidence. The evidence tests in `src/tui/app.zig`, `src/tui/session.zig`, `src/tui/file_enrichment.zig`, and `src/bitbucket/client.zig` read the leaf evidence on the tested paths.
 - The compile error sees one pointer level. A pointer behind a pointer and a type-erased source stay a standard in `CODING_STANDARDS.md`.
-- A type split of `Handle` would make every wrong spawn a compile error. The split makes one type with a slot and one type without a slot. It changes `Client`, `Highlighter`, `Request`, and the 24 spawn instantiations that pass a `Handle`. It is out of scope.
+- A type split of `Handle` would make every wrong spawn a compile error. The split makes one type with a slot and one type without a slot. It changes `Client`, `Highlighter`, `Request`, and every spawn that passes a `Handle`. It is out of scope.
 - A Debug test for each worker spawn in `drainPresentationCommands` is still useful for behavior. It is not part of this rule.
 
 ## Acceptance criteria
