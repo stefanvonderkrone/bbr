@@ -30,7 +30,8 @@ Make the wrapper safe in every build mode, so that a spawn needs no test for its
 
    The task gets the copy. Pointers stay as they are. A Debug build keeps the existing panic before the strip, so a mistake on a tested path still fails loudly.
 2. **Reject a pointer to a Handle holder at compile time.** A `Handle` holder is a type that holds a `Handle` by value. A pointer to a `Handle` holder in a spawn argument is a compile error. The check walks the argument type in the places of step 1. The pointer can be the argument itself, a field, an optional, an array element, or a tagged union field. The check rejects every pointer size, a slice included. The message names the argument type and the fix. The fix passes the task its own slot as `*?Leaf` and passes the `Handle` by value. `mayHoldHandle` needs `@setEvalBranchQuota`, because the walk of the large worker types exceeds the default quota of 1,000 backward branches.
-3. **Move the rules.** In `docs/rules/diagnostics.md`, the rule section "A task gets its slot by pointer" names its enforcement. The compile error rejects a violation. The strip rejects nothing. The strip makes the rule true in every build mode, because a task never gets a slot by value. Remove the standard "Each new task spawn is reached by a Debug test" from `CODING_STANDARDS.md`. Narrow the standard "A task argument holds no slot behind a pointer" to what the compile error cannot see. That is a pointer behind a pointer and a type-erased source such as `anyopaque`. It is also a field of an untagged union or an error union. A pointer behind a pointer points to a type with no `Handle` by value. That type holds a pointer to a `Handle` holder.
+   The strip cannot reach a field of an untagged union or the payload of an error union. So the check also rejects such a union in a spawn argument when a field or the payload can hold a `Handle`. It rejects a `Handle` by value and a pointer to a `Handle` holder there. The implementing agent confirms that no spawn on the current tree passes such a union.
+3. **Move the rules.** In `docs/rules/diagnostics.md`, the rule section "A task gets its slot by pointer" names its enforcement. The compile error rejects a violation. The strip rejects nothing. The strip makes the rule true in every build mode, because a task never gets a slot by value. Remove the standard "Each new task spawn is reached by a Debug test" from `CODING_STANDARDS.md`. Narrow the standard "A task argument holds no slot behind a pointer" to what the compile error cannot see. That is a pointer behind a pointer and a type-erased source such as `anyopaque`. A pointer behind a pointer points to a type with no `Handle` by value. That type holds a pointer to a `Handle` holder.
 
 ## Evidence
 
@@ -68,7 +69,7 @@ fn stripSlots(subject: anytype) void {
 ## Limits
 
 - A release build that passes a slot by mistake loses that evidence without a message. Today the same mistake lets two tasks overwrite each other's evidence. The evidence tests in `src/tui/app.zig`, `src/tui/session.zig`, `src/tui/file_enrichment.zig`, and `src/bitbucket/client.zig` read the leaf evidence on the tested paths.
-- The compile error sees a pointer at any depth of the value walk, but it does not follow a pointer. It also does not walk an untagged union or an error union. These cases and a type-erased source stay a standard in `CODING_STANDARDS.md`.
+- The compile error sees a pointer at any depth of the value walk, but it does not follow a pointer. These cases and a type-erased source stay a standard in `CODING_STANDARDS.md`. The check rejects an untagged union or an error union that can hold a `Handle`, so neither stays a standard.
 - A type split of `Handle` would make every wrong spawn a compile error. The split makes one type with a slot and one type without a slot. It changes `Client`, `Highlighter`, `Request`, and every spawn that passes a `Handle`. It is out of scope.
 - A Debug test for each worker spawn in `drainPresentationCommands` is still useful for behavior. It is not part of this rule.
 
@@ -76,6 +77,7 @@ fn stripSlots(subject: anytype) void {
 
 - [ ] A test in `src/diagnostics.zig` shows that the strip removes the slot of a `Handle` in each place of step 1. The test also shows that the strip keeps each pointer.
 - [ ] A pointer to a `Handle` holder in a spawn argument is a compile error. This includes a pointer in a field, an optional, an array element, or a tagged union field. The message names the type and the fix. A compile-error regression test or a `tests/` script that compiles a bad spawn shows it. The bad spawns have a direct pointer and a pointer in a struct field.
+- [ ] An untagged union or an error union in a spawn argument is a compile error when a field or the payload can hold a `Handle`. A bad spawn with a `Handle` in an error union payload shows it.
 - [ ] `docs/rules/diagnostics.md` names the compile error as the check that rejects a violation. It names the strip as the mechanism that makes the rule true, not as a check. `CODING_STANDARDS.md` no longer holds "Each new task spawn is reached by a Debug test". Its pointer standard names only what the compile error cannot see.
 - [ ] `python3 tools/check_agent_docs.py` and `zig build test` pass.
 
