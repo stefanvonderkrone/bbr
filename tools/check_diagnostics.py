@@ -666,6 +666,17 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--write-oom-baseline":
         root = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[1]
         found = {key: len(lines) for key, lines in bare_out_of_memory_counts(root).items()}
+        if (root / OOM_BASELINE).exists():
+            stored = count_baseline.read(root / OOM_BASELINE)
+            raised = [key for key in sorted(found) if found[key] > stored.get(key, 0)]
+            for key in raised:
+                print(
+                    f"{key} shows out_of_memory without a record. Found {found[key]}, allowed {stored.get(key, 0)}. {OOM_FIX}",
+                    file=sys.stderr,
+                )
+            if raised:
+                print(f"{OOM_BASELINE} is unchanged. The writer only lowers counts.", file=sys.stderr)
+                return 1
         count_baseline.write(root / OOM_BASELINE, OOM_HEADER, found)
         print(f"{sum(found.values())} sites in {len(found)} functions.")
         return 0

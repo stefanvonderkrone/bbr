@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -682,6 +683,55 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "}",
         ))
         self.assertEqual(self.check(text), [])
+
+
+class WriteOutOfMemoryBaselineTest(unittest.TestCase):
+    """The writer only lowers counts, so a fix cannot hide a new site in another function."""
+
+    def write(self, text, baseline=None):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "src/tui/presentation.zig"
+            source.parent.mkdir(parents=True)
+            source.write_text(text)
+            (root / "tools").mkdir()
+            path = root / checker.OOM_BASELINE
+            if baseline is not None:
+                path.write_text(baseline)
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tools/check_diagnostics.py"), "--write-oom-baseline", str(root)],
+                capture_output=True,
+                text=True,
+            )
+            stored = path.read_text() if path.exists() else None
+            return result, stored
+
+    def test_an_increase_is_rejected_and_the_file_is_unchanged(self):
+        baseline = "1 src/tui/presentation.zig queueRefresh\n"
+        second = QUEUE.replace("        self.prepare();\n", "        if (!self.prepare()) self.showError(.out_of_memory);\n")
+        result, stored = self.write(presentation(RECORDING, second), baseline)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(stored, baseline)
+        self.assertIn("src/tui/presentation.zig queueRefresh", result.stderr)
+
+    def test_a_new_function_is_rejected_when_another_function_is_fixed(self):
+        baseline = "1 src/tui/presentation.zig queueRefresh\n"
+        result, stored = self.write(presentation(RECORDING, ACCEPTED_DISCLOSURE), baseline)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(stored, baseline)
+        self.assertIn("src/tui/presentation.zig acceptAcceptedDisclosure", result.stderr)
+        self.assertNotIn("queueRefresh", result.stderr)
+
+    def test_a_decrease_is_written(self):
+        baseline = "2 src/tui/presentation.zig queueRefresh\n1 src/tui/presentation.zig acceptAcceptedDisclosure\n"
+        result, stored = self.write(presentation(RECORDING, QUEUE), baseline)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line for line in stored.splitlines() if not line.startswith("#")], ["1 src/tui/presentation.zig queueRefresh"])
+
+    def test_a_missing_baseline_is_created(self):
+        result, stored = self.write(presentation(RECORDING, QUEUE))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([line for line in stored.splitlines() if not line.startswith("#")], ["1 src/tui/presentation.zig queueRefresh"])
 
 
 if __name__ == "__main__":
