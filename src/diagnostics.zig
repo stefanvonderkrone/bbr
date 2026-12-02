@@ -81,7 +81,7 @@ pub const Handle = struct {
 
 /// `std.Io.concurrent` for production code. Two tasks that note into one slot overwrite each
 /// other's evidence. So the task gets a copy of `args` with each by-value Handle slot cleared,
-/// in every build mode, and a Debug build panics on such a slot. A type that hides a Handle
+/// in every build mode. A Debug build also panics on such a slot. A type that hides a Handle
 /// from the strip does not compile. Pass the task its own slot by pointer, bind it with
 /// `withLeaf`, and call `Handle.adopt` after the join.
 pub fn concurrent(

@@ -111,8 +111,8 @@ The operator asked for this ticket and said that rules must be enforced.
 
 ### Tests
 
-- The test "diagnostics the slot strip clears each Handle slot a task gets by value and keeps each pointer" failed first with a stub strip. It passes now.
-- `tests/task_spawn_slots_test.py` has six bad spawns and one good spawn. The bad spawns are a direct pointer, a pointer in a struct field, a slice, an error union payload, an untagged union, and a `comptime` field. All six bad spawns compiled before `f1003fd7`. All seven cases pass now.
+- `src/diagnostics.zig` has a test of the strip. Its name is "diagnostics the slot strip clears each Handle slot a task gets by value and keeps each pointer". The test failed first with a stub strip. It passes now.
+- `tests/task_spawn_slots_test.py` has six bad spawns and one good spawn. Three bad spawns are a direct pointer, a pointer in a struct field, and a slice. The other three are an error union payload, an untagged union, and a `comptime` field. All six bad spawns compiled before `f1003fd7`. All seven cases pass now.
 
 ### Checks
 
