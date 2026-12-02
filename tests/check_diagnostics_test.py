@@ -693,17 +693,19 @@ class WriteOutOfMemoryBaselineTest(unittest.TestCase):
             root = Path(temporary)
             source = root / "src/tui/presentation.zig"
             source.parent.mkdir(parents=True)
-            source.write_text(text)
+            source.write_text(text, encoding="utf-8")
             (root / "tools").mkdir()
             path = root / checker.OOM_BASELINE
             if baseline is not None:
-                path.write_text(baseline)
+                path.write_text(baseline, encoding="utf-8")
             result = subprocess.run(
                 [sys.executable, str(ROOT / "tools/check_diagnostics.py"), "--write-oom-baseline", str(root)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                timeout=60,
             )
-            stored = path.read_text() if path.exists() else None
+            stored = path.read_text(encoding="utf-8") if path.exists() else None
             return result, stored
 
     def test_an_increase_is_rejected_and_the_file_is_unchanged(self):
