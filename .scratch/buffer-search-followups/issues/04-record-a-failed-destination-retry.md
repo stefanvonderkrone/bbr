@@ -1,6 +1,6 @@
 # Record a failed destination retry
 
-Status: needs-triage
+Status: resolved
 Blocked by: none
 
 Source: the merge of `main` at `b6b31d6a` into the branch `m29-comment-overview`, commit `06e62ca9`.
@@ -125,7 +125,7 @@ Triage decides whether either check earns its place.
 
 ## Acceptance criteria
 
-- [ ] A red test, "M21 kernel failed Review Search destination retry records the dropped input once", fails on `main`.
+- [x] A red test, "M21 kernel failed Review Search destination retry records the dropped input once", fails on `main`.
   It runs with `.diagnostic_state = .on`.
   One case makes a `.review_destination` build stale and fails the queue of its retry.
   `disclosure_inputs_current = false` before the completion does both, because `DisclosureBuild.create` then fails with `error.OutOfMemory`.
@@ -136,7 +136,7 @@ Triage decides whether either check earns its place.
   After the completion, the status shows `out_of_memory`.
   The commands hold exactly one `report_diagnostic` with the cause `error.OutOfMemory`.
   `destination_pending` is false, and the Review Search Overlay stays open.
-- [ ] A red test, "M21 kernel failed card destination retry records the dropped input once", fails on `main`.
+- [x] A red test, "M21 kernel failed card destination retry records the dropped input once", fails on `main`.
   It runs with `.diagnostic_state = .on`.
   One case makes a `.card_destination` build stale and fails the queue of its retry, as above.
   Another case fails the queue of the second build with `destination_attempt` 1.
@@ -144,7 +144,7 @@ Triage decides whether either check earns its place.
   After the completion, the status shows `out_of_memory`.
   The commands hold exactly one `report_diagnostic` with the cause `error.OutOfMemory`.
   `pending_card_destination` is null, and the Submission Overlay shows again.
-- [ ] A test, "M21 kernel a failed card destination build keeps one record", passes before and after the fix.
+- [x] A test, "M21 kernel a failed card destination build keeps one record", passes before and after the fix.
   It runs with `.diagnostic_state = .on`.
   One case fails a `.card_destination` build with a cause in its `evidence`.
   After the completion, the status shows `buffer_build_failed`.
@@ -153,11 +153,95 @@ Triage decides whether either check earns its place.
   Another case lets the second build with `destination_attempt` 1 find no row for the card.
   After the completion, the status shows `no_review_item`, and the commands hold no `report_diagnostic`.
   When no test can reach that case, the ticket says why.
-- [ ] The tests do not pin the `operation` and the `phase` of the record.
+- [x] The tests do not pin the `operation` and the `phase` of the record.
   `failDroppedInput` writes `.completion` and `.admission`, but another correct fix can write other values.
-- [ ] [A dropped user input shows its failure](../../../CODING_STANDARDS.md#a-dropped-user-input-shows-its-failure) names the destination retries.
+- [x] [A dropped user input shows its failure](../../../CODING_STANDARDS.md#a-dropped-user-input-shows-its-failure) names the destination retries.
   It names the two red tests.
-- [ ] Triage records its decision on the direct `error.OutOfMemory` prongs in this ticket, the three prongs of `toggleDisclosure` included.
-- [ ] Triage records its decision on the two admissions of `acceptViewBuild` in this ticket.
-- [ ] Triage records its decision on the check option in this ticket.
-- [ ] `zig build test` exits with 0.
+- [x] Triage records its decision on the direct `error.OutOfMemory` prongs in this ticket, the three prongs of `toggleDisclosure` included.
+- [x] Triage records its decision on the two admissions of `acceptViewBuild` in this ticket.
+- [x] Triage records its decision on the check option in this ticket.
+- [x] `zig build test` exits with 0.
+
+## Triage decisions
+
+### The direct error.OutOfMemory prongs
+
+Decision: the direct prongs write a record too. The three prongs of `toggleDisclosure` are included.
+
+[A boundary records every error except error.Reported](../../../docs/rules/diagnostics.md#a-boundary-records-every-error-except-errorreported) already asks for these records.
+The fix gives the cause to the shared helpers. So each `error.OutOfMemory` caller writes one record, and no caller needs its own rule.
+A direct prong records no cause before the helper, so no prong writes a second record.
+The record of `reviewSearchAllocationFailed` has the operation `.review_search`. The record of a `.dropped` failure of `failCardDestination` has the operation `.buffer_build`.
+These helpers do not call `failDroppedInput`, because its operation `.completion` is wrong for a direct key.
+No test reads the record of a direct prong. The red tests read the same helpers through the completion paths.
+
+Two more `error.OutOfMemory` prongs of `toggleDisclosure` do not call `reviewSearchAllocationFailed`.
+One prong shows `out_of_memory` when `queueAcceptedDisclosure` fails.
+The other prong shows `out_of_memory` when `DisclosureKeys.create` fails, after it removes the queued command.
+Both prongs still write no record.
+They are not destination paths, so they are out of the scope of this ticket.
+The baseline of the branch `oom-record-check` keeps them, as the row of `toggleDisclosure` in the table of [Completion](#completion) shows.
+
+### The two admissions of acceptViewBuild
+
+Decision: this ticket covers both admissions.
+
+A failed copy of `job.disclosures` for a `.review_destination` build now calls `reviewSearchAllocationFailed` with the cause.
+A failed copy for a `.card_destination` build calls `failCardDestination` with a `.dropped` failure, so it records through the same helper.
+Each admission is one line in the same function as the queue paths.
+No test reads the record of an admission, because the tests reach the queue failures only.
+
+### The check option
+
+Decision: this ticket adds no check.
+
+The branch `oom-record-check` adds a check in `tools/check_diagnostics.py` with the baseline `tools/oom_message_baseline.txt`.
+That check counts the `out_of_memory` sites without a record in each function, and it fails when a count goes up. It is the broad option of this ticket.
+The narrower rule has the same blind spot for paths 1 and 2.
+After this fix, the shared helpers record. So a new caller of a helper cannot show `out_of_memory` without a record.
+A check of the helper callers finds nothing more.
+
+### The card failure model
+
+`failCardDestination` takes a `CardDestinationFailure`.
+Only its `.dropped` failure carries a cause, and only that failure writes a record.
+The `.buffer_build_failed` failure keeps the one record of `recordFailures` at the worker boundary.
+The `.no_review_item` failure writes no record, because no error caused it.
+So no caller can show `out_of_memory` for a card destination without a cause.
+
+## Completion
+
+Branch `fix-destination-retry-records`, from `main` at `75019080`.
+
+- Commit `8c6ce87d` adds the two red tests and the guard test.
+  Each case of the two red tests failed before the fix with "expected 1, found 0" in the record count. The status, the pending marker, and the Overlay checks passed.
+  The guard test passed before the fix.
+- Commit `223d851d` gives the cause to `reviewSearchAllocationFailed` and to the `.dropped` failure of `failCardDestination`.
+  It also updates [A dropped user input shows its failure](../../../CODING_STANDARDS.md#a-dropped-user-input-shows-its-failure) and [A boundary records every error except error.Reported](../../../docs/rules/diagnostics.md#a-boundary-records-every-error-except-errorreported).
+  After the fix, the two red tests and the guard test pass.
+
+How the tests reach each path:
+
+- Path 1 and path 3 set `disclosure_inputs_current = false` before the completion. The build is then stale, and `DisclosureBuild.create` fails in the retry.
+- Path 2 and path 4 empty the command queue to a capacity of 0. Then the next allocation of a `FailingAllocator` fails. The queue of the destination is the first allocation of that completion.
+- Path 4 uses an inline Draft on a line that the diff does not have. So the Draft sits in the collapsed outdated section, and the first card destination build finds no row.
+- The `.no_review_item` case of the guard test sets `destination_row = null` on the second build after the worker ran. No fixture makes the second build find no row, because that build opens the disclosure that the first build reported.
+
+Checks on the fix commit:
+
+- `zig build test` exits with 0.
+- `zig fmt --check src build.zig tests` passes.
+- `python3 tools/check_agent_docs.py`, `python3 tools/check_doc_symbols.py .`, `python3 tools/check_action_errors.py`, and `python3 tools/check_diagnostics.py` pass.
+
+This fix changes the baseline `tools/oom_message_baseline.txt` of the branch `oom-record-check`.
+The second of the two branches to merge must lower these rows.
+
+| Function in `src/tui/presentation.zig` | Old count | New count |
+| --- | --- | --- |
+| `acceptViewBuild` | 3 | 0 |
+| `jumpToSubmissionCard` | 1 | 0 |
+| `openReviewSearchOccurrence` | 2 | 0 |
+| `retryContentBuild` | 1 | 0 |
+| `toggleDisclosure` | 5 | 2 |
+
+The branch `m29-comment-overview` must give the cause to `queueOverviewDestination` in the same way when it merges `main`.
