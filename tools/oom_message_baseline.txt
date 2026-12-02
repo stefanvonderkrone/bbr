@@ -5,7 +5,6 @@
 2 src/tui/presentation.zig acceptPreparedSession
 1 src/tui/presentation.zig acceptRecoveryCheck
 1 src/tui/presentation.zig acceptReviewSearchScanned
-3 src/tui/presentation.zig acceptViewBuild
 1 src/tui/presentation.zig activateMouseTarget
 1 src/tui/presentation.zig advanceAfterPolicyCheck
 1 src/tui/presentation.zig applyAction
@@ -16,14 +15,12 @@
 1 src/tui/presentation.zig focusFile
 1 src/tui/presentation.zig insertBufferSearch
 1 src/tui/presentation.zig insertReviewSearch
-1 src/tui/presentation.zig jumpToSubmissionCard
 1 src/tui/presentation.zig openBufferSearch
 1 src/tui/presentation.zig openBufferSearchOccurrence
 1 src/tui/presentation.zig openDraftEditComposer
 1 src/tui/presentation.zig openEditComposer
 8 src/tui/presentation.zig openInlineComposer
 4 src/tui/presentation.zig openReviewSearch
-2 src/tui/presentation.zig openReviewSearchOccurrence
 1 src/tui/presentation.zig publishPreferences
 2 src/tui/presentation.zig queueClipboard
 1 src/tui/presentation.zig queueRefresh
@@ -32,13 +29,12 @@
 1 src/tui/presentation.zig resize
 1 src/tui/presentation.zig resolveUnknownAsUnpublished
 1 src/tui/presentation.zig resumePostDraftLaunch
-1 src/tui/presentation.zig retryContentBuild
 2 src/tui/presentation.zig revealActiveFile
 1 src/tui/presentation.zig saveComposer
 1 src/tui/presentation.zig saveComposerEdit
 2 src/tui/presentation.zig sidebarLeft
 1 src/tui/presentation.zig sidebarRight
 3 src/tui/presentation.zig startCommentEdit
-5 src/tui/presentation.zig toggleDisclosure
+2 src/tui/presentation.zig toggleDisclosure
 1 src/tui/presentation.zig toggleIsolation
 4 src/tui/presentation.zig yank
