@@ -8760,6 +8760,8 @@ pub const Presentation = struct {
     const CardDestinationFailure = union(enum) {
         /// The destination work cannot allocate. The cause has no record yet.
         dropped: anyerror,
+        /// The change from the Comment Overview to the DiffPane failed. The cause has no record yet.
+        diff_pane_failed: anyerror,
         /// The build failed. The worker boundary has its record.
         buffer_build_failed,
         /// The second build finds no row for the card. No error caused it.
@@ -8773,6 +8775,7 @@ pub const Presentation = struct {
                 self.reportFailure(.buffer_build, .prepare, err, source);
                 self.showError(.out_of_memory);
             },
+            .diff_pane_failed => |err| self.failDroppedInput(err, source),
             .buffer_build_failed => self.showError(.buffer_build_failed),
             .no_review_item => self.showError(.no_review_item),
         }
@@ -8803,7 +8806,7 @@ pub const Presentation = struct {
     }
 
     fn landOnCard(self: *Presentation, published: *Published, row: usize) void {
-        self.showDiffPane(published) catch |err| return self.failCardDestination(published, .{ .dropped = err }, @src());
+        self.showDiffPane(published) catch |err| return self.failCardDestination(published, .{ .diff_pane_failed = err }, @src());
         published.pending_review_location = null;
         if (published.buffer_search.active != null) {
             published.buffer_search.active = null;
@@ -39071,7 +39074,10 @@ test "M29 overview a failed DiffPane change during a Draft jump shows the Submis
     try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
     try testing.expectEqual(ActionError.out_of_memory, presentation.projection().action_error.?);
     try testing.expect(presentation.projection().submission_tree != null);
-    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+    const record = try takeOnlyTestRecord(&presentation);
+    try testing.expectEqual(bbr.diagnostic.Operation.completion, record.operation);
+    try testing.expectEqual(bbr.diagnostic.Phase.admission, record.phase);
+    try testing.expectEqual(error.OutOfMemory, record.cause.zig);
 }
 
 fn takeOverviewDestination(presentation: *Presentation) !*DisclosureBuild {
