@@ -8632,13 +8632,30 @@ pub const Presentation = struct {
         else
             null;
         self.queueCardDestination(published, owner, required, isolated, 0) catch |err| switch (err) {
-            error.OutOfMemory => self.failCardDestination(published, .out_of_memory),
+            error.OutOfMemory => self.failCardDestination(published, .{ .dropped = err }, @src()),
         };
     }
 
-    fn failCardDestination(self: *Presentation, published: *Published, err: ActionError) void {
+    /// Why a card destination ends without a jump.
+    const CardDestinationFailure = union(enum) {
+        /// The destination work cannot allocate. The cause has no record yet.
+        dropped: anyerror,
+        /// The build failed. The worker boundary has its record.
+        buffer_build_failed,
+        /// The second build finds no row for the card. No error caused it.
+        no_review_item,
+    };
+
+    fn failCardDestination(self: *Presentation, published: *Published, failure: CardDestinationFailure, comptime source: std.builtin.SourceLocation) void {
         published.pending_card_destination = null;
-        self.showError(err);
+        switch (failure) {
+            .dropped => |err| {
+                self.reportFailure(.buffer_build, .prepare, err, source);
+                self.showError(.out_of_memory);
+            },
+            .buffer_build_failed => self.showError(.buffer_build_failed),
+            .no_review_item => self.showError(.no_review_item),
+        }
         if (self.submission_tree) |tree| if (OwnedReviewIdentity.eql(tree.key, published.key)) {
             tree.hidden = false;
         };
@@ -9850,7 +9867,7 @@ pub const Presentation = struct {
             }
             const isolated = if (published.isolated_file != null) source.file_index else null;
             self.queueReviewSearchDestination(published, preferences, isolated, required, source.file_index) catch |err| switch (err) {
-                error.OutOfMemory => return self.reviewSearchAllocationFailed(),
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
             return;
         }
@@ -9892,7 +9909,7 @@ pub const Presentation = struct {
             if (!found) required.append(.outdated_review);
         }
         self.queueReviewSearchDestination(published, preferences, isolated, required, null) catch |err| switch (err) {
-            error.OutOfMemory => return self.reviewSearchAllocationFailed(),
+            error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
         };
     }
 
@@ -9910,7 +9927,8 @@ pub const Presentation = struct {
         self.commands.insertAssumeCapacity(0, .{ .build_buffer_disclosure = job });
     }
 
-    fn reviewSearchAllocationFailed(self: *Presentation) void {
+    fn reviewSearchAllocationFailed(self: *Presentation, err: anyerror, comptime source: std.builtin.SourceLocation) void {
+        self.reportFailure(.review_search, .prepare, err, source);
         self.showError(.out_of_memory);
     }
 
@@ -10617,7 +10635,7 @@ pub const Presentation = struct {
             if (job.kind == .view) published.pending_view = null;
             if (job.kind == .draft_save) published.pending_draft_save = null;
             if (job.kind == .draft_mutation) published.pending_draft_mutation = null;
-            if (job.kind == .card_destination) return self.failCardDestination(published, .buffer_build_failed);
+            if (job.kind == .card_destination) return self.failCardDestination(published, .buffer_build_failed, @src());
             const dropped_location = releaseEnrichments(published, job.enrichments.items);
             const speculative = job.kind == .enrichment and EnrichedFile.allSpeculative(job.enrichments.items);
             if (!job.kind.isMaintenance() or dropped_location) {
@@ -10638,8 +10656,7 @@ pub const Presentation = struct {
             disclosures.appendSlice(self.allocator, job.disclosures) catch |err| switch (err) {
                 error.OutOfMemory => {
                     published.review_search.destination_pending = false;
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.reviewSearchAllocationFailed(err, @src());
                 },
             };
             if (job.review_snapshot.?.occurrences[job.destination_occurrence.?].location == .source and
@@ -10657,13 +10674,13 @@ pub const Presentation = struct {
                     // isolation left out. Build once more with it.
                     const required = job.projection.?.body_disclosures.get(job.destination_card.?) orelse SearchDisclosureSet{};
                     self.queueCardDestination(published, job.destination_card.?, required, null, 1) catch |err| switch (err) {
-                        error.OutOfMemory => self.failCardDestination(published, .out_of_memory),
+                        error.OutOfMemory => self.failCardDestination(published, .{ .dropped = err }, @src()),
                     };
-                } else self.failCardDestination(published, .no_review_item);
+                } else self.failCardDestination(published, .no_review_item, @src());
                 return;
             }
             disclosures.appendSlice(self.allocator, job.disclosures) catch |err| switch (err) {
-                error.OutOfMemory => return self.failCardDestination(published, .out_of_memory),
+                error.OutOfMemory => return self.failCardDestination(published, .{ .dropped = err }, @src()),
             };
         }
         const parent_reposted = if (job.new_draft) |draft| published.persistPreparedDraft(self.dependencies.reviews, draft) catch |err| {
@@ -10922,7 +10939,7 @@ pub const Presentation = struct {
                 },
             },
             .card_destination => self.queueCardDestination(published, job.destination_card.?, job.target.add, job.isolated_file, job.destination_attempt) catch |err| switch (err) {
-                error.OutOfMemory => self.failCardDestination(published, .out_of_memory),
+                error.OutOfMemory => self.failCardDestination(published, .{ .dropped = err }, @src()),
             },
             else => self.retryViewBuild(published, job),
         }
@@ -13647,7 +13664,7 @@ pub const Presentation = struct {
             var updated: std.ArrayList(buffer_mod.DisclosureKey) = .empty;
             defer updated.deinit(self.allocator);
             updated.appendSlice(self.allocator, baseline.items()) catch |err| switch (err) {
-                error.OutOfMemory => return self.reviewSearchAllocationFailed(),
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
             var found: ?usize = null;
             for (updated.items, 0..) |entry, index| if (std.meta.eql(entry, key)) {
@@ -13662,10 +13679,10 @@ pub const Presentation = struct {
             if (expanded) {
                 if (found) |index| _ = updated.orderedRemove(index);
             } else if (found == null) updated.append(self.allocator, key) catch |err| switch (err) {
-                error.OutOfMemory => return self.reviewSearchAllocationFailed(),
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
             saved = updated.toOwnedSlice(self.allocator) catch |err| switch (err) {
-                error.OutOfMemory => return self.reviewSearchAllocationFailed(),
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
         }
         defer if (saved) |keys| self.allocator.free(keys);
@@ -32403,6 +32420,186 @@ fn expectFailedEnrichmentQueue(failure: enum { queue, snapshot, merge }) !void {
     try testing.expect(presentation.published.?.session.enrichment.file(dropped.file_index).new == .pending);
     try testing.expectEqual(@as(?ActionError, .buffer_search_invalid_query), presentation.projection().action_error);
     try expectCompletionAllocationRecord(&presentation);
+}
+
+test "M21 kernel failed Review Search destination retry records the dropped input once" {
+    for ([_]enum { stale_destination, evicted_file }{ .stale_destination, .evicted_file }) |path| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var failing = testing.FailingAllocator.init(testing.allocator, .{});
+        var presentation = try Presentation.init(failing.allocator(), .{
+            .reviews = store.store(),
+            .inactive_file_cache_max_bytes = 1,
+        }, .{
+            .diagnostic_state = .on,
+            .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testManyFileSession(testing.allocator, 1, 16) },
+        });
+        defer presentation.deinit();
+        const other = try openTestEvictedReviewSearchHit(&presentation);
+        var worker = presentation.takeCommand().?.build_buffer_disclosure;
+        try testing.expectEqual(DisclosureBuild.Kind.enrichment, worker.kind);
+        if (path == .stale_destination) {
+            worker.build();
+            try presentation.dispatch(.{ .buffer_disclosure_built = worker });
+            worker = presentation.takeCommand().?.build_buffer_disclosure;
+            try testing.expectEqual(DisclosureBuild.Kind.review_destination, worker.kind);
+        }
+        worker.build();
+        _ = drainTestCommands(&presentation);
+        presentation.commands.deinit(presentation.allocator);
+        presentation.commands = .empty;
+        try failTestEnrichment(&presentation, other);
+        try testing.expectEqual(@as(?ActionError, .file_enrichment_launch_failed), presentation.projection().action_error);
+        switch (path) {
+            .stale_destination => presentation.published.?.disclosure_inputs_current = false,
+            .evicted_file => failing.fail_index = failing.alloc_index,
+        }
+        try presentation.dispatch(.{ .buffer_disclosure_built = worker });
+        failing.fail_index = std.math.maxInt(usize);
+        try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+        try testing.expect(!presentation.published.?.review_search.destination_pending);
+        try testing.expect(presentation.projection().review_search != null);
+        try expectOneOutOfMemoryRecord(&presentation);
+    }
+}
+
+/// Opens a Review Search hit in a File that the cache evicted, and delivers
+/// the File Enrichment of that File. The enrichment build is next in the
+/// queue. Returns the queued File Enrichment of another File.
+fn openTestEvictedReviewSearchHit(presentation: *Presentation) !EnrichFile {
+    const storage = &presentation.published.?.session.enrichment;
+    try presentation.dispatch(.{ .action = .open_review_search });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'n', .text = "new" } });
+    try runReviewSearchTestWork(presentation, std.math.maxInt(usize));
+    var other: ?EnrichFile = null;
+    const file_index = for (0..64) |_| {
+        try presentation.dispatch(.{ .action = .next_review_search_occurrence });
+        const view = presentation.projection().review_search.?;
+        const location = view.results[view.selected.?].occurrence.location;
+        if (location != .source or storage.file(location.source.file_index).new != .pending) continue;
+        if (other) |command| {
+            if (location.source.file_index != command.file_index) break location.source.file_index;
+        } else {
+            try runReviewSearchTestWork(presentation, 0);
+            other = presentation.takeCommand().?.enrich_file;
+        }
+    } else return error.TestUnexpectedResult;
+    try presentation.dispatch(.{ .action = .open_search_occurrence });
+    try runReviewSearchTestWork(presentation, 0);
+    const enrichment = presentation.takeCommand().?.enrich_file;
+    try testing.expectEqual(file_index, enrichment.file_index);
+    try deliverTestEnrichment(presentation, enrichment);
+    return other.?;
+}
+
+test "M21 kernel failed card destination retry records the dropped input once" {
+    for ([_]enum { stale_destination, second_build }{ .stale_destination, .second_build }) |path| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+        defer locks.deinit();
+        var failing = testing.FailingAllocator.init(testing.allocator, .{});
+        var presentation = try initTestCardDestination(&store, &locks, failing.allocator(), if (path == .second_build) .outdated else .visible);
+        defer presentation.deinit();
+        try startTestCardDestination(&presentation);
+        const worker = presentation.takeCommand().?.build_buffer_disclosure;
+        try testing.expectEqual(DisclosureBuild.Kind.card_destination, worker.kind);
+        worker.build();
+        _ = drainTestCommands(&presentation);
+        presentation.commands.deinit(presentation.allocator);
+        presentation.commands = .empty;
+        switch (path) {
+            .stale_destination => presentation.published.?.disclosure_inputs_current = false,
+            .second_build => failing.fail_index = failing.alloc_index,
+        }
+        try presentation.dispatch(.{ .buffer_disclosure_built = worker });
+        failing.fail_index = std.math.maxInt(usize);
+        try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+        try testing.expect(presentation.published.?.pending_card_destination == null);
+        try testing.expect(presentation.projection().submission_tree != null);
+        try expectOneOutOfMemoryRecord(&presentation);
+    }
+}
+
+test "M21 kernel a failed card destination build keeps one record" {
+    for ([_]enum { failed_build, no_row }{ .failed_build, .no_row }) |path| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+        defer locks.deinit();
+        var presentation = try initTestCardDestination(&store, &locks, testing.allocator, if (path == .no_row) .outdated else .visible);
+        defer presentation.deinit();
+        try startTestCardDestination(&presentation);
+        var command = presentation.takeCommand().?;
+        switch (path) {
+            .failed_build => try presentation.dispatch(try command.launchFailed(error.TestLaunchFailure)),
+            .no_row => {
+                command.build_buffer_disclosure.build();
+                try presentation.dispatch(.{ .buffer_disclosure_built = command.build_buffer_disclosure });
+                const second = presentation.takeCommand().?.build_buffer_disclosure;
+                try testing.expectEqual(DisclosureBuild.Kind.card_destination, second.kind);
+                second.build();
+                // The worker found no row for the card.
+                second.destination_row = null;
+                try presentation.dispatch(.{ .buffer_disclosure_built = second });
+            },
+        }
+        const shown: ActionError = if (path == .no_row) .no_review_item else .buffer_build_failed;
+        try testing.expectEqual(@as(?ActionError, shown), presentation.projection().action_error);
+        try testing.expect(presentation.published.?.pending_card_destination == null);
+        try testing.expect(presentation.projection().submission_tree != null);
+        try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+    }
+}
+
+const TestCardDraft = enum {
+    /// The first card destination build has the row of the Draft.
+    visible,
+    /// The Draft sits in the collapsed outdated section, so the first card
+    /// destination build finds no row.
+    outdated,
+};
+
+fn initTestCardDestination(store: *bbr.review.InMemoryStore, locks: *bbr.review.InMemorySubmissionLocks, allocator: Allocator, draft: TestCardDraft) !Presentation {
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    const line: u32 = if (draft == .outdated) 99 else 1;
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "on b", .scope = .{ .@"inline" = .{ .path = "b.zig", .to = line, .commit = "source" } } });
+    return Presentation.init(allocator, .{
+        .reviews = store.store(),
+        .submission_locks = locks.locks(),
+    }, .{
+        .diagnostic_state = .on,
+        .initial = .{ .key = key, .session = try testTwoFileSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 100, .rows = 30 },
+    });
+}
+
+/// Fails the Submission of the sole Draft on `b.zig` while File isolation
+/// hides `b.zig`, and presses the Enter key on the Draft in the Submission
+/// Overlay. The card destination build is next in the queue.
+fn startTestCardDestination(presentation: *Presentation) !void {
+    try failSoleDraftSubmission(presentation, try OwnedReviewIdentity.init("workspace", "repo", 1), try testTwoFileSession(testing.allocator, 1));
+    try presentation.dispatch(.{ .action = .isolate });
+    try completeNextDisclosureBuild(presentation);
+    _ = drainTestCommands(presentation);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testing.expect(presentation.projection().submission_tree == null);
+    while (presentation.commands.items.len > 0 and presentation.commands.items[0] != .build_buffer_disclosure) {
+        var other = presentation.takeCommand().?;
+        other.deinit();
+    }
+}
+
+fn expectOneOutOfMemoryRecord(presentation: *Presentation) !void {
+    var records: usize = 0;
+    while (presentation.takeCommand()) |next| {
+        var command = next;
+        defer command.deinit();
+        if (command != .report_diagnostic) continue;
+        records += 1;
+        try testing.expectEqual(bbr.diagnostic.Cause{ .zig = error.OutOfMemory }, command.report_diagnostic.cause);
+    }
+    try testing.expectEqual(@as(usize, 1), records);
 }
 
 fn expectDroppedInputRecord(presentation: *Presentation) !void {
