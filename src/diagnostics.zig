@@ -79,57 +79,64 @@ pub const Handle = struct {
     }
 };
 
-/// `std.Io.concurrent` for production code. A task never shares a slot: two tasks that note
-/// into one slot overwrite each other's evidence. So no `Handle` in `args` carries a slot.
-/// The spawner passes the task its own slot by pointer, the task binds it with `withLeaf`,
-/// and the spawner calls `Handle.adopt` after the join. A Debug build panics on a Handle
-/// with a slot in `args`.
+/// `std.Io.concurrent` for production code. Two tasks that note into one slot overwrite each
+/// other's evidence. So the task gets a copy of `args` with each by-value Handle slot cleared,
+/// in every build mode, and a Debug build panics on such a slot. Pass the task its own slot
+/// by pointer, bind it with `withLeaf`, and call `Handle.adopt` after the join.
 pub fn concurrent(
     io: std.Io,
     function: anytype,
     args: std.meta.ArgsTuple(@TypeOf(function)),
 ) std.Io.ConcurrentError!std.Io.Future(@typeInfo(@TypeOf(function)).@"fn".return_type.?) {
-    rejectSharedSlot(args);
-    return io.concurrent(function, args);
+    var task_args = args;
+    rejectSharedSlot(stripSlots(&task_args));
+    return io.concurrent(function, task_args);
 }
 
-/// `std.Io.Select.concurrent` with the check of `concurrent`.
+/// Copies and strips slots like `concurrent`, with the same Debug panic.
 pub fn selectConcurrent(
     select: anytype,
     comptime field: @TypeOf(select.*).Field,
     function: anytype,
     args: std.meta.ArgsTuple(@TypeOf(function)),
 ) std.Io.ConcurrentError!void {
-    rejectSharedSlot(args);
-    return select.concurrent(field, function, args);
+    var task_args = args;
+    rejectSharedSlot(stripSlots(&task_args));
+    return select.concurrent(field, function, task_args);
 }
 
-fn rejectSharedSlot(args: anytype) void {
-    if (builtin.mode != .Debug) return;
-    if (holdsSlot(args)) @panic("a concurrent task got a diagnostics.Handle with an evidence slot. " ++
+fn rejectSharedSlot(cleared: bool) void {
+    if (builtin.mode == .Debug and cleared) @panic("a concurrent task got a diagnostics.Handle with an evidence slot. " ++
         "Pass it withLeaf(null), give the task its own slot by pointer, and adopt that slot after the join.");
 }
 
-/// Whether `subject` holds a `Handle` with a slot, in itself, a field, an optional, an array
-/// element, or the active field of a tagged union. A pointer is not followed.
-pub fn holdsSlot(subject: anytype) bool {
-    const T = @TypeOf(subject);
-    if (T == Handle) return subject.leaf != null;
+fn stripSlots(subject: anytype) bool {
+    const T = @TypeOf(subject.*);
+    if (T == Handle) {
+        const cleared = subject.leaf != null;
+        subject.leaf = null;
+        return cleared;
+    }
     if (comptime !mayHoldHandle(T)) return false;
+    var cleared = false;
     switch (@typeInfo(T)) {
         .@"struct" => |info| inline for (info.fields) |field| {
-            if (!field.is_comptime and holdsSlot(@field(subject, field.name))) return true;
+            if (!field.is_comptime) cleared = stripSlots(&@field(subject.*, field.name)) or cleared;
         },
-        .optional => if (subject) |child| return holdsSlot(child),
-        .array => for (subject) |item| {
-            if (holdsSlot(item)) return true;
+        .optional => if (subject.*) |*child| {
+            cleared = stripSlots(child);
         },
-        .@"union" => switch (subject) {
-            inline else => |payload| return holdsSlot(payload),
+        .array => for (subject) |*item| {
+            cleared = stripSlots(item) or cleared;
+        },
+        .@"union" => |info| if (comptime info.tag_type != null) {
+            switch (subject.*) {
+                inline else => |*payload| cleared = stripSlots(payload),
+            }
         },
         else => {},
     }
-    return false;
+    return cleared;
 }
 
 fn mayHoldHandle(comptime T: type) bool {
@@ -388,19 +395,30 @@ test "diagnostics a boundary that records error.Reported writes no second record
     try testing.expectEqual(@as(u64, 2), sink.sequence);
 }
 
-test "diagnostics a task argument holds a slot only through a Handle with a slot" {
+test "diagnostics the slot strip clears each Handle slot a task gets by value and keeps each pointer" {
     var slot: ?Leaf = null;
-    const Client = struct { diagnostic: Handle, retries: [2]u8 = .{ 0, 0 } };
+    var own: ?Leaf = null;
+    const Client = struct { diagnostic: Handle, own: *?Leaf, retries: [2]u8 = .{ 0, 0 } };
     const Work = union(enum) { idle, fetch: Client };
+    const Args = struct { Handle, Client, ?Client, [2]Handle, Work, *?Leaf, []const u8 };
     const with_slot: Handle = (Handle{}).withLeaf(&slot);
-    const without_slot: Handle = .{};
-    try std.testing.expect(holdsSlot(.{ with_slot, 1 }));
-    try std.testing.expect(holdsSlot(.{ @as(u8, 1), Client{ .diagnostic = with_slot } }));
-    try std.testing.expect(holdsSlot(.{@as(?Client, .{ .diagnostic = with_slot })}));
-    try std.testing.expect(holdsSlot(.{[_]Handle{ without_slot, with_slot }}));
-    try std.testing.expect(holdsSlot(.{Work{ .fetch = .{ .diagnostic = with_slot } }}));
-    try std.testing.expect(!holdsSlot(.{ without_slot, Client{ .diagnostic = without_slot }, Work.idle, &slot }));
-    try std.testing.expect(!holdsSlot(.{ with_slot.withLeaf(null), @as(?Client, null) }));
+    const client: Client = .{ .diagnostic = with_slot, .own = &own };
+    var args: Args = .{ with_slot, client, client, .{ .{}, with_slot }, .{ .fetch = client }, &own, "page" };
+    try testing.expect(stripSlots(&args));
+    try testing.expectEqual(null, args[0].leaf);
+    try testing.expectEqual(null, args[1].diagnostic.leaf);
+    try testing.expectEqual(null, args[2].?.diagnostic.leaf);
+    try testing.expectEqual(null, args[3][1].leaf);
+    try testing.expectEqual(null, args[4].fetch.diagnostic.leaf);
+    try testing.expectEqual(&own, args[1].own);
+    try testing.expectEqual(&own, args[2].?.own);
+    try testing.expectEqual(&own, args[4].fetch.own);
+    try testing.expectEqual(&own, args[5]);
+    try testing.expectEqualStrings("page", args[6]);
+
+    var clean: Args = .{ .{}, .{ .diagnostic = .{}, .own = &own }, null, .{ .{}, .{} }, .idle, &slot, "" };
+    try testing.expect(!stripSlots(&clean));
+    try testing.expectEqual(&slot, clean[5]);
 }
 
 test "diagnostics a boundary record takes the leaf evidence of its own error once" {
