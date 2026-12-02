@@ -81,25 +81,28 @@ pub const Handle = struct {
 
 /// `std.Io.concurrent` for production code. Two tasks that note into one slot overwrite each
 /// other's evidence. So the task gets a copy of `args` with each by-value Handle slot cleared,
-/// in every build mode, and a Debug build panics on such a slot. Pass the task its own slot
-/// by pointer, bind it with `withLeaf`, and call `Handle.adopt` after the join.
+/// in every build mode, and a Debug build panics on such a slot. A type that hides a Handle
+/// from the strip does not compile. Pass the task its own slot by pointer, bind it with
+/// `withLeaf`, and call `Handle.adopt` after the join.
 pub fn concurrent(
     io: std.Io,
     function: anytype,
     args: std.meta.ArgsTuple(@TypeOf(function)),
 ) std.Io.ConcurrentError!std.Io.Future(@typeInfo(@TypeOf(function)).@"fn".return_type.?) {
+    comptime checkTaskArgs(@TypeOf(args));
     var task_args = args;
     rejectSharedSlot(stripSlots(&task_args));
     return io.concurrent(function, task_args);
 }
 
-/// Copies and strips slots like `concurrent`, with the same Debug panic.
+/// Copies and strips slots like `concurrent`, with the same compile check and Debug panic.
 pub fn selectConcurrent(
     select: anytype,
     comptime field: @TypeOf(select.*).Field,
     function: anytype,
     args: std.meta.ArgsTuple(@TypeOf(function)),
 ) std.Io.ConcurrentError!void {
+    comptime checkTaskArgs(@TypeOf(args));
     var task_args = args;
     rejectSharedSlot(stripSlots(&task_args));
     return select.concurrent(field, function, task_args);
@@ -140,17 +143,54 @@ fn stripSlots(subject: anytype) bool {
 }
 
 fn mayHoldHandle(comptime T: type) bool {
+    @setEvalBranchQuota(100_000);
     if (T == Handle) return true;
     return switch (@typeInfo(T)) {
         .@"struct" => |info| inline for (info.fields) |field| {
-            if (!field.is_comptime and mayHoldHandle(field.type)) break true;
+            if (mayHoldHandle(field.type)) break true;
         } else false,
         .optional => |info| mayHoldHandle(info.child),
         .array => |info| mayHoldHandle(info.child),
-        .@"union" => |info| info.tag_type != null and inline for (info.fields) |field| {
+        .@"union" => |info| inline for (info.fields) |field| {
             if (mayHoldHandle(field.type)) break true;
         } else false,
+        .error_union => |info| mayHoldHandle(info.payload),
         else => false,
+    };
+}
+
+fn checkTaskArgs(comptime Args: type) void {
+    @setEvalBranchQuota(100_000);
+    for (@typeInfo(Args).@"struct".fields, 0..) |argument, index| {
+        if (unreachableSlotType(argument.type)) |offending| {
+            @compileError(std.fmt.comptimePrint(
+                "task argument {d} of type {s} holds {s}, which the slot strip cannot reach. " ++
+                    "Pass the Handle by value, and give the task its own slot as *?Leaf.",
+                .{ index, @typeName(argument.type), @typeName(offending) },
+            ));
+        }
+    }
+}
+
+fn unreachableSlotType(comptime T: type) ?type {
+    if (T == Handle) return null;
+    return switch (@typeInfo(T)) {
+        .pointer => |info| if (mayHoldHandle(info.child)) T else null,
+        .@"struct" => |info| for (info.fields) |field| {
+            if (field.is_comptime and mayHoldHandle(field.type)) break T;
+            if (unreachableSlotType(field.type)) |offending| break offending;
+        } else null,
+        .optional => |info| unreachableSlotType(info.child),
+        .array => |info| unreachableSlotType(info.child),
+        .@"union" => |info| blk: {
+            if (info.tag_type == null and mayHoldHandle(T)) break :blk T;
+            for (info.fields) |field| {
+                if (unreachableSlotType(field.type)) |offending| break :blk offending;
+            }
+            break :blk null;
+        },
+        .error_union => |info| if (mayHoldHandle(T)) T else unreachableSlotType(info.payload),
+        else => null,
     };
 }
 
