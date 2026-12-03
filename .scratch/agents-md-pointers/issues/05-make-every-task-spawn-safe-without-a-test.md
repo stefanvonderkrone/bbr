@@ -1,6 +1,6 @@
 # Make every task spawn safe without a test
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 ## Problem
@@ -76,12 +76,12 @@ fn stripSlots(subject: anytype) void {
 
 ## Acceptance criteria
 
-- [ ] A test in `src/diagnostics.zig` shows that the strip removes the slot of a `Handle` in each place of step 1. The test also shows that the strip keeps each pointer.
-- [ ] A pointer to a `Handle` holder in a spawn argument is a compile error. This includes a pointer in a field, an optional, an array element, or a tagged union field. The message names the type and the fix. A compile-error regression test or a `tests/` script that compiles a bad spawn shows it. The bad spawns have a direct pointer and a pointer in a struct field.
-- [ ] A spawn argument with an untagged union or an error union is a compile error. This holds when a field or the payload can hold a `Handle`. A bad spawn with a `Handle` in an error union payload shows it.
-- [ ] A spawn argument with a `comptime` struct field that can hold a `Handle` is a compile error. A bad spawn with a `comptime` field of type `Handle` shows it.
-- [ ] `docs/rules/diagnostics.md` names the compile error as the check that rejects a violation. It names the strip as the mechanism that makes the rule true, not as a check. `CODING_STANDARDS.md` no longer holds "Each new task spawn is reached by a Debug test". Its pointer standard names only what the compile error cannot see.
-- [ ] `python3 tools/check_agent_docs.py` and `zig build test` pass.
+- [x] A test in `src/diagnostics.zig` shows that the strip removes the slot of a `Handle` in each place of step 1. The test also shows that the strip keeps each pointer.
+- [x] A pointer to a `Handle` holder in a spawn argument is a compile error. This includes a pointer in a field, an optional, an array element, or a tagged union field. The message names the type and the fix. A compile-error regression test or a `tests/` script that compiles a bad spawn shows it. The bad spawns have a direct pointer and a pointer in a struct field.
+- [x] A spawn argument with an untagged union or an error union is a compile error. This holds when a field or the payload can hold a `Handle`. A bad spawn with a `Handle` in an error union payload shows it.
+- [x] A spawn argument with a `comptime` struct field that can hold a `Handle` is a compile error. A bad spawn with a `comptime` field of type `Handle` shows it.
+- [x] `docs/rules/diagnostics.md` names the compile error as the check that rejects a violation. It names the strip as the mechanism that makes the rule true, not as a check. `CODING_STANDARDS.md` no longer holds "Each new task spawn is reached by a Debug test". Its pointer standard names only what the compile error cannot see.
+- [x] `python3 tools/check_agent_docs.py` and `zig build test` pass.
 
 ## Comments
 
@@ -93,3 +93,29 @@ The operator asked for this ticket and said that rules must be enforced.
 
 - The first proposal recorded each reached spawn site in a test build and failed `zig build test` on an unreached site. Triage rejected it. The `zig_test` runs are cached. The sites sit in at least 8 test binaries. The record hand-off depends on build-system internals.
 - The operator chose the strip and the compile error. The file name changed with the scope. `CODING_STANDARDS.md` links the new name.
+
+## Completion
+
+### Changes
+
+- `e5a5e332` adds the slot strip to `diagnostics.concurrent` and `diagnostics.selectConcurrent`. `stripSlots` replaces `holdsSlot`. It returns true when it clears a slot. A Debug build panics then.
+- `f1003fd7` adds the compile check `checkTaskArgs` and `tests/task_spawn_slots_test.py`. `mayHoldHandle` now reads `comptime` fields, untagged unions, and error unions.
+- `7447c374` moves the rules. It updates `docs/rules/diagnostics.md`, `CODING_STANDARDS.md`, ADR-0014, and the fix text of `tools/check_task_spawns.py`.
+
+### Decisions
+
+- The Debug panic runs after the strip, not before it. The strip result tells if a slot was set. So one walk does both jobs, and `holdsSlot` is gone.
+- The union and `comptime` parts of step 2 work as the ticket says. No real spawn passes such an argument, and no real spawn is rejected.
+- ADR-0014 described the Debug check as current. The ADR now describes the strip and the compile check.
+- `tools/check_task_spawns.py` did not depend on the removed standard. Only its fix text changed. No check code was dead.
+
+### Tests
+
+- `src/diagnostics.zig` has a test of the strip. Its name is "diagnostics the slot strip clears each Handle slot a task gets by value and keeps each pointer". The test failed first with a stub strip. It passes now.
+- `tests/task_spawn_slots_test.py` has six bad spawns and one good spawn. Three bad spawns are a direct pointer, a pointer in a struct field, and a slice. The other three are an error union payload, an untagged union, and a `comptime` field. All six bad spawns compiled before `f1003fd7`. All seven cases pass now.
+
+### Checks
+
+- `zig build test` passed with exit code 0.
+- `zig fmt --check src build.zig tests` passed.
+- `python3 tools/check_agent_docs.py`, `python3 tools/check_doc_symbols.py .`, `python3 tools/check_diagnostics.py`, and `python3 tools/check_task_spawns.py` passed.
