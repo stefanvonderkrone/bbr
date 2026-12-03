@@ -13,3 +13,4 @@ The operator filed them on 2026-11-16.
 ## Decisions so far
 
 - 2026-12-01 triage: tickets 01 and 02 are `ready-for-human`. Each ticket names the product question and a recommended answer.
+- 2026-12-03. Ticket 01 adds `clear_buffer_search` through `g /` and the Command Palette without a current key change.

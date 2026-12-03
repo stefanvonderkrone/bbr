@@ -8664,7 +8664,7 @@ pub const Presentation = struct {
             if (self.published) |published| published.pending_review_location = null;
         }
         if (action == .select_old_version or action == .select_new_version or action == .toggle_layout or
-            action == .open_buffer_search or action == .open_review_search or action == .next_search_occurrence or action == .previous_search_occurrence)
+            action == .open_buffer_search or action == .clear_buffer_search or action == .open_review_search or action == .next_search_occurrence or action == .previous_search_occurrence)
             if (self.published) |published| {
                 published.pending_review_location = null;
             };
@@ -8811,6 +8811,33 @@ pub const Presentation = struct {
                 }
             },
             .open_buffer_search => self.openBufferSearch(),
+            .clear_buffer_search => {
+                if (published.buffer_search.accepted_query) |*query| query.deinit(self.allocator);
+                if (published.buffer_search.accepted_batch) |*batch| batch.deinit(self.allocator);
+                if (published.buffer_search.accepted_ranges) |ranges| std.heap.page_allocator.free(ranges);
+                if (published.buffer_search.accepted_navigation_rows) |rows| std.heap.page_allocator.free(rows);
+                published.buffer_search.accepted_query = null;
+                published.buffer_search.accepted_batch = null;
+                published.buffer_search.accepted_ranges = null;
+                published.buffer_search.accepted_navigation_rows = null;
+                published.buffer_search.active = null;
+                published.buffer_search.status_visible = true;
+                published.search_generation = if (published.search_generation == std.math.maxInt(u64)) 1 else published.search_generation + 1;
+                published.frame_revision += 1;
+                self.clearError();
+                if (published.buffer_search.saved_disclosures) |baseline| {
+                    if (!sameDisclosures(published.expanded_disclosures.items, baseline.items())) {
+                        _ = self.queueAcceptedDisclosure(published, .{ .base = baseline }, null, .restore, null) catch |err| switch (err) {
+                            error.OutOfMemory => {
+                                self.failDroppedInput(err, @src());
+                            },
+                        };
+                    } else {
+                        baseline.release();
+                        published.buffer_search.saved_disclosures = null;
+                    }
+                }
+            },
             .open_review_search => self.openReviewSearch(),
             .next_review_search_occurrence => self.moveReviewSearch(1),
             .previous_review_search_occurrence => self.moveReviewSearch(-1),
@@ -19379,6 +19406,63 @@ test "M21 kernel Buffer Search previews accepts traverses and cancels atomically
     try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
     try testing.expectEqualStrings("new", presentation.projection().buffer_search.?.query);
     try testing.expectEqual(accepted_cursor, presentation.projection().review.?.navigation.cursor);
+}
+
+test "M21 kernel g slash clears accepted Buffer Search highlights marks and traversal" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 2 }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDisclosureSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 100, .rows = 12 },
+    });
+    defer presentation.deinit();
+    const collapsed_rows = presentation.projection().review.?.buffer.rows.len;
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "eight" } });
+    try completeBufferSearchScan(&presentation);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const before = presentation.projection().review.?.frame;
+    try testing.expect(before.search_ranges.len > 0);
+    try testing.expect(before.buffer.rows.len > collapsed_rows);
+    const marks_before = try scroll_marks.project(testing.allocator, 1, before.visual_rows.len, before.row_marks, before.search_ranges);
+    defer testing.allocator.free(marks_before);
+    try testing.expectEqual(@as(?view_mod.ScrollMark, .buffer_search_hit), marks_before[0]);
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'g' } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+    _ = try completeTestDisclosureBuilds(&presentation);
+    const after = presentation.projection().review.?.frame;
+    try testing.expectEqual(@as(usize, 0), after.search_ranges.len);
+    try testing.expectEqual(collapsed_rows, after.buffer.rows.len);
+    try testing.expect(presentation.projection().buffer_search == null);
+    const marks_after = try scroll_marks.project(testing.allocator, 1, after.visual_rows.len, after.row_marks, if (after.buffer_search_ranges) after.search_ranges else &.{});
+    defer testing.allocator.free(marks_after);
+    for (marks_after) |mark| try testing.expect(mark != .buffer_search_hit);
+    const cursor = presentation.projection().review.?.navigation.cursor;
+    for ([_]u21{ 'n', 'N' }) |key| {
+        try presentation.dispatch(.{ .key = .{ .codepoint = key } });
+        try testing.expectEqual(cursor, presentation.projection().review.?.navigation.cursor);
+        try testing.expect(presentation.projection().buffer_search == null);
+    }
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "eight" } });
+    try completeBufferSearchScan(&presentation);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testing.expect(presentation.projection().review.?.frame.search_ranges.len > 0);
+
+    try presentation.dispatch(.{ .key = test_ctrl_p });
+    try testType(&presentation, "clear Buffer Search");
+    const titles = try testPaletteTitles(&presentation);
+    defer testing.allocator.free(titles);
+    try testing.expectEqualStrings("clear Buffer Search", titles[0]);
+    try presentation.dispatch(.{ .key = test_enter });
+    _ = try completeTestDisclosureBuilds(&presentation);
+    try testing.expect(presentation.projection().list_overlay == null);
+    try testing.expect(presentation.projection().buffer_search == null);
+    try testing.expectEqual(@as(usize, 0), presentation.projection().review.?.frame.search_ranges.len);
+    try testing.expectEqual(collapsed_rows, presentation.projection().review.?.buffer.rows.len);
 }
 
 test "M21 kernel Escape hides accepted Buffer Search status until traversal" {

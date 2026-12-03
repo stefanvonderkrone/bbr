@@ -151,6 +151,7 @@ pub fn helpSection(a: Action) HelpSection {
         .toggle_review_card,
         => .panes_and_files,
         .open_buffer_search,
+        .clear_buffer_search,
         .open_review_search,
         .next_review_search_occurrence,
         .previous_review_search_occurrence,
@@ -272,6 +273,7 @@ pub const default_bindings = [_]Binding{
     .{ .chord = Chord.modified('c', .{ .ctrl = true }), .action = .quit, .help = "quit" },
     .{ .chord = Chord.one('F'), .action = .open_file_finder, .help = "open File finder" },
     .{ .chord = Chord.one('/'), .action = .open_buffer_search, .help = "search Buffer" },
+    .{ .chord = Chord.two('g', '/'), .action = .clear_buffer_search, .help = "clear Buffer Search" },
     .{ .chord = Chord.two('g', 'f'), .action = .open_review_search, .help = "search Review" },
     .{ .chord = Chord.one(vaxis.Key.down), .action = .next_review_search_occurrence, .help = "next Review Search Occurrence" },
     .{ .chord = Chord.modified('n', .{ .ctrl = true }), .action = .next_review_search_occurrence, .help = "next Review Search Occurrence" },
@@ -620,6 +622,7 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .quit,
             .open_file_finder,
             .open_buffer_search,
+            .clear_buffer_search,
             .open_review_search,
             .next_search_occurrence,
             .previous_search_occurrence,
@@ -933,6 +936,8 @@ test "M21 Buffer Search Actions resolve in every DiffPane context and remain con
         try testing.expectEqual(Action.open_buffer_search, resolver.feed(.default, context, plain('/')).action);
         try testing.expectEqual(Action.next_search_occurrence, resolver.feed(.default, context, plain('n')).action);
         try testing.expectEqual(Action.previous_search_occurrence, resolver.feed(.default, context, plain('N')).action);
+        try testing.expect(resolver.feed(.default, context, plain('g')) == .none);
+        try testing.expectEqual(Action.clear_buffer_search, resolver.feed(.default, context, plain('/')).action);
     }
 
     const overrides = [_]Override{.{ .action = "open_buffer_search", .sequences = &.{"space s"} }};

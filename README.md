@@ -299,6 +299,10 @@ The default workflow keys are `F` for the Session-local File finder, `p` for the
 Picker, `i`/`I`/`C` for inline/File-level/Review-level Comments, `gC` for recovery linking,
 `g a`/`g c`/`g n` for Approved/Changes Requested/No Verdict, `ctrl-y`/`ctrl-e` for one-row
 scrolling, and `y` for OSC 52 source-text yank.
+In the DiffPane, `/` opens Buffer Search, and `n` and `N` move between accepted Search Occurrences.
+The `g /` chord runs `clear_buffer_search` and removes the accepted query, its highlights, and its hit Scroll Marks.
+The Command Palette also lists "clear Buffer Search".
+After a clear, `n` and `N` do nothing until the next accepted query.
 The File finder focuses a changed File in the current Session. The PullRequest Picker opens all
 open PullRequests, accepts input while loading, shows a small spinner, and replaces the Session
 only after Enter confirms a result; Escape dismisses either Overlay. Unavailable Actions remain

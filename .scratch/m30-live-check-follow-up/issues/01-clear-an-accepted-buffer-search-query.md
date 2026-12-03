@@ -1,6 +1,6 @@
 # 01: Clear an accepted Buffer Search query
 
-Status: ready-for-human
+Status: resolved
 Blocked by: none
 Source: [M30 ticket 07, finding 2](../../m30-viewer-scrollbars/issues/07-run-the-live-m30-outside-check.md#findings)
 
@@ -16,6 +16,15 @@ Only a query with no hits removes the marks and the highlights.
 - Which input clears the query, its highlights, and its marks. Candidates are `Esc` in the DiffPane, an empty accepted query, or a separate Action.
 - Whether `n` and `N` still work after a clear, or need a new query.
 - The help Overlay entry and the Keymap Action for it.
+
+## Decision
+
+On 2026-12-03, the user selected option 2.
+A new Action, `clear_buffer_search`, clears the accepted Buffer Search.
+It removes the accepted query, its highlights, and its hit Scroll Marks.
+The Command Palette entry is "clear Buffer Search", and the default chord is `g /`.
+No current key changes.
+After the clear, `n` and `N` do nothing until the next accepted query.
 
 ## Comments
 
@@ -68,3 +77,45 @@ Proposal for the agent after the answer:
   Queue the disclosure build that the cancel path uses, so the revealed disclosures close.
 - Add a Presentation test that accepts a query and runs the Action.
   The test checks that the projected hit Scroll Marks and the highlights are empty, and that `n` moves no cursor.
+
+## Completion
+
+The `clear_buffer_search` Action clears the accepted query, highlights, and hit Scroll Marks.
+The default chord is `g /`.
+The Command Palette lists "clear Buffer Search".
+The help Overlay lists the Action in Search.
+No current key changes.
+The Action closes search-revealed disclosures through the existing restore build.
+The Action also invalidates older search disclosure builds.
+After a clear, `n` and `N` move no cursor.
+The README and the Presentation glossary describe the new input.
+
+The regression test is `M21 kernel g slash clears accepted Buffer Search highlights marks and traversal`.
+The test accepts a query through the key path.
+It checks highlights, projected hit Scroll Marks, restored disclosures, and traversal after `g /`.
+It also accepts a new query and clears that query through the Command Palette.
+Before implementation, `after.search_ranges.len` failed with `expected 0, found 1`.
+The red run passed 196 tests and failed this test.
+After implementation, all 197 search-kernel tests pass.
+
+The first full run found one configuration fixture that unbinds every `g` chord.
+The fixture now also unbinds `clear_buffer_search`.
+The final full run passes all 1877 tests across 69 build steps.
+The tests run natively on Apple Silicon macOS with the `native-macos.15.0` target.
+
+All check commands exit with code 0:
+
+- `zsh /private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/zt.sh test-search-kernel --summary all`.
+- `zsh /private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/zt.sh`.
+- `zsh /private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/zt.sh test --summary all`.
+- `zig fmt --check src build.zig tests`.
+- `python3 tools/check_agent_docs.py`.
+- `python3 tools/check_doc_symbols.py .`.
+- `python3 tools/check_diagnostics.py`.
+- `python3 tools/check_task_spawns.py`.
+- `git diff --check`.
+
+The code review checked ownership cleanup, stale build rejection, disclosure restoration, key conflicts, and help generation.
+The review found no remaining issue.
+
+Commit: tui: add an action to clear accepted Buffer Search

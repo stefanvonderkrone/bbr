@@ -344,6 +344,7 @@ pub const CommandPalette = struct {
         .{ .action = .open_file_finder, .title = "Find File", .description = "Jump to a changed File by path" },
         .{ .action = .open_review_search, .title = "Search Review", .description = "Search every File version and Comment in this Review" },
         .{ .action = .open_buffer_search, .title = "Search Buffer", .description = "Search the text of the DiffPane" },
+        .{ .action = .clear_buffer_search, .title = "clear Buffer Search", .description = "Remove the accepted query, highlights, and hit Scroll Marks" },
         .{ .action = .open_pull_request_picker, .title = "Switch Pull Request", .description = "Open another PullRequest in this Repository" },
         .{ .action = .refresh, .title = "Refresh Review", .description = "Reload the current Review" },
         .{ .action = .toggle_layout, .title = "Toggle Layout", .description = "Switch between unified and side-by-side" },
