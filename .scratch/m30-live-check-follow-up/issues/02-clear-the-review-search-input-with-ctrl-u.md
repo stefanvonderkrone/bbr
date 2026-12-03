@@ -1,6 +1,6 @@
 # 02: Clear the Review Search input with Ctrl-U
 
-Status: ready-for-human
+Status: resolved
 Blocked by: none
 Source: [M30 ticket 07, finding 5](../../m30-viewer-scrollbars/issues/07-run-the-live-m30-outside-check.md#findings)
 
@@ -14,6 +14,14 @@ In the Buffer Search input, `Ctrl-U` clears the query. [Ticket 01](01-clear-an-a
 
 - Whether `Ctrl-U` clears the Review Search query, as in Buffer Search and the Help search.
 - The help Overlay entry for it.
+
+## Decision
+
+On 2026-12-03, the user selected option 2.
+In Review Search, `ctrl-u` clears the query, as in a shell and as M21 SPEC user story 40 asks.
+`ctrl-k` stays a second clear key.
+`PageUp` keeps the half-page scroll up. `PageDown` and `ctrl-d` keep the half-page scroll down.
+The two authored tests, the help Overlay text in `src/tui/help.zig`, and each key hint change with it.
 
 ## Comments
 
@@ -68,3 +76,49 @@ Proposal for the agent after the answer:
   Then `PageUp`, `PageDown`, and `ctrl-d` keep their scroll, and only `ctrl-u` changes.
 - Update the Review Search Input entry in `src/tui/help.zig`.
 - In the two authored tests, scroll up with `PageUp`, and check that `ctrl-u` clears the query.
+
+## Completion
+
+On 2026-12-03, the Review Search key handler changed in `src/tui/presentation.zig`.
+The handler reads `ctrl-u` before the Keymap resolver and calls `editReviewSearch(.delete_all)`.
+The handler keeps `ctrl-k` as a second clear key.
+The Review Search Input help entry in `src/tui/help.zig` lists both clear keys.
+The Keymap keeps `half_page_down` and `half_page_up` in the `.review_search` context.
+Thus `PageUp` scrolls half a page up.
+`PageDown` and `ctrl-d` scroll half a page down.
+
+The two authored tests now use these names:
+
+- `M21 authored ctrl-d and PageUp scroll Results while ctrl-u and ctrl-k clear the Query`.
+- `M21 authored ctrl-d and PageUp scroll File states before the Query has matches`.
+
+The tests dispatch keys through Presentation and read the visible Query, selection, and list scroll.
+The first test also checks that `ctrl-k` clears a new non-empty Query.
+Both tests scroll up with `PageUp`.
+
+The test edits preceded the handler change.
+The red run of `test-authored-search` exited 1 with 47 passes and one failure.
+The first test failed at `testing.expectEqualStrings("", presentation.projection().review_search.?.query)`.
+The assertion expected an empty Query but read `"needle"` after `ctrl-u`.
+After the handler change, the green run exited 0 with 48 passes.
+
+All commands below exited 0 on native aarch64 macOS:
+
+- `zsh /private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/zt.sh test-authored-search --summary all` passed all 48 tests.
+- `zsh /private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/zt.sh` passed the full test gate.
+- `zsh /private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/zt.sh test --summary all` passed 1,877 tests and all 69 steps.
+- `zsh /private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/zt.sh --summary all` passed the build.
+- `zig fmt --check src build.zig tests` passed.
+- `python3 tools/check_agent_docs.py` passed.
+- `python3 tools/check_doc_symbols.py .` passed.
+- `python3 tools/check_diagnostics.py` passed.
+- `python3 tools/check_task_spawns.py` passed.
+
+The key-text search covered `README.md`, `src/tui/help.zig`, `src/tui/*.md`, and `docs`.
+Only the Review Search Input help entry needed a text change.
+The other `ctrl-u` scroll references describe Pane motions or Help outside its search input.
+The code review found no other required change.
+The review confirmed that the handler keeps the existing clear action and the Keymap scroll actions.
+The `advisor` tool and the `deslop` skill were not available.
+
+Commit: tui: clear Review Search query with ctrl-u

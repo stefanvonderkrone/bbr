@@ -263,7 +263,7 @@ pub const fixed_sections = [_]FixedSection{
     } },
     // The Review Search branch of `applyKey`
     .{ .title = "Review Search Input", .entries = &.{
-        .{ .keys = "⌫ ctrl-w ctrl-k", .description = "erase scalar, word, or query" },
+        .{ .keys = "⌫ ctrl-w ctrl-u/ctrl-k", .description = "erase scalar, word, or query" },
         .{ .keys = "esc ctrl-c", .description = "close Review Search" },
     } },
     .{ .title = "Help", .entries = &.{

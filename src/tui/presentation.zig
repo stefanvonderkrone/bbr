@@ -8327,6 +8327,7 @@ pub const Presentation = struct {
             if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.closeReviewSearch();
             if (key.matches(keymap_mod.special.backspace, .{})) return self.editReviewSearch(.backspace);
             if (key.matches('w', .{ .ctrl = true })) return self.editReviewSearch(.delete_word);
+            if (key.matches('u', .{ .ctrl = true })) return self.editReviewSearch(.delete_all);
             if (key.matches('k', .{ .ctrl = true })) return self.editReviewSearch(.delete_all);
             switch (self.resolver.feed(self.dependencies.keymap, .review_search, key)) {
                 .action => |action| return self.applyAction(action),
@@ -18750,7 +18751,7 @@ test "M21 authored Review Search waits for an issued Buffer Search scan" {
     try testing.expect(next.scan_buffer_search.mode == .fuzzy);
 }
 
-test "M21 authored ctrl-d and ctrl-u move selection with the result list without changing Query" {
+test "M21 authored ctrl-d and PageUp scroll Results while ctrl-u and ctrl-k clear the Query" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
     const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
@@ -18776,7 +18777,7 @@ test "M21 authored ctrl-d and ctrl-u move selection with the result list without
     try testing.expectEqual(step, down.list_scroll);
     try testing.expectEqualStrings("needle", down.query);
     try testing.expectEqual(@as(?usize, step), down.selected);
-    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.page_up } });
     const up = presentation.projection().review_search.?;
     try testing.expectEqual(@as(usize, 0), up.list_scroll);
     try testing.expectEqualStrings("needle", up.query);
@@ -18785,13 +18786,21 @@ test "M21 authored ctrl-d and ctrl-u move selection with the result list without
     const bottom = presentation.projection().review_search.?;
     try testing.expectEqual(bottom.results.len - bottom.geometry.list.height, bottom.list_scroll);
     try testing.expectEqual(@as(?usize, bottom.results.len - 1), bottom.selected);
-    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.page_up } });
     const above = presentation.projection().review_search.?;
     try testing.expect(above.selected.? >= above.list_scroll);
     try testing.expect(above.selected.? < above.list_scroll + above.geometry.list.height);
+    try testing.expectEqualStrings("needle", above.query);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    try testing.expectEqualStrings("", presentation.projection().review_search.?.query);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'n', .text = "needle" } });
+    try completeBufferSearchScan(&presentation);
+    try testing.expectEqualStrings("needle", presentation.projection().review_search.?.query);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'k', .mods = .{ .ctrl = true } } });
+    try testing.expectEqualStrings("", presentation.projection().review_search.?.query);
 }
 
-test "M21 authored ctrl-d scrolls File states before the Query has matches" {
+test "M21 authored ctrl-d and PageUp scroll File states before the Query has matches" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
     var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
@@ -18804,7 +18813,7 @@ test "M21 authored ctrl-d scrolls File states before the Query has matches" {
     const scrolled = presentation.projection().review_search.?;
     try testing.expect(scrolled.list_scroll > 0);
     try testing.expectEqualStrings("", scrolled.query);
-    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.page_up } });
     try testing.expectEqual(@as(usize, 0), presentation.projection().review_search.?.list_scroll);
 }
 
