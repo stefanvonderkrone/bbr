@@ -143,9 +143,12 @@ The code review found two defects.
 
 Red evidence:
 
-- "M30 scrollbar a press on an Outdated Scroll Mark in a crowded cell shows its row on and off the thumb" failed at the first visible row check.
-- "M30 scrollbar outdatedSectionRow gives the section row only where the cell shows the section mark" expected 35 and found null.
-- "M30 scrollbar rowMarks gives an expanded Outdated section card marks of the real resolved state but no disclosure mark" expected 1 `resolved_thread` mark and found 0.
+- The crowded cell press test failed at its first visible row check.
+  Its name is `M30 scrollbar a press on an Outdated Scroll Mark in a crowded cell shows its row on and off the thumb`.
+- The `outdatedSectionRow` test expected 35 and found null.
+  Its name is `M30 scrollbar outdatedSectionRow gives the section row only where the cell shows the section mark`.
+- The expanded section test expected 1 `resolved_thread` mark and found 0.
+  Its name is `M30 scrollbar rowMarks gives an expanded Outdated section card marks of the real resolved state but no disclosure mark`.
 - A first fix passed the resolved state as the header state. It added a toggle that did nothing.
   The same test then also checks that the header has no disclosure key and no "Resolved" text.
   That check failed red on the first fix.

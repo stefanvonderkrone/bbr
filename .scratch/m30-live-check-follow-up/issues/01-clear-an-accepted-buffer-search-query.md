@@ -122,13 +122,12 @@ Commit: tui: add an action to clear accepted Buffer Search
 
 ### Review fix
 
-The code review found three defects.
+The code review found three defects. A later review showed that item 2 was wrong.
 
 1. The Command Palette title was lowercase. The title is now "Clear Buffer Search", in Title Case like the other entries.
    The test "M21 kernel g slash clears accepted Buffer Search highlights marks and traversal" failed red on the old title.
-2. The default `g /` binding keeps `g` a Leader.
-   So a user config that binds `g` alone fails with `PrefixConflict` until it sets `clear_buffer_search = []`.
-   The README keymap paragraph now says this.
+2. Withdrawn. The finding said that `g /` makes `g` a Leader. But `gg`, `gf`, `ga`, `gc`, `gn`, and `gC` already made `g` a Leader.
+   So `g /` adds no new conflict, and the README sentence about it is removed.
 3. The three glossary sentences now sit in the Buffer Search definition, before `_Avoid_`.
 
 Commit: tui: title the Clear Buffer Search entry and document its Leader

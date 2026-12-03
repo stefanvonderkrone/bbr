@@ -7435,6 +7435,8 @@ pub const Presentation = struct {
 
     /// A press on the thumb grabs it. A press off the thumb first centers the
     /// visible rows on the pressed cell, so the thumb then covers that cell.
+    /// A press on the mark of an off-screen Outdated section centers its row,
+    /// also on the thumb.
     fn pressScrollBar(self: *Presentation, frame: frame_mod.Projection, hit: frame_mod.ScrollBarHit) void {
         const state = frame_mod.scrollTarget(frame, hit.bar) orelse return;
         self.last_review_click = null;

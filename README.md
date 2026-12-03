@@ -291,9 +291,6 @@ the DiffPane cursor. Bindings that can be available together are rejected as amb
 `shift`, `alt`, `ctrl`, `super`, `hyper`, and `meta`; `option`, `control`, `cmd`, and `command`
 are accepted aliases. Count digits remain reserved at
 the start of a sequence, and no complete binding may be a Leader for a longer binding.
-The default `g /` binding of `clear_buffer_search` keeps `g` a Leader.
-A config that binds `g` alone must also set `clear_buffer_search = []`.
-Otherwise the load fails with `PrefixConflict`: "a key sequence is the prefix of another binding".
 Unknown or duplicate settings, invalid values, renamed keys, and ambiguous contextual bindings are
 rejected with the source line. Configuration names are exact; superseded Action and setting names
 are not retained as compatibility aliases.
