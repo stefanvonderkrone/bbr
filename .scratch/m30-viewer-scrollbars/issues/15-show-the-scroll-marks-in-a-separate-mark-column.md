@@ -8,7 +8,8 @@ Source: [ticket 08, decision](08-decide-on-a-separate-mark-column.md#decision)
 ## Problem
 
 The DiffPane Scroll Marks sit in the scroll bar track in the right border.
-A Scroll Mark on a thumb cell takes the thumb style, so the thumb and the mark kind are hard to read together.
+A Scroll Mark on a thumb cell takes the thumb style.
+So the user cannot easily read the thumb and the mark kind together.
 A File header mark `━` in the border also crowds the border on a PullRequest with many Files.
 In ticket 08, the user selected a separate mark column.
 The column costs one DiffPane content column.
@@ -58,7 +59,8 @@ The column costs one DiffPane content column.
   The rule "only `view_paint.zig` paints scroll bars" covers it.
   `tools/check_box_glyphs.py` keeps `◆` and `━` out of `render.zig` and `app.zig`.
 - A column cell with a mark shows the mark glyph in `Theme.scrollMarkStyle`.
-- A column cell without a mark shows the cell of the body to its left on a File header row and a section row.
+- A File header row and a section row can have a column cell without a mark.
+  That cell shows the body cell to its left.
   So a rule runs through the column to the border, as through the marker column.
   On every other row, the cell takes the background of the body cell to its left.
 - A column cell with a mark on a rule row shows the mark. The rule then has a one-cell gap.
@@ -69,7 +71,8 @@ The column costs one DiffPane content column.
 - `layouts.Scroll.marks` and `view.Scrollbar.marks` then have no caller.
   Delete both, and delete the mark branch and its assertion in `drawScrollbar`.
 - The rule "A Scroll Mark on a thumb cell keeps its glyph in the thumb style" goes away.
-  The test "M30 scrollbar a Scroll Mark under the thumb keeps its glyph in the thumb style" in `src/tui/view_paint.zig` goes away with it.
+  Its test in `src/tui/view_paint.zig` goes away with it.
+  That test is "M30 scrollbar a Scroll Mark under the thumb keeps its glyph in the thumb style".
 
 ### The thumb
 
@@ -91,7 +94,8 @@ The column costs one DiffPane content column.
 - The column is one cell at every width where the DiffPane has content.
 - The flow must give `version_marker` and `mark_column` their cell before `diff_body`.
   So `diff_body` loses its cells first at a narrow width.
-- Check the `view` flow with the test "every layout places each of its Slots" in `src/tui/layouts.zig` at widths 1, 40, and 80.
+- Check the `view` flow at widths 1, 40, and 80.
+  Use the test "every layout places each of its Slots" in `src/tui/layouts.zig`.
   At a DiffPane content width below 3, `diff_body` can have no cell. That is the same limit as today, one column earlier.
 
 ### Mouse hit areas
@@ -107,17 +111,31 @@ The column costs one DiffPane content column.
 
 ## Acceptance criteria
 
-- [ ] At 80 × 24, `layouts.panes` gives `diff_body` 48 columns and `mark_column` the rect at x 78 with width 1 and height 22. A test in `src/tui/layouts.zig` checks it.
-- [ ] The test "M30 scrollbar the layout rects do not depend on the scroll numbers or the Scroll Marks" covers `mark_column`.
-- [ ] A render test paints each mark kind in the column and checks that the track shows only the border glyph and the thumb.
-- [ ] A render test puts a mark beside a thumb cell and checks the mark style in the column and the whole thumb in the track.
+- [ ] At 80 × 24, `layouts.panes` gives `diff_body` 48 columns.
+  It gives `mark_column` the rect at x 78, with width 1 and height 22.
+  A test in `src/tui/layouts.zig` checks both rects.
+- [ ] These existing tests change with the new Slot:
+  - "the Panes touch with no gap and a 28-cell Sidebar" in `src/tui/layouts.zig` checks the new `diff_body` width and `mark_column`.
+  - "View Pane geometry keeps the cells of the previous formulas" in `src/tui/frame.zig` adds the `mark_column` rect.
+  - "M30 scrollbar the layout rects do not depend on the scroll numbers or the Scroll Marks" covers `mark_column`.
+    Its `Scroll.marks` fixture goes away with `Scroll.marks`.
+- [ ] A render test paints each mark kind in the column.
+  It checks that the track shows only the border glyph and the thumb.
+- [ ] A render test puts a mark beside a thumb cell.
+  It checks the mark style in the column and the whole thumb in the track.
 - [ ] A render test checks that a rule row without a mark runs through the column into the border.
-- [ ] A `frame.hitTest` test maps each column cell to the track cell of the same row while a thumb shows, and to the DiffPane row without a thumb.
+- [ ] A `frame.hitTest` test maps each column cell to the track cell of the same row while a thumb shows.
+  Without a thumb, the test maps each column cell to the DiffPane row.
 - [ ] A Presentation test presses a column cell and drags. The scroll matches a press and a drag on the track cell beside it.
 - [ ] `layouts.Scroll.marks` and `view.Scrollbar.marks` do not exist.
 - [ ] The `comptime` Theme check names the base background for every Scroll Mark style.
 - [ ] `docs/rules/tui-paint.md`, the Scroll Mark entry in `src/tui/GLOSSARY.md`, the M30 SPEC, and `TODO.md` describe the column. Each changed rule names its enforcing test.
-- [ ] A live check at 30 and 80 rows on a large local Review shows the marks in the column beside the thumb.
+- [ ] A live check runs on a large local Review at 30 and 80 rows.
+  It shows the marks in the column beside the thumb.
 - [ ] `zig build test`, `zig fmt --check src build.zig tests`, and `python3 tools/check_agent_docs.py` pass.
 
 ## Comments
+
+### 2026-12-03 review fix
+
+The review split each sentence over 20 words. The criteria now name the three existing tests that change.

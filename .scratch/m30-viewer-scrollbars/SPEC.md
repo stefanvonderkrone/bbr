@@ -38,8 +38,9 @@ A Scroll Drag moves the thumb with the pointer.
 The mouse wheel keeps working.
 Paint and hit testing read the same solved View tree and the same numbers.
 
-After the Scroll Marks ship, the user tests them by hand.
-The user then decides whether bbr also needs a separate mark column.
+After the Scroll Marks shipped, the user tested them by hand.
+In ticket 08, the user selected a separate mark column.
+[Ticket 15](issues/15-show-the-scroll-marks-in-a-separate-mark-column.md) moves the Scroll Marks from the track into that column.
 
 ## User Stories
 
@@ -706,7 +707,7 @@ Mouse:
 - `zig build test --summary all`, and the reported test count increases.
 - `python3 tools/check_agent_docs.py`
 
-The live outside check in ticket 07 and the mark column decision in ticket 08 are manual steps.
+The live outside check in ticket 07 and the mark column decision in ticket 08 were manual steps.
 They do not gate the hermetic suite.
 
 ## Implementation tickets
@@ -755,5 +756,5 @@ They do not gate the hermetic suite.
   It does not change the File Tree total, so the Sidebar scroll bar needs no change.
 - Ticket 08 selected the mark column, and ticket 15 builds it.
   The column takes one DiffPane content column left of the border scroll bar.
-  The layout tree then always declares that column while it is enabled.
+  The layout tree always declares that column, and no config key turns it off.
   The column work starts from the same `scroll_marks.project` result.

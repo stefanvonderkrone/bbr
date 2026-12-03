@@ -21,13 +21,13 @@ Decision 5 of the [M30 brief](../brief.md) asks for this checkpoint.
    - Add the mark column.
    - Change the track marks, for example the glyphs or the priority, without a column.
 
-## If the user selects the column
+## The selected column
 
-The column takes one DiffPane content column left of the border scroll bar.
-The layout tree always declares that column while it is enabled.
+The user selected the column. It takes one DiffPane content column left of the border scroll bar.
+The layout tree always declares that column, and no config key turns it off.
 So the geometry does not change between hit testing and paint.
-A new implementation ticket in this directory describes the column work.
-That ticket names its enforcing tests and the AGENTS.md rule changes.
+[Ticket 15](15-show-the-scroll-marks-in-a-separate-mark-column.md) describes the column work.
+That ticket names its enforcing tests and the rule changes.
 No column work starts without that ticket.
 
 ## Decision
@@ -56,3 +56,11 @@ The M30 SPEC links ticket 15, and `TODO.md` lists it.
 Checks: `python3 tools/check_agent_docs.py` passes.
 
 Commit: `scratch: record the mark column decision and file its ticket`.
+
+### Review fix
+
+The code review found text that still described the decision as pending.
+The section "The selected column", the M30 SPEC, and ticket 15 now say the same thing.
+The column is decided, has no config key, and is always declared.
+
+Commit: scratch: describe the decided mark column and split long ticket 15 sentences
