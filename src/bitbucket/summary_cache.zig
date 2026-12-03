@@ -127,7 +127,19 @@ pub fn decode(arena: Allocator, bytes: []const u8, account: Account) Allocator.E
     if (bytes.len > max_bytes) return null;
     const file = std.json.parseFromSliceLeaky(FileRecord, arena, bytes, .{ .allocate = .alloc_always }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
+        error.Overflow => return null,
+        error.InvalidCharacter => return null,
+        error.UnexpectedToken => return null,
+        error.InvalidNumber => return null,
+        error.InvalidEnumTag => return null,
+        error.DuplicateField => return null,
+        error.UnknownField => return null,
+        error.MissingField => return null,
+        error.LengthMismatch => return null,
+        error.SyntaxError => return null,
+        error.UnexpectedEndOfInput => return null,
+        error.BufferUnderrun => return null,
+        error.ValueTooLong => return null,
     };
     if (file.version != version or !std.mem.eql(u8, file.account, &account.hex)) return null;
     const repositories = try arena.alloc(Repository, file.repositories.len);
