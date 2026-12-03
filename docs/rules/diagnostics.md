@@ -27,7 +27,7 @@ A task spawn goes through `diagnostics.concurrent`, `diagnostics.selectConcurren
 
 Zig rejects a local that shadows a top-level name, so that declaration names the receiver in the whole file. A receiver such as `task_diagnostics`, a parameter named `diagnostics`, or a field `self.diagnostics` is not the wrapper. A call chain can break before each `.`.
 
-Enforcement: `tools/check_task_spawns.py` reads the whole receiver chain before each `.concurrent(`, `.selectConcurrent(`, and `.async(` call, and the top-level declarations of the file. `zig build test` runs it.
+Enforcement: `tools/check_task_spawns.py` reads the whole receiver chain before each `.concurrent(`, `.selectConcurrent(`, `.groupConcurrent(`, and `.async(` call, and the top-level declarations of the file. `zig build test` runs it.
 
 ## A merged record keeps the boundary error and the leaf cause
 
@@ -154,7 +154,7 @@ The slot strip makes this rule true in every build mode. It is not a check, beca
 
 The task gets the copy. The strip keeps each pointer. A Debug build also panics when the strip clears a slot.
 
-Enforcement: a `@compileError` in `diagnostics.concurrent`, `diagnostics.selectConcurrent`, and `diagnostics.groupConcurrent` rejects each task argument that the strip cannot reach. Such an argument holds a pointer of any size to a type that holds a `Handle` by value. Or it holds an untagged union, an error union, or a `comptime` field that can hold a `Handle`. The check finds these in the places of the strip. `tests/task_spawn_slots_test.py` compiles a bad spawn of each kind and reads the message. `src/diagnostics.zig` has a test of the strip. Its name is "diagnostics the slot strip clears each Handle slot a task gets by value and keeps each pointer". `tools/check_task_spawns.py` rejects every other production `.concurrent(`, `.selectConcurrent(`, or `.async(` call. `zig build test` runs them.
+Enforcement: a `@compileError` in `diagnostics.concurrent`, `diagnostics.selectConcurrent`, and `diagnostics.groupConcurrent` rejects each task argument that the strip cannot reach. Such an argument holds a pointer of any size to a type that holds a `Handle` by value. Or it holds an untagged union, an error union, or a `comptime` field that can hold a `Handle`. The check finds these in the places of the strip. `tests/task_spawn_slots_test.py` compiles a bad spawn of each kind and reads the message. It also compiles a bad spawn through each wrapper. `src/diagnostics.zig` has a test of the strip. Its name is "diagnostics the slot strip clears each Handle slot a task gets by value and keeps each pointer". `tools/check_task_spawns.py` rejects every other production `.concurrent(`, `.selectConcurrent(`, `.groupConcurrent(`, or `.async(` call. `zig build test` runs them.
 
 ## A Bitbucket client error return notes fresh evidence
 
