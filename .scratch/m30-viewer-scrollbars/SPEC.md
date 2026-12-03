@@ -434,6 +434,9 @@ An unmodified left press on a `scroll_bar` target starts a Scroll Drag.
   The new offset is `clamp(cellFirstRow(cell) - extent / 2, 0, total - extent)`.
   After the jump, the thumb covers the pressed cell.
   The grab is the cell minus the new `thumb.first`.
+- A cell can show the mark of a closed Outdated section. `scroll_marks.outdatedSectionRow` then names the disclosure row.
+  When that row is off screen, the new offset is `clamp(row - extent / 2, 0, total - extent)`.
+  This rule applies on and off the thumb. The press does not open the section.
 
 The press does not set `mouse_press`, so its release activates nothing.
 The press clears `last_review_click` and `version_restoration`, as the wheel does.
@@ -648,6 +651,8 @@ Scroll Marks:
 - File sections and the Review fallback section give the same kinds.
 - An expanded Outdated section gives card marks without a disclosure mark.
 - A press on an Outdated mark shows its disclosure row and keeps the section closed.
+- With more than 2 rows in each cell, a press on an Outdated mark on or off the thumb shows its row.
+- An expanded resolved outdated Thread gives a `resolved_thread` mark.
 - "M30 scrollbar the mark projection puts each row range on its track cells".
 - "M30 scrollbar a cell shows the highest priority Scroll Mark" covers every pair of kinds.
 - A Buffer Search hit outranks every row mark in its cell.
@@ -728,7 +733,7 @@ They do not gate the hermetic suite.
 - A horizontal scroll bar.
 - A mark for a Search Occurrence that a Fold or a disclosure hides.
 - A separate mark for the current Search Occurrence.
-- A press on a Scroll Mark that jumps to the item of the mark.
+- A press on a Scroll Mark that jumps to the item of the mark. A closed Outdated section mark is the only exception.
 - A hover state for the track or the thumb.
 - A config key for the mark kinds or their priority.
 

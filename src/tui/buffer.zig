@@ -1127,7 +1127,7 @@ pub fn buildWithComments(
             try rows.append(allocator, .{ .disclosure = .{ .key = key, .kind = .outdated, .expanded = expanded, .count = outdated.count, .path = file.displayPath(), .outdated_kind = outdated.kind } });
             if (expanded) {
                 for (threads) |*t| {
-                    if (isFileOutdated(t.*, file.*)) try w.emitThreadContent(t, false);
+                    if (isFileOutdated(t.*, file.*)) try w.emitThreadContent(t, t.resolved);
                 }
                 for (opts.drafts, 0..) |*draft, draft_index| {
                     if (draft.parent != null or w.emitted[draft_index]) continue;
@@ -1166,7 +1166,7 @@ pub fn buildWithComments(
         try rows.append(allocator, .{ .disclosure = .{ .key = key, .kind = .outdated, .expanded = expanded, .count = fallback_outdated.count, .outdated_kind = fallback_outdated.kind } });
         if (expanded) {
             if (opts.only_file == null) for (threads, 0..) |*thread, thread_index| {
-                if (!emitted_threads[thread_index] and thread.root.state == .outdated) try w.emitThreadContent(thread, false);
+                if (!emitted_threads[thread_index] and thread.root.state == .outdated) try w.emitThreadContent(thread, thread.resolved);
             };
             for (opts.drafts, 0..) |*draft, draft_index| {
                 if (draft.parent != null or emitted[draft_index]) continue;

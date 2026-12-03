@@ -122,3 +122,30 @@ The Buffer does not import `view.zig`.
 The change does not alter mouse handling or the existing disclosure count.
 
 Commit: tui: mark closed Outdated sections by hidden item kind
+
+### Review fix
+
+The code review found two defects.
+
+1. A press on an Outdated mark did not always show the row.
+   `pressScrollBar` centered the first row of the cell, so a crowded cell kept the row off screen.
+   A press on the thumb did not scroll at all.
+   Now `scroll_marks.outdatedSectionRow` names the disclosure row of a cell that shows the section mark.
+   `pressScrollBar` then centers that row when the row is off screen. The section stays closed.
+   `RowMark.outdated_section` marks the row mark of a closed Outdated section.
+2. An expanded resolved outdated Thread gave a `●` mark.
+   Both Outdated builds now pass the resolved state to `emitThreadContent`, so the mark is `✓`.
+   The root header of that Thread now shows the resolved header text.
+   Its disclosure toggle does nothing in an open Outdated section, because that section ignores the resolved Thread key.
+
+Red evidence:
+
+- "M30 scrollbar a press on an Outdated Scroll Mark in a crowded cell shows its row on and off the thumb" failed at the first visible row check.
+- "M30 scrollbar outdatedSectionRow gives the section row only where the cell shows the section mark" expected 35 and found null.
+- "M30 scrollbar rowMarks gives an expanded Outdated section card marks of the real resolved state but no disclosure mark" expected 1 `resolved_thread` mark and found 0.
+
+Green evidence: `zt.sh test-scrollbars` passes 87 of 87 tests, and `zt.sh` returns exit 0.
+
+[Ticket 10](10-jump-to-the-item-of-a-pressed-scroll-mark.md) gets a note about the overlap.
+
+Commit: tui: show the Outdated row on a mark press and mark resolved rows

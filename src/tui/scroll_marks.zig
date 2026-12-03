@@ -14,6 +14,8 @@ pub const RowMark = struct {
     first: usize,
     /// The visual row after the last one.
     end: usize,
+    /// The mark of a closed Outdated section on its disclosure row.
+    outdated_section: bool = false,
 };
 
 /// The row marks of `visual_rows`, sorted by `first`. A Thread mark covers
@@ -45,7 +47,7 @@ pub fn rowMarks(allocator: Allocator, buffer: buffer_mod.Buffer, visual_rows: []
                     }
                 else
                     continue;
-                try marks.append(allocator, .{ .kind = kind, .first = index, .end = index + 1 });
+                try marks.append(allocator, .{ .kind = kind, .first = index, .end = index + 1, .outdated_section = disclosure.kind == .outdated });
             },
             .comment => |card| if (card.part == .header and card.depth == 0) {
                 thread = .{ .mark = marks.items.len, .buffer_end = card.card.?.subtree_end };
@@ -88,6 +90,25 @@ pub fn project(
         if (hit < hits.len and hits[hit].visual_row < end) cell.* = .buffer_search_hit;
     }
     return cells;
+}
+
+/// The disclosure row of the closed Outdated section whose mark `cell`
+/// shows, by the same rules as `project`. A press on that mark shows the row.
+pub fn outdatedSectionRow(extent: u16, total: usize, row_marks: []const RowMark, hits: []const frame.ProjectedSourceRange, cell: u16) ?usize {
+    if (extent == 0 or total <= extent or cell >= extent) return null;
+    const first = view.cellFirstRow(extent, total, cell);
+    const end = if (cell + 1 == extent) total else view.cellFirstRow(extent, total, cell + 1);
+    const hit = std.sort.partitionPoint(frame.ProjectedSourceRange, hits, first, rowBefore);
+    if (hit < hits.len and hits[hit].visual_row < end) return null;
+    var shown: ?RowMark = null;
+    for (row_marks) |mark| {
+        const mark_end = @min(mark.end, total);
+        if (mark.first >= mark_end) continue;
+        if (view.trackCell(extent, total, mark.first) > cell or view.trackCell(extent, total, mark_end - 1) < cell) continue;
+        if (shown == null or mark.kind.outranks(shown.?.kind)) shown = mark;
+    }
+    const mark = shown orelse return null;
+    return if (mark.outdated_section) mark.first else null;
 }
 
 fn rowBefore(row: usize, hit: frame.ProjectedSourceRange) bool {
@@ -164,6 +185,22 @@ fn build(a: Allocator, comments: []const Comment, options: buffer_mod.BuildOptio
 fn expectRange(expected: RowMark, actual: RowMark) !void {
     try testing.expectEqual(expected.first, actual.first);
     try testing.expectEqual(expected.end, actual.end);
+}
+
+test "M30 scrollbar outdatedSectionRow gives the section row only where the cell shows the section mark" {
+    const section: RowMark = .{ .kind = .unresolved_thread, .first = 35, .end = 36, .outdated_section = true };
+    const marks = [_]RowMark{ .{ .kind = .file_header, .first = 0, .end = 1 }, section };
+    const cell = view.trackCell(10, 100, 35);
+    try testing.expectEqual(@as(?usize, 35), outdatedSectionRow(10, 100, &marks, &.{}, cell));
+    try testing.expectEqual(@as(?usize, null), outdatedSectionRow(10, 100, &marks, &.{}, cell + 1));
+    try testing.expectEqual(@as(?usize, null), outdatedSectionRow(10, 50, &marks, &.{}, 9));
+    const draft = [_]RowMark{ section, .{ .kind = .draft, .first = 38, .end = 39 } };
+    try testing.expectEqual(@as(?usize, null), outdatedSectionRow(10, 100, &draft, &.{}, cell));
+    const resolved = [_]RowMark{ section, .{ .kind = .resolved_thread, .first = 31, .end = 32 } };
+    try testing.expectEqual(@as(?usize, 35), outdatedSectionRow(10, 100, &resolved, &.{}, cell));
+    const hit = [_]frame.ProjectedSourceRange{.{ .visual_row = 32, .relation = undefined, .source = undefined, .row = undefined, .active = false }};
+    try testing.expectEqual(@as(?usize, null), outdatedSectionRow(10, 100, &marks, &hit, cell));
+    try testing.expectEqual(@as(?usize, null), outdatedSectionRow(10, 8, &marks, &.{}, 0));
 }
 
 test "M30 scrollbar rowMarks marks a Thread over its Replies and a Draft Reply over its own card" {
@@ -291,13 +328,13 @@ test "M30 scrollbar rowMarks gives a closed Outdated section its highest hidden 
     }
 }
 
-test "M30 scrollbar rowMarks gives an expanded Outdated section card marks but no disclosure mark" {
+test "M30 scrollbar rowMarks gives an expanded Outdated section card marks of the real resolved state but no disclosure mark" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const diff = try bbr.diff.parse(a, two_file_diff);
-    for ([_][]const u8{ "b.txt", "gone.txt" }, 0..) |path, scope| {
-        const comments = [_]Comment{.{ .id = 1, .author = "Ada", .body = "stale", .state = .outdated, .anchor = .{ .path = path, .from = 99 } }};
+    for ([_]bool{ false, true }) |resolved| for ([_][]const u8{ "b.txt", "gone.txt" }, 0..) |path, scope| {
+        const comments = [_]Comment{.{ .id = 1, .author = "Ada", .body = "stale", .resolved = resolved, .state = .outdated, .anchor = .{ .path = path, .from = 99 } }};
         const threads = try bbr.review.thread.build(a, &comments);
         const drafts = [_]Draft{.{ .local_id = 1, .kind = .comment, .body = "reply", .parent = .{ .comment = 1 } }};
         const key: buffer_mod.DisclosureKey = if (scope == 0) .{ .outdated_file = &diff.files[1] } else .outdated_review;
@@ -309,11 +346,11 @@ test "M30 scrollbar rowMarks gives an expanded Outdated section card marks but n
         const visual_rows = try frame.buildVisualRowsWithOptions(a, buffer.rows, .bytes, .{ .layout = .unified, .width = 80 });
         const marks = try rowMarks(a, buffer, visual_rows);
         const built: Built = .{ .buffer = buffer, .visual_rows = visual_rows, .marks = marks };
-        try expectRange(built.span(&.{ .comment, .draft }), try built.only(.unresolved_thread));
+        try expectRange(built.span(&.{ .comment, .draft }), try built.only(if (resolved) .resolved_thread else .unresolved_thread));
         try expectRange(built.span(&.{.draft}), try built.only(.draft));
         for (marks) |mark| try testing.expect(built.kindAt(mark.first) != .disclosure);
         try testing.expectEqual(@as(usize, 4), marks.len);
-    }
+    };
 }
 
 test "M30 scrollbar rowMarks keeps the mark of a ReviewCard with a collapsed body" {

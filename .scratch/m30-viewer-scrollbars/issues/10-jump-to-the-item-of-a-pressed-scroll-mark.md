@@ -34,3 +34,12 @@ It expects the Draft header in the visible DiffPane rows.
 
 - [ ] The user records the answer and the reason under `## Answer` in this ticket.
 - [ ] If the user selects the jump, a new implementation ticket names its tests and its AGENTS.md rule change.
+
+## Comments
+
+### 2026-12-03 overlap with ticket 13
+
+[Ticket 13](13-mark-an-outdated-thread-in-a-collapsed-group.md) adds an exact press target for one mark kind only.
+A press on the mark of a closed Outdated section shows that section row.
+`scroll_marks.outdatedSectionRow` gives the row, and `pressScrollBar` centers it.
+A general jump for this ticket can replace that function with a target row for every mark kind.
