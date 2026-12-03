@@ -1,4 +1,4 @@
-# 13: Skip records for Startup Detection Git misses
+# Skip records for Startup Detection Git misses
 
 Status: resolved
 Blocked by: none
@@ -24,14 +24,15 @@ A non-Bitbucket Remote writes no startup failure record.
 
 ## Completion
 
-The existing `browseAfter` helper names the three misses in one switch prong.
+The `browseAfter` helper names five misses in one switch prong.
+The misses are `NotAGitRepo`, `NoRemote`, `DetachedHead`, `UnbornBranch`, and `NotBitbucket`.
 Its `else` prong records every other error.
 The `inspect` comment states the record policy.
 
 The new test uses a real Sink and FakeGitClient.
 It checks named branch, unnamed branch, and unnamed Remote paths.
-It checks all three misses, `GitFailed`, `OutOfMemory`, and `FileNotFound`.
-The CLI test keeps the stderr checks and expects no record for the three existing detect cases.
+It checks all five misses, `MalformedUrl`, `GitFailed`, `OutOfMemory`, and `FileNotFound`.
+The CLI test checks stderr and record counts for true misses and real failures.
 
 `zig build test-browser` exited `1` before the fix with `expected 0, found 1`.
 `zig build test` exited `0` after the change.
@@ -42,7 +43,7 @@ This commit records the decision.
 ### 2026-12-03 Git exit classification
 
 The real GitClient no longer names every failed Git run as a normal miss.
-The branch, common-directory, and Worktree reads return `NotAGitRepo` only when stderr contains `not a git repository`.
+The branch, common-directory, and Worktree reads return `NotAGitRepo` only when stderr contains `not a git repository (or any`.
 Remote URL reads return `NoRemote` for exit code `2` or that stderr text.
 Other failed runs of these commands return `GitFailed`.
 A signal, stop, or unknown termination never matches an exact miss.
@@ -50,9 +51,7 @@ Other commands keep their existing error names and config fallbacks.
 Launch failures keep their own error and launch evidence.
 
 The client copies a supplied environment and sets `LC_ALL=C` in the copy.
-The three main-command clients supply their environment map.
-TUI workers still inherit their environment without a locale override.
-Translated stderr in those workers gives `GitFailed`, so Startup Detection keeps a failure record.
+Every client requires an environment map, including the TUI workers.
 The `browseAfter` helper does not change.
 
 The real-client test checks normal misses, detached HEAD, and a garbage `.git` file.
@@ -107,9 +106,9 @@ The diff review found no other behavior change.
 The GitClient returns `UnbornBranch` when the branch read fails and `git symbolic-ref -q HEAD` succeeds.
 The normal branch path still runs only `git rev-parse --abbrev-ref HEAD`.
 The probe uses its own leaf slot.
-A failed probe keeps the original `GitFailed` evidence.
-Cancellation and allocation failure propagate with the probe evidence.
-The diagnostic catch baseline adds one expected probe fallback.
+A `GitFailed` probe keeps the original `GitFailed` evidence.
+Every other probe error propagates with the probe evidence.
+The diagnostic catch baseline keeps its previous limit.
 Startup Detection treats `UnbornBranch` as a miss and writes no record.
 Other callers keep their record policy and show the new error name.
 
@@ -141,6 +140,51 @@ The same test confirms one record for `MalformedUrl`.
 `zig build test-cli` exited `0`.
 `zig build test` exited `0` on native `aarch64-macos`.
 The format, agent-doc, doc-symbol, diagnostics, and task-spawn checks each exited `0`.
+The diff review found no other behavior change.
+
+### 2026-12-03 Review fixes
+
+The client uses one named constant for the parent-search diagnostic.
+A missing gitdir returns `GitFailed`, not a true miss.
+Real Git under `LC_ALL=C` printed `fatal: not a git repository (or any of the parent directories): .git` outside a repository.
+A gitfile with `gitdir: <root>/missing` printed `fatal: not a git repository: (null)`.
+Both Git runs exited `128`.
+The real-client red showed `expected error.GitFailed, found error.NotAGitRepo`.
+The CLI red failed at `assert len(records) == (0 if cause is None else 1)` with no record.
+Both checks now pass.
+The CLI checks exactly one record with `cause=git termination=exited code=128 error=GitFailed`.
+
+The CLI test puts a Git stub first on `PATH`.
+The stub prints German stderr unless `LC_ALL=C`.
+Otherwise, the stub calls real Git through its absolute path.
+This proof does not need a German locale or Git translations.
+Without the locale override, the red failed at `assert len(records) == (0 if cause is None else 1)`.
+The mutation produced one `GitFailed` record instead of a true miss.
+The override now remains in place.
+The check passes with `NotAGitRepo`, `NoRemote`, and no record.
+
+The unborn-branch probe retains the original error only for `GitFailed`.
+Every other error, including `SystemResources`, propagates with its probe leaf.
+The catch baseline returns to `3 src/git/client.zig`.
+Before the fix, `python3 tools/check_diagnostics.py` failed with ``4 `catch` sites drop their cause, 3 allowed``.
+The check now passes.
+
+Every CLI fixture process has a timeout.
+Every text read and write names UTF-8.
+The source audit red showed `line 110 missing timeout` and `line 66 missing encoding`.
+The source audit now passes.
+
+This ticket removes the stale TUI locale claims.
+The undated Completion text now names all five misses.
+The text audit red showed `AssertionError: stale TUI locale claim remains`.
+The text audit now passes.
+
+`zig build test` and `zig build test-cli` exited `0` on native `aarch64-macos`.
+`zig fmt --check src build.zig tests` exited `0`.
+`python3 tools/check_agent_docs.py` exited `0`.
+`python3 tools/check_doc_symbols.py .` exited `0`.
+`python3 tools/check_diagnostics.py` exited `0`.
+`python3 tools/check_task_spawns.py` exited `0`.
 The diff review found no other behavior change.
 
 ## Comments
