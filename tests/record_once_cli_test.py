@@ -5,6 +5,8 @@ holds exactly one record of it (docs/adr/0014).
 """
 
 from pathlib import Path
+import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -63,14 +65,14 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
     )
     config = root / "config/bbr/config.toml"
     config.parent.mkdir(parents=True)
-    config.write_text("[logging]\nenabled = true\n")
+    config.write_text("[logging]\nenabled = true\n", encoding="utf-8")
     (root / "record-once-bad.tar.gz").write_bytes(b"\x1f\x8b\x09\x00\x00\x00\x00\x00\x00\x03not-gzip-content")
     def check(args, extra, message, operation, cause, cwd=root, status=1, evidence=""):
         before = logs(env)
         result = subprocess.run(
             [binary, *args], capture_output=True, env=dict(env, **extra), cwd=cwd, timeout=10, stdin=subprocess.DEVNULL,
         )
-        records = [line for path in logs(env) - before for line in path.read_text().splitlines()[1:]]
+        records = [line for path in logs(env) - before for line in path.read_text(encoding="utf-8").splitlines()[1:]]
         assert result.returncode == status, (args, result)
         assert len(records) == (0 if cause is None else 1), (args, records, result.stderr)
         assert message in result.stderr, (args, result.stderr)
@@ -88,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
                 [binary, *args], stdout=subprocess.PIPE, stderr=refused_stderr,
                 env=dict(env, **extra), cwd=root, timeout=10, stdin=subprocess.DEVNULL,
             )
-        records = [line for path in logs(env) - before for line in path.read_text().splitlines()[1:]]
+        records = [line for path in logs(env) - before for line in path.read_text(encoding="utf-8").splitlines()[1:]]
         original = [line for line in records if line.endswith(f" error={cause}")]
         assert result.returncode == 1, (args, result)
         assert len(original) == 1, (args, cause, records)
@@ -107,15 +109,35 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
     repository.mkdir()
     git = ["git", "-c", "user.name=bbr", "-c", "user.email=bbr@example.invalid", "-c", "commit.gpgsign=false"]
     for command in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "base"]):
-        subprocess.run([*git, *command], cwd=repository, env=env, check=True, capture_output=True)
+        subprocess.run([*git, *command], cwd=repository, env=env, check=True, capture_output=True, timeout=10)
     # A failed git command keeps its termination in the record of the error that names it.
     check(
         ["local", "main", "record-once-missing-source"], {}, b"bbr local: cannot resolve SourceRef 'record-once-missing-source': UnknownRef\n",
         "session_load", "UnknownRef", cwd=repository, status=0, evidence=" cause=git termination=exited code=128 error=UnknownRef",
     )
+    real_git = shutil.which("git")
+    assert real_git is not None
+    stub_bin = root / "stub-bin"
+    stub_bin.mkdir()
+    stub_git = stub_bin / "git"
+    stub_git.write_text(
+        '#!/bin/sh\n'
+        'if [ "$LC_ALL" != C ]; then\n'
+        "  printf '%s\\n' 'fatal: kein Git-Repository (oder irgendeines der Elternverzeichnisse): .git' >&2\n"
+        '  exit 128\n'
+        'fi\n'
+        f'exec {shlex.quote(real_git)} "$@"\n',
+        encoding="utf-8",
+    )
+    stub_git.chmod(0o700)
+    check(
+        ["detect"], dict(detect_env, PATH=f"{stub_bin}:{env['PATH']}"),
+        b"branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser\n",
+        "startup", None, status=0,
+    )
     broken = root / "broken"
     broken.mkdir()
-    (broken / ".git").write_text("garbage\n")
+    (broken / ".git").write_text("garbage\n", encoding="utf-8")
     check(
         ["detect"], detect_env, b"branch: <GitFailed>\nremote: <GitFailed>\nresolved: browser\n",
         "startup", "GitFailed", cwd=broken, status=0,
@@ -135,14 +157,14 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
     )
     unborn = root / "unborn"
     unborn.mkdir()
-    subprocess.run([*git, "init", "-q", "-b", "main"], cwd=unborn, env=env, check=True, capture_output=True)
+    subprocess.run([*git, "init", "-q", "-b", "main"], cwd=unborn, env=env, check=True, capture_output=True, timeout=10)
     check(
         ["detect", "record-once"], detect_env, b"branch: <UnbornBranch>\nremote: <NoRemote>\nresolved: browser record-once expanded\n",
         "startup", None, cwd=unborn, status=0,
     )
     subprocess.run(
         [*git, "remote", "add", "origin", "https://bitbucket.org/record-once-workspace/record-once.git"],
-        cwd=unborn, env=env, check=True, capture_output=True,
+        cwd=unborn, env=env, check=True, capture_output=True, timeout=10,
     )
     check(
         ["detect"], detect_env,
@@ -156,14 +178,14 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
         b"branch: <FileNotFound>\nremote: <FileNotFound>\nresolved: browser\n",
         "startup", "FileNotFound", status=0, evidence=" phase=launch ",
     )
-    subprocess.run([*git, "checkout", "-q", "--detach"], cwd=repository, env=env, check=True, capture_output=True)
+    subprocess.run([*git, "checkout", "-q", "--detach"], cwd=repository, env=env, check=True, capture_output=True, timeout=10)
     check(
         ["detect"], detect_env, b"branch: <DetachedHead>\nremote: <NoRemote>\nresolved: browser\n",
         "startup", None, cwd=repository, status=0,
     )
     auth_file = root / "data/bbr/auth.toml"
     auth_file.parent.mkdir(parents=True, exist_ok=True)
-    auth_file.write_text("record-once-invalid")
+    auth_file.write_text("record-once-invalid", encoding="utf-8")
     auth_file.chmod(0o600)
     for case in invalid_auth_cases:
         check(*case)
