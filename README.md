@@ -291,6 +291,9 @@ the DiffPane cursor. Bindings that can be available together are rejected as amb
 `shift`, `alt`, `ctrl`, `super`, `hyper`, and `meta`; `option`, `control`, `cmd`, and `command`
 are accepted aliases. Count digits remain reserved at
 the start of a sequence, and no complete binding may be a Leader for a longer binding.
+The default `g /` binding of `clear_buffer_search` keeps `g` a Leader.
+A config that binds `g` alone must also set `clear_buffer_search = []`.
+Otherwise the load fails with `PrefixConflict`: "a key sequence is the prefix of another binding".
 Unknown or duplicate settings, invalid values, renamed keys, and ambiguous contextual bindings are
 rejected with the source line. Configuration names are exact; superseded Action and setting names
 are not retained as compatibility aliases.
@@ -301,7 +304,7 @@ Picker, `i`/`I`/`C` for inline/File-level/Review-level Comments, `gC` for recove
 scrolling, and `y` for OSC 52 source-text yank.
 In the DiffPane, `/` opens Buffer Search, and `n` and `N` move between accepted Search Occurrences.
 The `g /` chord runs `clear_buffer_search` and removes the accepted query, its highlights, and its hit Scroll Marks.
-The Command Palette also lists "clear Buffer Search".
+The Command Palette also lists "Clear Buffer Search".
 After a clear, `n` and `N` do nothing until the next accepted query.
 The File finder focuses a changed File in the current Session. The PullRequest Picker opens all
 open PullRequests, accepts input while loading, shows a small spinner, and replaces the Session

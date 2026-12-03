@@ -19467,10 +19467,10 @@ test "M21 kernel g slash clears accepted Buffer Search highlights marks and trav
     try testing.expect(presentation.projection().review.?.frame.search_ranges.len > 0);
 
     try presentation.dispatch(.{ .key = test_ctrl_p });
-    try testType(&presentation, "clear Buffer Search");
+    try testType(&presentation, "Clear Buffer Search");
     const titles = try testPaletteTitles(&presentation);
     defer testing.allocator.free(titles);
-    try testing.expectEqualStrings("clear Buffer Search", titles[0]);
+    try testing.expectEqualStrings("Clear Buffer Search", titles[0]);
     try presentation.dispatch(.{ .key = test_enter });
     _ = try completeTestDisclosureBuilds(&presentation);
     try testing.expect(presentation.projection().list_overlay == null);

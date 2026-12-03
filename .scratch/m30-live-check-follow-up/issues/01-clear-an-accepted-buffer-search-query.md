@@ -22,7 +22,7 @@ Only a query with no hits removes the marks and the highlights.
 On 2026-12-03, the user selected option 2.
 A new Action, `clear_buffer_search`, clears the accepted Buffer Search.
 It removes the accepted query, its highlights, and its hit Scroll Marks.
-The Command Palette entry is "clear Buffer Search", and the default chord is `g /`.
+The Command Palette entry is "Clear Buffer Search", and the default chord is `g /`.
 No current key changes.
 After the clear, `n` and `N` do nothing until the next accepted query.
 
@@ -82,7 +82,7 @@ Proposal for the agent after the answer:
 
 The `clear_buffer_search` Action clears the accepted query, highlights, and hit Scroll Marks.
 The default chord is `g /`.
-The Command Palette lists "clear Buffer Search".
+The Command Palette lists "Clear Buffer Search".
 The help Overlay lists the Action in Search.
 No current key changes.
 The Action closes search-revealed disclosures through the existing restore build.
@@ -119,3 +119,16 @@ The code review checked ownership cleanup, stale build rejection, disclosure res
 The review found no remaining issue.
 
 Commit: tui: add an action to clear accepted Buffer Search
+
+### Review fix
+
+The code review found three defects.
+
+1. The Command Palette title was lowercase. The title is now "Clear Buffer Search", in Title Case like the other entries.
+   The test "M21 kernel g slash clears accepted Buffer Search highlights marks and traversal" failed red on the old title.
+2. The default `g /` binding keeps `g` a Leader.
+   So a user config that binds `g` alone fails with `PrefixConflict` until it sets `clear_buffer_search = []`.
+   The README keymap paragraph now says this.
+3. The three glossary sentences now sit in the Buffer Search definition, before `_Avoid_`.
+
+Commit: tui: title the Clear Buffer Search entry and document its Leader

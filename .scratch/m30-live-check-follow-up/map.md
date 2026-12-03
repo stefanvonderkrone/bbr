@@ -15,3 +15,4 @@ The operator filed them on 2026-11-16.
 - 2026-12-01 triage: tickets 01 and 02 are `ready-for-human`. Each ticket names the product question and a recommended answer.
 - 2026-12-03. Ticket 01 adds `clear_buffer_search` through `g /` and the Command Palette without a current key change.
 - 2026-12-03. Ticket 02 makes `ctrl-u` clear Review Search and keeps `ctrl-k` clear, `PageUp` up, and `PageDown`/`ctrl-d` down.
+- 2026-12-03 review fix. The Command Palette title is "Clear Buffer Search". A config that binds `g` alone must unbind `clear_buffer_search`.
