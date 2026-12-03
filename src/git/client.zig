@@ -106,14 +106,14 @@ pub const ShellGitClient = struct {
     gpa: Allocator,
     io: Io,
     cwd: std.process.Child.Cwd = .inherit,
-    /// Copies this environment with LC_ALL=C. Null inherits the environment without a locale override.
-    environ_map: ?*const std.process.Environ.Map = null,
+    /// Copies this environment with LC_ALL=C.
+    environ_map: *const std.process.Environ.Map,
     /// Receives the termination or launch error behind each failure of a command other than
     /// `diff` and `blob`, which take the handle of their caller. The client records nothing.
     diagnostic: diagnostics.Handle = .{},
 
-    pub fn init(gpa: Allocator, io: Io) ShellGitClient {
-        return .{ .gpa = gpa, .io = io };
+    pub fn init(gpa: Allocator, io: Io, environ_map: *const std.process.Environ.Map) ShellGitClient {
+        return .{ .gpa = gpa, .io = io, .environ_map = environ_map };
     }
 
     pub fn gitClient(self: *ShellGitClient) GitClient {
@@ -162,13 +162,13 @@ pub const ShellGitClient = struct {
     /// this path; metadata commands use `run`, which trims line endings.
     /// A launch failure, such as a missing git binary, keeps its own error.
     fn runRaw(self: *ShellGitClient, allocator: Allocator, args: []const []const u8, miss: Miss, diagnostic: diagnostics.Handle) ![]u8 {
-        var environ_map = if (self.environ_map) |env| try env.clone(allocator) else null;
-        defer if (environ_map) |*env| env.deinit();
-        if (environ_map) |*env| try env.put("LC_ALL", "C");
+        var environ_map = try self.environ_map.clone(allocator);
+        defer environ_map.deinit();
+        try environ_map.put("LC_ALL", "C");
         const res = std.process.run(allocator, self.io, .{
             .argv = args,
             .cwd = self.cwd,
-            .environ_map = if (environ_map) |*env| env else null,
+            .environ_map = &environ_map,
         }) catch |err| {
             diagnostic.note(.{ .err = err, .phase = .launch });
             return err;
@@ -428,8 +428,7 @@ test "diagnostics Git metadata distinguishes true misses from failed Git runs" {
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "broken/.git", .data = "garbage\n" });
     const broken = try std.fs.path.join(testing.allocator, &.{ root, "broken" });
     defer testing.allocator.free(broken);
-    var shell = ShellGitClient.init(testing.allocator, testing.io);
-    shell.environ_map = &env;
+    var shell = ShellGitClient.init(testing.allocator, testing.io, &env);
     shell.cwd = .{ .path = broken };
     var leaf: ?diagnostics.Leaf = null;
     shell.diagnostic = (diagnostics.Handle{}).withLeaf(&leaf);
@@ -479,23 +478,10 @@ test "diagnostics Git metadata distinguishes true misses from failed Git runs" {
 }
 
 test "diagnostics Git metadata fallbacks leave no evidence for a later failure" {
-    const Isolated = struct {
-        var env: *std.process.Environ.Map = undefined;
-
-        fn spawn(userdata: ?*anyopaque, options: std.process.SpawnOptions) std.process.SpawnError!std.process.Child {
-            var isolated = options;
-            isolated.environ_map = env;
-            return testing.io.vtable.processSpawn(userdata, isolated);
-        }
-    };
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
     try env.put("GIT_CONFIG_NOSYSTEM", "1");
     try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
-    Isolated.env = &env;
-    var vtable = testing.io.vtable.*;
-    vtable.processSpawn = Isolated.spawn;
-    const io: Io = .{ .userdata = testing.io.userdata, .vtable = &vtable };
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const path = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
@@ -503,7 +489,7 @@ test "diagnostics Git metadata fallbacks leave no evidence for a later failure" 
     try runTestProcess(path, &.{ "git", "init", "-b", "main" });
     try runTestProcess(path, &.{ "git", "remote", "add", "origin", "https://bitbucket.org/team/repo.git" });
     try runTestProcess(path, &.{ "git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main" });
-    var shell = ShellGitClient.init(testing.allocator, io);
+    var shell = ShellGitClient.init(testing.allocator, testing.io, &env);
     shell.cwd = .{ .path = path };
     var leaf: ?diagnostics.Leaf = null;
     shell.diagnostic = (diagnostics.Handle{}).withLeaf(&leaf);
@@ -539,9 +525,13 @@ test "diagnostics Git metadata fallbacks propagate cancellation and allocation f
     var vtable = testing.io.vtable.*;
     vtable.processSpawn = Failure.spawn;
     const io: Io = .{ .userdata = testing.io.userdata, .vtable = &vtable };
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("GIT_CONFIG_NOSYSTEM", "1");
+    try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
     for ([_]std.process.SpawnError{ error.Canceled, error.OutOfMemory }) |err| {
         Failure.err = err;
-        var shell = ShellGitClient.init(testing.allocator, io);
+        var shell = ShellGitClient.init(testing.allocator, io, &env);
         Failure.calls = 0;
         try testing.expectError(err, shell.gitClient().defaultBaseRef(testing.allocator, "refs/heads/main"));
         try testing.expectEqual(@as(usize, 1), Failure.calls);
@@ -669,12 +659,16 @@ pub const FakeGitClient = struct {
 const testing = std.testing;
 
 test "Git failures return their typed error and leave the record to the boundary" {
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("GIT_CONFIG_NOSYSTEM", "1");
+    try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
     defer testing.allocator.free(home);
     try runTestProcess(home, &.{ "git", "init", "-b", "main" });
-    var shell = ShellGitClient.init(testing.allocator, testing.io);
+    var shell = ShellGitClient.init(testing.allocator, testing.io, &env);
     shell.cwd = .{ .path = home };
     try testing.expectError(error.UnknownRef, shell.gitClient().resolveRef(testing.allocator, "missing-ref"));
     try testing.expectError(error.UnknownRef, shell.gitClient().diff(testing.allocator, "missing-base", "missing-source", .{}));
@@ -713,6 +707,10 @@ test "fake surfaces a missing remote" {
 }
 
 test "shell client resolves refs and acquires committed review material" {
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("GIT_CONFIG_NOSYSTEM", "1");
+    try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const repo_path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
@@ -733,7 +731,7 @@ test "shell client resolves refs and acquires committed review material" {
     try runTestProcess(repo_path, &.{ "sh", "-c", "printf 'new\\n' > f.zig" });
     try runTestProcess(repo_path, &.{ "git", "commit", "-am", "feature" });
 
-    var shell = ShellGitClient.init(testing.allocator, testing.io);
+    var shell = ShellGitClient.init(testing.allocator, testing.io, &env);
     shell.cwd = .{ .path = repo_path };
     const client = shell.gitClient();
 

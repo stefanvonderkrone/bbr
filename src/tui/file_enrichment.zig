@@ -1903,7 +1903,7 @@ test "diagnostics a failed local blob read keeps the git termination in the reco
     defer sink.deinit();
     try testing.expect(sink.setEnabled(true) == .on);
     // The file system root is not inside a Git worktree, so git show exits with 128.
-    var git = bbr.git.ShellGitClient.init(testing.allocator, testing.io);
+    var git = bbr.git.ShellGitClient.init(testing.allocator, testing.io, &env);
     git.cwd = .{ .path = "/" };
     var source: GitBlobSource = .{ .client = git.gitClient() };
     var leaf: ?bbr.diagnostic.Leaf = null;

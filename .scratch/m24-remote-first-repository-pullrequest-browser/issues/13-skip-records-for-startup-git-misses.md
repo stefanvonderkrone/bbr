@@ -68,6 +68,33 @@ An existing Session test supplies an environment map so its no-repository case d
 The format, agent-doc, doc-symbol, diagnostics, and task-spawn checks each exited `0`.
 The diff review found no other behavior change.
 
+### 2026-12-03 Required Git environment map
+
+Every `ShellGitClient` now requires an environment map in `init`.
+Every production caller passes the process map, so Git runs with `LC_ALL=C` everywhere.
+This includes both local TUI workers, the Anchor resolver, and the File acquisition benchmark.
+The client copies the map before it sets the locale.
+The TUI joins its workers before the process map owner returns.
+Tests pass their existing map or a small map that disables system and global Git configuration.
+The fallback test uses the required map instead of its spawn override.
+
+The compiler rejected callers without a map with `expected 3 argument(s), found 2`.
+The red `zig build test` run exited `1`.
+After the main callers changed, another red run named both local workers and the remaining test callers.
+The existing real-client test checks misses with `LC_ALL=de_DE.UTF-8` and confirms that the input map keeps that value.
+No new worker behavior test runs because both workers use the process directory inside this repository.
+The required parameter enforces the map at every client construction.
+Unborn-branch behavior and the GitHub Remote record do not change.
+
+`zig build test` exited `0` on native `aarch64-macos`.
+The test step also compiled the File acquisition benchmark.
+`zig fmt --check src build.zig tests` exited `0`.
+`python3 tools/check_agent_docs.py` exited `0`.
+`python3 tools/check_doc_symbols.py .` exited `0`.
+`python3 tools/check_diagnostics.py` exited `0`.
+`python3 tools/check_task_spawns.py` exited `0`.
+The diff review found no other behavior change.
+
 ## Comments
 
 A GitHub Remote still writes one `NotBitbucket` or `MalformedUrl` record per start, and the user must decide this open question.

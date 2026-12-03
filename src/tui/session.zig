@@ -995,8 +995,7 @@ test "diagnostics a failed local git command keeps its termination in the worker
     var leaf: ?bbr.diagnostic.Leaf = null;
     const boundary = sink.handle(.session_load, .{}).withLeaf(&leaf);
     // The file system root is not inside a Git worktree, so git rev-parse exits with 128.
-    var git = bbr.git.ShellGitClient.init(testing.allocator, testing.io);
-    git.environ_map = &env;
+    var git = bbr.git.ShellGitClient.init(testing.allocator, testing.io, &env);
     git.cwd = .{ .path = "/" };
     git.diagnostic = boundary;
     try testing.expectError(error.NotAGitRepo, loadLocalWith(testing.allocator, git.gitClient(), null, null, boundary));
@@ -1037,7 +1036,7 @@ test "diagnostics a failed local diff keeps its termination in one worker record
     try testing.expect(sink.setEnabled(true) == .on);
     var leaf: ?bbr.diagnostic.Leaf = null;
     const boundary = sink.handle(.session_load, .{}).withLeaf(&leaf);
-    var git = bbr.git.ShellGitClient.init(testing.allocator, testing.io);
+    var git = bbr.git.ShellGitClient.init(testing.allocator, testing.io, &env);
     git.cwd = .{ .path = home };
     git.diagnostic = boundary;
 

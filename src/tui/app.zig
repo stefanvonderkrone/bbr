@@ -121,7 +121,7 @@ fn runPresentation(shared: RunCtx, initial: ?*Session) !void {
     var ctx = shared;
     ctx.diagnostic = ctx.diagnostic.withLeaf(null);
     if (ctx.bitbucket) |client| ctx.bitbucket = client.withDiagnostics(ctx.diagnostic);
-    var anchor_git = bbr.git.ShellGitClient.init(ctx.gpa, ctx.io);
+    var anchor_git = bbr.git.ShellGitClient.init(ctx.gpa, ctx.io, ctx.env_map);
     var git_anchor_resolver = bbr.review.GitAnchorResolver.init(ctx.gpa, anchor_git.gitClient(), ctx.diagnostic.forContext(.git, .{}));
     defer git_anchor_resolver.deinit();
     var state = presentation.Presentation.init(ctx.gpa, .{
@@ -945,13 +945,14 @@ fn presentationLoadWorker(
     work_id: u64,
     diagnostic: bbr.diagnostics.Handle,
     io: std.Io,
+    env_map: *const std.process.Environ.Map,
     client: ?bbr.bitbucket.Client,
     command: presentation.LoadSession,
 ) void {
     var sink_context: PresentationSinkContext = .{ .loop = loop, .work_id = work_id, .diagnostic = diagnostic };
     // The load runs on its own task, so it notes into its own slot, and a failure moves it here.
     var load_slot: ?bbr.diagnostic.Leaf = null;
-    const outcome: presentation.SessionLoadOutcome = if (loadSessionWithin(io, session_load_timeout, loadSession, .{ io, client, diagnostic, &load_slot, command })) |loaded|
+    const outcome: presentation.SessionLoadOutcome = if (loadSessionWithin(io, session_load_timeout, loadSession, .{ io, env_map, client, diagnostic, &load_slot, command })) |loaded|
         .{ .loaded = loaded }
     else |err| failed: {
         sink_context.handle().adopt(&load_slot);
@@ -969,7 +970,7 @@ fn presentationLoadWorker(
 /// replacement suspends Session-specific Actions until it completes.
 const session_load_timeout = std.Io.Duration.fromSeconds(60);
 
-fn loadSession(io: std.Io, client: ?bbr.bitbucket.Client, spawn_diagnostic: bbr.diagnostics.Handle, task_slot: *?bbr.diagnostic.Leaf, command: presentation.LoadSession) anyerror!*Session {
+fn loadSession(io: std.Io, env_map: *const std.process.Environ.Map, client: ?bbr.bitbucket.Client, spawn_diagnostic: bbr.diagnostics.Handle, task_slot: *?bbr.diagnostic.Leaf, command: presentation.LoadSession) anyerror!*Session {
     const diagnostic = spawn_diagnostic.withLeaf(task_slot);
     return switch (command.key.kind) {
         .remote => session.loadWith(
@@ -980,7 +981,7 @@ fn loadSession(io: std.Io, client: ?bbr.bitbucket.Client, spawn_diagnostic: bbr.
             command.key.pull_request_id,
         ),
         .local => blk: {
-            var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, io);
+            var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, io, env_map);
             git.diagnostic = diagnostic;
             break :blk session.loadLocalWith(
                 std.heap.page_allocator,
@@ -1025,12 +1026,13 @@ fn presentationEnrichmentWorker(
     work_id: u64,
     diagnostic: bbr.diagnostics.Handle,
     io: std.Io,
+    env_map: *const std.process.Environ.Map,
     client: ?bbr.bitbucket.Client,
     highlighter: bbr.highlight.Highlighter,
     command: presentation.EnrichFile,
 ) void {
     var sink_context: PresentationSinkContext = .{ .loop = loop, .work_id = work_id, .diagnostic = diagnostic };
-    const input = enrichFileInput(&sink_context, io, client, highlighter, command) catch |err| switch (err) {
+    const input = enrichFileInput(&sink_context, io, env_map, client, highlighter, command) catch |err| switch (err) {
         error.Canceled => {
             io.recancel();
             const protection = io.swapCancelProtection(.blocked);
@@ -1055,6 +1057,7 @@ fn presentationEnrichmentWorker(
 fn enrichFileInput(
     sink_context: *PresentationSinkContext,
     io: std.Io,
+    env_map: *const std.process.Environ.Map,
     client: ?bbr.bitbucket.Client,
     highlighter: bbr.highlight.Highlighter,
     command: presentation.EnrichFile,
@@ -1064,7 +1067,7 @@ fn enrichFileInput(
     const enriched = switch (command.source) {
         .remote => file_enrichment.enrichConcurrent(io, std.heap.page_allocator, sink_context.bitbucket(client.?), highlighter, request),
         .local => blk: {
-            var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, io);
+            var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, io, env_map);
             var source: file_enrichment.GitBlobSource = .{ .client = git.gitClient() };
             break :blk file_enrichment.enrichFrom(std.heap.page_allocator, source.source(), highlighter, request);
         },
@@ -1329,9 +1332,9 @@ fn drainPresentationCommands(
         const diagnostic = presentation_runtime.commandHandle(command, ctx.diagnostic, work_id);
         const client = if (ctx.bitbucket) |value| value.withDiagnostics(diagnostic) else null;
         const future = switch (command) {
-            .load_session => |load| bbr.diagnostics.concurrent(ctx.io, presentationLoadWorker, .{ loop, work_id, diagnostic, ctx.io, workerBitbucketForReviewKind(client, load.key.kind), load }),
+            .load_session => |load| bbr.diagnostics.concurrent(ctx.io, presentationLoadWorker, .{ loop, work_id, diagnostic, ctx.io, ctx.env_map, workerBitbucketForReviewKind(client, load.key.kind), load }),
             .prepare_session => |job| bbr.diagnostics.concurrent(ctx.io, presentationPrepareSessionWorker, .{ loop, work_id, diagnostic, job }),
-            .enrich_file => |enrich| bbr.diagnostics.concurrent(ctx.io, presentationEnrichmentWorker, .{ loop, work_id, diagnostic, ctx.io, workerBitbucketForEnrichment(client, enrich.source), ctx.highlighter, enrich }),
+            .enrich_file => |enrich| bbr.diagnostics.concurrent(ctx.io, presentationEnrichmentWorker, .{ loop, work_id, diagnostic, ctx.io, ctx.env_map, workerBitbucketForEnrichment(client, enrich.source), ctx.highlighter, enrich }),
             .highlight_code => |job| bbr.diagnostics.concurrent(ctx.io, presentationCodeHighlightWorker, .{ loop, work_id, diagnostic, ctx.highlighter, job }),
             .post_draft => |post| bbr.diagnostics.concurrent(ctx.io, presentationPostWorker, .{ loop, work_id, diagnostic, client.?, post }),
             .update_comment => |update| bbr.diagnostics.concurrent(ctx.io, presentationCommentEditWorker, .{ loop, work_id, diagnostic, client.?, update }),
@@ -1831,7 +1834,11 @@ test "diagnostics a canceled File Enrichment worker keeps its retirement complet
     const client = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws" });
     var plain: bbr.highlight.PlainHighlighter = .{};
     const Command = presentation.EnrichFile;
-    presentationEnrichmentWorker(&loop, 9, .{}, io, client, plain.highlighter(), .{
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("GIT_CONFIG_NOSYSTEM", "1");
+    try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
+    presentationEnrichmentWorker(&loop, 9, .{}, io, &env, client, plain.highlighter(), .{
         .work_id = 9,
         .session_epoch = 1,
         .file_index = 0,
@@ -1874,7 +1881,7 @@ test "diagnostics a transport OutOfMemory on one File side keeps its phase in th
     var sink_context: PresentationSinkContext = .{ .loop = undefined, .work_id = 9, .diagnostic = spawn_handle };
     const Command = presentation.EnrichFile;
     var plain: bbr.highlight.PlainHighlighter = .{};
-    var input = try enrichFileInput(&sink_context, std.testing.io, client, plain.highlighter(), .{
+    var input = try enrichFileInput(&sink_context, std.testing.io, &env, client, plain.highlighter(), .{
         .work_id = 9,
         .session_epoch = 1,
         .file_index = 0,
@@ -1927,7 +1934,7 @@ test "diagnostics the worker Session load spawns with its own slot and its one r
     const spawn_handle = sink.handle(.session_load, .{ .work_id = 4 });
     const client = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws" }).withDiagnostics(spawn_handle);
     var loop: Loop = .init(std.testing.io, undefined, undefined);
-    presentationLoadWorker(&loop, 4, spawn_handle, std.testing.io, client, .{
+    presentationLoadWorker(&loop, 4, spawn_handle, std.testing.io, &env, client, .{
         .command_id = 8,
         .intent = 3,
         .key = try presentation.OwnedReviewIdentity.init("ws", "repo", 7),

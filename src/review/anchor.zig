@@ -403,7 +403,7 @@ test "diagnostics an unavailable Git transition keeps the git termination in its
     const init_result = try std.process.run(testing.allocator, testing.io, .{ .argv = &.{ "git", "init", "-q", repo_path } });
     testing.allocator.free(init_result.stdout);
     testing.allocator.free(init_result.stderr);
-    var git = git_mod.ShellGitClient.init(testing.allocator, testing.io);
+    var git = git_mod.ShellGitClient.init(testing.allocator, testing.io, &env);
     git.cwd = .{ .path = repo_path };
     // As in the TUI, the resolver handle has no slot of its own.
     var resolver = GitAnchorResolver.init(testing.allocator, git.gitClient(), sink.handle(.git, .{}));

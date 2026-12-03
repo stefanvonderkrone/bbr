@@ -267,8 +267,7 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
     defer arena.deinit();
     const a = arena.allocator();
 
-    var git = bbr.git.ShellGitClient.init(gpa, init.io);
-    git.environ_map = init.environ_map;
+    var git = bbr.git.ShellGitClient.init(gpa, init.io, init.environ_map);
     git.diagnostic = diagnostic;
 
     var client = bbr.http.StdHttpClient.init(std.heap.page_allocator, init.io);
@@ -347,8 +346,7 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    var git = bbr.git.ShellGitClient.init(gpa, init.io);
-    git.environ_map = init.environ_map;
+    var git = bbr.git.ShellGitClient.init(gpa, init.io, init.environ_map);
     git.diagnostic = diagnostic;
     const client = git.gitClient();
     const source_name = if (source_input) |value| value else client.currentBranch(a) catch |err| {
@@ -890,8 +888,7 @@ fn detectRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket
     var input: bbr.startup.Input = .{};
     if (it.next()) |repo| input = .{ .repo_slug = repo };
 
-    var git = bbr.git.ShellGitClient.init(gpa, init.io);
-    git.environ_map = init.environ_map;
+    var git = bbr.git.ShellGitClient.init(gpa, init.io, init.environ_map);
     git.diagnostic = diagnostic;
 
     // Report what the GitClient sees, so a failed detect is diagnosable.
