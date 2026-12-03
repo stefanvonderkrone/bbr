@@ -26,9 +26,8 @@ It checks named branch, unnamed branch, and unnamed Remote paths.
 It checks all three misses, `GitFailed`, `OutOfMemory`, and `FileNotFound`.
 The CLI test keeps the stderr checks and expects no record for the three existing detect cases.
 
-The red proof is `m24-dec2-red.log` in the session temporary directory.
-`zt.sh test-browser` exited 1 with `expected 0, found 1`.
-The full suite through `zt.sh` exited 0 after the change.
+`zig build test-browser` exited `1` before the fix with `expected 0, found 1`.
+`zig build test` exited `0` after the change.
 `python3 tools/check_agent_docs.py` exited 0.
 The diff review found no other change in behavior.
 This commit records the decision.
@@ -68,3 +67,7 @@ An existing Session test supplies an environment map so its no-repository case d
 `zig build test` exited `0` on native `aarch64-macos`.
 The format, agent-doc, doc-symbol, diagnostics, and task-spawn checks each exited `0`.
 The diff review found no other behavior change.
+
+## Comments
+
+A GitHub Remote still writes one `NotBitbucket` or `MalformedUrl` record per start, and the user must decide this open question.

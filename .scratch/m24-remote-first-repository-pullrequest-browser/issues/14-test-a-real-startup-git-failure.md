@@ -21,14 +21,13 @@ The new detect case uses an empty directory as `PATH`.
 Both probe lines show `FileNotFound`.
 The command exits 0 and returns a plain Browser Start.
 Exactly one record names operation `startup`, error `FileNotFound`, and phase `launch`.
-`zt.sh test-cli` exited 0 with these checks.
+`zig build test-cli` exited `0` with these checks.
 
-The red proof is `m24-dec3-red.log` in the session temporary directory.
 A temporary mutation removed the recording call from the `browseAfter` helper.
-`zt.sh test-cli` exited 1 with `AssertionError: (['detect'], [])`.
+`zig build test-cli` exited `1` with `AssertionError: (['detect'], [])`.
 The mutation does not remain in this commit.
 
-The full suite through `zt.sh` exited 0 after the restoration.
+`zig build test` exited `0` after the restoration.
 `zig fmt --check src build.zig tests` exited 0.
 `python3 tools/check_agent_docs.py` exited 0.
 `python3 tools/check_doc_symbols.py .` exited 0.

@@ -21,12 +21,12 @@ The decoder names all 13 parse errors from the compiler error set.
 The installed `std/json/static.zig` and `std/json/Scanner.zig` define that set.
 The catch baseline no longer allows a drop in this file.
 
-The red proof is `m24-dec1-red.log` in the session temporary directory.
-`python3 tools/check_diagnostics.py` exited 1 with `1` drop and `0` allowed.
+`python3 tools/check_diagnostics.py` exited `1` before the fix.
+It failed with ``src/bitbucket/summary_cache.zig: 1 `catch` sites drop their cause, 0 allowed``.
 The compiler also rejected the incomplete switch and named all 13 errors.
 
 `python3 tools/check_diagnostics.py` exited 0 after the change.
-The full suite through `zt.sh` exited 0.
+`zig build test` exited `0`.
 The existing Summary Cache decode miss test passed.
 `python3 tools/check_agent_docs.py` exited 0.
 The diff review found no other change in behavior.
