@@ -18,6 +18,10 @@ The Browser Start and the probe messages do not change.
 On 2026-12-03, the user also decided that an unborn branch is a normal miss.
 Startup Detection writes no failure record when HEAD names a branch without a commit.
 
+On 2026-12-03, the user also decided that `NotBitbucket` is a normal miss.
+A non-Bitbucket Remote writes no startup failure record.
+`MalformedUrl` remains a failure and writes exactly one record.
+
 ## Completion
 
 The existing `browseAfter` helper names the three misses in one switch prong.
@@ -124,6 +128,22 @@ Neither path calls `detect`, so neither path sends a network request.
 The format, agent-doc, doc-symbol, diagnostics, and task-spawn checks each exited `0`.
 The diff review found no other behavior change.
 
+### 2026-12-03 Non-Bitbucket Remote
+
+The `browseAfter` helper also treats `NotBitbucket` as a miss.
+The `inspect` comment states this policy.
+`MalformedUrl` stays outside the miss prong and keeps exactly one record.
+The startup test checks both errors on all three paths, including the unnamed Remote path.
+
+`zig build test-browser` exited `1` before the fix with `expected 0, found 1` for `NotBitbucket`.
+The check exited `0` after the fix.
+The same test confirms one record for `MalformedUrl`.
+`zig build test-cli` exited `0`.
+`zig build test` exited `0` on native `aarch64-macos`.
+The format, agent-doc, doc-symbol, diagnostics, and task-spawn checks each exited `0`.
+The diff review found no other behavior change.
+
 ## Comments
 
-A GitHub Remote still writes one `NotBitbucket` or `MalformedUrl` record per start, and the user must decide this open question.
+The user decided the non-Bitbucket Remote policy on 2026-12-03.
+The Decision section records that policy.
