@@ -698,11 +698,12 @@ They do not gate the hermetic suite.
 9. [Fix the M30 review findings](issues/09-fix-the-m30-review-findings.md)
 10. [Jump to the item of a pressed Scroll Mark](issues/10-jump-to-the-item-of-a-pressed-scroll-mark.md)
 11. [Scroll the help Overlay with the wheel](issues/11-scroll-the-help-overlay-with-the-wheel.md)
+15. [Show the Scroll Marks in a separate mark column](issues/15-show-the-scroll-marks-in-a-separate-mark-column.md)
 
 ## Out of Scope
 
-- A separate mark column.
-  Ticket 08 decides it, and an implementation ticket exists only if the user selects the column.
+- A separate mark column in tickets 01 to 09.
+  Ticket 08 selected the column, and [ticket 15](issues/15-show-the-scroll-marks-in-a-separate-mark-column.md) builds it.
 - Scroll Marks in the File Tree, the Review Search list, or the M29 Comment Overview.
 - A scroll bar for a List Overlay, the help Overlay, the Submission Overlay, or the Review Search Preview.
 - A horizontal scroll bar.
@@ -728,7 +729,7 @@ They do not gate the hermetic suite.
   `layouts.commentOverviewPanes` shares the Sidebar View, so the Sidebar track rect does not change.
 - M22 changes the weight of File Tree entries.
   It does not change the File Tree total, so the Sidebar scroll bar needs no change.
-- Ticket 08 can select the mark column.
-  Then the column takes one DiffPane content column left of the border scroll bar.
+- Ticket 08 selected the mark column, and ticket 15 builds it.
+  The column takes one DiffPane content column left of the border scroll bar.
   The layout tree then always declares that column while it is enabled.
   The column work starts from the same `scroll_marks.project` result.

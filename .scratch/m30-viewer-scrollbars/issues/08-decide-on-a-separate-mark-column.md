@@ -1,6 +1,6 @@
 # 08: Decide on a separate mark column
 
-Status: ready-for-human
+Status: resolved
 Blocked by: 07
 Spec: [M30 spec](../SPEC.md)
 
@@ -30,10 +30,29 @@ A new implementation ticket in this directory describes the column work.
 That ticket names its enforcing tests and the AGENTS.md rule changes.
 No column work starts without that ticket.
 
+## Decision
+
+On 2026-12-03, the user selected the separate mark column.
+The column costs one DiffPane content column, and it needs new layout work.
+The thumb style on thumb cells hides the mark kind. A column shows the mark and the thumb side by side.
+[Ticket 15](15-show-the-scroll-marks-in-a-separate-mark-column.md) describes the column work.
+No column work starts before that ticket.
+
 ## Acceptance criteria
 
-- [ ] The user records the answer and the reason under `## Answer` in this ticket.
-- [ ] If the user selects the column, a new implementation ticket exists, and the spec links it.
-- [ ] If the user changes the track marks, a new implementation ticket describes the change.
-- [ ] If the user keeps the track marks only, `TODO.md` records that M30 needs no mark column.
-- [ ] `python3 tools/check_agent_docs.py` passes after the change.
+- [x] The user records the answer and the reason under `## Answer` in this ticket. The operator asked for a `## Decision` heading, so the answer is under `## Decision`.
+- [x] If the user selects the column, a new implementation ticket exists, and the spec links it.
+- [x] If the user changes the track marks, a new implementation ticket describes the change. The user did not change the track marks.
+- [x] If the user keeps the track marks only, `TODO.md` records that M30 needs no mark column. The user did not keep the track marks only.
+- [x] `python3 tools/check_agent_docs.py` passes after the change.
+
+## Completion
+
+The ticket records the decision for the mark column.
+[Ticket 15](15-show-the-scroll-marks-in-a-separate-mark-column.md) is the implementation ticket, with the status `ready-for-agent`.
+It grounds its proposal in `layouts.panes`, `drawReview`, `view_paint.drawScrollbar`, `Theme.scrollMarkStyle`, and `frame.hitTest`.
+The M30 SPEC links ticket 15, and `TODO.md` lists it.
+
+Checks: `python3 tools/check_agent_docs.py` passes.
+
+Commit: `scratch: record the mark column decision and file its ticket`.
