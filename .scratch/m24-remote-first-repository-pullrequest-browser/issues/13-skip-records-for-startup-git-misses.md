@@ -187,6 +187,25 @@ The text audit now passes.
 `python3 tools/check_task_spawns.py` exited `0`.
 The diff review found no other behavior change.
 
+### 2026-12-03 Probe launch test and Git directory limit
+
+The new diagnostics test lets real Git reject a garbage `.git` file.
+Its spawn stub returns `SystemResources` for the unborn-branch probe.
+The test checks the returned error and the caller's `SystemResources` leaf with phase `launch`.
+The client writes no record.
+The boundary consumes the leaf and writes exactly one record through a real Sink.
+The old return made `zig build test-diagnostics` exit `1` with `expected error.SystemResources, found error.GitFailed`.
+The restored probe propagation made the check exit `0`.
+The temporary mutation does not remain.
+
+Real Git under `LC_ALL=C` returned `128` for an empty `.git` directory below a ceiling directory.
+Git itself treats this folder as no repository, so bbr returns `NotAGitRepo` without a record.
+Git prints the same parent-search message for this folder and a folder without `.git`, so stderr cannot distinguish them.
+
+`zig build test` exited `0` on native `aarch64-macos`.
+The format, agent-doc, doc-symbol, diagnostics, and task-spawn checks each exited `0`.
+The diff review found no production code change.
+
 ## Comments
 
 The user decided the non-Bitbucket Remote policy on 2026-12-03.

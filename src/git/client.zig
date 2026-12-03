@@ -514,6 +514,53 @@ test "diagnostics Git metadata distinguishes true misses from failed Git runs" {
     try testing.expectEqualStrings("de_DE.UTF-8", env.get("LC_ALL").?);
 }
 
+test "diagnostics an unborn-branch probe launch failure reaches the boundary once" {
+    const Failure = struct {
+        var calls: usize = 0;
+
+        fn spawn(userdata: ?*anyopaque, options: std.process.SpawnOptions) std.process.SpawnError!std.process.Child {
+            calls += 1;
+            if (calls == 1) return testing.io.vtable.processSpawn(userdata, options);
+            return error.SystemResources;
+        }
+    };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = ".git", .data = "garbage\n" });
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("GIT_CONFIG_NOSYSTEM", "1");
+    try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
+    try env.put("HOME", root);
+    try env.put("GIT_CEILING_DIRECTORIES", root);
+    try env.put("XDG_STATE_HOME", root);
+    var sink = diagnostics.Sink.init(testing.allocator, testing.io, &env);
+    defer sink.deinit();
+    try testing.expect(sink.setEnabled(true) == .on);
+    var leaf: ?diagnostics.Leaf = null;
+    const diagnostic = sink.handle(.startup, .{}).withLeaf(&leaf);
+    var vtable = testing.io.vtable.*;
+    vtable.processSpawn = Failure.spawn;
+    const io: Io = .{ .userdata = testing.io.userdata, .vtable = &vtable };
+    var shell = ShellGitClient.init(testing.allocator, io, &env);
+    shell.cwd = .{ .path = root };
+    shell.diagnostic = diagnostic;
+    Failure.calls = 0;
+
+    try testing.expectError(error.SystemResources, shell.gitClient().currentBranch(testing.allocator));
+    try testing.expectEqual(error.SystemResources, leaf.?.err);
+    try testing.expectEqual(.launch, leaf.?.phase.?);
+    try testing.expect(leaf.?.cause == null);
+    try testing.expectEqual(@as(u64, 0), sink.sequence);
+    const failure = diagnostic.failure(.read, .{ .zig = error.SystemResources }, @src());
+    try testing.expectEqual(.launch, failure.phase);
+    try testing.expectEqual(error.SystemResources, failure.cause.zig);
+    try testing.expect(leaf == null);
+    try testing.expectEqual(@as(u64, 1), sink.sequence);
+}
+
 test "diagnostics Git metadata fallbacks leave no evidence for a later failure" {
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
