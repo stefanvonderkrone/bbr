@@ -211,11 +211,11 @@ pub const ShellGitClient = struct {
                 var lookup = self.*;
                 lookup.diagnostic = self.diagnostic.withLeaf(&leaf);
                 const symbolic = lookup.run(allocator, &.{ "git", "symbolic-ref", "-q", "HEAD" }, .{ .any = error.GitFailed }) catch |probe_err| switch (probe_err) {
-                    error.Canceled, error.OutOfMemory => {
+                    error.GitFailed => return err,
+                    else => {
                         self.diagnostic.adopt(&leaf);
                         return probe_err;
                     },
-                    else => return err,
                 };
                 allocator.free(symbolic);
                 return error.UnbornBranch;
