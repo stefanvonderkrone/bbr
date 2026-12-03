@@ -118,6 +118,13 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
         ["detect", "record-once"], credentials, b"branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser record-once expanded\n",
         "startup", None, status=0,
     )
+    empty_path = root / "empty-path"
+    empty_path.mkdir()
+    check(
+        ["detect"], dict(credentials, PATH=str(empty_path)),
+        b"branch: <FileNotFound>\nremote: <FileNotFound>\nresolved: browser\n",
+        "startup", "FileNotFound", status=0, evidence=" phase=launch ",
+    )
     auth_file = root / "data/bbr/auth.toml"
     auth_file.parent.mkdir(parents=True, exist_ok=True)
     auth_file.write_text("record-once-invalid")
