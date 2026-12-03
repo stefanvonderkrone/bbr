@@ -34,8 +34,19 @@ pub fn rowMarks(allocator: Allocator, buffer: buffer_mod.Buffer, visual_rows: []
         if (index > 0 and visual_rows[index - 1].buffer_index == buffer_index) continue;
         switch (buffer.rows[buffer_index]) {
             .file_header => try marks.append(allocator, .{ .kind = .file_header, .first = index, .end = index + 1 }),
-            .disclosure => |disclosure| if (disclosure.kind == .resolved_thread)
-                try marks.append(allocator, .{ .kind = .resolved_thread, .first = index, .end = index + 1 }),
+            .disclosure => |disclosure| {
+                const kind: view.ScrollMark = if (disclosure.kind == .resolved_thread)
+                    .resolved_thread
+                else if (disclosure.kind == .outdated and !disclosure.expanded)
+                    switch (disclosure.outdated_kind orelse continue) {
+                        .draft => .draft,
+                        .unresolved_thread => .unresolved_thread,
+                        .resolved_thread => .resolved_thread,
+                    }
+                else
+                    continue;
+                try marks.append(allocator, .{ .kind = kind, .first = index, .end = index + 1 });
+            },
             .comment => |card| if (card.part == .header and card.depth == 0) {
                 thread = .{ .mark = marks.items.len, .buffer_end = card.card.?.subtree_end };
                 try marks.append(allocator, .{ .kind = if (card.resolved_thread) .resolved_thread else .unresolved_thread, .first = index, .end = visual_rows.len });
@@ -226,7 +237,7 @@ test "M30 scrollbar rowMarks gives a Deleted Comment root an unresolved Thread m
     try expectRange(built.span(&.{.comment}), try built.only(.unresolved_thread));
 }
 
-test "M30 scrollbar rowMarks gives a hidden Thread and a closed Outdated section no mark" {
+test "M30 scrollbar rowMarks marks a closed Outdated section but not a hidden Thread" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -235,12 +246,74 @@ test "M30 scrollbar rowMarks gives a hidden Thread and a closed Outdated section
         .{ .id = 2, .author = "Bo", .body = "stale", .state = .outdated, .anchor = .{ .path = "b.txt", .from = 99 } },
     };
     const whole = try build(a, &comments, .{});
-    try testing.expectEqual(@as(usize, 1), whole.count(.unresolved_thread));
+    try testing.expectEqual(@as(usize, 2), whole.count(.unresolved_thread));
     try testing.expect(whole.span(&.{.disclosure}).end > 0);
 
     const isolated = try build(a, &comments, .{ .only_file = 1 });
-    try testing.expectEqual(@as(usize, 0), isolated.count(.unresolved_thread));
-    try testing.expectEqual(@as(usize, 1), isolated.marks.len);
+    try expectRange(isolated.span(&.{.disclosure}), try isolated.only(.unresolved_thread));
+    try testing.expectEqual(@as(usize, 2), isolated.marks.len);
+}
+
+test "M30 scrollbar rowMarks gives a closed Outdated section its highest hidden kind in File and Review scopes" {
+    for ([_][]const u8{ "b.txt", "gone.txt" }) |path| {
+        for ([_]enum { resolved, unresolved, threads, mixed, draft_root, draft_reply }{ .resolved, .unresolved, .threads, .mixed, .draft_root, .draft_reply }) |case| {
+            var arena = std.heap.ArenaAllocator.init(testing.allocator);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const comments = [_]Comment{
+                .{ .id = 1, .author = "Ada", .body = "stale", .resolved = case != .unresolved and case != .threads and case != .mixed, .state = .outdated, .anchor = .{ .path = path, .from = 99 } },
+                .{ .id = 2, .parent_id = 1, .author = "Bo", .body = "reply" },
+                .{ .id = 3, .author = "Cy", .body = "fixed", .resolved = true, .state = .outdated, .anchor = .{ .path = path, .from = 99 } },
+            };
+            const drafts = [_]Draft{.{
+                .local_id = 1,
+                .kind = .comment,
+                .body = "hidden Draft",
+                .parent = if (case == .draft_reply) .{ .comment = 2 } else null,
+                .anchor = if (case == .draft_reply) null else .{ .path = path, .from = 99, .commit = "old" },
+            }};
+            const scopes = [_]bbr.review.ScopeProjectionEntry{.{
+                .temp_id = 1,
+                .resolution = .{ .resolved = .{ .scope = .{ .@"inline" = .{ .path = path, .from = 99 } }, .state = .outdated } },
+            }};
+            const with_draft = case == .mixed or case == .draft_root or case == .draft_reply;
+            const built = try build(a, if (case == .draft_root) &.{} else if (case == .threads) &comments else comments[0..2], .{
+                .drafts = if (with_draft) &drafts else &.{},
+                .scope_projections = &scopes,
+            });
+            const expected: view.ScrollMark = if (with_draft) .draft else if (case == .unresolved or case == .threads) .unresolved_thread else .resolved_thread;
+            try expectRange(built.span(&.{.disclosure}), try built.only(expected));
+            try testing.expectEqual(@as(usize, 3), built.marks.len);
+            for (built.buffer.rows) |row| if (row == .disclosure) {
+                try testing.expectEqual(@as(usize, if (case == .mixed or case == .threads) 2 else 1), row.disclosure.count);
+            };
+        }
+    }
+}
+
+test "M30 scrollbar rowMarks gives an expanded Outdated section card marks but no disclosure mark" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const diff = try bbr.diff.parse(a, two_file_diff);
+    for ([_][]const u8{ "b.txt", "gone.txt" }, 0..) |path, scope| {
+        const comments = [_]Comment{.{ .id = 1, .author = "Ada", .body = "stale", .state = .outdated, .anchor = .{ .path = path, .from = 99 } }};
+        const threads = try bbr.review.thread.build(a, &comments);
+        const drafts = [_]Draft{.{ .local_id = 1, .kind = .comment, .body = "reply", .parent = .{ .comment = 1 } }};
+        const key: buffer_mod.DisclosureKey = if (scope == 0) .{ .outdated_file = &diff.files[1] } else .outdated_review;
+        const buffer = try buffer_mod.buildWithComments(a, diff, .unified, threads, .{
+            .drafts = &drafts,
+            .expanded_disclosures = &.{key},
+            .scratch_allocator = a,
+        });
+        const visual_rows = try frame.buildVisualRowsWithOptions(a, buffer.rows, .bytes, .{ .layout = .unified, .width = 80 });
+        const marks = try rowMarks(a, buffer, visual_rows);
+        const built: Built = .{ .buffer = buffer, .visual_rows = visual_rows, .marks = marks };
+        try expectRange(built.span(&.{ .comment, .draft }), try built.only(.unresolved_thread));
+        try expectRange(built.span(&.{.draft}), try built.only(.draft));
+        for (marks) |mark| try testing.expect(built.kindAt(mark.first) != .disclosure);
+        try testing.expectEqual(@as(usize, 4), marks.len);
+    }
 }
 
 test "M30 scrollbar rowMarks keeps the mark of a ReviewCard with a collapsed body" {

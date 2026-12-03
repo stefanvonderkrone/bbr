@@ -341,6 +341,10 @@ The DiffPane scroll bar shows Scroll Marks. A Scroll Mark shows where an item si
 `◆` a Buffer Search hit, `✎` a Draft, `●` an unresolved Thread, `✓` a resolved Thread in a dim
 style, and `━` a File header. A track cell shows only its highest priority Scroll Mark, in that
 order. A Scroll Mark on the thumb keeps its glyph in the thumb style.
+A closed Outdated section gives one mark on its disclosure row.
+The mark uses the highest hidden kind, Draft, then unresolved Thread, then resolved Thread.
+Draft Replies count as Drafts.
+A press on that mark keeps the section closed.
 
 Syntax highlighting is loaded lazily for every File with a row in the DiffPane, and for one more
 File above and one more File below them. The File under the cursor loads first. `max_file_bytes`

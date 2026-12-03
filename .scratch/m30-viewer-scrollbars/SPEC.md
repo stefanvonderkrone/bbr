@@ -256,9 +256,9 @@ pub const ScrollMark = enum { buffer_search_hit, draft, unresolved_thread, resol
 | ScrollMark | Glyph | Rows of one mark |
 | --- | --- | --- |
 | `buffer_search_hit` | `◆` | The visual row of one projected Buffer Search range. |
-| `draft` | `✎` | The visual rows of the Draft's own ReviewCard. |
-| `unresolved_thread` | `●` | The visual rows of the root ReviewCard and all its Replies. |
-| `resolved_thread` | `✓` | The collapsed disclosure row, or the expanded root ReviewCard and all its Replies. |
+| `draft` | `✎` | The Draft's ReviewCard rows, or a closed Outdated disclosure row whose highest kind is Draft. |
+| `unresolved_thread` | `●` | The root ReviewCard and its Replies, or a closed Outdated row whose highest kind is unresolved Thread. |
+| `resolved_thread` | `✓` | The collapsed Thread disclosure, or its expanded root ReviewCard and Replies. Also, a closed Outdated row whose highest kind is resolved Thread. |
 | `file_header` | `━` | The File header row. |
 
 The glyphs `●`, `✎`, and `✓` match the File Tree tallies and the resolved Thread header.
@@ -293,13 +293,21 @@ It produces these marks:
   The mark ends after the last visual row of the root card's subtree, from `Card.subtree_end`.
   A Deleted Comment root also starts a Thread mark.
 - A `disclosure` row with `DisclosureKind.resolved_thread` gives one `resolved_thread` mark for that row.
+- A closed `DisclosureKind.outdated` row gives one mark of its highest hidden kind.
+  The order is Draft, then unresolved Thread, then resolved Thread.
+  Draft Replies under hidden Threads count as Drafts.
+  Both File sections and the Review fallback section follow this rule.
+  An expanded Outdated section gives no disclosure mark.
+  Its cards give their own marks.
 - A `draft` row with `Part.header` starts a `draft` mark at any depth.
   The mark ends after the last visual row of that card, from `Card.rows`.
 - Every other row gives no mark.
 
 A row that the Buffer does not show gives no mark.
 So a hidden Thread has no mark.
-A Reply in a collapsed resolved Thread and a card in a closed "Outdated" section also have no mark.
+A Reply in a collapsed resolved Thread gives no separate mark.
+A card in a closed Outdated section gives no separate mark.
+The Outdated disclosure row keeps the section's highest hidden kind.
 A ReviewCard with a collapsed body keeps its mark, because its header row shows.
 
 The three places that build visual rows also call `rowMarks` with the same allocator.
@@ -529,6 +537,12 @@ The README mouse paragraph adds the track press and the Scroll Drag.
 
 No SQLite table, config key, or file format changes.
 
+Ticket 13 adds `Disclosure.outdated_kind` in `src/tui/buffer.zig`.
+Its optional `OutdatedItemKind` holds Draft, unresolved Thread, or resolved Thread.
+The two Outdated section builds set the field.
+`scroll_marks.rowMarks` reads it only while the section is closed.
+The section keeps its existing `count` label.
+
 ## Affected modules
 
 | Module | Change |
@@ -628,7 +642,12 @@ Scroll Marks:
 - `rowMarks` gives one mark of each kind with the specified row range.
 - A Thread mark covers its Replies, and a Draft Reply inside it gives its own Draft mark.
 - A collapsed resolved Thread gives one `resolved_thread` mark on its disclosure row.
-- A hidden Thread and a closed "Outdated" section give no mark.
+- A hidden Thread gives no mark.
+- A closed Outdated section gives one mark of its highest hidden kind on its disclosure row.
+- A hidden Draft Reply makes the Outdated mark a Draft mark.
+- File sections and the Review fallback section give the same kinds.
+- An expanded Outdated section gives card marks without a disclosure mark.
+- A press on an Outdated mark shows its disclosure row and keeps the section closed.
 - "M30 scrollbar the mark projection puts each row range on its track cells".
 - "M30 scrollbar a cell shows the highest priority Scroll Mark" covers every pair of kinds.
 - A Buffer Search hit outranks every row mark in its cell.

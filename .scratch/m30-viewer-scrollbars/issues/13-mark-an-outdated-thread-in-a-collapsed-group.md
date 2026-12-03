@@ -1,6 +1,6 @@
 # 13: Mark an outdated Thread in a collapsed group
 
-Status: ready-for-human
+Status: resolved
 Blocked by: none
 Spec: [M30 spec](../SPEC.md)
 Source: [ticket 07, finding 3](07-run-the-live-m30-outside-check.md#findings)
@@ -16,6 +16,14 @@ On PullRequest A, only the one current Thread has a `●` mark, so the track hid
 - Whether a hidden Thread gets a mark, and on which row. The row of the collapsed Outdated group is the likely choice.
 - What a press on that mark does. It can move to the group row, or it can open the group and move to the Thread.
 - Whether a resolved Thread inside a collapsed group needs the same treatment.
+
+## Decision
+
+On 2026-12-03, the user selected option 2.
+A closed Outdated section gives one Scroll Mark on its disclosure row.
+The mark has the highest kind inside the section. The order is Draft, then unresolved Thread, then resolved Thread.
+A press on the mark scrolls to the row. It does not open the section.
+[Ticket 14](14-mark-a-thread-behind-a-closed-version-disclosure.md) stays `needs-triage`, and this ticket does not build it.
 
 ## Comments
 
@@ -62,3 +70,55 @@ Proposal for the agent after the answer:
 - Change the SPEC sentence, the mark table, the Row marks section, and the Test plan bullet.
 - Change the test "M30 scrollbar rowMarks gives a hidden Thread and a closed Outdated section no mark" in `src/tui/scroll_marks.zig`.
   Add a `rowMarks` test with a closed section that holds one unresolved Thread and one Draft.
+
+## Completion
+
+The Buffer gives each Outdated disclosure one optional `OutdatedItemKind` in `Disclosure.outdated_kind`.
+`rowMarks` reads the kind only while the section is closed.
+The priority order is Draft, then unresolved Thread, then resolved Thread.
+Both File sections and the Review fallback section use the existing Reply index to include hidden Draft Replies.
+The `count` label still counts roots.
+An expanded section gives card marks without a disclosure mark.
+A track press shows the disclosure row without a Buffer change or a section expansion.
+The SPEC, README, and Scroll Mark glossary entry describe the new behavior.
+Ticket 14 stays unchanged.
+
+### Red evidence
+
+The first `test-scrollbars` run returned exit 1.
+It passed 81 tests and failed three tests.
+
+- `M30 scrollbar rowMarks marks a closed Outdated section but not a hidden Thread` expected two unresolved marks.
+  The assertion found one.
+- `M30 scrollbar rowMarks gives a closed Outdated section its highest hidden kind in File and Review scopes` expected one mark.
+  The assertion found zero.
+- `M30 scrollbar a press on an Outdated Scroll Mark shows its row and keeps the section closed` checked the cell.
+  The assertion expected `unresolved_thread` and found `file_header`.
+
+### Green evidence
+
+`zsh /private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/zt.sh test-scrollbars --summary all` returned exit 0.
+All 85 scrollbar tests passed on native macOS.
+The tests cover all hidden kinds, mixed priorities, root Drafts, and Draft Replies.
+They check both File sections and the Review fallback section.
+`M30 scrollbar rowMarks gives an expanded Outdated section card marks but no disclosure mark` checks both sections.
+The press test checks the mark kind, the visible row, the unchanged Buffer rows, and the closed disclosure.
+
+### Checks and review
+
+Each command returned exit 0.
+
+- `zsh /private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/zt.sh`
+- `zig fmt --check src build.zig tests`
+- `python3 tools/check_agent_docs.py`
+- `python3 tools/check_doc_symbols.py .`
+- `python3 tools/check_diagnostics.py`
+- `python3 tools/check_task_spawns.py`
+- `git diff --check`
+
+Self-review found no remaining issue in the changed code or docs.
+The change adds no allocation or index entry.
+The Buffer does not import `view.zig`.
+The change does not alter mouse handling or the existing disclosure count.
+
+Commit: tui: mark closed Outdated sections by hidden item kind

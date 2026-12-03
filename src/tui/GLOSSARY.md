@@ -48,6 +48,10 @@ _Avoid_: widget, component, box, container.
 
 **Scroll Mark**:
 A sign in one cell of the DiffPane scroll bar track. It shows where one item sits in the Buffer. The item is a Buffer Search hit, a Draft, an unresolved Thread, a resolved Thread, or a File header. A cell shows only its highest priority Scroll Mark. A Scroll Mark on a thumb cell keeps its glyph in the thumb style.
+A closed Outdated section gives one mark on its disclosure row.
+The mark uses the highest hidden kind, Draft, then unresolved Thread, then resolved Thread.
+Draft Replies count as Drafts.
+A press on that mark keeps the section closed.
 _Avoid_: marker, tick, annotation, overview ruler.
 
 **Scroll Drag**:

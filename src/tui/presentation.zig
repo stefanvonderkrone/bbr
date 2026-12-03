@@ -38239,6 +38239,41 @@ fn m30Scroll(presentation: *const Presentation, bar: frame_mod.ScrollBar) frame_
 
 const m30_pane_bars = [_]frame_mod.ScrollBar{ .sidebar, .diff_pane };
 
+test "M30 scrollbar a press on an Outdated Scroll Mark shows its row and keeps the section closed" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const session = try testScrollBarSession(testing.allocator, 1, m30_scroll_diff);
+    const a = session.arena.allocator();
+    const comments = try a.alloc(bbr.review.Comment, 1);
+    comments[0] = .{ .id = 1, .author = "Ada", .body = "stale", .state = .outdated, .anchor = .{ .path = "src/long.zig", .from = 99 } };
+    session.threads = try bbr.review.buildThreads(a, comments);
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .mouse_enabled = true }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
+        .geometry = .{ .cols = 100, .rows = 12 },
+    });
+    defer presentation.deinit();
+    const before = presentation.projection().review.?.frame;
+    const key: buffer_mod.DisclosureKey = .{ .outdated_file = &session.diff.files[0] };
+    const buffer_row = findDisclosureRow(before.buffer.rows, key).?;
+    const row = presentation.published.?.visualIndexForBufferIndex(buffer_row).?;
+    const scroll = m30Scroll(&presentation, .diff_pane);
+    const cell = view_mod.trackCell(scroll.track.height, scroll.total, row);
+    const marks = try scroll_marks.project(testing.allocator, scroll.track.height, scroll.total, before.row_marks, &.{});
+    defer testing.allocator.free(marks);
+    try testing.expectEqual(@as(?view_mod.ScrollMark, .unresolved_thread), marks[cell]);
+    try testing.expect(row >= scroll.offset + scroll.track.height);
+    try testing.expect(view_mod.cellFirstRow(scroll.track.height, scroll.total, cell + 1) -
+        view_mod.cellFirstRow(scroll.track.height, scroll.total, cell) <= scroll.track.height);
+
+    try m30Left(&presentation, scroll.track.x, scroll.track.y + cell, .press);
+    try m30Left(&presentation, scroll.track.x, scroll.track.y + cell, .release);
+    const after = presentation.projection().review.?.frame;
+    try testing.expect(row >= after.navigation.scroll and row < after.navigation.scroll + after.navigation.viewport);
+    try testing.expectEqualDeep(before.buffer.rows, after.buffer.rows);
+    try testing.expect(!after.buffer.rows[buffer_row].disclosure.expanded);
+    try testing.expect(presentation.takeCommand() == null);
+}
+
 test "M30 scrollbar a press on the thumb keeps the scroll and a press off the thumb jumps under the pointer" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
