@@ -17,7 +17,7 @@ Click and drag make the scroll bar a fast way to move, not only a display.
 
 ## Current state
 
-The View-layout work (PR #14) already declares scroll bars for both viewer Panes.
+The View-layout work (GitHub PR 14) already declares scroll bars for both viewer Panes.
 `render.zig` passes the File Tree `entries` and `scroll`, and the DiffPane `visual_rows` and `navigation.scroll`, to `layouts.Panes`.
 `view.thumb` sizes and places the thumb, and `view_paint` paints it in the border column.
 The Review Search list has a scroll bar test.

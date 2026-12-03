@@ -8,7 +8,7 @@ Spec: [M30 spec](../SPEC.md)
 
 The Mouse section of the help Overlay lists `wheel` with the description `scroll`.
 While the help Overlay is open, the wheel does not scroll the help lines.
-This behavior comes from `origin/main` (PR #16), not from M30.
+This behavior comes from `origin/main` (GitHub PR 16), not from M30.
 M30 gives the help scroll bar a press and a Scroll Drag, but M30 does not change the wheel.
 
 ## Possible change
