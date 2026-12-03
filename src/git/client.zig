@@ -15,6 +15,8 @@ const Rewrite = remote_mod.Rewrite;
 const diagnostics = @import("../diagnostics.zig");
 
 pub const GitError = error{
+    /// Git failed for a reason other than the named miss.
+    GitFailed,
     /// The working directory is not inside a git worktree.
     NotAGitRepo,
     /// No `origin` remote is configured.
@@ -104,6 +106,8 @@ pub const ShellGitClient = struct {
     gpa: Allocator,
     io: Io,
     cwd: std.process.Child.Cwd = .inherit,
+    /// Copies this environment with LC_ALL=C. Null inherits the environment without a locale override.
+    environ_map: ?*const std.process.Environ.Map = null,
     /// Receives the termination or launch error behind each failure of a command other than
     /// `diff` and `blob`, which take the handle of their caller. The client records nothing.
     diagnostic: diagnostics.Handle = .{},
@@ -128,16 +132,21 @@ pub const ShellGitClient = struct {
         .repository_remote = repositoryRemote,
     };
 
-    /// Run `git <args>` and return trimmed stdout owned by `allocator`. A
-    /// non-zero exit maps to `on_fail` (so the caller distinguishes "not a repo"
-    /// from "no remote"). Stderr is discarded.
+    const Miss = union(enum) {
+        /// Every failed termination returns this error.
+        any: anyerror,
+        /// A matching exit returns the miss. Other failed terminations return GitFailed.
+        exact: struct { err: anyerror, code: ?u8 = null, stderr: ?[]const u8 = null },
+    };
+
+    /// Returns trimmed stdout owned by `allocator`. Stderr only classifies an exact miss.
     fn run(
         self: *ShellGitClient,
         allocator: Allocator,
         args: []const []const u8,
-        on_fail: anyerror,
+        miss: Miss,
     ) ![]u8 {
-        const stdout = try self.runRaw(allocator, args, on_fail, self.diagnostic);
+        const stdout = try self.runRaw(allocator, args, miss, self.diagnostic);
         errdefer allocator.free(stdout);
         const trimmed = std.mem.trim(u8, stdout, " \t\r\n");
         // Shrink to the trimmed extent so the caller owns exactly what it sees.
@@ -152,11 +161,14 @@ pub const ShellGitClient = struct {
     /// Run Git while preserving stdout byte-for-byte. Diff and blob content use
     /// this path; metadata commands use `run`, which trims line endings.
     /// A launch failure, such as a missing git binary, keeps its own error.
-    /// `on_fail` is only a finished Git process that exits non-zero.
-    fn runRaw(self: *ShellGitClient, allocator: Allocator, args: []const []const u8, on_fail: anyerror, diagnostic: diagnostics.Handle) ![]u8 {
+    fn runRaw(self: *ShellGitClient, allocator: Allocator, args: []const []const u8, miss: Miss, diagnostic: diagnostics.Handle) ![]u8 {
+        var environ_map = if (self.environ_map) |env| try env.clone(allocator) else null;
+        defer if (environ_map) |*env| env.deinit();
+        if (environ_map) |*env| try env.put("LC_ALL", "C");
         const res = std.process.run(allocator, self.io, .{
             .argv = args,
             .cwd = self.cwd,
+            .environ_map = if (environ_map) |*env| env else null,
         }) catch |err| {
             diagnostic.note(.{ .err = err, .phase = .launch });
             return err;
@@ -170,19 +182,29 @@ pub const ShellGitClient = struct {
             .stopped => |signal| .{ .kind = .stopped, .code = @intFromEnum(signal) },
             .unknown => |code| .{ .kind = .unknown, .code = code },
         };
+        const err = switch (miss) {
+            .any => |err| err,
+            .exact => |exact| switch (res.term) {
+                .exited => |code| if ((exact.code != null and exact.code.? == code) or
+                    (exact.stderr != null and std.mem.indexOf(u8, res.stderr, exact.stderr.?) != null))
+                    exact.err
+                else
+                    error.GitFailed,
+                .signal, .stopped, .unknown => error.GitFailed,
+            },
+        };
         var cause = termination;
-        cause.err = on_fail;
-        diagnostic.note(.{ .err = on_fail, .phase = .execute, .cause = .{ .git = cause } });
-        return on_fail;
+        cause.err = err;
+        diagnostic.note(.{ .err = err, .phase = .execute, .cause = .{ .git = cause } });
+        return err;
     }
 
     fn currentBranch(ptr: *anyopaque, allocator: Allocator) anyerror![]u8 {
         const self: *ShellGitClient = @ptrCast(@alignCast(ptr));
-        const branch = try self.run(allocator, &.{ "git", "rev-parse", "--abbrev-ref", "HEAD" }, error.NotAGitRepo);
+        const branch = try self.run(allocator, &.{ "git", "rev-parse", "--abbrev-ref", "HEAD" }, .{ .exact = .{ .err = error.NotAGitRepo, .stderr = "not a git repository" } });
         errdefer allocator.free(branch);
         // `rev-parse --abbrev-ref HEAD` prints "HEAD" verbatim when detached.
         if (std.mem.eql(u8, branch, "HEAD")) {
-            allocator.free(branch);
             return GitError.DetachedHead;
         }
         return branch;
@@ -197,7 +219,7 @@ pub const ShellGitClient = struct {
         defer scratch.deinit();
         const sa = scratch.allocator();
 
-        const url = try self.run(sa, &.{ "git", "remote", "get-url", "origin" }, error.NoRemote);
+        const url = try self.run(sa, &.{ "git", "remote", "get-url", "origin" }, .{ .exact = .{ .err = error.NoRemote, .code = 2, .stderr = "not a git repository" } });
         const rewrites = try self.readInsteadOf(sa);
 
         const r = try remote_mod.parse(url, rewrites);
@@ -213,8 +235,8 @@ pub const ShellGitClient = struct {
         defer scratch.deinit();
         const sa = scratch.allocator();
         const commit_expr = try std.fmt.allocPrint(sa, "{s}^{{commit}}", .{ref});
-        const commit = try self.run(sa, &.{ "git", "rev-parse", "--verify", "--end-of-options", commit_expr }, error.UnknownRef);
-        const symbolic = try self.run(sa, &.{ "git", "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", ref }, error.UnknownRef);
+        const commit = try self.run(sa, &.{ "git", "rev-parse", "--verify", "--end-of-options", commit_expr }, .{ .any = error.UnknownRef });
+        const symbolic = try self.run(sa, &.{ "git", "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", ref }, .{ .any = error.UnknownRef });
         return .{
             .canonical = try allocator.dupe(u8, if (symbolic.len > 0) symbolic else commit),
             .commit = try allocator.dupe(u8, commit),
@@ -235,7 +257,7 @@ pub const ShellGitClient = struct {
             var leaf: ?diagnostics.Leaf = null;
             var lookup = self.*;
             lookup.diagnostic = self.diagnostic.withLeaf(&leaf);
-            remote_name = lookup.run(sa, &.{ "git", "config", "--get", key }, error.NoRemote) catch |err| switch (err) {
+            remote_name = lookup.run(sa, &.{ "git", "config", "--get", key }, .{ .any = error.NoRemote }) catch |err| switch (err) {
                 error.Canceled => {
                     self.diagnostic.adopt(&leaf);
                     return error.Canceled;
@@ -249,20 +271,20 @@ pub const ShellGitClient = struct {
             if (std.mem.eql(u8, remote_name, ".")) return error.NoDefaultBaseRef;
         }
         const remote_head = try std.fmt.allocPrint(sa, "refs/remotes/{s}/HEAD", .{remote_name});
-        const base = try self.run(sa, &.{ "git", "symbolic-ref", remote_head }, error.NoDefaultBaseRef);
+        const base = try self.run(sa, &.{ "git", "symbolic-ref", remote_head }, .{ .any = error.NoDefaultBaseRef });
         return allocator.dupe(u8, base);
     }
 
     fn commonDir(ptr: *anyopaque, allocator: Allocator) anyerror![]u8 {
         const self: *ShellGitClient = @ptrCast(@alignCast(ptr));
-        return self.run(allocator, &.{ "git", "rev-parse", "--path-format=absolute", "--git-common-dir" }, error.NotAGitRepo);
+        return self.run(allocator, &.{ "git", "rev-parse", "--path-format=absolute", "--git-common-dir" }, .{ .exact = .{ .err = error.NotAGitRepo, .stderr = "not a git repository" } });
     }
 
     fn worktrees(ptr: *anyopaque, allocator: Allocator) anyerror![]Worktree {
         const self: *ShellGitClient = @ptrCast(@alignCast(ptr));
         var scratch = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch.deinit();
-        const raw = try self.run(scratch.allocator(), &.{ "git", "worktree", "list", "--porcelain" }, error.NotAGitRepo);
+        const raw = try self.run(scratch.allocator(), &.{ "git", "worktree", "list", "--porcelain" }, .{ .exact = .{ .err = error.NotAGitRepo, .stderr = "not a git repository" } });
 
         var result: std.ArrayList(Worktree) = .empty;
         errdefer {
@@ -309,7 +331,7 @@ pub const ShellGitClient = struct {
 
     fn diff(ptr: *anyopaque, allocator: Allocator, base_commit: []const u8, source_commit: []const u8, diagnostic: diagnostics.Handle) anyerror![]u8 {
         const self: *ShellGitClient = @ptrCast(@alignCast(ptr));
-        return self.runRaw(allocator, &.{ "git", "diff", "--find-renames", "--no-ext-diff", "--no-color", base_commit, source_commit }, error.UnknownRef, diagnostic);
+        return self.runRaw(allocator, &.{ "git", "diff", "--find-renames", "--no-ext-diff", "--no-color", base_commit, source_commit }, .{ .any = error.UnknownRef }, diagnostic);
     }
 
     fn blob(ptr: *anyopaque, allocator: Allocator, commit: []const u8, path: []const u8, diagnostic: diagnostics.Handle) anyerror![]u8 {
@@ -317,7 +339,7 @@ pub const ShellGitClient = struct {
         var scratch = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch.deinit();
         const spec = try std.fmt.allocPrint(scratch.allocator(), "{s}:{s}", .{ commit, path });
-        const contents = try self.runRaw(scratch.allocator(), &.{ "git", "show", spec }, error.BlobNotFound, diagnostic);
+        const contents = try self.runRaw(scratch.allocator(), &.{ "git", "show", spec }, .{ .any = error.BlobNotFound }, diagnostic);
         return allocator.dupe(u8, contents);
     }
 
@@ -334,7 +356,7 @@ pub const ShellGitClient = struct {
             var leaf: ?diagnostics.Leaf = null;
             var lookup = self.*;
             lookup.diagnostic = self.diagnostic.withLeaf(&leaf);
-            remote_name = lookup.run(sa, &.{ "git", "config", "--get", key }, error.NoRemote) catch |err| switch (err) {
+            remote_name = lookup.run(sa, &.{ "git", "config", "--get", key }, .{ .any = error.NoRemote }) catch |err| switch (err) {
                 error.Canceled => {
                     self.diagnostic.adopt(&leaf);
                     return error.Canceled;
@@ -347,7 +369,7 @@ pub const ShellGitClient = struct {
             };
             if (std.mem.eql(u8, remote_name, ".")) return error.NoRemote;
         }
-        const url = try self.run(sa, &.{ "git", "remote", "get-url", remote_name }, error.NoRemote);
+        const url = try self.run(sa, &.{ "git", "remote", "get-url", remote_name }, .{ .exact = .{ .err = error.NoRemote, .code = 2, .stderr = "not a git repository" } });
         return remote_mod.normalize(allocator, url, try self.readInsteadOf(sa));
     }
 
@@ -359,7 +381,7 @@ pub const ShellGitClient = struct {
         var leaf: ?diagnostics.Leaf = null;
         var lookup = self.*;
         lookup.diagnostic = self.diagnostic.withLeaf(&leaf);
-        const out = lookup.run(sa, &.{ "git", "config", "--get-regexp", "url\\..*\\.insteadof" }, error.NoRemote) catch |err| switch (err) {
+        const out = lookup.run(sa, &.{ "git", "config", "--get-regexp", "url\\..*\\.insteadof" }, .{ .any = error.NoRemote }) catch |err| switch (err) {
             error.Canceled => {
                 self.diagnostic.adopt(&leaf);
                 return error.Canceled;
@@ -389,6 +411,72 @@ pub const ShellGitClient = struct {
         return list.toOwnedSlice(sa);
     }
 };
+
+test "diagnostics Git metadata distinguishes true misses from failed Git runs" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("GIT_CONFIG_NOSYSTEM", "1");
+    try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
+    try env.put("HOME", root);
+    try env.put("GIT_CEILING_DIRECTORIES", root);
+    try env.put("LC_ALL", "de_DE.UTF-8");
+    try tmp.dir.createDirPath(testing.io, "broken");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "broken/.git", .data = "garbage\n" });
+    const broken = try std.fs.path.join(testing.allocator, &.{ root, "broken" });
+    defer testing.allocator.free(broken);
+    var shell = ShellGitClient.init(testing.allocator, testing.io);
+    shell.environ_map = &env;
+    shell.cwd = .{ .path = broken };
+    var leaf: ?diagnostics.Leaf = null;
+    shell.diagnostic = (diagnostics.Handle{}).withLeaf(&leaf);
+    const client = shell.gitClient();
+    try testing.expectError(error.GitFailed, client.currentBranch(testing.allocator));
+    try testing.expectEqual(error.GitFailed, leaf.?.err);
+    try testing.expectEqual(.exited, leaf.?.cause.?.git.kind);
+    try testing.expectEqual(@as(u32, 128), leaf.?.cause.?.git.code);
+    try testing.expectEqual(error.GitFailed, leaf.?.cause.?.git.err.?);
+    leaf = null;
+    try testing.expectError(error.GitFailed, client.remote(testing.allocator));
+    try testing.expectEqual(error.GitFailed, leaf.?.err);
+    try testing.expectEqual(.exited, leaf.?.cause.?.git.kind);
+    try testing.expectEqual(@as(u32, 128), leaf.?.cause.?.git.code);
+    try testing.expectEqual(error.GitFailed, leaf.?.cause.?.git.err.?);
+
+    try tmp.dir.createDirPath(testing.io, "plain");
+    const plain = try std.fs.path.join(testing.allocator, &.{ root, "plain" });
+    defer testing.allocator.free(plain);
+    shell.cwd = .{ .path = plain };
+    try testing.expectError(error.NotAGitRepo, client.currentBranch(testing.allocator));
+    try testing.expectError(error.NotAGitRepo, client.commonDir(testing.allocator));
+    try testing.expectError(error.NoRemote, client.remote(testing.allocator));
+
+    try tmp.dir.createDirPath(testing.io, "repository");
+    const repository = try std.fs.path.join(testing.allocator, &.{ root, "repository" });
+    defer testing.allocator.free(repository);
+    const commands = [_][]const []const u8{
+        &.{ "git", "init", "-q", "-b", "main" },
+        &.{ "git", "-c", "user.name=bbr", "-c", "user.email=bbr@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base" },
+        &.{ "git", "checkout", "-q", "--detach" },
+    };
+    for (commands) |argv| {
+        const result = try std.process.run(testing.allocator, testing.io, .{
+            .argv = argv,
+            .cwd = .{ .path = repository },
+            .environ_map = &env,
+        });
+        defer testing.allocator.free(result.stdout);
+        defer testing.allocator.free(result.stderr);
+        try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, result.term);
+    }
+    shell.cwd = .{ .path = repository };
+    try testing.expectError(error.NoRemote, client.remote(testing.allocator));
+    try testing.expectError(error.DetachedHead, client.currentBranch(testing.allocator));
+    try testing.expectEqualStrings("de_DE.UTF-8", env.get("LC_ALL").?);
+}
 
 test "diagnostics Git metadata fallbacks leave no evidence for a later failure" {
     const Isolated = struct {
@@ -590,8 +678,8 @@ test "Git failures return their typed error and leave the record to the boundary
     shell.cwd = .{ .path = home };
     try testing.expectError(error.UnknownRef, shell.gitClient().resolveRef(testing.allocator, "missing-ref"));
     try testing.expectError(error.UnknownRef, shell.gitClient().diff(testing.allocator, "missing-base", "missing-source", .{}));
-    try testing.expectError(error.NoRemote, shell.run(testing.allocator, &.{ "git", "config", "--file", "/dev/null", "--get", "bbr.missing" }, error.NoRemote));
-    try testing.expectError(error.FileNotFound, shell.runRaw(testing.allocator, &.{"/bbr-no-such-executable"}, error.NotAGitRepo, .{}));
+    try testing.expectError(error.NoRemote, shell.run(testing.allocator, &.{ "git", "config", "--file", "/dev/null", "--get", "bbr.missing" }, .{ .any = error.NoRemote }));
+    try testing.expectError(error.FileNotFound, shell.runRaw(testing.allocator, &.{"/bbr-no-such-executable"}, .{ .any = error.NotAGitRepo }, .{}));
 }
 
 test "fake reports the current branch" {

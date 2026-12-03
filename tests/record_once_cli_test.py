@@ -15,6 +15,7 @@ from cli_env import cli_env
 
 binary = str(Path(sys.argv[1]).resolve())
 credentials = {"BITBUCKET_USERNAME": "record-once-user", "BITBUCKET_TOKEN": "record-once-token", "BITBUCKET_WORKSPACE": "record-once-workspace"}
+detect_env = dict(credentials, GIT_CONFIG_NOSYSTEM="1", LC_ALL="de_DE.UTF-8")
 
 # (arguments, extra environment, stderr text, operation, cause) of the one record.
 # A failure whose leaf has more evidence names it in `evidence`, a part of the record.
@@ -71,9 +72,9 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
         )
         records = [line for path in logs(env) - before for line in path.read_text().splitlines()[1:]]
         assert result.returncode == status, (args, result)
+        assert len(records) == (0 if cause is None else 1), (args, records, result.stderr)
         assert message in result.stderr, (args, result.stderr)
         assert b"error: Reported" not in result.stderr, (args, result.stderr)
-        assert len(records) == (0 if cause is None else 1), (args, records)
         if cause is not None:
             assert f" operation={operation} " in records[0] and records[0].endswith(f" error={cause}"), (args, records)
             assert evidence in records[0], (args, evidence, records)
@@ -112,18 +113,31 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
         ["local", "main", "record-once-missing-source"], {}, b"bbr local: cannot resolve SourceRef 'record-once-missing-source': UnknownRef\n",
         "session_load", "UnknownRef", cwd=repository, status=0, evidence=" cause=git termination=exited code=128 error=UnknownRef",
     )
-    check(["detect"], credentials, b"branch: main\nremote: <NoRemote>\nresolved: browser\n", "startup", None, cwd=repository, status=0)
-    check(["detect"], credentials, b"branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser\n", "startup", None, status=0)
+    broken = root / "broken"
+    broken.mkdir()
+    (broken / ".git").write_text("garbage\n")
     check(
-        ["detect", "record-once"], credentials, b"branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser record-once expanded\n",
+        ["detect"], detect_env, b"branch: <GitFailed>\nremote: <GitFailed>\nresolved: browser\n",
+        "startup", "GitFailed", cwd=broken, status=0,
+        evidence=" cause=git termination=exited code=128 error=GitFailed",
+    )
+    check(["detect"], detect_env, b"branch: main\nremote: <NoRemote>\nresolved: browser\n", "startup", None, cwd=repository, status=0)
+    check(["detect"], detect_env, b"branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser\n", "startup", None, status=0)
+    check(
+        ["detect", "record-once"], detect_env, b"branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser record-once expanded\n",
         "startup", None, status=0,
     )
     empty_path = root / "empty-path"
     empty_path.mkdir()
     check(
-        ["detect"], dict(credentials, PATH=str(empty_path)),
+        ["detect"], dict(detect_env, PATH=str(empty_path)),
         b"branch: <FileNotFound>\nremote: <FileNotFound>\nresolved: browser\n",
         "startup", "FileNotFound", status=0, evidence=" phase=launch ",
+    )
+    subprocess.run([*git, "checkout", "-q", "--detach"], cwd=repository, env=env, check=True, capture_output=True)
+    check(
+        ["detect"], detect_env, b"branch: <DetachedHead>\nremote: <NoRemote>\nresolved: browser\n",
+        "startup", None, cwd=repository, status=0,
     )
     auth_file = root / "data/bbr/auth.toml"
     auth_file.parent.mkdir(parents=True, exist_ok=True)

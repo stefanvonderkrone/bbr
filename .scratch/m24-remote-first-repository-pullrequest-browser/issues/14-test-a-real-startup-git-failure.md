@@ -36,3 +36,19 @@ The full suite through `zt.sh` exited 0 after the restoration.
 `python3 tools/check_task_spawns.py` exited 0.
 The diff review found only the new launch case and this ticket.
 This commit records the decision.
+
+### 2026-12-03 Git execution failure
+
+The CLI test also uses a folder whose `.git` file contains `garbage`.
+Both probe lines show `GitFailed`, and the command exits `0`.
+Exactly one startup record keeps `cause=git termination=exited code=128 error=GitFailed`.
+Normal miss cases still write no record.
+Every detect case sets `GIT_CONFIG_NOSYSTEM=1` and `LC_ALL=de_DE.UTF-8`.
+The client overrides the locale in its copy of the environment.
+The test already isolates `HOME` and `XDG_CONFIG_HOME` in its temporary directory.
+
+Before the fix, `zig build test-cli` failed with `AssertionError: (['detect'], [], b'branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser\n')`.
+After the fix, `zig build test-cli` exited `0`.
+The empty-PATH case still checks one launch-failure record.
+`zig build test` exited `0` on native `aarch64-macos`.
+The format, agent-doc, doc-symbol, diagnostics, and task-spawn checks each exited `0`.

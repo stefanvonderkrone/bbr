@@ -996,6 +996,7 @@ test "diagnostics a failed local git command keeps its termination in the worker
     const boundary = sink.handle(.session_load, .{}).withLeaf(&leaf);
     // The file system root is not inside a Git worktree, so git rev-parse exits with 128.
     var git = bbr.git.ShellGitClient.init(testing.allocator, testing.io);
+    git.environ_map = &env;
     git.cwd = .{ .path = "/" };
     git.diagnostic = boundary;
     try testing.expectError(error.NotAGitRepo, loadLocalWith(testing.allocator, git.gitClient(), null, null, boundary));
