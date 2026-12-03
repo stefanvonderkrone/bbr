@@ -2,10 +2,10 @@
 """Reject a production task spawn that does not go through `diagnostics`.
 
 A copied `diagnostics.Handle` shares its evidence slot. Two concurrent tasks that note
-into one slot overwrite each other's evidence, so the one record of a failure can hold
+into one slot overwrite each other's evidence. So the one record of a failure can hold
 the evidence of another failure. `diagnostics.concurrent`,
-`diagnostics.selectConcurrent`, and `diagnostics.groupConcurrent` reject a Handle with
-a slot in the task arguments, so
+`diagnostics.selectConcurrent`, and `diagnostics.groupConcurrent` clear each slot that the
+task arguments hold by value. They reject at compile time a slot that they cannot clear. So
 every production task starts through them. The receiver must be the `diagnostics` module
 by a top-level declaration, not only a value with that name.
 """
@@ -31,8 +31,9 @@ WRAPPER = re.compile(
 BBR_ALIAS = re.compile(r"^const\s+diagnostics\s*=\s*bbr\s*\.\s*diagnostics\s*;", re.MULTILINE)
 BBR = re.compile(r'^const\s+bbr\s*=\s*@import\("bbr"\)\s*;', re.MULTILINE)
 FIX = (
-    "Start the task with diagnostics.concurrent, diagnostics.selectConcurrent, or diagnostics.groupConcurrent, which reject "
-    "a Handle with an evidence slot in the task arguments. Give the task its own slot by pointer "
+    "Start the task with diagnostics.concurrent, diagnostics.selectConcurrent, or "
+    "diagnostics.groupConcurrent, which clear each evidence slot in the task arguments. "
+    "Give the task its own slot by pointer "
     "and adopt it after the join."
 )
 

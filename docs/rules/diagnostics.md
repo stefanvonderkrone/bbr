@@ -108,6 +108,18 @@ In Presentation, `failMaintenance` and `failDroppedInput` write the one record o
 
 Enforcement: `Handle.record` in `src/diagnostics.zig` drops `error.Reported` in every build. `Sink.record` is private, so no record reaches the Sink another way. `SqliteStore.native` returns an error union, so a plain SQLite error after a recorded result does not compile. The `diagnostics` tests in `src/diagnostics.zig`, `src/tui/presentation.zig`, `src/tui/presentation_runtime.zig`, `src/tui/app.zig`, `src/api/cli.zig`, `src/main.zig`, and `src/bitbucket/client.zig` read exactly one record per failure at each boundary kind. So do `tests/record_once_cli_test.py`, `tests/config_load_cli_test.py`, and `tests/store_message_cli_test.py`. `zig build test` runs them.
 
+## An out_of_memory message has a record
+
+Code in `src/tui/` records the cause before it shows `out_of_memory`. A dropped user input calls `failDroppedInput`. Maintenance work calls `failMaintenance`. Other code calls `reportFailure` before the message. A failure that a worker boundary recorded needs no second record. `recordFailures` records it before Presentation shows the message. Examples are a failed Buffer build and a failed file enrichment.
+
+A site is an `.out_of_memory` value or a use of a wrapper. The value can have a type name, as in `ReplacementError.out_of_memory`. A name in a prong pattern, such as `.out_of_memory =>` or `.out_of_memory, ActionError.too_long =>`, is not a site. A value after `=>` is a site, also when the next prong pattern follows it. A function is a wrapper when the file uses it and it has a site without a record. It must also return an `ActionError` or have a body of one statement with no block. Each use of a wrapper is a site. The body of the wrapper is not a site.
+
+A record is a `reportFailure` call, a `.failure` or `.record` call, or a `Failure.capture` that code stores as `evidence`. The receiver of a `.failure` or `.record` call can be a call result, as in `_ = bb.diagnostic.withLeaf(outcome.leaf).failure(…)`. A call of a void function that takes an `anyerror` cause and records on every path is also a record. Examples are `failDroppedInput` and `failMaintenance`. When the file declares the name more than once, as in two structs, each declaration must record. A record in the function body must cover the end of the body by the coverage rule below. So `settleMaintenance` is not a record, because it records only when its outcome is an error. A `return` before that record in the body also stops the function from being a record. Examples are `if (self.off) return;` and `x orelse return;`. A `defer` record is not a record. In a block that shows the message, it runs after the message.
+
+A record covers a later site in its block or its switch prong. A record in a prong that names `error.OutOfMemory` also covers the sites after its `switch`. The prong can name other errors too. A record that runs only on a branch of its statement covers the rest of that branch.
+
+Enforcement: `tools/check_diagnostics.py` counts the sites without a record in each function. It fails when a count differs from `tools/oom_message_baseline.txt`. A new site fails. A fixed site fails until its count goes down. A site can move inside its function. A fix and a new site in the same function keep the count, so the check misses that pair. The gap closes when the baseline is empty. Ticket 01 of `oom-message-records` tracks that work. `python3 tools/check_diagnostics.py --write-oom-baseline` only lowers counts in the file. It writes nothing when a count goes up. A new function counts as up from 0. It names each such function on stderr and fails. With no file, it writes the current counts. The check does not follow a call into a function that is not a wrapper. The check matches a helper call by name and not by receiver. It reads only the declarations in the same file. So a call to a same-named function in another file also counts as a record. This is true even when that function records nothing. A function that records in each branch of an `if`, such as `dropEnrichments`, is not a record. It also counts a site that shows a worker failure that `recordFailures` already recorded. An example is the `out_of_memory` of a failed file enrichment in `acceptFileEnrichment`. The baseline keeps these sites. A failed Buffer build shows `buffer_build_failed`, so it has no site. `tests/check_diagnostics_test.py` tests the check. `zig build test` runs both.
+
 ## A failed Buffer build has its record from the worker boundary
 
 A failed Buffer build carries its cause as `evidence` in the `DisclosureBuild`.
@@ -132,7 +144,17 @@ A concurrent fan-out of one client gives each task its own slot by pointer. The 
 
 Every production task starts through `diagnostics.concurrent`, `diagnostics.selectConcurrent`, or `diagnostics.groupConcurrent`. No task argument holds a `Handle` that carries a slot.
 
-Enforcement: `diagnostics.concurrent`, `diagnostics.selectConcurrent`, and `diagnostics.groupConcurrent` in `src/diagnostics.zig` panic in a Debug build when a task argument holds a `Handle` with a slot. The search finds it by value, in a field, an optional, an array, or a tagged union. `tools/check_task_spawns.py` rejects every other production `.concurrent(`, `.selectConcurrent(`, or `.async(` call. `zig build test` runs the check and the tests that reach each spawn.
+The slot strip makes this rule true in every build mode. It is not a check, because it rejects nothing. The three wrappers copy the task arguments. In the copy, the strip sets `leaf` to `null` on each `Handle` that the copy holds by value. It finds a `Handle` in these places:
+
+- the argument itself
+- a struct field
+- an optional
+- an array element
+- the active field of a tagged union
+
+The task gets the copy. The strip keeps each pointer. A Debug build also panics when the strip clears a slot.
+
+Enforcement: a `@compileError` in `diagnostics.concurrent`, `diagnostics.selectConcurrent`, and `diagnostics.groupConcurrent` rejects each task argument that the strip cannot reach. Such an argument holds a pointer of any size to a type that holds a `Handle` by value. Or it holds an untagged union, an error union, or a `comptime` field that can hold a `Handle`. The check finds these in the places of the strip. `tests/task_spawn_slots_test.py` compiles a bad spawn of each kind and reads the message. `src/diagnostics.zig` has a test of the strip. Its name is "diagnostics the slot strip clears each Handle slot a task gets by value and keeps each pointer". `tools/check_task_spawns.py` rejects every other production `.concurrent(`, `.selectConcurrent(`, or `.async(` call. `zig build test` runs them.
 
 ## A Bitbucket client error return notes fresh evidence
 
