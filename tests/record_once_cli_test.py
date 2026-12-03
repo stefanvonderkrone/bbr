@@ -121,6 +121,12 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
         "startup", "GitFailed", cwd=broken, status=0,
         evidence=" cause=git termination=exited code=128 error=GitFailed",
     )
+    (broken / ".git").write_text(f"gitdir: {root}/missing\n", encoding="utf-8")
+    check(
+        ["detect"], detect_env, b"branch: <GitFailed>\nremote: <GitFailed>\nresolved: browser\n",
+        "startup", "GitFailed", cwd=broken, status=0,
+        evidence=" cause=git termination=exited code=128 error=GitFailed",
+    )
     check(["detect"], detect_env, b"branch: main\nremote: <NoRemote>\nresolved: browser\n", "startup", None, cwd=repository, status=0)
     check(["detect"], detect_env, b"branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser\n", "startup", None, status=0)
     check(

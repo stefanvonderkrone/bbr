@@ -134,6 +134,8 @@ pub const ShellGitClient = struct {
         .repository_remote = repositoryRemote,
     };
 
+    const parent_search_miss = "not a git repository (or any";
+
     const Miss = union(enum) {
         /// Every failed termination returns this error.
         any: anyerror,
@@ -203,7 +205,7 @@ pub const ShellGitClient = struct {
 
     fn currentBranch(ptr: *anyopaque, allocator: Allocator) anyerror![]u8 {
         const self: *ShellGitClient = @ptrCast(@alignCast(ptr));
-        const branch = self.run(allocator, &.{ "git", "rev-parse", "--abbrev-ref", "HEAD" }, .{ .exact = .{ .err = error.NotAGitRepo, .stderr = "not a git repository" } }) catch |err| switch (err) {
+        const branch = self.run(allocator, &.{ "git", "rev-parse", "--abbrev-ref", "HEAD" }, .{ .exact = .{ .err = error.NotAGitRepo, .stderr = parent_search_miss } }) catch |err| switch (err) {
             error.GitFailed => {
                 var leaf: ?diagnostics.Leaf = null;
                 var lookup = self.*;
@@ -237,7 +239,7 @@ pub const ShellGitClient = struct {
         defer scratch.deinit();
         const sa = scratch.allocator();
 
-        const url = try self.run(sa, &.{ "git", "remote", "get-url", "origin" }, .{ .exact = .{ .err = error.NoRemote, .code = 2, .stderr = "not a git repository" } });
+        const url = try self.run(sa, &.{ "git", "remote", "get-url", "origin" }, .{ .exact = .{ .err = error.NoRemote, .code = 2, .stderr = parent_search_miss } });
         const rewrites = try self.readInsteadOf(sa);
 
         const r = try remote_mod.parse(url, rewrites);
@@ -295,14 +297,14 @@ pub const ShellGitClient = struct {
 
     fn commonDir(ptr: *anyopaque, allocator: Allocator) anyerror![]u8 {
         const self: *ShellGitClient = @ptrCast(@alignCast(ptr));
-        return self.run(allocator, &.{ "git", "rev-parse", "--path-format=absolute", "--git-common-dir" }, .{ .exact = .{ .err = error.NotAGitRepo, .stderr = "not a git repository" } });
+        return self.run(allocator, &.{ "git", "rev-parse", "--path-format=absolute", "--git-common-dir" }, .{ .exact = .{ .err = error.NotAGitRepo, .stderr = parent_search_miss } });
     }
 
     fn worktrees(ptr: *anyopaque, allocator: Allocator) anyerror![]Worktree {
         const self: *ShellGitClient = @ptrCast(@alignCast(ptr));
         var scratch = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch.deinit();
-        const raw = try self.run(scratch.allocator(), &.{ "git", "worktree", "list", "--porcelain" }, .{ .exact = .{ .err = error.NotAGitRepo, .stderr = "not a git repository" } });
+        const raw = try self.run(scratch.allocator(), &.{ "git", "worktree", "list", "--porcelain" }, .{ .exact = .{ .err = error.NotAGitRepo, .stderr = parent_search_miss } });
 
         var result: std.ArrayList(Worktree) = .empty;
         errdefer {
@@ -387,7 +389,7 @@ pub const ShellGitClient = struct {
             };
             if (std.mem.eql(u8, remote_name, ".")) return error.NoRemote;
         }
-        const url = try self.run(sa, &.{ "git", "remote", "get-url", remote_name }, .{ .exact = .{ .err = error.NoRemote, .code = 2, .stderr = "not a git repository" } });
+        const url = try self.run(sa, &.{ "git", "remote", "get-url", remote_name }, .{ .exact = .{ .err = error.NoRemote, .code = 2, .stderr = parent_search_miss } });
         return remote_mod.normalize(allocator, url, try self.readInsteadOf(sa));
     }
 
@@ -462,6 +464,19 @@ test "diagnostics Git metadata distinguishes true misses from failed Git runs" {
     try testing.expectEqual(.exited, leaf.?.cause.?.git.kind);
     try testing.expectEqual(@as(u32, 128), leaf.?.cause.?.git.code);
     try testing.expectEqual(error.GitFailed, leaf.?.cause.?.git.err.?);
+
+    const missing_gitdir = try std.fmt.allocPrint(testing.allocator, "gitdir: {s}/missing\n", .{root});
+    defer testing.allocator.free(missing_gitdir);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "broken/.git", .data = missing_gitdir });
+    leaf = null;
+    try testing.expectError(error.GitFailed, client.currentBranch(testing.allocator));
+    try testing.expectEqual(error.GitFailed, leaf.?.err);
+    try testing.expectEqual(@as(u32, 128), leaf.?.cause.?.git.code);
+    leaf = null;
+    try testing.expectError(error.GitFailed, client.remote(testing.allocator));
+    try testing.expectEqual(error.GitFailed, leaf.?.err);
+    try testing.expectEqual(@as(u32, 128), leaf.?.cause.?.git.code);
+    try testing.expectError(error.GitFailed, client.commonDir(testing.allocator));
 
     try tmp.dir.createDirPath(testing.io, "plain");
     const plain = try std.fs.path.join(testing.allocator, &.{ root, "plain" });
