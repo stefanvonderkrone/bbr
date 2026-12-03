@@ -127,6 +127,22 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
         ["detect", "record-once"], detect_env, b"branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser record-once expanded\n",
         "startup", None, status=0,
     )
+    unborn = root / "unborn"
+    unborn.mkdir()
+    subprocess.run([*git, "init", "-q", "-b", "main"], cwd=unborn, env=env, check=True, capture_output=True)
+    check(
+        ["detect", "record-once"], detect_env, b"branch: <UnbornBranch>\nremote: <NoRemote>\nresolved: browser record-once expanded\n",
+        "startup", None, cwd=unborn, status=0,
+    )
+    subprocess.run(
+        [*git, "remote", "add", "origin", "https://bitbucket.org/record-once-workspace/record-once.git"],
+        cwd=unborn, env=env, check=True, capture_output=True,
+    )
+    check(
+        ["detect"], detect_env,
+        b"branch: <UnbornBranch>\nremote: record-once-workspace/record-once\nresolved: browser record-once expanded\n",
+        "startup", None, cwd=unborn, status=0,
+    )
     empty_path = root / "empty-path"
     empty_path.mkdir()
     check(

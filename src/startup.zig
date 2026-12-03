@@ -90,7 +90,7 @@ pub fn start(allocator: Allocator, git: GitClient, workspace: []const u8, input:
 
 /// Reads the current branch and the Remote without a network request.
 /// Every Git error gives a Browser Start.
-/// No Git repository, no Remote, and detached HEAD write no failure record.
+/// No Git repository, no Remote, detached HEAD, and an unborn branch write no failure record.
 /// Other Git errors write one record because the Browser Start drops the cause.
 /// The strings belong to `allocator`.
 pub fn inspect(allocator: Allocator, git: GitClient, workspace: []const u8, input: Input, diagnostic: diagnostics.Handle) Inspection {
@@ -106,7 +106,7 @@ pub fn inspect(allocator: Allocator, git: GitClient, workspace: []const u8, inpu
 
 fn browseAfter(diagnostic: diagnostics.Handle, cause: anyerror, browse: Browse) Inspection {
     switch (cause) {
-        error.NotAGitRepo, error.NoRemote, error.DetachedHead => {},
+        error.NotAGitRepo, error.NoRemote, error.DetachedHead, error.UnbornBranch => {},
         else => _ = diagnostic.failure(.read, .{ .zig = cause }, @src()),
     }
     return .{ .browse = browse };
@@ -204,6 +204,7 @@ test "M24 startup Git misses write no record and failures write one" {
         .{ .cause = error.NotAGitRepo, .records = 0 },
         .{ .cause = error.NoRemote, .records = 0 },
         .{ .cause = error.DetachedHead, .records = 0 },
+        .{ .cause = error.UnbornBranch, .records = 0 },
         .{ .cause = error.GitFailed, .records = 1 },
         .{ .cause = error.OutOfMemory, .records = 1 },
         .{ .cause = error.FileNotFound, .records = 1 },

@@ -19,6 +19,8 @@ pub const GitError = error{
     GitFailed,
     /// The working directory is not inside a git worktree.
     NotAGitRepo,
+    /// HEAD names a branch that has no commit yet.
+    UnbornBranch,
     /// No `origin` remote is configured.
     NoRemote,
     /// HEAD is detached — there is no current branch to match a PR against.
@@ -201,7 +203,23 @@ pub const ShellGitClient = struct {
 
     fn currentBranch(ptr: *anyopaque, allocator: Allocator) anyerror![]u8 {
         const self: *ShellGitClient = @ptrCast(@alignCast(ptr));
-        const branch = try self.run(allocator, &.{ "git", "rev-parse", "--abbrev-ref", "HEAD" }, .{ .exact = .{ .err = error.NotAGitRepo, .stderr = "not a git repository" } });
+        const branch = self.run(allocator, &.{ "git", "rev-parse", "--abbrev-ref", "HEAD" }, .{ .exact = .{ .err = error.NotAGitRepo, .stderr = "not a git repository" } }) catch |err| switch (err) {
+            error.GitFailed => {
+                var leaf: ?diagnostics.Leaf = null;
+                var lookup = self.*;
+                lookup.diagnostic = self.diagnostic.withLeaf(&leaf);
+                const symbolic = lookup.run(allocator, &.{ "git", "symbolic-ref", "-q", "HEAD" }, .{ .any = error.GitFailed }) catch |probe_err| switch (probe_err) {
+                    error.Canceled, error.OutOfMemory => {
+                        self.diagnostic.adopt(&leaf);
+                        return probe_err;
+                    },
+                    else => return err,
+                };
+                allocator.free(symbolic);
+                return error.UnbornBranch;
+            },
+            else => return err,
+        };
         errdefer allocator.free(branch);
         // `rev-parse --abbrev-ref HEAD` prints "HEAD" verbatim when detached.
         if (std.mem.eql(u8, branch, "HEAD")) {
@@ -470,6 +488,10 @@ test "diagnostics Git metadata distinguishes true misses from failed Git runs" {
         defer testing.allocator.free(result.stdout);
         defer testing.allocator.free(result.stderr);
         try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, result.term);
+        if (std.mem.eql(u8, argv[1], "init")) {
+            shell.cwd = .{ .path = repository };
+            try testing.expectError(error.UnbornBranch, client.currentBranch(testing.allocator));
+        }
     }
     shell.cwd = .{ .path = repository };
     try testing.expectError(error.NoRemote, client.remote(testing.allocator));

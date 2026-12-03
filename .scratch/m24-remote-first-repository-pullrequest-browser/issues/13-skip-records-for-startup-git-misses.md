@@ -15,6 +15,9 @@ The user decided on 2026-12-03 that these three normal misses write no failure r
 Every other error keeps exactly one record.
 The Browser Start and the probe messages do not change.
 
+On 2026-12-03, the user also decided that an unborn branch is a normal miss.
+Startup Detection writes no failure record when HEAD names a branch without a commit.
+
 ## Completion
 
 The existing `browseAfter` helper names the three misses in one switch prong.
@@ -93,6 +96,32 @@ The test step also compiled the File acquisition benchmark.
 `python3 tools/check_doc_symbols.py .` exited `0`.
 `python3 tools/check_diagnostics.py` exited `0`.
 `python3 tools/check_task_spawns.py` exited `0`.
+The diff review found no other behavior change.
+
+### 2026-12-03 Unborn branch
+
+The GitClient returns `UnbornBranch` when the branch read fails and `git symbolic-ref -q HEAD` succeeds.
+The normal branch path still runs only `git rev-parse --abbrev-ref HEAD`.
+The probe uses its own leaf slot.
+A failed probe keeps the original `GitFailed` evidence.
+Cancellation and allocation failure propagate with the probe evidence.
+The diagnostic catch baseline adds one expected probe fallback.
+Startup Detection treats `UnbornBranch` as a miss and writes no record.
+Other callers keep their record policy and show the new error name.
+
+The real-client test uses isolated Git configuration and a German locale.
+`zig build test-diagnostics` exited `1` before the fix with `expected error.UnbornBranch, found error.GitFailed`.
+`zig build test-browser` exited `1` before the fix with `expected 0, found 1`.
+Both CLI cases failed before the fix because they wrote one `GitFailed` record.
+The named case showed `branch: <GitFailed>\nremote: <NoRemote>\nresolved: browser record-once expanded\n`.
+The unnamed case showed `branch: <GitFailed>\nremote: record-once-workspace/record-once\nresolved: browser record-once expanded\n`.
+Both now show `branch: <UnbornBranch>`, return a Browser Start, exit `0`, and write no record.
+The unnamed case uses the Credential Workspace for its Bitbucket Remote.
+Neither path calls `detect`, so neither path sends a network request.
+
+`zig build test-diagnostics`, `zig build test-browser`, and `zig build test-cli` exited `0` after the fix.
+`zig build test` exited `0` on native `aarch64-macos`.
+The format, agent-doc, doc-symbol, diagnostics, and task-spawn checks each exited `0`.
 The diff review found no other behavior change.
 
 ## Comments
