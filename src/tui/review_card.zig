@@ -120,6 +120,8 @@ pub const ReviewCardRow = struct {
     plain_label: ?[]const u8 = null,
     /// This header toggles the whole resolved Thread, not its ReviewBody.
     resolved_thread: bool = false,
+    /// The header of a resolved Thread root. Only the Scroll Mark reads it.
+    thread_resolved: bool = false,
     /// The `[...]` row of a collapsed card. Enter on it expands the card.
     hidden_indicator: bool = false,
     /// Code-block rectangle relative to this row's content column.
@@ -168,6 +170,7 @@ pub const Options = struct {
     header: []const u8,
     plain_header: ?[]const u8 = null,
     resolved_thread: bool = false,
+    thread_resolved: bool = false,
     content_width: usize,
     metrics: CellMetrics,
     collapsed_rows: usize = 9,
@@ -299,6 +302,7 @@ pub fn projectInto(allocator: std.mem.Allocator, scratch_allocator: std.mem.Allo
     }));
     header.plain_label = options.plain_header;
     header.resolved_thread = options.resolved_thread;
+    header.thread_resolved = options.thread_resolved;
     try sink.append(header);
     for (body_rows.items[0..visible_count]) |row| try sink.append(row);
     if (visible_count < body_rows.items.len) {

@@ -1127,7 +1127,7 @@ pub fn buildWithComments(
             try rows.append(allocator, .{ .disclosure = .{ .key = key, .kind = .outdated, .expanded = expanded, .count = outdated.count, .path = file.displayPath(), .outdated_kind = outdated.kind } });
             if (expanded) {
                 for (threads) |*t| {
-                    if (isFileOutdated(t.*, file.*)) try w.emitThreadContent(t, t.resolved);
+                    if (isFileOutdated(t.*, file.*)) try w.emitThreadContent(t, false);
                 }
                 for (opts.drafts, 0..) |*draft, draft_index| {
                     if (draft.parent != null or w.emitted[draft_index]) continue;
@@ -1166,7 +1166,7 @@ pub fn buildWithComments(
         try rows.append(allocator, .{ .disclosure = .{ .key = key, .kind = .outdated, .expanded = expanded, .count = fallback_outdated.count, .outdated_kind = fallback_outdated.kind } });
         if (expanded) {
             if (opts.only_file == null) for (threads, 0..) |*thread, thread_index| {
-                if (!emitted_threads[thread_index] and thread.root.state == .outdated) try w.emitThreadContent(thread, thread.resolved);
+                if (!emitted_threads[thread_index] and thread.root.state == .outdated) try w.emitThreadContent(thread, false);
             };
             for (opts.drafts, 0..) |*draft, draft_index| {
                 if (draft.parent != null or emitted[draft_index]) continue;
@@ -1681,14 +1681,14 @@ const Weave = struct {
         var indentation = CardIndentation.init(w.opts.card_width, w.maxReplyDepth(parent, w.ancestry_limit));
         indentation.relative = w.parentUnavailable(if (t.root.parent_id) |id| .{ .comment = id } else null);
         const start = w.rows.items.len;
-        try w.emitComment(t.root, 0, indentation, if (resolved_header) t else null);
+        try w.emitComment(t.root, 0, indentation, if (resolved_header) t else null, t.resolved);
         try w.emitRepliesTo(parent, 1, indentation);
         try w.tree_starts.append(w.a, start);
     }
 
     /// Parse authored bytes into a width-independent ReviewBody and project the
     /// shared ReviewCardRow shape used by root Comments, Replies, and Drafts.
-    fn emitComment(w: *Weave, c: *const Comment, depth: usize, indentation: CardIndentation, resolved_thread: ?*const Thread) !void {
+    fn emitComment(w: *Weave, c: *const Comment, depth: usize, indentation: CardIndentation, resolved_thread: ?*const Thread, thread_resolved: bool) !void {
         const is_reply = depth > 0 or c.parent_id != null;
         const owner: review_card.Owner = .{ .comment = c.id };
         const author = if (resolved_thread) |thread| try std.fmt.allocPrint(w.a, "▾ ✓ Resolved · {s} · {d} replies", .{ c.author, thread.replies.len }) else c.author;
@@ -1710,6 +1710,7 @@ const Weave = struct {
             .header = title,
             .plain_header = title,
             .resolved_thread = resolved_thread != null,
+            .thread_resolved = thread_resolved,
             .content_width = cardContentWidth(w.opts.card_width, indentation.offset(depth)),
             .depth = depth,
             .indent = indentation.offset(depth),
@@ -1813,7 +1814,7 @@ const Weave = struct {
         const children = w.replies.get(parentKey(parent)) orelse return;
         for (children.items) |item| switch (item) {
             .comment => |comment| {
-                try w.emitComment(comment, depth, indentation, null);
+                try w.emitComment(comment, depth, indentation, null, false);
                 try w.emitRepliesTo(.{ .comment = comment.id }, depth + 1, indentation);
             },
             .draft => |index| try w.emitDraftAt(index, depth, indentation),

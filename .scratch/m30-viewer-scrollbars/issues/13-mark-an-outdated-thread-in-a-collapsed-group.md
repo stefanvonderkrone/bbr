@@ -134,18 +134,27 @@ The code review found two defects.
    `pressScrollBar` then centers that row when the row is off screen. The section stays closed.
    `RowMark.outdated_section` marks the row mark of a closed Outdated section.
 2. An expanded resolved outdated Thread gave a `●` mark.
-   Both Outdated builds now pass the resolved state to `emitThreadContent`, so the mark is `✓`.
-   The root header of that Thread now shows the resolved header text.
-   Its disclosure toggle does nothing in an open Outdated section, because that section ignores the resolved Thread key.
+   The root card now has `thread_resolved`, a mark state apart from the `resolved_thread` toggle state.
+   `emitThreadContent` sets `thread_resolved` from the Thread, and `rowMarks` reads it. So the mark is `✓`.
+   In an open Outdated section, the header stays as before. It has no resolved header text and no toggle.
+   Outside an Outdated section, a resolved Thread collapses by default and its header toggles it.
+   An open Outdated section shows each outdated Thread in full, so a toggle there would change the section.
+   So the fix changes only the Scroll Mark.
 
 Red evidence:
 
 - "M30 scrollbar a press on an Outdated Scroll Mark in a crowded cell shows its row on and off the thumb" failed at the first visible row check.
 - "M30 scrollbar outdatedSectionRow gives the section row only where the cell shows the section mark" expected 35 and found null.
 - "M30 scrollbar rowMarks gives an expanded Outdated section card marks of the real resolved state but no disclosure mark" expected 1 `resolved_thread` mark and found 0.
+- A first fix passed the resolved state as the header state. It added a toggle that did nothing.
+  The same test then also checks that the header has no disclosure key and no "Resolved" text.
+  That check failed red on the first fix.
 
 Green evidence: `zt.sh test-scrollbars` passes 87 of 87 tests, and `zt.sh` returns exit 0.
 
 [Ticket 10](10-jump-to-the-item-of-a-pressed-scroll-mark.md) gets a note about the overlap.
 
-Commit: tui: show the Outdated row on a mark press and mark resolved rows
+Commits:
+
+- tui: show the Outdated row on a mark press and mark resolved rows
+- tui: keep the Outdated header and mark a resolved Thread only

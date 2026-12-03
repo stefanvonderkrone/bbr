@@ -51,7 +51,7 @@ pub fn rowMarks(allocator: Allocator, buffer: buffer_mod.Buffer, visual_rows: []
             },
             .comment => |card| if (card.part == .header and card.depth == 0) {
                 thread = .{ .mark = marks.items.len, .buffer_end = card.card.?.subtree_end };
-                try marks.append(allocator, .{ .kind = if (card.resolved_thread) .resolved_thread else .unresolved_thread, .first = index, .end = visual_rows.len });
+                try marks.append(allocator, .{ .kind = if (card.thread_resolved) .resolved_thread else .unresolved_thread, .first = index, .end = visual_rows.len });
             },
             .draft => |card| if (card.part == .header) {
                 draft = .{ .mark = marks.items.len, .buffer_end = card.card.?.rows.end };
@@ -350,6 +350,10 @@ test "M30 scrollbar rowMarks gives an expanded Outdated section card marks of th
         try expectRange(built.span(&.{.draft}), try built.only(.draft));
         for (marks) |mark| try testing.expect(built.kindAt(mark.first) != .disclosure);
         try testing.expectEqual(@as(usize, 4), marks.len);
+        const header = buffer.rows[visual_rows[built.span(&.{.comment}).first].buffer_index];
+        try testing.expect(header.comment.part == .header);
+        try testing.expect(buffer_mod.disclosureKey(header) == null);
+        try testing.expect(std.mem.indexOf(u8, header.comment.plain_label orelse "", "Resolved") == null);
     };
 }
 
