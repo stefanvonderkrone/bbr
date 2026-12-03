@@ -212,7 +212,7 @@ The same helpers serve the direct inputs. Examples are the Enter key on a Review
 `failCardDestination` does the same for a `.dropped` failure. Its `.buffer_build_failed` failure writes no record, because the worker boundary has the record of the failed build. Its `.no_review_item` failure writes no record, because no error caused it.
 The tests "M21 kernel failed Review Search destination retry records the dropped input once" and "M21 kernel failed card destination retry records the dropped input once" read the one record. The test "M21 kernel a failed card destination build keeps one record" reads no record from Presentation for the two other failures.
 
-No check: the tests cover only the current retries. A new retry that shows `out_of_memory` without a record passes `tools/check_diagnostics.py`, because the check accepts a `catch` that names `error.OutOfMemory` in a switch prong and drops it. Related checked rule: [A failure has one record](docs/rules/diagnostics.md#a-failure-has-one-record).
+No check: the tests cover only the current retries. `tools/check_diagnostics.py` rejects a new `out_of_memory` message without a record in a function. But it cannot tell a dropped input from maintenance work, so it cannot pick the helper. It also does not follow a call into a function that is not a wrapper. Related checked rule: [An out_of_memory message has a record](docs/rules/diagnostics.md#an-out_of_memory-message-has-a-record).
 
 ### Make Line row identities through LineOwner.of
 
