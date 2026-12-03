@@ -88,9 +88,11 @@ pub fn start(allocator: Allocator, git: GitClient, workspace: []const u8, input:
     };
 }
 
-/// Reads the current branch and the Remote. It takes no Client, so it sends
-/// no request. Every Git error gives a Browser Start. The Start drops the
-/// cause, so `inspect` records it once. The strings belong to `allocator`.
+/// Reads the current branch and the Remote without a network request.
+/// Every Git error gives a Browser Start.
+/// No Git repository, no Remote, and detached HEAD write no failure record.
+/// Other Git errors write one record because the Browser Start drops the cause.
+/// The strings belong to `allocator`.
 pub fn inspect(allocator: Allocator, git: GitClient, workspace: []const u8, input: Input, diagnostic: diagnostics.Handle) Inspection {
     if (input.repo_slug) |repository| {
         const branch = git.currentBranch(allocator) catch |err| return browseAfter(diagnostic, err, .{ .repository = repository });
@@ -103,7 +105,10 @@ pub fn inspect(allocator: Allocator, git: GitClient, workspace: []const u8, inpu
 }
 
 fn browseAfter(diagnostic: diagnostics.Handle, cause: anyerror, browse: Browse) Inspection {
-    _ = diagnostic.failure(.read, .{ .zig = cause }, @src());
+    switch (cause) {
+        error.NotAGitRepo, error.NoRemote, error.DetachedHead => {},
+        else => _ = diagnostic.failure(.read, .{ .zig = cause }, @src()),
+    }
     return .{ .browse = browse };
 }
 
@@ -179,6 +184,49 @@ fn expectDetect(repository: []const u8, named: bool, inspection: Inspection) !vo
     try testing.expectEqualStrings(repository, inspection.detect.repository);
     try testing.expectEqualStrings("feature/x", inspection.detect.branch);
     try testing.expectEqual(named, inspection.detect.named);
+}
+
+test "M24 startup Git misses write no record and failures write one" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("XDG_STATE_HOME", root);
+    var sink = diagnostics.Sink.init(testing.allocator, testing.io, &env);
+    defer sink.deinit();
+    try testing.expect(sink.setEnabled(true) == .on);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+
+    const cases = [_]struct { cause: anyerror, records: u64 }{
+        .{ .cause = error.NotAGitRepo, .records = 0 },
+        .{ .cause = error.NoRemote, .records = 0 },
+        .{ .cause = error.DetachedHead, .records = 0 },
+        .{ .cause = error.GitFailed, .records = 1 },
+        .{ .cause = error.OutOfMemory, .records = 1 },
+        .{ .cause = error.FileNotFound, .records = 1 },
+    };
+    for (cases) |case| {
+        for (0..3) |path| {
+            var git: FakeGitClient = .{
+                .branch = case.cause,
+                .remote_result = .{ .workspace = "check24", .repo_slug = "remote-repo" },
+            };
+            const input: Input = if (path == 0) .{ .repo_slug = "named" } else .{};
+            if (path == 2) git.remote_result = case.cause;
+            const before = sink.sequence;
+            const result = inspect(arena.allocator(), git.gitClient(), "check24", input, sink.handle(.startup, .{}));
+            const expected: Browse = switch (path) {
+                0 => .{ .repository = "named" },
+                1 => .{ .repository = "remote-repo" },
+                else => .{},
+            };
+            try expectBrowse(expected, result.browse);
+            try testing.expectEqual(before + case.records, sink.sequence);
+        }
+    }
 }
 
 test "M24 startup every Inspection and Outcome" {

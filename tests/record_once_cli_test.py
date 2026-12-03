@@ -73,9 +73,10 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
         assert result.returncode == status, (args, result)
         assert message in result.stderr, (args, result.stderr)
         assert b"error: Reported" not in result.stderr, (args, result.stderr)
-        assert len(records) == 1, (args, records)
-        assert f" operation={operation} " in records[0] and records[0].endswith(f" error={cause}"), (args, records)
-        assert evidence in records[0], (args, evidence, records)
+        assert len(records) == (0 if cause is None else 1), (args, records)
+        if cause is not None:
+            assert f" operation={operation} " in records[0] and records[0].endswith(f" error={cause}"), (args, records)
+            assert evidence in records[0], (args, evidence, records)
 
     for case in cases:
         check(*case)
@@ -101,7 +102,6 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
     # The transport phase reaches the one record of a refused connection.
     for args in (["api", "whoami"], ["auth", "status"]):
         check(args, refused_proxy, b"ConnectionRefused", "api" if args[0] == "api" else "auth", "ConnectionRefused", evidence=" phase=connect ")
-    # These Git failures print their message and end with status 0, as before.
     repository = root / "repository"
     repository.mkdir()
     git = ["git", "-c", "user.name=bbr", "-c", "user.email=bbr@example.invalid", "-c", "commit.gpgsign=false"]
@@ -112,13 +112,11 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
         ["local", "main", "record-once-missing-source"], {}, b"bbr local: cannot resolve SourceRef 'record-once-missing-source': UnknownRef\n",
         "session_load", "UnknownRef", cwd=repository, status=0, evidence=" cause=git termination=exited code=128 error=UnknownRef",
     )
-    # Startup Detection turns a Git error into a Browser Start. The probe lines show the
-    # error without a record, and `inspect` records the cause once.
-    check(["detect"], credentials, b"branch: main\nremote: <NoRemote>\nresolved: browser\n", "startup", "NoRemote", cwd=repository, status=0)
-    check(["detect"], credentials, b"branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser\n", "startup", "NoRemote", status=0)
+    check(["detect"], credentials, b"branch: main\nremote: <NoRemote>\nresolved: browser\n", "startup", None, cwd=repository, status=0)
+    check(["detect"], credentials, b"branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser\n", "startup", None, status=0)
     check(
         ["detect", "record-once"], credentials, b"branch: <NotAGitRepo>\nremote: <NoRemote>\nresolved: browser record-once expanded\n",
-        "startup", "NotAGitRepo", status=0, evidence=" cause=git termination=exited code=128 error=NotAGitRepo",
+        "startup", None, status=0,
     )
     auth_file = root / "data/bbr/auth.toml"
     auth_file.parent.mkdir(parents=True, exist_ok=True)
