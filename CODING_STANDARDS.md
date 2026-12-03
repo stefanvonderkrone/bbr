@@ -22,21 +22,20 @@ No check: `tools/check_diagnostics.py` reads only `catch` and `errdefer` handler
 
 ### A task argument holds no slot behind a pointer
 
-A task argument holds no `Handle` with a slot behind a pointer or a type-erased source, such as the Client in a `BlobSource`. A task gets only its own slot by pointer and binds it with `withLeaf`.
+The task wrappers reject a pointer to a type that holds a `Handle` by value. They do not see two other paths to a slot:
 
-No check: `anyopaque` has no type to walk. A walk through typed pointers reaches shared state that a task must reach, such as the `PagedLists` slots. Related checked rule: [A task gets its slot by pointer](docs/rules/diagnostics.md#a-task-gets-its-slot-by-pointer).
+- a pointer to a type that holds no `Handle` by value but holds a pointer to such a type
+- a type-erased source, such as the Client in a `BlobSource`
+
+A task argument reaches no `Handle` with a slot through these paths. A task gets only its own slot by pointer and binds it with `withLeaf`.
+
+No check: the wrapper check does not follow a pointer, and `anyopaque` has no type to walk. A walk through typed pointers reaches shared state that a task must reach, such as the `PagedLists` slots. Related checked rule: [A task gets its slot by pointer](docs/rules/diagnostics.md#a-task-gets-its-slot-by-pointer).
 
 ### A fan-out moves the slot to its own parent
 
 After the join, a fan-out moves the slot of the returned failure with `Handle.adopt` to the slot of its own parent, not to another slot.
 
 No check: the parent is a runtime value of the same type as every other slot. Related checked rule: [A task gets its slot by pointer](docs/rules/diagnostics.md#a-task-gets-its-slot-by-pointer).
-
-### Each new task spawn is reached by a Debug test
-
-Each new production task spawn has a test that reaches it in a Debug build. Without such a test, nothing checks the task arguments of that spawn. The existing worker spawns in `drainPresentationCommands` in `src/tui/app.zig` have no such test. [Ticket 05](.scratch/agents-md-pointers/issues/05-make-every-task-spawn-safe-without-a-test.md) proposes to replace this standard with a compile error and a slot strip in every build mode. Until that ticket is done, this standard applies.
-
-No check: the slot check in `diagnostics.concurrent` and `diagnostics.selectConcurrent` runs only in a Debug build, because a release panic would end a review over lost evidence. Related checked rule: [A task gets its slot by pointer](docs/rules/diagnostics.md#a-task-gets-its-slot-by-pointer).
 
 ### A catch names error.Canceled
 
