@@ -8881,12 +8881,13 @@ pub const Presentation = struct {
             .toggle_review_card => self.toggleDisclosure(published),
             .toggle_directory, .focus_file => self.activateSidebarEntry(published),
             .focus_next_pane => self.togglePaneFocus(published),
-            .toggle_file_read => published.toggleFileRead(self.dependencies.file_reads, published.focusedFile().?) catch |err| {
-                self.showError(switch (err) {
-                    error.FileUnverifiable => .file_read_unverifiable,
-                    error.FileReadStoreMissing, error.Reported => .file_read_save_failed,
-                    error.OutOfMemory => .out_of_memory,
-                });
+            .toggle_file_read => published.toggleFileRead(self.dependencies.file_reads, published.focusedFile().?) catch |err| switch (err) {
+                error.FileUnverifiable => self.showError(.file_read_unverifiable),
+                error.FileReadStoreMissing, error.Reported => self.showError(.file_read_save_failed),
+                error.OutOfMemory => {
+                    self.reportFailure(.persistence, .prepare, err, @src());
+                    self.showError(.out_of_memory);
+                },
             },
             .review_comment => self.openComposer(published, .{ .kind = .comment, .label = "New comment", .scope = .review }),
             .file_comment => self.openFileComposer(published),
@@ -38029,7 +38030,7 @@ test "M22 read without a FileReadStore m reports file_read_save_failed and keeps
     try testing.expect(try testFileUnread(&presentation, 0));
 }
 
-test "M22 read an allocation failure while staging the toggle preserves the previous Frame and writes nothing" {
+test "M22 read an allocation failure while staging the toggle preserves the previous Frame, writes nothing, and has one record" {
     var offset: usize = 0;
     while (true) : (offset += 1) {
         var store = bbr.review.InMemoryStore.init(testing.allocator);
@@ -38039,6 +38040,7 @@ test "M22 read an allocation failure while staging the toggle preserves the prev
         var failing = testing.FailingAllocator.init(testing.allocator, .{});
         var presentation = try Presentation.init(failing.allocator(), .{ .reviews = store.store(), .file_reads = reads.store() }, .{
             .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+            .diagnostic_state = .on,
         });
         defer presentation.deinit();
         const before = presentation.projection().review.?.frame;
@@ -38052,6 +38054,7 @@ test "M22 read an allocation failure while staging the toggle preserves the prev
             try testing.expectEqual(before.file_tree.entries.ptr, presentation.projection().review.?.frame.file_tree.entries.ptr);
             try testing.expect(try testFileUnread(&presentation, 0));
             try testing.expectEqual(@as(usize, 0), reads.writes);
+            try testing.expectEqual(@as(usize, 1), try testFileReadFailures(&presentation, .prepare, error.OutOfMemory));
             continue;
         }
         try testing.expect(!try testFileUnread(&presentation, 0));
