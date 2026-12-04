@@ -16,7 +16,7 @@ Enforcement: the `comptime` block after `theme.value` in `src/tui/theme.zig` (co
 
 ## View trees and the painter
 
-A terminal surface is a View tree in `src/tui/layouts.zig`. Only `src/tui/view_paint.zig` paints borders, rules, junctions, Titles, and scroll bars. A content painter draws into the content rect of a Slot.
+A terminal surface is a View tree in `src/tui/layouts.zig`. Only `src/tui/view_paint.zig` paints borders, rules, junctions, Titles, scroll bars, and Scroll Marks. A content painter draws into the content rect of a Slot.
 
 Enforcement: `tools/check_box_glyphs.py`, run by `zig build test`. It rejects a border corner, a junction, the thumb glyph `┃`, or the Scroll Mark glyph `◆` or `━` in `render.zig` or `app.zig` outside `test` blocks. `zig build test` also runs its self-test, `tests/check_box_glyphs_test.py`. A change to the glyph list must keep that self-test green.
 
@@ -58,9 +58,9 @@ Enforcement: the assertions in `view.Solver`, and the tests in `src/tui/layouts.
 
 ## Fixed scroll bars in a layout tree
 
-A layout tree always declares its scroll bars, and only the scroll numbers and the Scroll Marks change. Presentation solves a tree without the scroll numbers. A scroll bar that comes and goes would move a padding or margin ring between hit testing and paint.
+A layout tree always declares its scroll bars and the DiffPane mark column, and only the scroll numbers change. Presentation solves a tree without the scroll numbers. A scroll bar that comes and goes would move a padding or margin ring between hit testing and paint.
 
-Enforcement: the test "M30 scrollbar the layout rects do not depend on the scroll numbers or the Scroll Marks" in `src/tui/layouts.zig`, run by `zig build test`. It solves `panes`, `reviewSearch`, and `help` with different scroll numbers and Scroll Marks, and expects the same rects.
+Enforcement: the test "M30 scrollbar the layout rects do not depend on the scroll numbers" in `src/tui/layouts.zig`, run by `zig build test`. It solves `panes`, `reviewSearch`, and `help` with different scroll numbers, and expects the same rects.
 
 ## Scroll bar arithmetic
 
@@ -80,15 +80,21 @@ Paint reads the track rect from the solved View tree. The Pane bars read the tot
 
 Enforcement: the test "M30 scrollbar every layout scroll bar is one arm of frame.ScrollBar" in `src/tui/frame.zig` counts the scroll bars of every public layout tree. The exhaustive switches in `frame.scrollState`, `frame.scrollTarget`, and `Presentation.scrollBarTo` fail the build on a new arm without a case. The test "M30 scrollbar every scroll bar hit target matches the painted thumb" in `src/tui/render.zig`. `zig build test` runs them.
 
+## Mark column
+
+The DiffPane Scroll Marks sit in the mark column, the `mark_column` Slot of `layouts.panes`. The column is the last DiffPane content column, directly left of the border track. Column cell `n` sits beside track cell `n`. The track shows only the border glyph and the thumb. A column cell beside a thumb cell keeps its own mark style. `view_paint.drawMarkColumn` paints the marks only while the DiffPane bar shows a thumb. A rule row without a mark continues its rule through the column into the border. Every other cell without a mark takes the background of the body cell to its left. The column and the Selected Version marker column get their cells before `diff_body`, so `diff_body` loses cells first at a narrow width.
+
+Enforcement: the tests "the Panes touch with no gap and a 28-cell Sidebar" and "M30 scrollbar the mark column takes one cell before the DiffPane body" in `src/tui/layouts.zig`. The tests "M30 scrollbar the mark column paints each Scroll Mark kind and the track only the border and the thumb", "M30 scrollbar a mark beside a thumb cell keeps its style and the track keeps the whole thumb", and "M30 scrollbar a rule row without a mark runs through the mark column into the border" in `src/tui/render.zig`. `zig build test` runs them.
+
 ## Scroll Mark priority
 
-A track cell shows its Scroll Mark of the highest priority. The priority order is Buffer Search hit, Draft, unresolved Thread, resolved Thread, then File header. The order of `view.ScrollMark` is the priority. A Scroll Mark on a thumb cell keeps its glyph in the thumb style. Only Buffer Search hits give a hit mark. Review Search highlights in the DiffPane give none.
+A mark column cell shows its Scroll Mark of the highest priority. The priority order is Buffer Search hit, Draft, unresolved Thread, resolved Thread, then File header. The order of `view.ScrollMark` is the priority. Only Buffer Search hits give a hit mark. Review Search highlights in the DiffPane give none.
 
-Enforcement: the test "M30 scrollbar a cell shows the highest priority Scroll Mark" in `src/tui/scroll_marks.zig`. The test "M30 scrollbar a Scroll Mark under the thumb keeps its glyph in the thumb style" in `src/tui/view_paint.zig`. The test "M30 scrollbar Review Search highlights in the DiffPane give no mark" in `src/tui/render.zig`. `zig build test` runs them. The `comptime` block after `scrollMarkGlyph` in `src/tui/view_paint.zig` fails the build when two Scroll Marks share a glyph or a Scroll Mark has a thumb glyph.
+Enforcement: the test "M30 scrollbar a cell shows the highest priority Scroll Mark" in `src/tui/scroll_marks.zig`. The test "M30 scrollbar a Scroll Mark column paints each kind on the base background and keeps unmarked cells" in `src/tui/view_paint.zig`. The test "M30 scrollbar Review Search highlights in the DiffPane give no mark" in `src/tui/render.zig`. `zig build test` runs them. The `comptime` block after `scrollMarkGlyph` in `src/tui/view_paint.zig` fails the build when two Scroll Marks share a glyph or a Scroll Mark has a thumb glyph.
 
 ## Scroll Mark styles
 
-Every Scroll Mark has a style in every built-in Theme with the `pane_border` background. The foreground of every kind except the File header differs from both Pane border foregrounds. The resolved Thread mark is dim.
+Every Scroll Mark has a style in every built-in Theme with the Theme base background, because the mark column is DiffPane content. The foreground of every kind except the File header differs from both Pane border foregrounds. The resolved Thread mark is dim.
 
 Enforcement: `checkScrollMarks` in the `comptime` block after `theme.value` in `src/tui/theme.zig`. Its compile error names the Theme and the Scroll Mark. The exhaustive switch in `Theme.scrollMarkStyle` fails the build on a new Scroll Mark without a style.
 

@@ -213,10 +213,9 @@ pub const Theme = struct {
         return style;
     }
 
-    /// A Scroll Mark off the thumb. Every mark keeps the Pane border
-    /// background, so it never paints a band in the border.
+    /// A Scroll Mark keeps the DiffPane content base background.
     pub fn scrollMarkStyle(self: Theme, mark: view.ScrollMark) Style {
-        var style: Style = .{ .bg = self.pane_border.bg };
+        var style: Style = .{ .bg = self.context.bg };
         switch (mark) {
             .buffer_search_hit => {
                 style.fg = self.accent;
@@ -610,8 +609,8 @@ fn checkScrollMarks(comptime entry: Builtin) void {
     for (marks, 0..) |mark, index| {
         const prefix = "Theme \"" ++ entry.name ++ "\" Scroll Mark " ++ @tagName(mark);
         const style = theme.scrollMarkStyle(mark);
-        if (!std.meta.eql(style.bg, theme.pane_border.bg))
-            @compileError(prefix ++ " must have the pane_border background, because a Scroll Mark never paints a band in the border");
+        if (!std.meta.eql(style.bg, theme.context.bg))
+            @compileError(prefix ++ " must have the context background, because a Scroll Mark paints the DiffPane content base background");
         if (style.dim != (mark == .resolved_thread))
             @compileError(prefix ++ " must be dim only for resolved_thread, so a resolved Thread does not compete with an open one");
         if (mark == .file_header) continue;
@@ -629,6 +628,14 @@ fn checkScrollMarks(comptime entry: Builtin) void {
 // Tests
 // ---------------------------------------------------------------------------
 const testing = std.testing;
+
+test "M30 scrollbar Scroll Marks use the DiffPane content base background instead of the Pane border background" {
+    var theme = dark;
+    theme.context.bg = .{ .rgb = .{ 1, 2, 3 } };
+    theme.pane_border.bg = .{ .rgb = .{ 4, 5, 6 } };
+    for (std.meta.tags(view.ScrollMark)) |mark|
+        try testing.expectEqual(theme.context.bg, theme.scrollMarkStyle(mark).bg);
+}
 
 test "statusColor maps each change kind to its own color" {
     try testing.expectEqual(dark.status_added, dark.statusColor(.added));

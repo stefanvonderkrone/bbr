@@ -96,16 +96,10 @@ pub fn drawReview(
     _ = selected_file;
     win.clear();
     const frame = review.frame;
-    var diff_scroll = paneScroll(frame, .diff_pane);
-    const track = view_mod.solve(layouts.PaneSlot, layouts.panes, layouts.Panes{}, .{ .width = win.width, .height = win.height }).get(.diff).track;
-    const hits = if (frame.buffer_search_ranges) frame.search_ranges else &.{};
-    diff_scroll.marks = scroll_marks.project(scratch, track.height, diff_scroll.total, frame.row_marks, hits) catch |err| switch (err) {
-        error.OutOfMemory => &.{},
-    };
     const panes = view_paint.paint(layouts.PaneSlot, layouts.panes, layouts.Panes{
         .sidebar_focused = frame.focus == .sidebar,
         .sidebar_scroll = paneScroll(frame, .sidebar),
-        .diff_scroll = diff_scroll,
+        .diff_scroll = paneScroll(frame, .diff_pane),
     }, win, theme);
     const cursor = frame.navigation.cursor;
     const buffer_index = if (cursor < frame.visual_rows.len) frame.visual_rows[cursor].buffer_index else 0;
@@ -123,7 +117,16 @@ pub fn drawReview(
     drawCodeHighlights(diff_pane, review.frame, theme);
     drawSearchRanges(diff_pane, review.frame, theme);
     drawVersionMarkerColumn(childRect(win, panes.get(.version_marker).content), diff_pane, review.frame.buffer, review.frame.visual_rows, review.frame.navigation, diff_theme);
-    drawColumnBase(childRect(win, panes.get(.mark_column).content), diff_pane, diff_pane.width -| 1, frame.visual_rows, frame.navigation);
+    const column = panes.get(.mark_column).content;
+    drawColumnBase(childRect(win, column), diff_pane, diff_pane.width -| 1, frame.visual_rows, frame.navigation);
+    const scroll = frame_mod.scrollState(frame, .diff_pane).?;
+    if (scroll.thumb() != null) {
+        const hits = if (frame.buffer_search_ranges) frame.search_ranges else &.{};
+        const marks = scroll_marks.project(scratch, column.height, scroll.total, frame.row_marks, hits) catch |err| switch (err) {
+            error.OutOfMemory => &.{},
+        };
+        view_paint.drawMarkColumn(win, column, marks, theme);
+    }
     joinSectionRules(win, panes.get(.diff).border, panes.get(.diff).content, review.frame.visual_rows, review.frame.navigation);
 }
 
@@ -5823,20 +5826,14 @@ fn expectPaneThumbs(win: vaxis.Window, frame: frame_mod.Projection) !void {
         const range = state.thumb();
         for (0..state.track.height) |cell| {
             const on_thumb = if (range) |thumb| cell >= thumb.first and cell < thumb.first + thumb.len else false;
-            try testing.expectEqual(on_thumb, paintedThumb(win, frame, bar, state.track.x, @intCast(state.track.y + cell)));
+            try testing.expectEqual(on_thumb, paintedThumb(win, state.track.x, @intCast(state.track.y + cell)));
         }
     }
 }
 
-/// A thumb cell holds the thumb glyph, or a Scroll Mark glyph in the thumb
-/// style.
-fn paintedThumb(win: vaxis.Window, frame: frame_mod.Projection, bar: frame_mod.ScrollBar, col: u16, row: u16) bool {
+fn paintedThumb(win: vaxis.Window, col: u16, row: u16) bool {
     const cell = win.readCell(col, row).?;
-    if (std.mem.eql(u8, cell.char.grapheme, view_paint.vertical_thumbs[0])) return true;
-    const focused = (bar == .sidebar) == (frame.focus == .sidebar);
-    for (std.meta.tags(view_mod.ScrollMark)) |mark| if (std.mem.eql(u8, cell.char.grapheme, view_paint.scrollMarkGlyph(mark)))
-        return std.meta.eql(cell.style, view_paint.strokeStyle(theme_dark, .{ .focused = focused }));
-    return false;
+    return std.mem.eql(u8, cell.char.grapheme, view_paint.vertical_thumbs[0]);
 }
 
 test "M30 scrollbar every scroll bar hit target matches the painted thumb" {
@@ -5869,7 +5866,7 @@ test "M30 scrollbar every scroll bar hit target matches the painted thumb" {
                     const cell: u16 = @intCast(index);
                     const row = target.track.y + cell;
                     try testing.expectEqual(frame_mod.HitTarget{ .scroll_bar = .{ .bar = bar, .cell = cell } }, frame_mod.hitTest(shifted.frame, target.track.x, row).?);
-                    try testing.expectEqual(cell >= thumb.first and cell < thumb.first + thumb.len, paintedThumb(win, shifted.frame, bar, target.track.x, row));
+                    try testing.expectEqual(cell >= thumb.first and cell < thumb.first + thumb.len, paintedThumb(win, target.track.x, row));
                 }
             }
         }
@@ -6019,7 +6016,7 @@ test "M30 scrollbar a track of no cells paints nothing and a track of one cell p
         try testing.expectEqual(rows - 2, review.frame.panes.diff_track.height);
         var thumbs: usize = 0;
         for (0..rows) |row| {
-            if (paintedThumb(win, review.frame, .diff_pane, review.frame.panes.diff_track.x, @intCast(row))) thumbs += 1;
+            if (paintedThumb(win, review.frame.panes.diff_track.x, @intCast(row))) thumbs += 1;
         }
         try testing.expectEqual(@as(usize, rows - 2), thumbs);
     }
@@ -6030,7 +6027,60 @@ fn markOf(grapheme: []const u8) ?view_mod.ScrollMark {
     return null;
 }
 
-test "M30 scrollbar a section rule join leaves a Scroll Mark alone" {
+test "M30 scrollbar a rule row without a mark runs through the mark column into the border" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try testScrollPresentation(&store, 3, 12, .{ .cols = 80, .rows = 12 });
+    defer state.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    const review = state.projection().review.?;
+    const track = review.frame.panes.diff_track;
+    const total = review.frame.visual_rows.len;
+    var marked_rules: usize = 0;
+    var plain_rules: usize = 0;
+    const column = review.frame.panes.mark_column;
+    for (0..total - track.height + 1) |offset| {
+        var shifted = review;
+        shifted.frame.navigation.scroll = offset;
+        shifted.frame.navigation.cursor = offset;
+        win.clear();
+        drawReview(arena.allocator(), win, shifted, theme_dark, 0);
+        const marks = try scroll_marks.project(arena.allocator(), track.height, total, review.frame.row_marks, &.{});
+        try testing.expectEqual(@as(usize, track.height), marks.len);
+        for (marks, 0..) |mark, cell| {
+            const row: u16 = @intCast(column.y + cell);
+            const grapheme = win.readCell(column.x, row).?.char.grapheme;
+            try testing.expectEqual(mark, markOf(grapheme));
+            const visual = shifted.frame.visual_rows[offset + cell];
+            if (mark == null) {
+                const beside = win.readCell(column.x - 1, row).?;
+                const painted = win.readCell(column.x, row).?;
+                try testing.expectEqual(beside.style.bg, painted.style.bg);
+            }
+            if (visual.kind != .file_header and visual.kind != .section) continue;
+            if (mark) |kind| {
+                try testing.expectEqualStrings(view_paint.scrollMarkGlyph(kind), grapheme);
+                marked_rules += 1;
+            } else {
+                try testing.expectEqualStrings(win.readCell(column.x - 1, row).?.char.grapheme, grapheme);
+                try testing.expectEqual(win.readCell(column.x - 1, row).?.style, win.readCell(column.x, row).?.style);
+                const thumb = frame_mod.scrollState(shifted.frame, .diff_pane).?.thumb().?;
+                if (cell < thumb.first or cell >= thumb.first + thumb.len) {
+                    try testing.expectEqualStrings("┤", win.readCell(track.x, row).?.char.grapheme);
+                    plain_rules += 1;
+                }
+            }
+        }
+        try expectPaneThumbs(win, shifted.frame);
+    }
+    try testing.expect(marked_rules > 0);
+    try testing.expect(plain_rules > 0);
+}
+
+test "M30 scrollbar a mark beside a thumb cell keeps its style and the track keeps the whole thumb" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
     var state = try testScrollPresentation(&store, 60, 2, .{ .cols = 80, .rows = 12 });
@@ -6040,26 +6090,21 @@ test "M30 scrollbar a section rule join leaves a Scroll Mark alone" {
     var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
     const win = headlessWindow(&screen);
     const review = state.projection().review.?;
-    const track = review.frame.panes.diff_track;
-    const total = review.frame.visual_rows.len;
-    var joined_marks: usize = 0;
-    for ([_]usize{ 0, (total - track.height) / 2, total - track.height }) |offset| {
-        var shifted = review;
-        shifted.frame.navigation.scroll = offset;
-        shifted.frame.navigation.cursor = offset;
-        win.clear();
-        drawReview(arena.allocator(), win, shifted, theme_dark, 0);
-        const marks = try scroll_marks.project(arena.allocator(), track.height, total, review.frame.row_marks, &.{});
-        try testing.expectEqual(@as(usize, track.height), marks.len);
-        for (marks, 0..) |mark, cell| {
-            const grapheme = win.readCell(track.x, @intCast(track.y + cell)).?.char.grapheme;
-            try testing.expectEqual(mark, markOf(grapheme));
-            const visual = shifted.frame.visual_rows[offset + cell];
-            if (mark != null and visual.kind == .file_header) joined_marks += 1;
+    drawReview(arena.allocator(), win, review, theme_dark, 0);
+    const scroll = frame_mod.scrollState(review.frame, .diff_pane).?;
+    const thumb = scroll.thumb().?;
+    const column = review.frame.panes.mark_column;
+    var checked: usize = 0;
+    for (thumb.first..thumb.first + thumb.len) |cell| {
+        const row: u16 = @intCast(scroll.track.y + cell);
+        try testing.expectEqualStrings("┃", win.readCell(scroll.track.x, row).?.char.grapheme);
+        const painted = win.readCell(column.x, row).?;
+        if (markOf(painted.char.grapheme)) |mark| {
+            try testing.expectEqual(theme_dark.scrollMarkStyle(mark), painted.style);
+            checked += 1;
         }
-        try expectPaneThumbs(win, shifted.frame);
     }
-    try testing.expect(joined_marks > 0);
+    try testing.expect(checked > 0);
 }
 
 test "M30 scrollbar the File Tree scroll bar and a DiffPane whose rows fit paint no Scroll Mark" {
@@ -6083,6 +6128,7 @@ test "M30 scrollbar the File Tree scroll bar and a DiffPane whose rows fit paint
         for (0..diff.height) |cell| {
             const grapheme = win.readCell(diff.x, @intCast(diff.y + cell)).?.char.grapheme;
             try testing.expect(markOf(grapheme) == null and !std.mem.eql(u8, grapheme, "┃"));
+            try testing.expect(markOf(win.readCell(review.frame.panes.mark_column.x, @intCast(diff.y + cell)).?.char.grapheme) == null);
         }
     }
 }
@@ -6106,6 +6152,7 @@ test "M30 scrollbar an allocation failure in the mark projection paints the thum
         const grapheme = win.readCell(track.x, @intCast(track.y + cell)).?.char.grapheme;
         try testing.expectEqual(cell >= thumb.first and cell < thumb.first + thumb.len, std.mem.eql(u8, grapheme, "┃"));
         try testing.expectEqual(@as(?view_mod.ScrollMark, null), markOf(grapheme));
+        try testing.expect(markOf(win.readCell(review.frame.panes.mark_column.x, @intCast(track.y + cell)).?.char.grapheme) == null);
     }
 }
 
@@ -6125,12 +6172,10 @@ test "M30 scrollbar a Theme preview paints the Scroll Marks in the previewed The
     const projection = state.projection();
     try testing.expectEqual(ThemeId.light, projection.theme);
     drawReview(arena.allocator(), win, projection.review.?, themes.value(projection.theme), 0);
-    const track = projection.review.?.frame.panes.diff_track;
-    const thumb = frame_mod.scrollState(projection.review.?.frame, .diff_pane).?.thumb().?;
+    const column = projection.review.?.frame.panes.mark_column;
     var checked: usize = 0;
-    for (0..track.height) |cell| {
-        if (cell >= thumb.first and cell < thumb.first + thumb.len) continue;
-        const painted = win.readCell(track.x, @intCast(track.y + cell)).?;
+    for (0..column.height) |cell| {
+        const painted = win.readCell(column.x, @intCast(column.y + cell)).?;
         const mark = markOf(painted.char.grapheme) orelse continue;
         try testing.expectEqual(themes.light.scrollMarkStyle(mark), painted.style);
         checked += 1;
@@ -6175,24 +6220,21 @@ fn typeBufferSearch(state: *presentation.Presentation, text: []const u8) !void {
     try settleBufferSearch(state);
 }
 
-/// Paints `frame` and checks that each DiffPane track cell shows a hit mark
-/// exactly when a Buffer Search range has a row in it, and its row mark
-/// otherwise. Returns the count of hit cells.
 fn expectHitMarks(a: std.mem.Allocator, win: vaxis.Window, review: ReviewProjection) !usize {
     const frame = review.frame;
     win.clear();
     drawReview(a, win, review, theme_dark, 0);
-    const track = frame.panes.diff_track;
+    const column = frame.panes.mark_column;
     const total = frame.visual_rows.len;
-    try testing.expect(total > track.height);
-    const row_cells = try scroll_marks.project(a, track.height, total, frame.row_marks, &.{});
+    try testing.expect(total > column.height);
+    const row_cells = try scroll_marks.project(a, column.height, total, frame.row_marks, &.{});
     var hits: usize = 0;
-    for (0..track.height) |cell| {
+    for (0..column.height) |cell| {
         var hit = false;
         if (frame.buffer_search_ranges) for (frame.search_ranges) |range| {
-            hit = hit or (range.visual_row < total and view_mod.trackCell(track.height, total, range.visual_row) == cell);
+            hit = hit or (range.visual_row < total and view_mod.trackCell(column.height, total, range.visual_row) == cell);
         };
-        const painted = markOf(win.readCell(track.x, @intCast(track.y + cell)).?.char.grapheme);
+        const painted = markOf(win.readCell(column.x, @intCast(column.y + cell)).?.char.grapheme);
         try testing.expectEqual(if (hit) .buffer_search_hit else row_cells[cell], painted);
         hits += @intFromBool(hit);
     }
@@ -6204,6 +6246,45 @@ const m30_hit_diff = blk: {
     for (1..41) |line| raw = raw ++ std.fmt.comptimePrint("+line {d}\n", .{line});
     break :blk raw ++ "diff --git a/n.txt b/n.txt\n--- a/n.txt\n+++ b/n.txt\n@@ -1 +1 @@\n-old\n+a needle\n";
 };
+
+test "M30 scrollbar the mark column paints each Scroll Mark kind and the track only the border and the thumb" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const comments = [_]bbr.review.Comment{
+        .{ .id = 1, .author = "Ada", .body = "open Thread", .anchor = .{ .path = "h.txt", .to = 5 } },
+        .{ .id = 2, .author = "Bea", .body = "resolved Thread", .resolved = true, .anchor = .{ .path = "h.txt", .to = 20 } },
+    };
+    const drafts = [_]bbr.review.Draft{.{ .local_id = 1, .kind = .comment, .scope = .{ .@"inline" = .{ .path = "h.txt", .to = 30 } }, .body = "a Draft" }};
+    var state = try testHitPresentation(&store, m30_hit_diff, &comments, &drafts);
+    defer state.deinit();
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try typeBufferSearch(&state, "needle");
+    var review = state.projection().review.?;
+    review.frame.navigation.scroll = 10;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    drawReview(a, win, review, theme_dark, 0);
+    const frame = review.frame;
+    const column = frame.panes.mark_column;
+    const scroll = frame_mod.scrollState(frame, .diff_pane).?;
+    const thumb = scroll.thumb().?;
+    const marks = try scroll_marks.project(a, column.height, scroll.total, frame.row_marks, frame.search_ranges);
+    var seen = std.EnumSet(view_mod.ScrollMark).initEmpty();
+    for (marks, 0..) |mark, cell| {
+        const row: u16 = @intCast(column.y + cell);
+        const painted = win.readCell(column.x, row).?;
+        if (mark) |kind| {
+            seen.insert(kind);
+            try testing.expectEqualStrings(view_paint.scrollMarkGlyph(kind), painted.char.grapheme);
+            try testing.expectEqual(theme_dark.scrollMarkStyle(kind), painted.style);
+        } else try testing.expect(markOf(painted.char.grapheme) == null);
+        try testing.expectEqualStrings(if (cell >= thumb.first and cell < thumb.first + thumb.len) "┃" else "│", win.readCell(scroll.track.x, row).?.char.grapheme);
+    }
+    try testing.expectEqual(std.EnumSet(view_mod.ScrollMark).initFull(), seen);
+}
 
 test "M30 scrollbar a Buffer Search hit in a source Line and in a ReviewBody outranks the row marks of its cell" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
@@ -6268,9 +6349,9 @@ test "M30 scrollbar a query edit changes the hit marks and clearing the query ke
     const cleared = state.projection();
     try testing.expectEqualStrings("", cleared.buffer_search.?.query);
     try testing.expectEqual(@as(usize, 0), try expectHitMarks(a, win, cleared.review.?));
-    const track = cleared.review.?.frame.panes.diff_track;
+    const column = cleared.review.?.frame.panes.mark_column;
     var row_marked: usize = 0;
-    for (0..track.height) |cell| row_marked += @intFromBool(markOf(win.readCell(track.x, @intCast(track.y + cell)).?.char.grapheme) != null);
+    for (0..column.height) |cell| row_marked += @intFromBool(markOf(win.readCell(column.x, @intCast(column.y + cell)).?.char.grapheme) != null);
     try testing.expect(row_marked > 0);
 }
 

@@ -13,7 +13,7 @@ TEST_START = re.compile(r"^test\b.*\{\s*$")
 FIX = (
     "Declare a border, a rule, or a Title on a View in src/tui/layouts.zig and paint it with view_paint.paint. "
     "To join a content row into a border, call view_paint.join. "
-    "To show a thumb or a Scroll Mark, set view.Scrollbar.marks and let view_paint.drawScrollbar paint the track."
+    "To show a thumb, declare view.Scrollbar. To show a Scroll Mark, call view_paint.drawMarkColumn."
 )
 
 

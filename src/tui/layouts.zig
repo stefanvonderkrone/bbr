@@ -9,13 +9,13 @@ const view = @import("view.zig");
 const Rect = view.Rect;
 const Size = view.Size;
 
-/// The numbers and the Scroll Marks of a scroll bar. A tree always declares
+/// The numbers of a scroll bar. A tree always declares
 /// its scroll bars, so the rects do not depend on these, and a solve without
 /// them matches the paint.
-pub const Scroll = struct { total: usize = 0, offset: usize = 0, marks: []const ?view.ScrollMark = &.{} };
+pub const Scroll = struct { total: usize = 0, offset: usize = 0 };
 
 fn bar(scroll: Scroll, ring: view.Ring, stroke: view.Stroke) view.Scrollbar {
-    return .{ .ring = ring, .total = scroll.total, .offset = scroll.offset, .stroke = stroke, .marks = scroll.marks };
+    return .{ .ring = ring, .total = scroll.total, .offset = scroll.offset, .stroke = stroke };
 }
 
 /// The terminal window: the content area above the status rows, as many as
@@ -379,7 +379,7 @@ pub fn reviewSearch(params: ReviewSearch, area: Rect, visitor: anytype) void {
 const testing = std.testing;
 
 test "every layout places each of its Slots" {
-    const areas = [_]Rect{ .{}, .{ .width = 1, .height = 1 }, .{ .width = 80, .height = 24 }, .{ .width = 40, .height = 100 } };
+    const areas = [_]Rect{ .{}, .{ .width = 1, .height = 1 }, .{ .width = 32, .height = 24 }, .{ .width = 80, .height = 24 }, .{ .width = 40, .height = 100 } };
     for (areas) |area| {
         _ = view.solve(AppSlot, app, @as(u16, 3), area);
         _ = view.solve(StatusSlot, status, Status.initFill(9), area);
@@ -412,7 +412,7 @@ test "the Panes touch with no gap and a 28-cell Sidebar" {
 }
 
 test "M30 scrollbar the mark column takes one cell before the DiffPane body" {
-    for ([_]u16{ 1, 4, 40, 80 }) |width| {
+    for ([_]u16{ 1, 4, 32, 40, 80 }) |width| {
         const placed = view.solve(PaneSlot, panes, Panes{}, .{ .width = width, .height = 24 });
         const inner = placed.get(.diff).content;
         try testing.expectEqual(@min(inner.width, 1), placed.get(.version_marker).content.width);
@@ -471,14 +471,13 @@ test "the Help body starts under the top border and keeps a scroll bar cell" {
     try testing.expectEqual(@as(u16, 21), short.get(.body).content.height);
 }
 
-test "M30 scrollbar the layout rects do not depend on the scroll numbers or the Scroll Marks" {
-    const marks = [_]?view.ScrollMark{ .draft, null, .file_header, .unresolved_thread, .resolved_thread, .buffer_search_hit } ** 20;
+test "M30 scrollbar the layout rects do not depend on the scroll numbers" {
     const scrolls = [_]Scroll{
         .{},
         .{ .total = 3 },
         .{ .total = 500, .offset = 0 },
-        .{ .total = 500, .offset = 250, .marks = &marks },
-        .{ .total = 500, .offset = 9000, .marks = marks[0..7] },
+        .{ .total = 500, .offset = 250 },
+        .{ .total = 500, .offset = 9000 },
     };
     const areas = [_]Rect{ .{}, .{ .width = 1, .height = 1 }, .{ .width = 80, .height = 24 }, .{ .width = 40, .height = 100 }, .{ .width = 320, .height = 3 } };
     for (areas) |area| {

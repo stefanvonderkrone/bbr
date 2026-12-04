@@ -25,7 +25,7 @@ pub const PaneRects = struct {
     sidebar: Rect,
     diff: Rect,
     sidebar_content: Rect,
-    /// The DiffPane body, right of the Selected Version marker column.
+    /// The DiffPane body between the Selected Version marker and Scroll Mark columns.
     diff_content: Rect,
     version_marker: Rect = .{},
     mark_column: Rect = .{},

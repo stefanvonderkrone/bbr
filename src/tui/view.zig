@@ -107,8 +107,6 @@ pub const Scrollbar = struct {
     /// The first visible content cell.
     offset: usize = 0,
     stroke: Stroke = .{ .tone = .overlay },
-    /// No entry, or one Scroll Mark per track cell.
-    marks: []const ?ScrollMark = &.{},
 };
 
 /// The item that a Scroll Mark shows. The order of the arms is the priority,
