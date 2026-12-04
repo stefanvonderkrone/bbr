@@ -1,6 +1,7 @@
 # 15: Show the Scroll Marks in a separate mark column
 
-Status: ready-for-agent
+Status: claimed
+Claimed by: worktree m30-viewer-scrollbars
 Blocked by: 08
 Spec: [M30 spec](../SPEC.md)
 Source: [ticket 08, decision](08-decide-on-a-separate-mark-column.md#decision)
