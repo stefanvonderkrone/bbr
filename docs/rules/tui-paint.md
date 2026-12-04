@@ -82,7 +82,7 @@ Enforcement: the test "M30 scrollbar every layout scroll bar is one arm of frame
 
 ## Mark column
 
-The DiffPane Scroll Marks sit in the mark column, the `mark_column` Slot of `layouts.panes`. The column is the last DiffPane content column, directly left of the border track. Column cell `n` sits beside track cell `n`. The track shows only the border glyph and the thumb. A column cell beside a thumb cell keeps its own mark style. `view_paint.drawMarkColumn` paints the marks only while the DiffPane bar shows a thumb. A rule row without a mark continues its rule through the column into the border. Every other cell without a mark takes the background of the body cell to its left. The column and the Selected Version marker column get their cells before `diff_body`, so `diff_body` loses cells first at a narrow width.
+The DiffPane Scroll Marks sit in the mark column, the `mark_column` Slot of `layouts.panes`. The column is the last DiffPane content column, directly left of the border track. Column cell `n` sits beside track cell `n`. The track shows only the border glyph and the thumb. A column cell beside a thumb cell keeps its own mark style. `view_paint.drawMarkColumn` paints the marks only while the DiffPane bar shows a thumb. A rule row without a mark continues its rule through the column into the border. The column copies only the rule glyph `─`. When the body cell beside it holds text, such as a long File path, the column cell is blank. Every other cell without a mark takes the background of the body cell to its left. The column and the Selected Version marker column get their cells before `diff_body`. So `diff_body` loses cells first at a narrow width.
 
 Enforcement: the tests "the Panes touch with no gap and a 28-cell Sidebar" and "M30 scrollbar the mark column takes one cell before the DiffPane body" in `src/tui/layouts.zig`. The tests "M30 scrollbar the mark column paints each Scroll Mark kind and the track only the border and the thumb", "M30 scrollbar a mark beside a thumb cell keeps its style and the track keeps the whole thumb", and "M30 scrollbar a rule row without a mark runs through the mark column into the border" in `src/tui/render.zig`. `zig build test` runs them.
 
@@ -94,7 +94,7 @@ Enforcement: the test "M30 scrollbar a cell shows the highest priority Scroll Ma
 
 ## Scroll Mark styles
 
-Every Scroll Mark has a style in every built-in Theme with the Theme base background, because the mark column is DiffPane content. The foreground of every kind except the File header differs from both Pane border foregrounds. The resolved Thread mark is dim.
+Every Scroll Mark has a style in every built-in Theme with the Theme base background. The reason is that the mark column is DiffPane content. The foreground of every kind except the File header differs from both Pane border foregrounds. The resolved Thread mark is dim.
 
 Enforcement: `checkScrollMarks` in the `comptime` block after `theme.value` in `src/tui/theme.zig`. Its compile error names the Theme and the Scroll Mark. The exhaustive switch in `Theme.scrollMarkStyle` fails the build on a new Scroll Mark without a style.
 

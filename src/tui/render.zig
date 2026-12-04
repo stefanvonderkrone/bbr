@@ -671,10 +671,11 @@ fn drawColumnBase(column: vaxis.Window, body: vaxis.Window, body_col: u16, visua
         const index = nav.scroll + screen_row;
         if (index >= visual_rows.len) break;
         const beside = body.readCell(body_col, screen_row) orelse continue;
-        switch (visual_rows[index].kind) {
-            .file_header, .section => column.writeCell(0, screen_row, beside),
-            else => column.writeCell(0, screen_row, .{ .style = .{ .bg = beside.style.bg } }),
-        }
+        const rule = switch (visual_rows[index].kind) {
+            .file_header, .section => std.mem.eql(u8, beside.char.grapheme, "─"),
+            else => false,
+        };
+        column.writeCell(0, screen_row, if (rule) beside else .{ .style = .{ .bg = beside.style.bg } });
     }
 }
 
@@ -6078,6 +6079,46 @@ test "M30 scrollbar a rule row without a mark runs through the mark column into 
     }
     try testing.expect(marked_rules > 0);
     try testing.expect(plain_rules > 0);
+
+    var raw: std.ArrayList(u8) = .empty;
+    defer raw.deinit(testing.allocator);
+    const long = "src/a/very/long/directory/path/that/fills/the/file/header/row/to/its/end";
+    for (0..3) |file| {
+        try raw.print(testing.allocator, "diff --git a/{s}{d}.zig b/{s}{d}.zig\n--- a/{s}{d}.zig\n+++ b/{s}{d}.zig\n@@ -0,0 +1,12 @@\n", .{ long, file, long, file, long, file, long, file });
+        for (0..12) |index| try raw.print(testing.allocator, "+line {d}\n", .{index});
+    }
+    var long_state = try presentation.Presentation.init(testing.allocator, .{ .reviews = store.store(), .cell_metrics = terminal_cell_metrics }, .{
+        .initial = .{ .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testRawSession(raw.items, &.{}) },
+        .geometry = .{ .cols = 80, .rows = 12 },
+    });
+    defer long_state.deinit();
+    const long_review = long_state.projection().review.?;
+    const long_total = long_review.frame.visual_rows.len;
+    const long_marks = try scroll_marks.project(arena.allocator(), track.height, long_total, long_review.frame.row_marks, &.{});
+    var text_beside: usize = 0;
+    for (0..long_total - track.height + 1) |offset| {
+        var shifted = long_review;
+        shifted.frame.navigation.scroll = offset;
+        shifted.frame.navigation.cursor = offset;
+        win.clear();
+        drawReview(arena.allocator(), win, shifted, theme_dark, 0);
+        for (long_marks, 0..) |mark, cell| {
+            if (mark != null) continue;
+            const visual = shifted.frame.visual_rows[offset + cell];
+            if (visual.kind != .file_header and visual.kind != .section) continue;
+            const row: u16 = @intCast(column.y + cell);
+            const beside = win.readCell(column.x - 1, row).?;
+            const painted = win.readCell(column.x, row).?;
+            try testing.expectEqual(beside.style.bg, painted.style.bg);
+            if (std.mem.eql(u8, beside.char.grapheme, "─")) {
+                try testing.expectEqualStrings("─", painted.char.grapheme);
+            } else {
+                try testing.expectEqualStrings(" ", painted.char.grapheme);
+                text_beside += 1;
+            }
+        }
+    }
+    try testing.expect(text_beside > 0);
 }
 
 test "M30 scrollbar a mark beside a thumb cell keeps its style and the track keeps the whole thumb" {
