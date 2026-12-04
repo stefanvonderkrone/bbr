@@ -7594,7 +7594,12 @@ pub const Presentation = struct {
                 const published = self.published orelse return;
                 self.scrollPane(published, .diff, if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
             },
-            .sidebar, .diff, .scroll_bar => return,
+            .scroll_bar => |hit| {
+                if (hit.bar != .diff_pane or !self.frameProjection().panes.mark_column.contains(mouse.col, mouse.row)) return;
+                const published = self.published orelse return;
+                self.scrollPane(published, .diff, if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
+            },
+            .sidebar, .diff => return,
         }
         self.interaction_revision +%= 1;
     }
@@ -18197,7 +18202,7 @@ test "M21 kernel File-header navigation matches row order at boundaries and insi
     defer store.deinit();
     var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
         .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testTwoFileSession(testing.allocator, 1) },
-        .geometry = .{ .cols = 43, .rows = 12 },
+        .geometry = .{ .cols = 44, .rows = 12 },
     });
     defer presentation.deinit();
     const published = presentation.published.?;
@@ -23244,7 +23249,7 @@ test "M23 links search navigates reference uses across resize and disclosure as 
         try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = raw, .target = if (local) .local else .bitbucket });
         var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 1 }, .{
             .initial = .{ .key = key, .session = if (local) try testLocalSession(testing.allocator) else try testSession(testing.allocator, 1, 'a') },
-            .geometry = .{ .cols = 40, .rows = 20 },
+            .geometry = .{ .cols = 41, .rows = 20 },
         });
         defer presentation.deinit();
         if (layout == .side_by_side) try dispatchView(&presentation, .{ .action = .toggle_layout });
@@ -38246,39 +38251,73 @@ fn m30Scroll(presentation: *const Presentation, bar: frame_mod.ScrollBar) frame_
 
 const m30_pane_bars = [_]frame_mod.ScrollBar{ .sidebar, .diff_pane };
 
-test "M30 scrollbar a press on an Outdated Scroll Mark shows its row and keeps the section closed" {
+test "M30 scrollbar a press and a drag on a mark column cell scroll as on the track cell beside it" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
-    const session = try testScrollBarSession(testing.allocator, 1, m30_scroll_diff);
-    const a = session.arena.allocator();
-    const comments = try a.alloc(bbr.review.Comment, 1);
-    comments[0] = .{ .id = 1, .author = "Ada", .body = "stale", .state = .outdated, .anchor = .{ .path = "src/long.zig", .from = 99 } };
-    session.threads = try bbr.review.buildThreads(a, comments);
-    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .mouse_enabled = true }, .{
-        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
-        .geometry = .{ .cols = 100, .rows = 12 },
-    });
-    defer presentation.deinit();
-    const before = presentation.projection().review.?.frame;
-    const key: buffer_mod.DisclosureKey = .{ .outdated_file = &session.diff.files[0] };
-    const buffer_row = findDisclosureRow(before.buffer.rows, key).?;
-    const row = presentation.published.?.visualIndexForBufferIndex(buffer_row).?;
-    const scroll = m30Scroll(&presentation, .diff_pane);
-    const cell = view_mod.trackCell(scroll.track.height, scroll.total, row);
-    const marks = try scroll_marks.project(testing.allocator, scroll.track.height, scroll.total, before.row_marks, &.{});
-    defer testing.allocator.free(marks);
-    try testing.expectEqual(@as(?view_mod.ScrollMark, .unresolved_thread), marks[cell]);
-    try testing.expect(row >= scroll.offset + scroll.track.height);
-    try testing.expect(view_mod.cellFirstRow(scroll.track.height, scroll.total, cell + 1) -
-        view_mod.cellFirstRow(scroll.track.height, scroll.total, cell) <= scroll.track.height);
+    var column = try m30DragState(&store, true);
+    defer column.deinit();
+    var track = try m30DragState(&store, true);
+    defer track.deinit();
+    const panes = column.frameProjection().panes;
+    const row = panes.diff_track.y + panes.diff_track.height / 2;
+    try m30Left(&column, panes.mark_column.x, row, .press);
+    try m30Left(&track, panes.diff_track.x, row, .press);
+    try testing.expectEqual(m30Scroll(&track, .diff_pane).offset, m30Scroll(&column, .diff_pane).offset);
+    for ([_]u16{ row + 1, panes.diff_track.y, panes.diff_track.y + panes.diff_track.height - 1 }) |drag_row| {
+        try m30Left(&column, panes.mark_column.x, drag_row, .drag);
+        try m30Left(&track, panes.diff_track.x, drag_row, .drag);
+        try testing.expectEqual(m30Scroll(&track, .diff_pane).offset, m30Scroll(&column, .diff_pane).offset);
+    }
+}
 
-    try m30Left(&presentation, scroll.track.x, scroll.track.y + cell, .press);
-    try m30Left(&presentation, scroll.track.x, scroll.track.y + cell, .release);
-    const after = presentation.projection().review.?.frame;
-    try testing.expect(row >= after.navigation.scroll and row < after.navigation.scroll + after.navigation.viewport);
-    try testing.expectEqualDeep(before.buffer.rows, after.buffer.rows);
-    try testing.expect(!after.buffer.rows[buffer_row].disclosure.expanded);
-    try testing.expect(presentation.takeCommand() == null);
+test "M30 scrollbar the wheel scrolls over the mark column but not over the track" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30DragState(&store, true);
+    defer presentation.deinit();
+    const panes = presentation.frameProjection().panes;
+    try presentation.dispatch(.{ .mouse = .{ .col = panes.diff_track.x, .row = panes.diff_track.y, .button = .wheel_down, .type = .press } });
+    try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, .diff_pane).offset);
+    try presentation.dispatch(.{ .mouse = .{ .col = panes.mark_column.x, .row = panes.diff_track.y, .button = .wheel_down, .type = .press } });
+    try testing.expect(m30Scroll(&presentation, .diff_pane).offset > 0);
+}
+
+test "M30 scrollbar a press on an Outdated Scroll Mark shows its row and keeps the section closed" {
+    for ([_]bool{ false, true }) |in_column| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        const session = try testScrollBarSession(testing.allocator, 1, m30_scroll_diff);
+        const a = session.arena.allocator();
+        const comments = try a.alloc(bbr.review.Comment, 1);
+        comments[0] = .{ .id = 1, .author = "Ada", .body = "stale", .state = .outdated, .anchor = .{ .path = "src/long.zig", .from = 99 } };
+        session.threads = try bbr.review.buildThreads(a, comments);
+        var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .mouse_enabled = true }, .{
+            .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
+            .geometry = .{ .cols = 100, .rows = 12 },
+        });
+        defer presentation.deinit();
+        const before = presentation.projection().review.?.frame;
+        const key: buffer_mod.DisclosureKey = .{ .outdated_file = &session.diff.files[0] };
+        const buffer_row = findDisclosureRow(before.buffer.rows, key).?;
+        const row = presentation.published.?.visualIndexForBufferIndex(buffer_row).?;
+        const scroll = m30Scroll(&presentation, .diff_pane);
+        const cell = view_mod.trackCell(scroll.track.height, scroll.total, row);
+        const marks = try scroll_marks.project(testing.allocator, scroll.track.height, scroll.total, before.row_marks, &.{});
+        defer testing.allocator.free(marks);
+        try testing.expectEqual(@as(?view_mod.ScrollMark, .unresolved_thread), marks[cell]);
+        try testing.expect(row >= scroll.offset + scroll.track.height);
+        try testing.expect(view_mod.cellFirstRow(scroll.track.height, scroll.total, cell + 1) -
+            view_mod.cellFirstRow(scroll.track.height, scroll.total, cell) <= scroll.track.height);
+
+        const col = if (in_column) before.panes.mark_column.x else scroll.track.x;
+        try m30Left(&presentation, col, scroll.track.y + cell, .press);
+        try m30Left(&presentation, col, scroll.track.y + cell, .release);
+        const after = presentation.projection().review.?.frame;
+        try testing.expect(row >= after.navigation.scroll and row < after.navigation.scroll + after.navigation.viewport);
+        try testing.expectEqualDeep(before.buffer.rows, after.buffer.rows);
+        try testing.expect(!after.buffer.rows[buffer_row].disclosure.expanded);
+        try testing.expect(presentation.takeCommand() == null);
+    }
 }
 
 test "M30 scrollbar a press on an Outdated Scroll Mark in a crowded cell shows its row on and off the thumb" {

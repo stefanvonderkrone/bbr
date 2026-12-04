@@ -28,6 +28,7 @@ pub const PaneRects = struct {
     /// The DiffPane body, right of the Selected Version marker column.
     diff_content: Rect,
     version_marker: Rect = .{},
+    mark_column: Rect = .{},
     sidebar_track: Rect,
     diff_track: Rect,
 };
@@ -181,7 +182,7 @@ pub const ScrollBarHit = struct { bar: ScrollBar, cell: u16 };
 
 fn scrollBarHit(projection: Projection, bar: ScrollBar, col: u16, row: u16) ?ScrollBarHit {
     const state = scrollTarget(projection, bar) orelse return null;
-    if (!state.track.contains(col, row)) return null;
+    if (!state.track.contains(col, row) and !(bar == .diff_pane and projection.panes.mark_column.contains(col, row))) return null;
     return .{ .bar = bar, .cell = row - state.track.y };
 }
 
@@ -376,7 +377,7 @@ pub fn hitTest(frame: Projection, col: u16, row: u16) ?HitTarget {
         if (index < frame.file_tree.entries.len) return .{ .sidebar_entry = index };
         return .sidebar;
     }
-    if (frame.panes.diff_content.contains(col, row) or frame.panes.version_marker.contains(col, row)) {
+    if (frame.panes.diff_content.contains(col, row) or frame.panes.version_marker.contains(col, row) or frame.panes.mark_column.contains(col, row)) {
         const index = frame.navigation.scroll + row - frame.panes.diff_content.y;
         if (index < frame.visual_rows.len) return .{ .diff_row = index };
         return .diff;
@@ -392,6 +393,7 @@ pub fn paneRects(geometry: Geometry) PaneRects {
         .sidebar_content = rects.get(.sidebar).content,
         .diff_content = rects.get(.diff_body).content,
         .version_marker = rects.get(.version_marker).content,
+        .mark_column = rects.get(.mark_column).content,
         .sidebar_track = rects.get(.sidebar).track,
         .diff_track = rects.get(.diff).track,
     };
@@ -1484,12 +1486,14 @@ test "View Pane geometry keeps the cells of the previous formulas" {
             const diff: Rect = .{ .x = diff_x, .y = 0, .width = geometry.cols - diff_x, .height = geometry.rows };
             const inner = content(diff);
             const marker_width = @min(inner.width, 1);
+            const mark_width = @min(inner.width - marker_width, 1);
             return .{
                 .sidebar = sidebar,
                 .diff = diff,
                 .sidebar_content = content(sidebar),
-                .diff_content = .{ .x = inner.x + marker_width, .y = inner.y, .width = inner.width - marker_width, .height = inner.height },
+                .diff_content = .{ .x = inner.x + marker_width, .y = inner.y, .width = inner.width - marker_width - mark_width, .height = inner.height },
                 .version_marker = .{ .x = inner.x, .y = inner.y, .width = marker_width, .height = inner.height },
+                .mark_column = .{ .x = inner.x + inner.width - mark_width, .y = inner.y, .width = mark_width, .height = inner.height },
                 .sidebar_track = .{},
                 .diff_track = .{},
             };
@@ -1507,6 +1511,7 @@ test "View Pane geometry keeps the cells of the previous formulas" {
             try expectSameCells(expected.sidebar_content, actual.sidebar_content);
             try expectSameCells(expected.diff_content, actual.diff_content);
             try expectSameCells(expected.version_marker, actual.version_marker);
+            try expectSameCells(expected.mark_column, actual.mark_column);
         }
     }
 }
@@ -1826,6 +1831,7 @@ test "M30 scrollbar a track without a thumb or under an Overlay has no scroll ba
     for (0..panes.diff_track.height) |cell| {
         const row: u16 = @intCast(panes.diff_track.y + cell);
         try testing.expectEqual(HitTarget{ .scroll_bar = .{ .bar = .diff_pane, .cell = @intCast(cell) } }, hitTest(frame, panes.diff_track.x, row).?);
+        try testing.expectEqual(hitTest(frame, panes.diff_track.x, row), hitTest(frame, panes.mark_column.x, row));
     }
 
     var fits = frame;
@@ -1835,6 +1841,7 @@ test "M30 scrollbar a track without a thumb or under an Overlay has no scroll ba
     for (0..panes.diff_track.height) |cell| {
         try testing.expect(hitTest(fits, panes.sidebar_track.x, @intCast(panes.sidebar_track.y + cell)) == null);
         try testing.expect(hitTest(fits, panes.diff_track.x, @intCast(panes.diff_track.y + cell)) == null);
+        try testing.expectEqual(HitTarget{ .diff_row = cell }, hitTest(fits, panes.mark_column.x, @intCast(panes.mark_column.y + cell)).?);
     }
 
     frame.overlay = screenOverlayTarget(geometry);

@@ -123,6 +123,7 @@ pub fn drawReview(
     drawCodeHighlights(diff_pane, review.frame, theme);
     drawSearchRanges(diff_pane, review.frame, theme);
     drawVersionMarkerColumn(childRect(win, panes.get(.version_marker).content), diff_pane, review.frame.buffer, review.frame.visual_rows, review.frame.navigation, diff_theme);
+    drawColumnBase(childRect(win, panes.get(.mark_column).content), diff_pane, diff_pane.width -| 1, frame.visual_rows, frame.navigation);
     joinSectionRules(win, panes.get(.diff).border, panes.get(.diff).content, review.frame.visual_rows, review.frame.navigation);
 }
 
@@ -644,6 +645,7 @@ fn drawSelectedColumnEdge(win: vaxis.Window, row: u16, selected: ?buffer_mod.Sel
 /// version marker on each row outside a ReviewCard.
 fn drawVersionMarkerColumn(marker: vaxis.Window, body: vaxis.Window, buf: Buffer, visual_rows: []const @import("frame.zig").VisualRow, nav: Nav, theme: Theme) void {
     if (marker.width == 0) return;
+    drawColumnBase(marker, body, 0, visual_rows, nav);
     const old_column: ?buffer_mod.SelectedColumn = blk: {
         const column = buf.selected_column orelse break :blk null;
         break :blk if (buf.layout == .side_by_side and column.version == .old) column else null;
@@ -652,15 +654,24 @@ fn drawVersionMarkerColumn(marker: vaxis.Window, body: vaxis.Window, buf: Buffer
     while (screen_row < marker.height) : (screen_row += 1) {
         const index = nav.scroll + screen_row;
         if (index >= visual_rows.len) break;
-        const beside = body.readCell(0, screen_row) orelse continue;
         const visual_row = visual_rows[index];
-        switch (visual_row.kind) {
-            .file_header, .section => marker.writeCell(0, screen_row, beside),
-            else => marker.writeCell(0, screen_row, .{ .style = .{ .bg = beside.style.bg } }),
-        }
         const row = buf.rows[visual_row.buffer_index];
         if (row == .comment or row == .draft) continue;
         if (old_column) |column| drawSelectedVersionMarker(marker, 0, screen_row, column, theme);
+    }
+}
+
+fn drawColumnBase(column: vaxis.Window, body: vaxis.Window, body_col: u16, visual_rows: []const frame_mod.VisualRow, nav: Nav) void {
+    if (column.width == 0) return;
+    var screen_row: u16 = 0;
+    while (screen_row < column.height) : (screen_row += 1) {
+        const index = nav.scroll + screen_row;
+        if (index >= visual_rows.len) break;
+        const beside = body.readCell(body_col, screen_row) orelse continue;
+        switch (visual_rows[index].kind) {
+            .file_header, .section => column.writeCell(0, screen_row, beside),
+            else => column.writeCell(0, screen_row, .{ .style = .{ .bg = beside.style.bg } }),
+        }
     }
 }
 
@@ -4295,7 +4306,7 @@ test "ReviewCard wide grapheme keeps the DiffPane right border" {
         .cell_metrics = terminal_cell_metrics,
     }, .{
         .initial = .{ .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
-        .geometry = .{ .cols = 59, .rows = 16 },
+        .geometry = .{ .cols = 60, .rows = 16 },
     });
     defer state.deinit();
     const review = state.projection().review.?;
@@ -4306,7 +4317,7 @@ test "ReviewCard wide grapheme keeps the DiffPane right border" {
     };
     try testing.expectEqual(@as(usize, 2), projected_body_rows);
 
-    var screen = try vaxis.Screen.init(a, .{ .rows = 16, .cols = 59, .x_pixel = 0, .y_pixel = 0 });
+    var screen = try vaxis.Screen.init(a, .{ .rows = 16, .cols = 60, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(a);
     const win = headlessWindow(&screen);
     drawReview(a, win, review, theme_dark, 0);
@@ -4322,7 +4333,7 @@ test "ReviewCard wide grapheme keeps the DiffPane right border" {
     const screen_row: u16 = review.frame.panes.diff_content.y + @as(u16, @intCast(body_row.? - review.navigation.scroll));
     const right = review.frame.panes.diff.x + review.frame.panes.diff.width - 1;
     try testing.expectEqualStrings("│", win.readCell(right, screen_row).?.char.grapheme);
-    try testing.expectEqualStrings("│", win.readCell(right - 1, screen_row).?.char.grapheme);
+    try testing.expectEqualStrings("│", win.readCell(right - 2, screen_row).?.char.grapheme);
 }
 
 test "M23 highlighting syntax foreground preserves tab cells and interaction backgrounds in every Theme" {

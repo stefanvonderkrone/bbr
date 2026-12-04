@@ -124,8 +124,9 @@ pub fn statusRects(params: Status, area: Rect) view.Rects(StatusSlot) {
 /// The Sidebar and the DiffPane. Each Pane has a rounded border with its
 /// Title in the top border, and its body starts in the next row. The scroll
 /// bars sit in the right border. Inside its border, the DiffPane has a
-/// one-column Selected Version marker column left of its body.
-pub const PaneSlot = enum { sidebar, diff, version_marker, diff_body };
+/// one-cell Selected Version marker column left of its body and a one-cell
+/// Scroll Mark column right of its body.
+pub const PaneSlot = enum { sidebar, diff, version_marker, diff_body, mark_column };
 
 pub const Panes = struct {
     sidebar_focused: bool = false,
@@ -154,7 +155,7 @@ pub fn panes(params: Panes, area: Rect, visitor: anytype) void {
                 .border = .{ .stroke = diff_stroke },
                 .scrollbar = bar(params.diff_scroll, .border, diff_stroke),
                 .composition = .{ .flow = .{ .axis = .horizontal } },
-                .children = &.{ .{ .slot = .version_marker, .width = .cells(1) }, .{ .slot = .diff_body } },
+                .children = &.{ .{ .slot = .version_marker, .width = .cells(1) }, .{ .slot = .diff_body }, .{ .slot = .mark_column, .width = .cells(1) } },
             },
         },
     };
@@ -382,7 +383,11 @@ test "every layout places each of its Slots" {
     for (areas) |area| {
         _ = view.solve(AppSlot, app, @as(u16, 3), area);
         _ = view.solve(StatusSlot, status, Status.initFill(9), area);
-        _ = view.solve(PaneSlot, panes, Panes{ .diff_scroll = .{ .total = 100, .offset = 3 } }, area);
+        const placed = view.solve(PaneSlot, panes, Panes{ .diff_scroll = .{ .total = 100, .offset = 3 } }, area);
+        const inner = placed.get(.diff).content;
+        try testing.expectEqual(@min(inner.width, 1), placed.get(.version_marker).content.width);
+        try testing.expectEqual(@min(inner.width -| 1, 1), placed.get(.mark_column).content.width);
+        try testing.expectEqual(inner.width -| 2, placed.get(.diff_body).content.width);
         _ = view.solve(ListSlot, listOverlay, ListOverlay{ .box = .{ .width = 60, .height = 16 } }, area);
         _ = view.solve(DialogSlot, dialog, composer, area);
         _ = view.solve(LoadingSlot, loading, {}, area);
@@ -399,10 +404,24 @@ test "the Panes touch with no gap and a 28-cell Sidebar" {
     try testing.expectEqual(Rect{ .x = 28, .y = 0, .width = 52, .height = 24 }, wide.get(.diff).border);
     try testing.expectEqual(Rect{ .x = 29, .y = 1, .width = 50, .height = 22 }, wide.get(.diff).content);
     try testing.expectEqual(Rect{ .x = 29, .y = 1, .width = 1, .height = 22 }, wide.get(.version_marker).content);
-    try testing.expectEqual(Rect{ .x = 30, .y = 1, .width = 49, .height = 22 }, wide.get(.diff_body).content);
+    try testing.expectEqual(Rect{ .x = 30, .y = 1, .width = 48, .height = 22 }, wide.get(.diff_body).content);
+    try testing.expectEqual(Rect{ .x = 78, .y = 1, .width = 1, .height = 22 }, wide.get(.mark_column).content);
     try testing.expectEqual(Rect{ .x = 1, .y = 1, .width = 26, .height = 22 }, wide.get(.sidebar).content);
     const narrow = view.solve(PaneSlot, panes, Panes{}, .{ .width = 40, .height = 24 });
     try testing.expectEqual(narrow.get(.sidebar).border.width, narrow.get(.diff).border.x);
+}
+
+test "M30 scrollbar the mark column takes one cell before the DiffPane body" {
+    for ([_]u16{ 1, 4, 40, 80 }) |width| {
+        const placed = view.solve(PaneSlot, panes, Panes{}, .{ .width = width, .height = 24 });
+        const inner = placed.get(.diff).content;
+        try testing.expectEqual(@min(inner.width, 1), placed.get(.version_marker).content.width);
+        try testing.expectEqual(@min(inner.width -| 1, 1), placed.get(.mark_column).content.width);
+        try testing.expectEqual(inner.width -| 2, placed.get(.diff_body).content.width);
+    }
+    const wide = view.solve(PaneSlot, panes, Panes{}, .{ .width = 80, .height = 24 });
+    try testing.expectEqual(@as(u16, 48), wide.get(.diff_body).content.width);
+    try testing.expectEqual(Rect{ .x = 78, .y = 1, .width = 1, .height = 22 }, wide.get(.mark_column).content);
 }
 
 test "the status parts wrap by item and stack the hints under the meta information" {
