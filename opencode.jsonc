@@ -28,8 +28,23 @@
         { "action": "shell", "resource": "git --no-pager show *", "effect": "allow" },
         { "action": "shell", "resource": "git --no-pager log *", "effect": "allow" },
         { "action": "shell", "resource": "git --no-pager blame *", "effect": "allow" },
+        { "action": "shell", "resource": "git --no-pager grep *", "effect": "allow" },
+        { "action": "shell", "resource": "git --no-pager status *", "effect": "allow" },
+        { "action": "shell", "resource": "git --no-pager rev-parse *", "effect": "allow" },
+        { "action": "shell", "resource": "git --no-pager rev-list *", "effect": "allow" },
+        { "action": "shell", "resource": "git --no-pager merge-base *", "effect": "allow" },
+        { "action": "shell", "resource": "git --no-pager cat-file *", "effect": "allow" },
+        { "action": "shell", "resource": "git --no-pager ls-files *", "effect": "allow" },
+        { "action": "shell", "resource": "git --no-pager ls-tree *", "effect": "allow" },
+        { "action": "shell", "resource": "git --no-pager branch --show-current", "effect": "allow" },
+        { "action": "shell", "resource": "rg *", "effect": "allow" },
+        { "action": "shell", "resource": "sed -n *", "effect": "allow" },
         { "action": "shell", "resource": "*--output*", "effect": "deny" },
-        { "action": "shell", "resource": "*>*", "effect": "deny" }
+        { "action": "shell", "resource": "*>*", "effect": "deny" },
+        { "action": "shell", "resource": "rg *--pre*", "effect": "deny" },
+        { "action": "shell", "resource": "sed *-i*", "effect": "deny" },
+        { "action": "shell", "resource": "sed *--in-place*", "effect": "deny" },
+        { "action": "shell", "resource": "sed *w /*", "effect": "deny" }
       ]
     }
   }
