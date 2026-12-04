@@ -1,6 +1,6 @@
 # Record every bare out_of_memory site and delete the baseline
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 
 ## Problem
@@ -19,6 +19,16 @@ Fix the sites in batches of functions, until the baseline is empty. Add one reco
 - [ ] The check fails on any bare site that is not a worker-boundary site. A test shows it.
 - [ ] `docs/rules/diagnostics.md` no longer names the baseline or the swap limit.
 - [ ] `zig build test` passes.
+
+## Triage
+
+Triaged on 2026-12-04 as `ready-for-agent`. The problem, the end state, and the checks are clear.
+
+- Work in batches of about 10 functions. Each batch is one pull request and lowers the baseline.
+- Start with the largest rows. `openInlineComposer` has 8 sites. `openReviewSearch` and `yank` have 4 each.
+- Before the first batch, choose the worker-boundary marker and the helpers. Record both in this ticket.
+- Each batch adds a test for each new record path that a test can reach. The test checks the operation and the phase.
+- The last batch deletes the baseline, the writer, and the swap limit text.
 
 ## Comments
 
