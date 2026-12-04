@@ -61,7 +61,7 @@ Stories 19 and 20 are from the maintainer.
 10. I want a Scroll Mark for each Buffer Search hit of an active query, so that I see the hits.
 11. I want a Scroll Mark for each File header, so that I see the File boundaries.
 12. I want the most important Scroll Mark to win in a crowded cell, so that no hit or Draft hides.
-13. I want a Scroll Mark to stay visible under the thumb, so that the thumb never hides a mark.
+13. I want a Scroll Mark to stay visible beside the thumb, so that the thumb never hides a mark.
 14. I want a press in the track to jump there, so that I move far in one step.
 15. I want to drag the thumb, so that I move through the Buffer at my own speed.
 16. I want a drag to work when the pointer leaves the track, so that I need not aim.
@@ -113,11 +113,12 @@ Each item states the choice.
 In the [Presentation glossary](../../src/tui/GLOSSARY.md):
 
 - Add Scroll Mark:
-  A sign in one cell of the DiffPane scroll bar track.
+  A sign in one cell of the DiffPane mark column.
+  The mark column is the last DiffPane content column, directly left of the scroll bar track.
   It shows where one item sits in the Buffer.
   The item is a Buffer Search hit, a Draft, an unresolved Thread, a resolved Thread, or a File header.
   A cell shows only its highest priority Scroll Mark.
-  A Scroll Mark on a thumb cell keeps its glyph in the thumb style.
+  A press on a Scroll Mark acts as a press on the track cell beside it.
   _Avoid_: marker, tick, annotation, overview ruler.
 - Add Scroll Drag:
   The mouse interaction from a press on a scroll bar track to the release of that button.
@@ -355,31 +356,20 @@ It then projects the marks and paints with them.
 
 ### Painting
 
-`layouts.Scroll` adds `marks: []const ?view.ScrollMark = &.{}`.
-`view.Scrollbar` adds the same field, and `layouts.bar` copies it.
-Only `layouts.Panes.diff_scroll` receives marks.
-
-`view_paint.drawScrollbar` takes the Theme and paints each track cell in this order:
-
-1. Without a thumb, it paints nothing and returns.
-2. A thumb cell with a mark gets the mark glyph in the thumb style.
-3. A thumb cell without a mark gets the thumb glyph in the thumb style, as today.
-4. A cell off the thumb with a mark gets the mark glyph in `Theme.scrollMarkStyle(mark)`.
-5. A cell off the thumb without a mark keeps the border glyph.
-
-The thumb style is `strokeStyle(theme, bar.stroke)`, as today.
-`marks` has either 0 entries or one entry per track cell.
-`drawScrollbar` asserts this, and it asserts that a horizontal bar has no marks.
+`render.drawReview` paints the Scroll Marks in the DiffPane mark column through `view_paint.drawMarkColumn`.
+The "Mark column" section gives the rules.
+`layouts.Scroll` holds only the scroll numbers.
+`view_paint.drawScrollbar` paints only the thumb, in `strokeStyle(theme, bar.stroke)`.
 `view_paint.scrollMarkGlyph(mark)` holds the glyph table with an exhaustive switch.
 A `comptime` block checks that the five glyphs differ from each other and from both thumb glyphs.
 
-`render.joinSectionRules` runs after `view_paint.paint` and joins rule rows into the right border.
-A cell with a Scroll Mark or a thumb glyph holds no line glyph, so the join leaves it.
+`render.joinSectionRules` runs after the marks and joins rule rows into the right border.
+A cell with a thumb glyph holds no line glyph, so the join leaves it.
 
 ### Theme
 
 `src/tui/theme.zig` adds `Theme.scrollMarkStyle(mark: view.ScrollMark) Style` with an exhaustive switch.
-Each style has the background of `pane_border`.
+Each style has the Theme base background, `context.bg`.
 
 | ScrollMark | Foreground | Emphasis |
 | --- | --- | --- |
@@ -391,7 +381,7 @@ Each style has the background of `pane_border`.
 
 The `comptime` block after `theme.value` adds these checks for every built-in Theme and every `ScrollMark`:
 
-- The style has the background of `pane_border`, so a mark never paints a band in the border.
+- The style has the background of `context`, because the mark column is DiffPane content.
 - Every kind except `file_header` has a foreground that differs from `pane_border.fg` and `pane_border_focused.fg`.
 - The four kinds other than `file_header` have four different foregrounds.
 - The `resolved_thread` style is dim, and the other kinds are not dim.
@@ -533,8 +523,8 @@ The README mouse paragraph adds the track press and the Scroll Drag.
 
 ## Data model
 
-- `view.ScrollMark`, `view.trackCell`, `view.cellFirstRow`, the new `view.thumb`, `view.thumbOffset`, `view.dragOffset`, and `view.Scrollbar.marks`.
-- `layouts.Scroll.marks`.
+- `view.ScrollMark`, `view.trackCell`, `view.cellFirstRow`, the new `view.thumb`, `view.thumbOffset`, and `view.dragOffset`.
+- `layouts.PaneSlot.mark_column` and `PaneRects.mark_column`. Ticket 15 adds them.
 - `scroll_marks.RowMark`, `scroll_marks.rowMarks`, and `scroll_marks.project`.
 - `frame.ScrollBar`, `frame.ScrollState`, `frame.scrollState`, `frame.ScrollBarHit`, and `HitTarget.scroll_bar`.
 - `PaneRects.sidebar_track`, `PaneRects.diff_track`, `ReviewSearchGeometry.list_track`, `OverlayTarget.list_total`, and `Projection.row_marks`.
@@ -553,9 +543,9 @@ The section keeps its existing `count` label.
 
 | Module | Change |
 | --- | --- |
-| `src/tui/view.zig` | `ScrollMark`, `trackCell`, `cellFirstRow`, the new `thumb`, `thumbOffset`, `dragOffset`, and `Scrollbar.marks`. |
-| `src/tui/layouts.zig` | `Scroll.marks` and its copy in `bar`. |
-| `src/tui/view_paint.zig` | Scroll Marks and thumb overlap in `drawScrollbar`, `scrollMarkGlyph`, and the glyph `comptime` check. |
+| `src/tui/view.zig` | `ScrollMark`, `trackCell`, `cellFirstRow`, the new `thumb`, `thumbOffset`, and `dragOffset`. |
+| `src/tui/layouts.zig` | The `mark_column` Slot of `panes`. |
+| `src/tui/view_paint.zig` | `drawMarkColumn`, `scrollMarkGlyph`, and the glyph `comptime` check. |
 | `src/tui/scroll_marks.zig` (new) | `RowMark`, `rowMarks`, and `project`. |
 | `src/tui/frame.zig` | `ScrollBar`, `scrollState`, the track rects, `HitTarget.scroll_bar`, `OverlayTarget.list_total`, and `Projection.row_marks`. |
 | `src/tui/presentation.zig` | `Published.row_marks`, `reviewSearchListTotal`, `scroll_drag`, the press, drag, and end rules, and the key input end rule. |
@@ -572,13 +562,13 @@ The section keeps its existing `count` label.
 M30 touches these existing rules:
 
 - "Only `src/tui/view_paint.zig` paints borders, rules, junctions, Titles, and scroll bars."
-  Scroll Marks are part of the scroll bar, so only `view_paint.drawScrollbar` paints them.
+  Only `view_paint.drawMarkColumn` paints the Scroll Marks.
   `tools/check_box_glyphs.py` adds the thumb glyph `┃` and the mark glyphs `◆` and `━` to its check.
   `●`, `✎`, and `✓` stay out of the check, because File Tree tallies and Titles use them as text.
 - "A layout tree always declares its scroll bars, and only the scroll numbers vary."
-  M30 changes the text to "only the scroll numbers and the Scroll Marks vary".
+  The rule also covers the DiffPane mark column.
   The rule gains a test in `src/tui/layouts.zig`.
-  Its name is "M30 scrollbar the layout rects do not depend on the scroll numbers or the Scroll Marks".
+  Its name is "M30 scrollbar the layout rects do not depend on the scroll numbers".
   The enforcement changes from "Convention (no check)" to that test.
 - "The status paints each part through `Theme.statusStyle`."
   M30 adds no status part, so the rule holds without change.
@@ -591,8 +581,8 @@ M30 adds these rules to the table in ticket 06:
 | --- | --- |
 | The thumb and every Scroll Mark come from one projection, `view.trackCell`. The thumb covers the track cell of every visible row. | The tests "M30 scrollbar the thumb covers the track cell of every visible row" and "the scroll bar thumb covers the visible share of the content" in `src/tui/view.zig`. |
 | Paint, hit testing, and the Scroll Drag read the track rect from the solved View tree. They read the total and offset from `frame.scrollState`. A new scroll bar is one arm of `frame.ScrollBar`. | The exhaustive switch in `frame.scrollState` (compile error for a new arm). The test "M30 scrollbar every scroll bar hit target matches the painted thumb" in `src/tui/render.zig`. |
-| A track cell shows its highest priority Scroll Mark: Buffer Search hit, Draft, unresolved Thread, resolved Thread, then File header. The order of `view.ScrollMark` is the priority. A Scroll Mark on a thumb cell keeps its glyph in the thumb style. | The tests "M30 scrollbar a cell shows the highest priority Scroll Mark" in `src/tui/scroll_marks.zig` and "M30 scrollbar a Scroll Mark under the thumb keeps its glyph in the thumb style" in `src/tui/view_paint.zig`. The glyph `comptime` block in `src/tui/view_paint.zig` (compile error). |
-| Every Scroll Mark has a style in every built-in Theme with the `pane_border` background. Every kind except the File header differs from both Pane border foregrounds, and the resolved Thread mark is dim. | The `comptime` block after `theme.value` in `src/tui/theme.zig` (compile error that names the Theme and the mark). The exhaustive switch in `Theme.scrollMarkStyle`. |
+| A mark column cell shows its highest priority Scroll Mark: Buffer Search hit, Draft, unresolved Thread, resolved Thread, then File header. The order of `view.ScrollMark` is the priority. The track shows only the border and the thumb. | The tests "M30 scrollbar a cell shows the highest priority Scroll Mark" in `src/tui/scroll_marks.zig` and "M30 scrollbar a Scroll Mark column paints each kind on the base background and keeps unmarked cells" in `src/tui/view_paint.zig`. The glyph `comptime` block in `src/tui/view_paint.zig` (compile error). |
+| Every Scroll Mark has a style in every built-in Theme with the Theme base background. Every kind except the File header differs from both Pane border foregrounds, and the resolved Thread mark is dim. | The `comptime` block after `theme.value` in `src/tui/theme.zig` (compile error that names the Theme and the mark). The exhaustive switch in `Theme.scrollMarkStyle`. |
 | A Scroll Drag starts with a press on a track and captures every drag event until the release. The pointer column does not matter, and a pointer past a track end pins the thumb at that end. Key input, a wheel event, and a Session replacement end it. | The tests "M30 scrollbar a Scroll Drag follows the pointer outside the track and past its ends" and "M30 scrollbar key input and a Session replacement end a Scroll Drag" in `src/tui/presentation.zig`. |
 
 ## Testing Decisions
@@ -639,7 +629,7 @@ Projection and thumb:
 Existing scroll bars:
 
 - One test for each case of the "Verification of the existing scroll bars" section, in `presentation.zig` or `render.zig`.
-- "M30 scrollbar the layout rects do not depend on the scroll numbers or the Scroll Marks".
+- "M30 scrollbar the layout rects do not depend on the scroll numbers".
 - Each bar has a track height equal to its content height.
   The test checks every size from 5 to 320 columns and from 3 to 120 rows.
 
@@ -667,10 +657,11 @@ Scroll Marks:
 
 Painting and Theme:
 
-- "M30 scrollbar a Scroll Mark under the thumb keeps its glyph in the thumb style".
-- A mark off the thumb paints its glyph in `Theme.scrollMarkStyle`.
-- A cell off the thumb without a mark keeps the border glyph.
-- "M30 scrollbar a section rule join leaves a Scroll Mark alone".
+- "M30 scrollbar a Scroll Mark column paints each kind on the base background and keeps unmarked cells".
+- "M30 scrollbar the mark column paints each Scroll Mark kind and the track only the border and the thumb".
+- "M30 scrollbar a mark beside a thumb cell keeps its style and the track keeps the whole thumb".
+- "M30 scrollbar a rule row without a mark runs through the mark column into the border".
+  A File header row with a long path keeps a blank column cell.
 - The File Tree and the Review Search list paint no mark.
 - Each mark glyph has a cell width of 1.
 - An allocation failure in `project` paints the thumb without marks.
@@ -695,6 +686,8 @@ Mouse:
 - A DiffPane drag moves the cursor with the edge and moves the File Tree cursor to the active File.
 - A press on a Pane track does not move the focus.
 - A Pane track takes no press while an Overlay is open.
+- "M30 scrollbar a press and a drag on a mark column cell scroll as on the track cell beside it".
+- "M30 scrollbar the wheel scrolls over the mark column but not over the track".
 - The Review Search list track takes a press and a drag.
 - The Review Search list total is the same in paint, the wheel, and hit testing while results are pending.
 - `portableMouse` clamps a negative drag or release coordinate to 0.
@@ -736,8 +729,9 @@ This section replaces the "Painting" section and the background rule of the "The
 - The column is one cell wide and as tall as the track. Column cell `n` sits beside track cell `n`.
 - `diff_body` loses one column. At 80 × 24, `diff_body` has 48 columns.
 - `view_paint.drawMarkColumn` paints the marks from `scroll_marks.project`, only while the DiffPane bar shows a thumb.
-- `layouts.Scroll.marks` and `view.Scrollbar.marks` do not exist. The track paints the border glyph and the thumb only.
-- A rule row without a mark copies the body cell to its left, so the rule runs into the border.
+- `layouts.Scroll` and `view.Scrollbar` hold no marks. The track paints the border glyph and the thumb only.
+- A rule row without a mark copies the rule glyph `─` of the body cell to its left, so the rule runs into the border.
+- When that body cell holds text, such as a long File path, the column cell is blank.
 - Every other cell without a mark takes the background of the body cell to its left.
 - `Theme.scrollMarkStyle` uses the Theme base background, `context.bg`, because the column is DiffPane content.
 - While the DiffPane bar shows a thumb, a column cell hits as the track cell of the same row.

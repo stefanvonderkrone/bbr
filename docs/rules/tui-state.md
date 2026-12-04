@@ -282,7 +282,7 @@ Enforcement: `tools/check_search_index.py`, run by `zig build test`. Each functi
 Hit testing and the Scroll Drag read the scroll numbers through `frame.scrollTarget`. It gives the numbers only while the bar shows a thumb and no other Overlay covers the bar.
 While the DiffPane bar has numbers, a mark column cell hits as the DiffPane track cell of the same row. So a press on a Scroll Mark starts a Scroll Drag. Without numbers, a mark column cell hits as the DiffPane row. The wheel over a mark column cell scrolls the DiffPane. The wheel over a track does nothing.
 
-Enforcement: the test "M30 scrollbar a track without a thumb or under an Overlay has no scroll bar target" in `src/tui/frame.zig`. The test "M30 scrollbar a press and a drag on a mark column cell scroll as on the track cell beside it" in `src/tui/presentation.zig`. The test "M30 scrollbar the help track takes a press and a Scroll Drag and the help stays open" in `src/tui/presentation.zig`. `zig build test` runs them.
+Enforcement: the test "M30 scrollbar a track without a thumb or under an Overlay has no scroll bar target" in `src/tui/frame.zig`. The tests "M30 scrollbar a press and a drag on a mark column cell scroll as on the track cell beside it" and "M30 scrollbar the wheel scrolls over the mark column but not over the track" in `src/tui/presentation.zig`. The test "M30 scrollbar the help track takes a press and a Scroll Drag and the help stays open" in `src/tui/presentation.zig`. `zig build test` runs them.
 
 ## Scroll Drag
 

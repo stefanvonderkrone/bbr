@@ -146,7 +146,8 @@ The track shows only the border glyph and the thumb.
 - `view_paint.drawMarkColumn` paints the marks only while the DiffPane bar shows a thumb.
 - `layouts.Scroll.marks` and `view.Scrollbar.marks` are deleted. `drawScrollbar` paints only the thumb.
 - `drawColumnBase` in `src/tui/render.zig` paints the cells of both side columns without a mark.
-  A rule row copies the body cell beside it. Every other row takes its background.
+  A rule row copies the body cell beside it only when that cell holds the rule glyph `─`.
+  Every other cell takes only the background of the body cell.
 - `Theme.scrollMarkStyle` and `checkScrollMarks` use `context.bg`, the Theme base background.
 - `frame.hitTest` maps a column cell to the DiffPane track cell of the same row while a thumb shows.
   Without a thumb, it maps the cell to the DiffPane row.
@@ -160,8 +161,12 @@ The track shows only the border glyph and the thumb.
   The wheel over a track still does nothing, as the README says.
 - File header mark. Every built-in Theme gives `pane_border` the same background as `context`.
   The mark uses `pane_border.fg` without dim. So it shows at least the contrast of the border, and its foreground stays.
-- Two width-sensitive tests got one more terminal column, because `diff_body` lost one column.
-  They are "M21 kernel File-header navigation matches row order at boundaries and inside Files" and "M23 links search navigates reference uses across resize and disclosure as authored".
+- `diff_body` lost one column. So four width-sensitive tests changed:
+  - "M21 kernel File-header navigation matches row order at boundaries and inside Files" in `src/tui/presentation.zig` uses 44 columns, not 43.
+  - "M23 links search navigates reference uses across resize and disclosure as authored" in `src/tui/presentation.zig` uses 41 columns, not 40.
+  - "ReviewCard wide grapheme keeps the DiffPane right border" in `src/tui/render.zig` uses 60 columns, not 59.
+    Its border assertion reads the cell at `right - 2`, not `right - 1`, because the mark column is between the card and the border.
+  - "M20 hardening renders zero narrow ordinary and wide DiffPane geometry" in `src/tui/selected_version_hardening_test.zig` stops its column loop at `mark_column.x`, not at 80.
 - The test "M30 scrollbar the layout rects do not depend on the scroll numbers or the Scroll Marks" has the new name "M30 scrollbar the layout rects do not depend on the scroll numbers".
 - The test "M30 scrollbar a section rule join leaves a Scroll Mark alone" became "M30 scrollbar a rule row without a mark runs through the mark column into the border".
 - In `src/tui/view_paint.zig`, a column test replaces the three track mark tests.
