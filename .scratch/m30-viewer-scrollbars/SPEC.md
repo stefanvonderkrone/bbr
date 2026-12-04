@@ -25,11 +25,11 @@ M30 verifies the existing scroll bars, adds the missing tests, and fixes each ga
 The thumb and the new Scroll Marks use one projection of rows to track cells.
 So the thumb always covers the Scroll Mark of every visible row.
 
-The DiffPane scroll bar shows Scroll Marks.
+The DiffPane shows Scroll Marks in a mark column directly left of its scroll bar track.
 A Scroll Mark shows where an item sits in the Buffer.
 The items are Buffer Search hits, Drafts, unresolved Threads, resolved Threads, and File headers.
 A cell shows only its highest priority Scroll Mark.
-A Scroll Mark on a thumb cell keeps its glyph in the thumb style.
+The track shows only the border and the thumb.
 
 Every scroll bar takes a press in its track and a Scroll Drag.
 This includes the File Tree, the DiffPane, and the Review Search Results list.
@@ -41,6 +41,8 @@ Paint and hit testing read the same solved View tree and the same numbers.
 After the Scroll Marks shipped, the user tested them by hand.
 In ticket 08, the user selected a separate mark column.
 [Ticket 15](issues/15-show-the-scroll-marks-in-a-separate-mark-column.md) moves the Scroll Marks from the track into that column.
+The "Mark column" section records that change.
+An older section can say that a track cell shows a Scroll Mark. Then the mark column cell of that row shows it.
 
 ## User Stories
 
@@ -724,6 +726,23 @@ They do not gate the hermetic suite.
 10. [Jump to the item of a pressed Scroll Mark](issues/10-jump-to-the-item-of-a-pressed-scroll-mark.md)
 11. [Scroll the help Overlay with the wheel](issues/11-scroll-the-help-overlay-with-the-wheel.md)
 15. [Show the Scroll Marks in a separate mark column](issues/15-show-the-scroll-marks-in-a-separate-mark-column.md)
+
+## Mark column
+
+[Ticket 15](issues/15-show-the-scroll-marks-in-a-separate-mark-column.md) changes the paint and the hit areas of the Scroll Marks.
+This section replaces the "Painting" section and the background rule of the "Theme" section.
+
+- `layouts.PaneSlot` has the Slot `mark_column`. The DiffPane flow is `version_marker`, `diff_body`, `mark_column`.
+- The column is one cell wide and as tall as the track. Column cell `n` sits beside track cell `n`.
+- `diff_body` loses one column. At 80 × 24, `diff_body` has 48 columns.
+- `view_paint.drawMarkColumn` paints the marks from `scroll_marks.project`, only while the DiffPane bar shows a thumb.
+- `layouts.Scroll.marks` and `view.Scrollbar.marks` do not exist. The track paints the border glyph and the thumb only.
+- A rule row without a mark copies the body cell to its left, so the rule runs into the border.
+- Every other cell without a mark takes the background of the body cell to its left.
+- `Theme.scrollMarkStyle` uses the Theme base background, `context.bg`, because the column is DiffPane content.
+- While the DiffPane bar shows a thumb, a column cell hits as the track cell of the same row.
+- Without a thumb, a column cell hits as the DiffPane row.
+- The wheel over a column cell scrolls the DiffPane. The wheel over a track does nothing.
 
 ## Out of Scope
 

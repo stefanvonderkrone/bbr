@@ -47,7 +47,7 @@ One rectangular node of a layout tree. It has margin, an optional border, paddin
 _Avoid_: widget, component, box, container.
 
 **Scroll Mark**:
-A sign in one cell of the DiffPane scroll bar track. It shows where one item sits in the Buffer. The item is a Buffer Search hit, a Draft, an unresolved Thread, a resolved Thread, or a File header. A cell shows only its highest priority Scroll Mark. A Scroll Mark on a thumb cell keeps its glyph in the thumb style.
+A sign in one cell of the DiffPane mark column. The mark column is the last DiffPane content column, directly left of the scroll bar track. Each column cell sits beside the track cell of the same row. A Scroll Mark shows where one item sits in the Buffer. The item is a Buffer Search hit, a Draft, an unresolved Thread, a resolved Thread, or a File header. A cell shows only its highest priority Scroll Mark. A press on a Scroll Mark acts as a press on the track cell beside it.
 A closed Outdated section gives one mark on its disclosure row.
 The mark uses the highest hidden kind, Draft, then unresolved Thread, then resolved Thread.
 Draft Replies count as Drafts.

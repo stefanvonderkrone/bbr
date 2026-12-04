@@ -337,10 +337,12 @@ outside the track. A drag past a track end stops at the first or the last row. T
 other mouse event, and any key end the Scroll Drag. The wheel over a track does nothing. Use the
 wheel over the Pane or list content.
 
-The DiffPane scroll bar shows Scroll Marks. A Scroll Mark shows where an item sits in the Buffer:
-`◆` a Buffer Search hit, `✎` a Draft, `●` an unresolved Thread, `✓` a resolved Thread in a dim
-style, and `━` a File header. A track cell shows only its highest priority Scroll Mark, in that
-order. A Scroll Mark on the thumb keeps its glyph in the thumb style.
+The DiffPane shows Scroll Marks in a mark column directly left of its scroll bar. A Scroll Mark
+shows where an item sits in the Buffer: `◆` a Buffer Search hit, `✎` a Draft, `●` an unresolved
+Thread, `✓` a resolved Thread in a dim style, and `━` a File header. A column cell shows only its
+highest priority Scroll Mark, in that order. The scroll bar keeps only the border and the thumb. So
+you see the thumb and the mark of the same row side by side. A press on a Scroll Mark acts as a
+press on the track cell beside it. The wheel over the mark column scrolls the DiffPane.
 A closed Outdated section gives one mark on its disclosure row.
 The mark uses the highest hidden kind, Draft, then unresolved Thread, then resolved Thread.
 Draft Replies count as Drafts.

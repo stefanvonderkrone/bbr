@@ -379,7 +379,7 @@ grew from S/M to M.
 - [x] Take a track press and a Scroll Drag on the File Tree, DiffPane, and Review Search Results list scroll bars. Keep the wheel as before.
 - [ ] Run the live outside check on PullRequest A ([ticket 07](.scratch/m30-viewer-scrollbars/issues/07-run-the-live-m30-outside-check.md)).
 - [x] Decide on a separate mark column after the hands-on test ([ticket 08](.scratch/m30-viewer-scrollbars/issues/08-decide-on-a-separate-mark-column.md)).
-- [ ] Show the Scroll Marks in a separate mark column left of the DiffPane scroll bar ([ticket 15](.scratch/m30-viewer-scrollbars/issues/15-show-the-scroll-marks-in-a-separate-mark-column.md)).
+- [x] Show the Scroll Marks in a separate mark column left of the DiffPane scroll bar ([ticket 15](.scratch/m30-viewer-scrollbars/issues/15-show-the-scroll-marks-in-a-separate-mark-column.md)).
 
 ## M31 - Product reference navigation and preview investigation  ·  S/M  ·  needs M23
 Decide how reviewers can follow or preview product references in a ReviewBody, such as
