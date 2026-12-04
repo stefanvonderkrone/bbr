@@ -216,9 +216,23 @@ Ticket 10 stays open, and its overlap note stays true. The press path did not ch
 - `e8f6aba9` tui: add the DiffPane mark column Slot
 - `d3d3e5e6` tui: paint the Scroll Marks in the mark column
 - `ffaf42b2` docs: describe the DiffPane mark column
+- `ce788c78` tui: copy only the rule glyph into the mark column
+- `a9b211ca` docs: align the M30 spec and rules with the mark column
 
 ## Comments
 
 ### 2026-12-03 review fix
 
 The review split each sentence over 20 words. The criteria now name the three existing tests that change.
+
+### 2026-12-04 OCR review fix
+
+The OCR review found one medium defect and four low defects.
+
+1. A File header row with a long path repeated a path character in the mark column.
+   The column now copies only the rule glyph `─`. Every other cell is blank with the body background.
+   The rule-row test adds a long path case. It failed before the fix with `h` in the column cell.
+2. The state rule names the wheel test.
+3. Two paint rule sentences of 22 words are split.
+4. The Completion lists every test that the narrower DiffPane body changed.
+5. The M30 spec sections describe the mark column, not the old track marks.
