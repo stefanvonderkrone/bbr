@@ -86,11 +86,11 @@ Each item states the choice.
    A Thread mark covers the root ReviewCard and its Replies.
    A Draft mark covers the Draft's own ReviewCard.
    A Buffer Search hit mark and a File header mark cover one row.
-4. The scroll bar shows no Scroll Mark when every row fits, because the thumb also hides.
+4. The mark column shows no Scroll Mark when every row fits, because the thumb also hides.
 5. A Buffer Search hit has a Scroll Mark only when it has a projected range in the current visual rows.
    A Search Occurrence inside a closed Fold or disclosure has no Scroll Mark.
    The current Search Occurrence has no separate mark kind.
-6. Scroll Marks show only in the DiffPane scroll bar.
+6. Scroll Marks show only in the DiffPane mark column.
    The File Tree and the Review Search Results list show no Scroll Marks.
 7. M30 adds no Theme field.
    `Theme.scrollMarkStyle` derives each style from existing Theme colors, with an exhaustive switch.
@@ -350,9 +350,9 @@ Review Search highlights in the DiffPane never give a Scroll Mark.
 An allocation failure paints the scroll bar without Scroll Marks.
 A Scroll Mark is decoration, so its failure never fails the Frame.
 
-`render.drawReview` needs the track height before it paints.
-It solves `layouts.panes` for the window area, as `view_paint.paint` will.
-It then projects the marks and paints with them.
+`render.drawReview` projects the marks after `view_paint.paint`.
+It takes the height from `column.height` of the `panes` result.
+It then paints the marks in the mark column.
 
 ### Painting
 
@@ -581,7 +581,7 @@ M30 adds these rules to the table in ticket 06:
 | --- | --- |
 | The thumb and every Scroll Mark come from one projection, `view.trackCell`. The thumb covers the track cell of every visible row. | The tests "M30 scrollbar the thumb covers the track cell of every visible row" and "the scroll bar thumb covers the visible share of the content" in `src/tui/view.zig`. |
 | Paint, hit testing, and the Scroll Drag read the track rect from the solved View tree. They read the total and offset from `frame.scrollState`. A new scroll bar is one arm of `frame.ScrollBar`. | The exhaustive switch in `frame.scrollState` (compile error for a new arm). The test "M30 scrollbar every scroll bar hit target matches the painted thumb" in `src/tui/render.zig`. |
-| A mark column cell shows its highest priority Scroll Mark: Buffer Search hit, Draft, unresolved Thread, resolved Thread, then File header. The order of `view.ScrollMark` is the priority. The track shows only the border and the thumb. | The tests "M30 scrollbar a cell shows the highest priority Scroll Mark" in `src/tui/scroll_marks.zig` and "M30 scrollbar a Scroll Mark column paints each kind on the base background and keeps unmarked cells" in `src/tui/view_paint.zig`. The glyph `comptime` block in `src/tui/view_paint.zig` (compile error). |
+| A mark column cell shows its highest priority Scroll Mark. The order is Buffer Search hit, Draft, unresolved Thread, resolved Thread, then File header. The order of `view.ScrollMark` is the priority. The track shows only the border and the thumb. | The tests "M30 scrollbar a cell shows the highest priority Scroll Mark" in `src/tui/scroll_marks.zig` and "M30 scrollbar a Scroll Mark column paints each kind on the base background and keeps unmarked cells" in `src/tui/view_paint.zig`. The glyph `comptime` block in `src/tui/view_paint.zig` (compile error). |
 | Every Scroll Mark has a style in every built-in Theme with the Theme base background. Every kind except the File header differs from both Pane border foregrounds, and the resolved Thread mark is dim. | The `comptime` block after `theme.value` in `src/tui/theme.zig` (compile error that names the Theme and the mark). The exhaustive switch in `Theme.scrollMarkStyle`. |
 | A Scroll Drag starts with a press on a track and captures every drag event until the release. The pointer column does not matter, and a pointer past a track end pins the thumb at that end. Key input, a wheel event, and a Session replacement end it. | The tests "M30 scrollbar a Scroll Drag follows the pointer outside the track and past its ends" and "M30 scrollbar key input and a Session replacement end a Scroll Drag" in `src/tui/presentation.zig`. |
 
@@ -755,7 +755,7 @@ This section replaces the "Painting" section and the background rule of the "The
 
 - ADR-0013 holds.
   A scroll bar still sits in a padding, border, or margin ring and never changes the content rect.
-  Scroll Marks change only the paint of the track cells, so the rects do not change.
+  The mark column adds one fixed Slot to `panes`. The rects do not depend on the Scroll Marks.
 - ADR-0012 holds.
   The Scroll Drag is Presentation interaction state.
   Each drag event reads the published Frame and changes the scroll through the existing scroll paths.

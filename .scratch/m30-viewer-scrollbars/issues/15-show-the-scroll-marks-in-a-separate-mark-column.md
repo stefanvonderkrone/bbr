@@ -162,10 +162,10 @@ The track shows only the border glyph and the thumb.
 - File header mark. Every built-in Theme gives `pane_border` the same background as `context`.
   The mark uses `pane_border.fg` without dim. So it shows at least the contrast of the border, and its foreground stays.
 - `diff_body` lost one column. So four width-sensitive tests changed:
-  - "M21 kernel File-header navigation matches row order at boundaries and inside Files" in `src/tui/presentation.zig` uses 44 columns, not 43.
-  - "M23 links search navigates reference uses across resize and disclosure as authored" in `src/tui/presentation.zig` uses 41 columns, not 40.
+  - "M21 kernel File-header navigation matches row order at boundaries and inside wrapped Lines" in `src/tui/presentation.zig` uses 44 columns, not 43.
+  - "M23 links search navigates reference uses across resize and disclosure as project behavior" in `src/tui/presentation.zig` uses 41 columns, not 40.
   - "ReviewCard wide grapheme keeps the DiffPane right border" in `src/tui/render.zig` uses 60 columns, not 59.
-    Its border assertion reads the cell at `right - 2`, not `right - 1`, because the mark column is between the card and the border.
+    Its border assertion reads the cell at `right - 2`, not `right - 1`. The mark column is between the card and the border.
   - "M20 hardening renders zero narrow ordinary and wide DiffPane geometry" in `src/tui/selected_version_hardening_test.zig` stops its column loop at `mark_column.x`, not at 80.
 - The test "M30 scrollbar the layout rects do not depend on the scroll numbers or the Scroll Marks" has the new name "M30 scrollbar the layout rects do not depend on the scroll numbers".
 - The test "M30 scrollbar a section rule join leaves a Scroll Mark alone" became "M30 scrollbar a rule row without a mark runs through the mark column into the border".
