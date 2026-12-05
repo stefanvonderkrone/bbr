@@ -1,5 +1,4 @@
 # Document-scoped non-code names in the retained CLI references.
-AGENTS.md | wontfix | Local tracker status.
 skills/bbr/SKILL.md | Resolve | Domain action, not a code identifier.
 skills/bbr/SKILL.md | whoami | CLI verb, stored as a string.
 skills/bbr/SKILL.md | Jorg | Example account search text.

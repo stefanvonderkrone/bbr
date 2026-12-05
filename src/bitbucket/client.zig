@@ -2590,7 +2590,7 @@ pub const WorkspacePullRequestOptions = struct {
     concurrency: usize = 1,
 };
 
-/// The largest page of each list endpoint. IMPLEMENTATION.md records the live checks.
+/// The largest page of each list endpoint, verified against the live API.
 pub const max_pagelen = struct {
     pub const repositories: u32 = 100;
     pub const branches: u32 = 100;

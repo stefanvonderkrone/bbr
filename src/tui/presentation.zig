@@ -26291,8 +26291,7 @@ test "M21 kernel a failed restore of a failed Buffer Search scan shows the build
     try presentation.dispatch(.{ .buffer_disclosure_built = restore });
     try testing.expectEqual(@as(?ActionError, .buffer_build_failed), presentation.projection().action_error);
     try testing.expect(!presentation.published.?.buffer_search.input.?.pending);
-    // The rule in docs/rules/tui-state.md: without its restore, the view
-    // keeps the disclosures of the previous preview.
+    // Without its restore, the view keeps the disclosures of the previous preview.
     try testing.expectEqual(preview, presentation.projection().review.?.buffer.rows.len);
     try testing.expect(presentation.takeCommand() == null);
 }
@@ -26514,8 +26513,7 @@ test "M21 kernel an Enter key during a failed Buffer Search query clear opens th
                 try testing.expectEqual(occurrence_row, presentation.published.?.navigation.cursor);
                 try testing.expectEqual(@as(?ActionError, .buffer_search_hit_bottom), presentation.projection().action_error);
             },
-            // The rule in docs/rules/tui-state.md: when the build of the
-            // occurrence cannot queue, the view keeps the preview.
+            // When the build of the occurrence cannot queue, the view keeps the preview.
             .queue_retry => {
                 try testing.expect(presentation.takeCommand() == null);
                 try testing.expectEqual(preview_rows, presentation.projection().review.?.buffer.rows.len);

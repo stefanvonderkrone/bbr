@@ -14,13 +14,7 @@ suggestions that stay **pending locally** until you submit them as a batch.
 | Document | What it is |
 |---|---|
 | [`docs/design.html`](docs/design.html) | The design document — architecture, seams, diff/rendering, pending review, concurrency, memory, milestones. **Start here.** |
-| [`GLOSSARY-MAP.md`](GLOSSARY-MAP.md) | Bounded contexts and how they relate. |
-| `src/*/GLOSSARY.md` | Per-context domain vocabulary. |
-| [`docs/code-navigation.md`](docs/code-navigation.md) | Code entry points, implementation seams, and links to context-specific implementation notes. |
 | [`docs/adr/`](docs/adr/) | Architecture Decision Records for the hard-to-reverse choices. |
-| [`ZIG.md`](ZIG.md) | Zig 0.16.0 feature/API notes this project depends on. |
-| [`docs/m16-operations.md`](docs/m16-operations.md) | Mutation, Submission repair, External Edit, and opt-in checks. |
-| [`docs/m19-operations.md`](docs/m19-operations.md) | Required CI, source identity, Credential and HTTP policy, Candidate Session acquisition, and Reviewer Verdict Actions. |
 | [`FEATURES.md`](FEATURES.md) | Feature set by area, tagged with delivering milestone. |
 | [`TODO.md`](TODO.md) | Near-term actionable work, per milestone. |
 
@@ -79,8 +73,8 @@ zig build run -- local [base-ref] [source-ref]  # committed local review (no cre
 ```
 
 `zig build test` is hermetic and CI-safe. The four required native CI jobs receive no Bitbucket
-Credential. The `check*` commands are explicit local opt-ins and are never part of `test`; see
-[`docs/m19-operations.md`](docs/m19-operations.md) for their gates and scope.
+Credential. The `check*` commands are explicit local opt-ins and are never part of `test`.
+Their definitions in [`build.zig`](build.zig) name the gates and scope.
 
 Remote-review credentials are managed with `bbr auth login` / `bbr auth status` /
 `bbr auth logout` and stored in `$XDG_DATA_HOME/bbr/auth.toml` (fallback
@@ -261,7 +255,8 @@ Each process owns separate files. Disabling logging stops writes but keeps exist
 Logs have no automatic size limit or cleanup. Remove old diagnostic files when you no longer need them.
 Records contain error names, source locations, native codes, and available numeric correlation IDs.
 They exclude Credentials, request and response bodies, authored content, Repository names, Ref names, and user paths.
-See [Diagnostic logging](docs/diagnostic-logging.md) for the record format, coverage, and limits.
+[`src/diagnostic.zig`](src/diagnostic.zig) defines the records.
+[`src/diagnostics.zig`](src/diagnostics.zig) writes them.
 
 `system` is the default Theme and uses the terminal foreground, background, and ANSI palette.
 Fixed Themes are `dark`, `light`, all four `catppuccin-*` flavors, `gruvbox-light`,
