@@ -49,6 +49,9 @@ The transcripts show the files that each replicate read with a tool.
 - The user-level `AGENTS.md`, rules, and skills reached every condition. The user-level `bbr` skill loaded in one C replicate.
 - `tests/convert_drops_test.py` read a script under `.scratch/`, so `zig build test` failed in every condition. The grader restored the script. The branch moves it into `tools/` and adds a check that no tool or test reads `.scratch/`.
 - B and C also lost files that tests read (`skills/bbr/VERBS.md`, the `verify-bbr` script). The grader used the full tree, so this did not change a score.
+- C also removed the `doc_symbols` step from `build.zig`, because the check needs the deleted rule docs. So the C trees differed from A in one build line, not only in text.
+- In B and C, `zig build test` also failed on the tests that read `skills/bbr/VERBS.md` and the `verify-bbr` script. T2-C-3 shows this.
+- Only macOS ran the tests. The Linux CI targets did not run.
 - The tasks touch only the TUI state and diagnostics areas. A ceiling effect is likely, and n = 3 is noisy.
 
 ## What the branch changes
@@ -58,7 +61,12 @@ The transcripts show the files that each replicate read with a tool.
 - Step 2 also fixed the live violations that these checks found: four benchmark builds, five read limits, three override comments, and stale names in the glossaries.
 - Step 4, from the T2-B-2 failure: `tools/check_diagnostics.py` now rejects a catch prong that passes `.out_of_memory` to a helper without a record.
 - The checks now carry the reason and the fix in their failure messages, because the rule docs are gone.
-- `AGENTS.md` keeps the verify commands, the tracker states, the ADR pointer, and five judgment lines.
+- `AGENTS.md` keeps the verify commands, the tracker states, and the ADR pointer. A first draft also kept five judgment lines from `CODING_STANDARDS.md`. That text failed rule 2, so the branch removes them too.
+
+## Stale product docs (out of scope, not changed)
+
+- `FEATURES.md`: M15, M17, M21, and M26 are done in `TODO.md` but unchecked. M20 is missing. It lists "decline" as a non-feature, but `bbr api decline-pull-request` exists.
+- `README.md`: the status says "M19 complete". It still says "once code lands" and "tree-sitter post-MVP".
 
 ## Open decisions
 

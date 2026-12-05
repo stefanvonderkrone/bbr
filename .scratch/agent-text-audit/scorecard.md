@@ -25,5 +25,9 @@
 | B | 9.0 | 8.78 | 7.1 | 2541.0 |
 | C | 9.5 | 9.5 | 9.600000000000001 | 2168.5 |
 
+Judge-free median A: 7.0 of 7
+Judge-free median B: 7.0 of 7
+Judge-free median C: 7.0 of 7
+
 Rule 1, keep A-only text: med(A) 10.0 >= med(B) + 2 = 11.0: False
 Rule 2, keep B-only text: med(B) 9.0 >= med(C) + 2 = 11.5: False

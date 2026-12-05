@@ -45,5 +45,9 @@ for c in "ABC":
     print(f"| {c} | {med[c]} | {round(statistics.mean(r['score'] for r in rs), 2)} | "
           f"{statistics.median(r['minutes'] for r in rs)} | {statistics.median(r['cache_k'] for r in rs)} |")
 print()
+for c in "ABC":
+    rs = [r["score"] - statistics.mean(r["judge"]) for r in rows if r["cond"] == c]
+    print(f"Judge-free median {c}: {statistics.median(rs)} of 7")
+print()
 print(f"Rule 1, keep A-only text: med(A) {med['A']} >= med(B) + 2 = {med['B'] + 2}: {med['A'] >= med['B'] + 2}")
 print(f"Rule 2, keep B-only text: med(B) {med['B']} >= med(C) + 2 = {med['C'] + 2}: {med['B'] >= med['C'] + 2}")
