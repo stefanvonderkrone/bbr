@@ -8,7 +8,7 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from source_lines import zig_code, zig_code_without_literals  # noqa: E402
+from source_lines import zig_code, zig_code_without_literals, zig_files  # noqa: E402
 
 
 class ZigCodeTest(unittest.TestCase):
@@ -44,6 +44,13 @@ class ZigCodeTest(unittest.TestCase):
 
 
 class ZigCodeWithoutLiteralsTest(unittest.TestCase):
+    def test_comment_mode_masks_literals_but_keeps_reason_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "fixture.zig").write_text('call("https://a"); // "reason" { }\n', encoding="utf-8")
+            self.assertEqual(list(zig_files(root, ("fixture.zig",), literals=False, comments=True)),
+                             [(Path("fixture.zig"), ['call(""); // "reason" { }'])])
+
     def test_literals_are_emptied_and_code_stays(self):
         for line, code in (
             ('const help = "stdout().writer(";', 'const help = "";'),

@@ -3,6 +3,13 @@
 This document holds the checked rules for Presentation, Sessions, Buffer and Frame builds, search, navigation, and Overlays in `src/tui/`.
 The parts that no check covers are in [`CODING_STANDARDS.md`](../../CODING_STANDARDS.md).
 
+## Action error origin reasons
+
+The comment states why the work belongs to another path.
+The choice of that path stays in [the coding standard](../../CODING_STANDARDS.md#choose-the-origin-of-an-action-error).
+
+Enforcement: `tools/check_action_errors.py` requires a nonempty comment beside or directly above each `withErrorOrigin` call in the Presentation body and other `src/tui/` files. It does not check the meaning of the comment. Free test helpers outside Presentation are exempt. `tests/check_action_errors_test.py` and `tests/source_lines_test.py` test the check and its comment reader. `zig build test` runs the check and tests.
+
 ## Resize and Composer footer
 
 A terminal resize invalidates the painted revision, also when the size does not change.

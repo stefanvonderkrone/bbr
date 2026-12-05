@@ -187,6 +187,21 @@ def matches(lines, helpers, pattern, numbers, span):
 
 def violations(root):
     found = []
+    for relative, lines in zig_files(root, ("src/tui",), literals=False, comments=True):
+        # Test blocks and their free helpers do not override a production event.
+        code_lines = [line.partition("//")[0] for line in lines]
+        span = presentation_span(code_lines) if relative.name == "presentation.zig" else (0, len(lines) - 1)
+        if span is None:
+            continue
+        for index in range(span[0], span[1] + 1):
+            code, _, comment = lines[index].partition("//")
+            if re.search(r"(?<!fn )\bwithErrorOrigin\s*\(", code):
+                previous = lines[index - 1].lstrip() if index else ""
+                if not comment.strip() and not (previous.startswith("//") and previous.lstrip("/").strip()):
+                    found.append((str(relative), index + 1,
+                        f"{relative}:{index + 1}: withErrorOrigin has no reason comment. "
+                        "Add a comment on this line or directly above it. Name why this work belongs to another path "
+                        "and which completion must clear its error."))
     for relative, lines in zig_files(root, SOURCES, literals=False):
         span = presentation_span(lines)
         if span is None:

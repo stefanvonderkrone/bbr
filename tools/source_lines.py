@@ -6,18 +6,21 @@ marker inside a string literal never hides code.
 """
 
 
-def zig_files(root, sources, *, literals):
+def zig_files(root, sources, *, literals, comments=False):
     """Yield `(relative_path, code_lines)` for each Zig file in `sources`.
 
     Each source is a path relative to `root`. A directory stands for each
     `*.zig` file below it, in sorted order. `code_lines` comes from `zig_code`
     when `literals` is true, and from `zig_code_without_literals` otherwise.
+    With `comments=True`, keep comment text for checks of reason comments.
     """
     code = zig_code if literals else zig_code_without_literals
     for source in sources:
         path = root / source
         for file in sorted(path.rglob("*.zig")) if path.is_dir() else (path,):
-            yield file.relative_to(root), code(file.read_text(encoding="utf-8"))
+            text = file.read_text(encoding="utf-8")
+            lines = [_zig_line(line, mask=not literals, comments=True) for line in text.splitlines()] if comments else code(text)
+            yield file.relative_to(root), lines
 
 
 def zig_code(text):
@@ -39,13 +42,13 @@ def zig_code_without_literals(text):
     return [_zig_line(line, mask=True) for line in text.splitlines()]
 
 
-def _zig_line(line, mask):
+def _zig_line(line, mask, comments=False):
     code = []
     index = 0
     while index < len(line):
         char = line[index]
         if line.startswith("//", index):
-            return "".join(code).rstrip()
+            return "".join(code) + line[index:] if comments else "".join(code).rstrip()
         if line.startswith("\\\\", index):
             return "".join(code) + "\\\\" if mask else line
         if char in "\"'":

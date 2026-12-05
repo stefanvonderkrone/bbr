@@ -69,13 +69,10 @@ No check: no check enforces it. `layouts.Scroll` is not optional in the existing
 
 ### Choose the origin of an action error
 
-Add a `withErrorOrigin` override only for work that belongs to another path than its event, such as a pump that runs after the inputs of every event.
 Choose the origin of the path whose completion must clear the error.
-A user handler overrides only for an error that a later completion of another path must clear.
-Name the reason in a comment at each override.
 When an error must stay through a completion of its own event path, give the path its own `ErrorOrigin` instead of an override, as Draft builds have `.draft`.
 
-No check: the type and the line check see that only the event and `withErrorOrigin` set the origin, and that each override names an enum literal, but not that an override names the right path. Related checked rule: [Background work keeps an unrelated action error](docs/rules/tui-state.md#background-work-keeps-an-unrelated-action-error).
+No check can choose the right path. Related checked rule: [Action error origin reasons](docs/rules/tui-state.md#action-error-origin-reasons).
 
 ### Reserve storage in every rebuild
 
