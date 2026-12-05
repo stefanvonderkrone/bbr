@@ -17,6 +17,7 @@ from pathlib import Path
 
 REPO, OUT, RUN = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 TASK = RUN.split("-")[0]
+BASE = {"T1": "0f1cc446^", "T2": "8c6ce87d^"}
 HIDDEN = {"T1": ("0f1cc446", "Review recovery", "test-review-recovery"),
           "T2": ("8c6ce87d", "M21 kernel", "test-search-kernel")}
 CODE_PATHS = ["src", "build.zig", "tests", "tools"]
@@ -50,6 +51,9 @@ def main():
         shutil.rmtree(grade_dir)
     grade_dir.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["/bin/cp", "-cR", str(OUT / "templates" / f"{TASK}-A"), str(grade_dir)], check=True)
+    # tests/convert_drops_test.py reads a script under .scratch, which the conditions remove.
+    archive = subprocess.run(["git", "-C", str(REPO), "archive", BASE[TASK], ".scratch/error-handling-discipline"], capture_output=True, check=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(grade_dir)], input=archive, check=True)
     result = {"run": RUN, "task": TASK, "cond": RUN.split("-")[1], "stat": stat, "patch_bytes": len(patch)}
     token = hashlib.sha256(("blind-salt-7" + RUN).encode()).hexdigest()[:10]
     result["token"] = token
@@ -62,9 +66,13 @@ def main():
         rc, msg = sh(["git", "apply", "--whitespace=nowarn", "replicate.patch"], grade_dir)
         result["applied"] = rc == 0
         result["apply_log"] = msg[-2000:]
+        rc, log = sh(["zig", "fmt", "--check", "src", "build.zig", "tests"], grade_dir)
+        result["fmt_ok"] = rc == 0
+        (grade_dir / "replicate.patch").unlink()
         names, tests = hidden_tests()
         with open(grade_dir / "src/tui/presentation.zig", "a") as f:
             f.write(tests)
+        sh(["zig", "fmt", "src/tui/presentation.zig"], grade_dir)
         _, _, step = HIDDEN[TASK]
         rc, log = sh(["zig", "build", step], grade_dir)
         failed = [n for n in names if n in log]
@@ -78,8 +86,6 @@ def main():
         rc, log = sh(["zig", "build", "test"], grade_dir)
         result["test_ok"] = rc == 0
         result["test_log"] = log[-3000:]
-        rc, log = sh(["zig", "fmt", "--check", "src", "build.zig", "tests"], grade_dir)
-        result["fmt_ok"] = rc == 0
     (OUT / "grades").mkdir(exist_ok=True)
     (OUT / "grades" / f"{RUN}.json").write_text(json.dumps(result, indent=2))
     shutil.rmtree(grade_dir / ".zig-cache", ignore_errors=True)

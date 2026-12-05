@@ -85,3 +85,5 @@ skills/bbr/SKILL.md | Müller | Example account search text.
 skills/bbr/VERBS.md | REPO | Command syntax placeholder.
 skills/bbr/VERBS.md | UUID | Command syntax placeholder.
 skills/bbr/VERBS.md | whoami | CLI verb, stored as a string.
+docs/rules/tui-state.md | PROJECTIONS | Python checker table in tools/check_tui_boundaries.py.
+docs/rules/tui-state.md | HOLDS | Python checker table in tools/check_tui_boundaries.py.
