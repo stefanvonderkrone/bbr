@@ -34,7 +34,8 @@ Add a script, for example `tools/merge_main.py <worktree>`. Triage decides the n
 - On a conflict, it stops and prints the conflicted files. It leaves the merge in progress for an agent or a human.
 - When untracked files block the merge, it stops, names the files, and changes nothing.
 - It runs the whole `zig build test` in an isolated environment. HOME and the XDG directories are temporary. The `BITBUCKET_*` variables are unset. The Zig package cache stays available. The live-environment ban then becomes a property of the script, not a prompt rule.
-- When the checks pass, it commits with a standard message that names the merged `origin/main` commit.
+- It also runs `python3 tools/check_agent_docs.py`. `zig build test` does not run it, and only CI does. Two branches can add ADRs with the same number, and Git merges them without a conflict.
+- When all checks pass, it commits with a standard message that names the merged `origin/main` commit.
 - When a check fails, it leaves the merge uncommitted and prints the failing step.
 - It never pushes, rebases, stashes, resets, checks out, or aborts a merge.
 - Each result has its own exit code: merged, current, refused, conflict, and check failed.
@@ -43,7 +44,8 @@ Add a script, for example `tools/merge_main.py <worktree>`. Triage decides the n
 
 ## Acceptance criteria
 
-- [ ] The script merges `origin/main` into a clean Worktree and runs `zig build test` in the isolated environment. It commits when the checks pass.
+- [ ] The script merges `origin/main` into a clean Worktree. It runs `zig build test` in the isolated environment and `python3 tools/check_agent_docs.py`. It commits only when both pass.
+- [ ] A failing `check_agent_docs.py` leaves the merge uncommitted, the same as a failing `zig build test`.
 - [ ] A Worktree with tracked changes, a merge in progress, or a detached HEAD makes the script exit with an error. It changes nothing.
 - [ ] A Worktree that already holds `origin/main` gives the "current" result. It changes nothing.
 - [ ] Untracked files that block the merge make the script stop with the files named. It changes nothing.
@@ -51,7 +53,7 @@ Add a script, for example `tools/merge_main.py <worktree>`. Triage decides the n
 - [ ] A failing check leaves the merge uncommitted and names the failing step.
 - [ ] Each result has its own exit code, and a test checks each code.
 - [ ] The check run gets no `BITBUCKET_*` variable and no real HOME or XDG directory. A test checks the environment that the script passes.
-- [ ] A test fails when the script runs `push`, `rebase`, `stash`, `reset`, `checkout`, or `merge --abort`. A recording `git` shim or a bare `origin` that refuses pushes can show it.
+- [ ] A test fails when the script runs `push`, `rebase`, `stash`, `reset`, `checkout`, or `merge --abort`. A recording `git` shim first on `PATH` shows it. A bare `origin` that refuses pushes is not enough, because it cannot see a local command.
 - [ ] The check command is injectable, or a fake `zig` comes first on `PATH`. So the tests do not run a real `zig build test` inside `zig build test`.
 - [ ] The tests are in `tests/merge_main_test.py`. They build a temporary Git repo with a local bare `origin`.
 - [ ] `docs/agents/` names the script as the first step for "merge main into a branch".
