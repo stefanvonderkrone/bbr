@@ -15,6 +15,12 @@
       "source": ".agents/skills/implement-spec",
       "sourceType": "local",
       "computedHash": "f68506ba1af12ee07209c7e1a4a65b8eea00191cef8f6a7fdde49b446a19793f"
+    },
+    "open-code-review-delegate": {
+      "source": "alibaba/open-code-review",
+      "sourceType": "github",
+      "skillPath": "skills/open-code-review-delegate/SKILL.md",
+      "computedHash": "b59a81c5275d316c67c1faa5fa021e068d77db1be9fba6963f4d276d7d26af96"
     }
   }
 }
