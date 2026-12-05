@@ -1,0 +1,270 @@
+### CODING_STANDARDS.md
+tools/doc_symbols_allowlist.txt:4:CODING_STANDARDS.md | NEAREST | Python checker table in tools/check_search_index.py.
+Binary file tools/__pycache__/check_agent_docs.cpython-315.pyc matches
+tools/check_doc_symbols.py:94:    documents = [root / name for name in ("AGENTS.md", "CODING_STANDARDS.md", "ZIG.md", "GLOSSARY-MAP.md")]
+tests/check_doc_symbols_test.py:20:            for required in ("AGENTS.md", "CODING_STANDARDS.md", "ZIG.md", "GLOSSARY-MAP.md", "docs/rules/fixture.md"):
+tests/check_doc_symbols_test.py:111:        result = self.check("Use `Missing.member`.\n", "", path="CODING_STANDARDS.md")
+tests/check_doc_symbols_test.py:112:        self.assert_rejected(result, "Missing.member", "CODING_STANDARDS.md:1")
+tests/check_doc_symbols_test.py:257:        for path in ("AGENTS.md", "CODING_STANDARDS.md"):
+tests/check_doc_symbols_test.py:263:        result = self.check("", "", path="docs/rules/fixture.md", missing=("CODING_STANDARDS.md",))
+tests/check_doc_symbols_test.py:265:        self.assertIn("CODING_STANDARDS.md: the document is missing.", result.stderr)
+tests/check_agent_docs_test.py:119:        self.assertIn("CODING_STANDARDS.md", errors)
+### GLOSSARY-MAP.md
+Binary file tools/__pycache__/check_agent_docs.cpython-315.pyc matches
+Binary file tools/__pycache__/check_agent_docs.cpython-314.pyc matches
+tools/check_doc_symbols.py:94:    documents = [root / name for name in ("AGENTS.md", "CODING_STANDARDS.md", "ZIG.md", "GLOSSARY-MAP.md")]
+tests/check_doc_symbols_test.py:20:            for required in ("AGENTS.md", "CODING_STANDARDS.md", "ZIG.md", "GLOSSARY-MAP.md", "docs/rules/fixture.md"):
+tests/check_doc_symbols_test.py:116:            "ZIG.md", "GLOSSARY-MAP.md", "src/diff/GLOSSARY.md", "src/tui/IMPLEMENTATION.md",
+tests/check_agent_docs_test.py:17:        for name in ("AGENTS.md", "GLOSSARY-MAP.md", "docs/code-navigation.md"):
+### docs/code-navigation.md
+Binary file tools/__pycache__/check_agent_docs.cpython-315.pyc matches
+Binary file tools/__pycache__/check_agent_docs.cpython-314.pyc matches
+tests/check_agent_docs_test.py:17:        for name in ("AGENTS.md", "GLOSSARY-MAP.md", "docs/code-navigation.md"):
+tests/check_agent_docs_test.py:33:        self.write("AGENTS.md", "[Navigation](docs/code-navigation.md#entry-points)\n"
+tests/check_agent_docs_test.py:110:        self.write("AGENTS.md", "Text[^note].\n\n[^note]: [Reference](docs/code-navigation.md)\n")
+### docs/agents/domain.md
+### docs/agents/rule-areas.md
+Binary file tools/__pycache__/check_agent_docs.cpython-315.pyc matches
+### ZIG.md
+tools/doc_symbols_allowlist.txt:32:ZIG.md | std_dir | Field in zig env output.
+tools/doc_symbols_allowlist.txt:33:ZIG.md | global_cache_dir | Field in zig env output.
+tools/check_doc_symbols.py:94:    documents = [root / name for name in ("AGENTS.md", "CODING_STANDARDS.md", "ZIG.md", "GLOSSARY-MAP.md")]
+tests/check_doc_symbols_test.py:20:            for required in ("AGENTS.md", "CODING_STANDARDS.md", "ZIG.md", "GLOSSARY-MAP.md", "docs/rules/fixture.md"):
+tests/check_doc_symbols_test.py:116:            "ZIG.md", "GLOSSARY-MAP.md", "src/diff/GLOSSARY.md", "src/tui/IMPLEMENTATION.md",
+tests/check_doc_symbols_test.py:137:        files = {"tools/doc_symbols_allowlist.txt": "ZIG.md | ExampleName | Example user input.\n"}
+tests/check_doc_symbols_test.py:138:        result = self.check("Use `ExampleName`.", "", path="ZIG.md", files=files)
+### docs/m16-operations.md
+### docs/m19-operations.md
+### docs/m23-acceptance.md
+### docs/diagnostic-logging.md
+### docs/code-review.md
+opencode.jsonc:15:      "system": "Load the open-code-review-delegate skill and follow its workflow. Pass the mode flags that the request names: --commit, --from and --to, or none for workspace changes. Review every file that ocr delegate preview lists against the rule group that ocr delegate rule returns for it. Report the findings in the format of the skill. Do not edit files. If ocr is missing, do not install it with npm: stop and point to docs/code-review.md, which names the pinned release binary. In commit mode, add --diff-merges=first-parent to git show, as ocr does, so a merge commit has a patch for each previewed file. Do not pass --output to git and do not redirect output to a file: the shell tool keeps large output in a file that you can read. Read an untracked file with the read tool, not cat. Run each shell command alone, without cd, pipes, or ;.",
+### docs/agents/issue-tracker.md
+### docs/agents/triage-labels.md
+### docs/agents/tools.md
+### docs/rules/tui-paint.md
+tools/compile_claim_baseline.txt:3:1 docs/rules/tui-paint.md
+tests/check_agent_docs_test.py:157:        self.write("docs/rules/tui-paint.md", "## Rules\n\n"
+### docs/rules/persist-and-bitbucket.md
+### docs/rules/cli.md
+tools/doc_symbols_allowlist.txt:21:docs/rules/cli.md | XDG_CONFIG_HOME | Environment variable.
+tools/doc_symbols_allowlist.txt:22:docs/rules/cli.md | XDG_DATA_HOME | Environment variable.
+tools/doc_symbols_allowlist.txt:23:docs/rules/cli.md | XDG_STATE_HOME | Environment variable.
+tools/doc_symbols_allowlist.txt:24:docs/rules/cli.md | VERB | Command syntax placeholder.
+tests/check_agent_docs_test.py:114:        self.write("docs/rules/cli.md", "# CLI rules\n")
+tests/check_agent_docs_test.py:118:        self.assertIn("docs/rules/cli.md", errors)
+### docs/rules/tui-state.md
+tools/doc_symbols_allowlist.txt:30:docs/rules/tui-state.md | review_selected | The rule explicitly says this field does not exist.
+tools/doc_symbols_allowlist.txt:31:docs/rules/tui-state.md | NEAREST | Python checker table in tools/check_search_index.py.
+tools/doc_symbols_allowlist.txt:88:docs/rules/tui-state.md | PROJECTIONS | Python checker table in tools/check_tui_boundaries.py.
+tools/doc_symbols_allowlist.txt:89:docs/rules/tui-state.md | HOLDS | Python checker table in tools/check_tui_boundaries.py.
+tools/compile_claim_baseline.txt:4:2 docs/rules/tui-state.md
+tests/check_doc_symbols_test.py:44:            path="docs/rules/tui-state.md",
+tests/check_doc_symbols_test.py:46:        self.assert_rejected(result, "Storage.far_over_budget_bytes", "docs/rules/tui-state.md:2")
+tests/check_agent_docs_test.py:142:        self.write("docs/rules/tui-state.md", "## Review Search source scan failures\n\n"
+tests/check_agent_docs_test.py:151:        self.write("docs/rules/tui-state.md", "## Published Session content\n\n"
+tests/check_agent_docs_test.py:165:        self.write("docs/rules/tui-state.md", "## Rules\n\n```markdown\n"
+tests/check_agent_docs_test.py:170:        self.write("docs/rules/tui-state.md", "## Rules\n\n"
+tests/check_agent_docs_test.py:177:        self.write("docs/rules/tui-state.md", "## Rules\n\n"
+tests/check_agent_docs_test.py:184:        self.write("tools/compile_claim_baseline.txt", "# header\n1 docs/rules/tui-state.md\n")
+tests/check_agent_docs_test.py:185:        self.write("docs/rules/tui-state.md", claim)
+tests/check_agent_docs_test.py:187:        self.write("docs/rules/tui-state.md", claim * 2)
+tests/check_agent_docs_test.py:189:        self.write("docs/rules/tui-state.md", "Enforcement: the test \"x\".\n")
+src/tui/IMPLEMENTATION.md:38:[The TUI state rules](../../docs/rules/tui-state.md#navigation-across-frames) name the check.
+src/tui/presentation.zig:26294:    // The rule in docs/rules/tui-state.md: without its restore, the view
+src/tui/presentation.zig:26517:            // The rule in docs/rules/tui-state.md: when the build of the
+### docs/rules/build-and-checks.md
+tools/doc_symbols_allowlist.txt:5:docs/rules/build-and-checks.md | SHA256SUMS | Release asset name.
+tools/doc_symbols_allowlist.txt:6:docs/rules/build-and-checks.md | addBenchmark | Build helper in build.zig, outside src.
+tools/doc_symbols_allowlist.txt:7:docs/rules/build-and-checks.md | dependOn | Standard library build step method.
+tools/doc_symbols_allowlist.txt:8:docs/rules/build-and-checks.md | test_step | Local variable in build.zig, outside src.
+tools/doc_symbols_allowlist.txt:9:docs/rules/build-and-checks.md | addRunArtifact | Standard library build method.
+tools/doc_symbols_allowlist.txt:10:docs/rules/build-and-checks.md | addExecutable | Standard library build method.
+tools/doc_symbols_allowlist.txt:11:docs/rules/build-and-checks.md | python3 | Test runner command.
+tools/doc_symbols_allowlist.txt:12:docs/rules/build-and-checks.md | test_support_files | Build table in build.zig, outside src.
+tools/doc_symbols_allowlist.txt:13:docs/rules/build-and-checks.md | addTestScripts | Build helper in build.zig, outside src.
+tools/doc_symbols_allowlist.txt:14:docs/rules/build-and-checks.md | zig_files | Python helper in tools/source_lines.py.
+tools/doc_symbols_allowlist.txt:15:docs/rules/build-and-checks.md | NO_ZIG_SOURCE | Python checker table in tests/source_lines_test.py.
+tools/doc_symbols_allowlist.txt:16:docs/rules/build-and-checks.md | CheckersTest | Python test class in tests/source_lines_test.py.
+tools/doc_symbols_allowlist.txt:17:docs/rules/build-and-checks.md | .splitlines | Python string method.
+tools/doc_symbols_allowlist.txt:18:docs/rules/build-and-checks.md | MARKDOWN_READERS | Python checker table in tests/source_lines_test.py.
+tools/doc_symbols_allowlist.txt:19:docs/rules/build-and-checks.md | PATH | Environment variable.
+tools/doc_symbols_allowlist.txt:20:docs/rules/build-and-checks.md | cli_env | Python helper in tests/cli_env.py.
+### docs/rules/diagnostics.md
+tools/doc_symbols_allowlist.txt:25:docs/rules/diagnostics.md | NotOpenForWriting | Standard library native error name.
+tools/doc_symbols_allowlist.txt:26:docs/rules/diagnostics.md | task_diagnostics | Example of a forbidden task wrapper receiver name.
+tools/doc_symbols_allowlist.txt:27:docs/rules/diagnostics.md | XWithDiagnostics | Forbidden naming pattern, not a current declaration.
+tools/doc_symbols_allowlist.txt:28:docs/rules/diagnostics.md | X | Naming pattern placeholder.
+tools/doc_symbols_allowlist.txt:29:docs/rules/diagnostics.md | WithDiagnostics | Forbidden name suffix, not a declaration.
+tools/compile_claim_baseline.txt:2:1 docs/rules/diagnostics.md
+### src/highlight/GLOSSARY.md
+### src/tui/GLOSSARY.md
+tools/doc_symbols_allowlist.txt:40:src/tui/GLOSSARY.md | N | Keyboard input.
+tools/doc_symbols_allowlist.txt:41:src/tui/GLOSSARY.md | hjkl | Keyboard inputs.
+tools/doc_symbols_allowlist.txt:42:src/tui/GLOSSARY.md | gg | Keyboard input.
+tools/doc_symbols_allowlist.txt:43:src/tui/GLOSSARY.md | G | Keyboard input.
+tools/doc_symbols_allowlist.txt:44:src/tui/GLOSSARY.md | zz | Keyboard input.
+### src/diff/GLOSSARY.md
+tests/check_doc_symbols_test.py:116:            "ZIG.md", "GLOSSARY-MAP.md", "src/diff/GLOSSARY.md", "src/tui/IMPLEMENTATION.md",
+src/diff/model.zig:1://! The parsed diff model — the vocabulary of `src/diff/GLOSSARY.md` as data.
+### src/review/GLOSSARY.md
+src/review/comment.zig:1://! The read-side comment model — the `src/review/GLOSSARY.md` vocabulary as data.
+### src/bitbucket/GLOSSARY.md
+tools/doc_symbols_allowlist.txt:34:src/bitbucket/GLOSSARY.md | check24 | Example Workspace slug.
+tools/doc_symbols_allowlist.txt:35:src/bitbucket/GLOSSARY.md | BITBUCKET_USERNAME | Environment variable.
+tools/doc_symbols_allowlist.txt:36:src/bitbucket/GLOSSARY.md | BITBUCKET_TOKEN | Environment variable.
+tools/doc_symbols_allowlist.txt:37:src/bitbucket/GLOSSARY.md | BITBUCKET_WORKSPACE | Environment variable.
+tools/doc_symbols_allowlist.txt:38:src/bitbucket/GLOSSARY.md | BBR_PROFILE | Environment variable.
+src/bitbucket/types.zig:2://! `src/bitbucket/GLOSSARY.md` for the ubiquitous language.
+### src/git/GLOSSARY.md
+tools/doc_symbols_allowlist.txt:39:src/git/GLOSSARY.md | url.insteadof | Git configuration key.
+src/git/remote.zig:5://! See `src/git/GLOSSARY.md` (Remote) for the ubiquitous language.
+### src/tui/IMPLEMENTATION.md
+tests/check_doc_symbols_test.py:116:            "ZIG.md", "GLOSSARY-MAP.md", "src/diff/GLOSSARY.md", "src/tui/IMPLEMENTATION.md",
+### src/bitbucket/IMPLEMENTATION.md
+tools/doc_symbols_allowlist.txt:45:src/bitbucket/IMPLEMENTATION.md | check24 | Workspace slug in recorded API measurements.
+### .agents/skills/research/SKILL.md
+### .agents/skills/domain-modeling/GLOSSARY-FORMAT.md
+### .agents/skills/domain-modeling/SKILL.md
+### .agents/skills/domain-modeling/ADR-FORMAT.md
+### .agents/skills/setup-pre-commit/SKILL.md
+### .agents/skills/zig/SKILL.md
+tools/doc_symbols_allowlist.txt:46:.agents/skills/zig/SKILL.md | std_dir | Field in zig env output.
+### .agents/skills/zig/build-performance.md
+tools/doc_symbols_allowlist.txt:47:.agents/skills/zig/build-performance.md | minimum_zig_version | Package manifest field outside src.
+### .agents/skills/zig/stdlib.md
+tools/doc_symbols_allowlist.txt:49:.agents/skills/zig/stdlib.md | O_NONBLOCK | System open flag.
+### .agents/skills/zig/errors.md
+tools/doc_symbols_allowlist.txt:48:.agents/skills/zig/errors.md | X | Error name placeholder.
+### .agents/skills/zig/testing.md
+### .agents/skills/zig/runtime.md
+tests/check_doc_symbols_test.py:117:            ".agents/skills/zig/runtime.md", ".agents/skills/verify-bbr/features/search.md",
+### .agents/skills/wayfinder/SKILL.md
+### .agents/skills/setup-matt-pocock-skills/SKILL.md
+### .agents/skills/setup-matt-pocock-skills/issue-tracker-gitlab.md
+### .agents/skills/setup-matt-pocock-skills/domain.md
+### .agents/skills/setup-matt-pocock-skills/triage-labels.md
+### .agents/skills/setup-matt-pocock-skills/issue-tracker-github.md
+### .agents/skills/setup-matt-pocock-skills/issue-tracker-local.md
+### .agents/skills/setup-ts-deep-modules/SKILL.md
+### .agents/skills/setup-ts-deep-modules/dependency-cruiser.config.cjs
+### .agents/skills/writing-for-agents/SKILL-MECHANICS.md
+### .agents/skills/writing-for-agents/SKILL.md
+### .agents/skills/wait-what/SKILL.md
+### .agents/skills/loop-me/SKILL.md
+### .agents/skills/open-code-review-delegate/SKILL.md
+### .agents/skills/handoff/SKILL.md
+### .agents/skills/diagnosing-bugs/SKILL.md
+### .agents/skills/git-guardrails-claude-code/SKILL.md
+### .agents/skills/to-tickets/SKILL.md
+### .agents/skills/ask-matt/SKILL.md
+### .agents/skills/ask-matt/PHASE-BOUNDARIES.md
+### .agents/skills/wizard/template.sh
+### .agents/skills/wizard/SKILL.md
+### .agents/skills/improve-codebase-architecture/SKILL.md
+### .agents/skills/improve-codebase-architecture/HTML-REPORT.md
+### .agents/skills/to-questionnaire/SKILL.md
+### .agents/skills/to-spec/SKILL.md
+### .agents/skills/codebase-design/DEEPENING.md
+### .agents/skills/codebase-design/SKILL.md
+### .agents/skills/codebase-design/DESIGN-IT-TWICE.md
+### .agents/skills/triage/SKILL.md
+### .agents/skills/triage/OUT-OF-SCOPE.md
+### .agents/skills/triage/AGENT-BRIEF.md
+### .agents/skills/prototype/LOGIC.md
+### .agents/skills/prototype/SKILL.md
+### .agents/skills/prototype/UI.md
+### .agents/skills/pr/CREDITS.md
+### .agents/skills/pr/SKILL.md
+### .agents/skills/chief-of-staff/SKILL.md
+### .agents/skills/writing-fragments/SKILL.md
+### .agents/skills/writing-shape/SKILL.md
+### .agents/skills/grill-with-docs/SKILL.md
+### .agents/skills/claude-handoff/SKILL.md
+### .agents/skills/scaffold-exercises/SKILL.md
+### .agents/skills/retro/SKILL.md
+### .agents/skills/verify-bbr/SKILL.md
+tools/doc_symbols_allowlist.txt:50:.agents/skills/verify-bbr/SKILL.md | PATH | Environment variable.
+tools/doc_symbols_allowlist.txt:51:.agents/skills/verify-bbr/SKILL.md | HOME | Environment variable.
+tools/doc_symbols_allowlist.txt:52:.agents/skills/verify-bbr/SKILL.md | LANG | Environment variable.
+tools/doc_symbols_allowlist.txt:53:.agents/skills/verify-bbr/SKILL.md | TERM | Environment variable.
+tools/doc_symbols_allowlist.txt:54:.agents/skills/verify-bbr/SKILL.md | XDG_STATE_HOME | Environment variable.
+tools/doc_symbols_allowlist.txt:55:.agents/skills/verify-bbr/SKILL.md | VERIFY_OLD | Fixture environment variable.
+tools/doc_symbols_allowlist.txt:56:.agents/skills/verify-bbr/SKILL.md | VERIFY_NEW | Fixture environment variable.
+tools/doc_symbols_allowlist.txt:57:.agents/skills/verify-bbr/SKILL.md | VERIFY_NOTES | Fixture environment variable.
+tools/doc_symbols_allowlist.txt:58:.agents/skills/verify-bbr/SKILL.md | BBR_VERIFY_RUN | Control helper environment variable.
+tools/doc_symbols_allowlist.txt:59:.agents/skills/verify-bbr/SKILL.md | F | Keyboard input.
+tools/doc_symbols_allowlist.txt:60:.agents/skills/verify-bbr/SKILL.md | C | Keyboard input.
+tools/doc_symbols_allowlist.txt:61:.agents/skills/verify-bbr/SKILL.md | I | Keyboard input.
+tools/doc_symbols_allowlist.txt:62:.agents/skills/verify-bbr/SKILL.md | Escape | Keyboard input.
+tools/doc_symbols_allowlist.txt:63:.agents/skills/verify-bbr/SKILL.md | doctor | Python control helper command.
+tools/doc_symbols_allowlist.txt:64:.agents/skills/verify-bbr/SKILL.md | restart | Python control helper command.
+### .agents/skills/teach/GLOSSARY-FORMAT.md
+### .agents/skills/teach/LEARNING-RECORD-FORMAT.md
+### .agents/skills/teach/SKILL.md
+### .agents/skills/teach/RESOURCES-FORMAT.md
+### .agents/skills/teach/MISSION-FORMAT.md
+### .agents/skills/tdd/mocking.md
+### .agents/skills/tdd/SKILL.md
+### .agents/skills/tdd/tests.md
+### .agents/skills/grill-me/SKILL.md
+### .agents/skills/grilling/SKILL.md
+### .agents/skills/migrate-to-shoehorn/SKILL.md
+### .agents/skills/writing-beats/SKILL.md
+### .agents/skills/writing-beats/agents/openai.yaml
+### .agents/skills/migrate-to-shoehorn/agents/openai.yaml
+### .agents/skills/grilling/agents/openai.yaml
+### .agents/skills/grill-me/agents/openai.yaml
+### .agents/skills/tdd/agents/openai.yaml
+### .agents/skills/teach/agents/openai.yaml
+### .agents/skills/verify-bbr/features/drafts.md
+tools/doc_symbols_allowlist.txt:67:.agents/skills/verify-bbr/features/drafts.md | C | Keyboard input.
+tools/doc_symbols_allowlist.txt:68:.agents/skills/verify-bbr/features/drafts.md | I | Keyboard input.
+tools/doc_symbols_allowlist.txt:69:.agents/skills/verify-bbr/features/drafts.md | F | Keyboard input.
+tools/doc_symbols_allowlist.txt:70:.agents/skills/verify-bbr/features/drafts.md | VERIFY_NEW | Fixture environment variable.
+tools/doc_symbols_allowlist.txt:71:.agents/skills/verify-bbr/features/drafts.md | VERIFY_DISCARD_DRAFT | Fixture environment variable.
+### .agents/skills/verify-bbr/features/search.md
+tools/doc_symbols_allowlist.txt:76:.agents/skills/verify-bbr/features/search.md | N | Keyboard input.
+tools/doc_symbols_allowlist.txt:77:.agents/skills/verify-bbr/features/search.md | Escape | Keyboard input.
+tools/doc_symbols_allowlist.txt:78:.agents/skills/verify-bbr/features/search.md | VERIFY_NOTES | Fixture environment variable.
+tests/check_doc_symbols_test.py:117:            ".agents/skills/zig/runtime.md", ".agents/skills/verify-bbr/features/search.md",
+### .agents/skills/verify-bbr/features/local-diff.md
+tools/doc_symbols_allowlist.txt:73:.agents/skills/verify-bbr/features/local-diff.md | F | Keyboard input.
+tools/doc_symbols_allowlist.txt:74:.agents/skills/verify-bbr/features/local-diff.md | VERIFY_OLD | Fixture environment variable.
+tools/doc_symbols_allowlist.txt:75:.agents/skills/verify-bbr/features/local-diff.md | VERIFY_NEW | Fixture environment variable.
+### .agents/skills/verify-bbr/features/help.md
+tools/doc_symbols_allowlist.txt:72:.agents/skills/verify-bbr/features/help.md | X | Keyboard input in a help fixture.
+### .agents/skills/verify-bbr/features/README.md
+tools/doc_symbols_allowlist.txt:65:.agents/skills/verify-bbr/features/README.md | VERIFY_NEW | Fixture environment variable.
+tools/doc_symbols_allowlist.txt:66:.agents/skills/verify-bbr/features/README.md | Gotchas | Required document heading.
+### .agents/skills/retro/agents/openai.yaml
+### .agents/skills/scaffold-exercises/agents/openai.yaml
+### .agents/skills/claude-handoff/agents/openai.yaml
+### .agents/skills/grill-with-docs/agents/openai.yaml
+### .agents/skills/writing-shape/agents/openai.yaml
+### .agents/skills/writing-fragments/agents/openai.yaml
+### .agents/skills/chief-of-staff/agents/openai.yaml
+### .agents/skills/pr/agents/openai.yaml
+### .agents/skills/prototype/agents/openai.yaml
+### .agents/skills/triage/agents/openai.yaml
+### .agents/skills/codebase-design/agents/openai.yaml
+### .agents/skills/to-spec/agents/openai.yaml
+### .agents/skills/to-questionnaire/agents/openai.yaml
+### .agents/skills/improve-codebase-architecture/agents/openai.yaml
+### .agents/skills/wizard/agents/openai.yaml
+### .agents/skills/ask-matt/agents/openai.yaml
+### .agents/skills/to-tickets/agents/openai.yaml
+### .agents/skills/git-guardrails-claude-code/agents/openai.yaml
+### .agents/skills/git-guardrails-claude-code/scripts/block-dangerous-git.sh
+### .agents/skills/diagnosing-bugs/agents/openai.yaml
+### .agents/skills/diagnosing-bugs/scripts/hitl-loop.template.sh
+### .agents/skills/handoff/agents/openai.yaml
+### .agents/skills/loop-me/agents/openai.yaml
+### .agents/skills/wait-what/agents/openai.yaml
+### .agents/skills/writing-for-agents/agents/openai.yaml
+### .agents/skills/setup-ts-deep-modules/agents/openai.yaml
+### .agents/skills/setup-matt-pocock-skills/agents/openai.yaml
+### .agents/skills/wayfinder/agents/openai.yaml
+### .agents/skills/setup-pre-commit/agents/openai.yaml
+### .agents/skills/domain-modeling/agents/openai.yaml
+### .agents/skills/research/agents/openai.yaml

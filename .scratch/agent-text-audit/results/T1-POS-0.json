@@ -1,0 +1,19 @@
+{
+  "run": "T1-POS-0",
+  "task": "T1",
+  "cond": "POS",
+  "stat": " src/tui/presentation.zig | 13 +++++++++++--\n 1 file changed, 11 insertions(+), 2 deletions(-)\n",
+  "patch_bytes": 1752,
+  "token": "9d4ce43a36",
+  "applied": true,
+  "apply_log": "",
+  "fmt_ok": true,
+  "probe_rc": 0,
+  "compile_error": false,
+  "hidden_total": 1,
+  "hidden_pass": 1,
+  "hidden_failed": [],
+  "probe_log": "",
+  "test_ok": true,
+  "test_log": "e-fragment: (?=; dialect: https://github.com/google/re2/blob/2025-11-05/doc/syntax.txt\nbbr grammar: NativeLibraryLoadFailed (FileNotFound)\nbbr grammar: NativeLibraryLoadFailed (FileNotFound)\nbbr grammar: NativeLibraryLoadFailed (FileNotFound)\nfailed command: ./.zig-cache/o/e2d13994698e8b61a20c93c35afd57d2/test --cache-dir=./.zig-cache --seed=0x819b88be --listen=-\n\n.............\n----------------------------------------------------------------------\nRan 13 tests in 2.019s\n\nOK\n.........\n----------------------------------------------------------------------\nRan 9 tests in 8.812s\n\nOK\n........\n----------------------------------------------------------------------\nRan 8 tests in 0.004s\n\nOK\n....\n----------------------------------------------------------------------\nRan 4 tests in 11.010s\n\nOK\n...\n----------------------------------------------------------------------\nRan 3 tests in 0.056s\n\nOK\n.\n----------------------------------------------------------------------\nRan 1 test in 1.169s\n\nOK\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.010s\n\nOK\n..\n----------------------------------------------------------------------\nRan 2 tests in 0.005s\n\nOK\ntest\n+- run test w\n/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/ablation/grade/T1-POS-0/.zig-cache/tmp/ZadDK95BdrlWQyGT/bbr/auth.toml:2:15: invalid auth file\n/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/ablation/grade/T1-POS-0/.zig-cache/tmp/ZadDK95BdrlWQyGT/bbr/auth.toml:1:1: invalid auth file\n/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/ablation/grade/T1-POS-0/.zig-cache/tmp/ZadDK95BdrlWQyGT/bbr/auth.toml:1:1: invalid auth file\n/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/ablation/grade/T1-POS-0/.zig-cache/tmp/fDEDdg-MivSToaFM/bbr/auth.toml:2:1: invalid auth file\nfailed command: ./.zig-cache/o/3559be587e900f5874db67acf85b8fb1/test --cache-dir=./.zig-cache --seed=0x819b88be --listen=-\n\n....\n----------------------------------------------------------------------\nRan 4 tests in 0.008s\n\nOK\n........\n----------------------------------------------------------------------\nRan 8 tests in 0.464s\n\nOK\n.\n----------------------------------------------------------------------\nRan 1 test in 0.019s\n\nOK\n..........................................\n----------------------------------------------------------------------\nRan 42 tests in 3.843s\n\nOK\n........\n----------------------------------------------------------------------\nRan 8 tests in 1.076s\n\nOK\n.........................\n----------------------------------------------------------------------\nRan 25 tests in 0.085s\n\nOK\n...........\n----------------------------------------------------------------------\nRan 11 tests in 0.023s\n\nOK\n........\n----------------------------------------------------------------------\nRan 8 tests in 0.010s\n\nOK\n.............................\n----------------------------------------------------------------------\nRan 29 tests in 0.092s\n\nOK\n"
+}
