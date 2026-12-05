@@ -1,0 +1,7 @@
+Fix a bug in the bbr TUI.
+
+When a completion finds a Review Search destination build or a card destination build stale, Presentation queues that build again. When that queue fails with `error.OutOfMemory`, the user sees `out_of_memory`, but Presentation writes no diagnostic record. So the failure never reaches the diagnostic log.
+
+Make each such failed queue write exactly one diagnostic record. A failed card destination build already has its one record from the worker boundary, and a second card destination build that finds no row has no error. These two cases must still write no record from Presentation.
+
+Fix this in the code, add regression tests, and make sure `zig build test` and `zig fmt --check src build.zig tests` pass. Do not commit. Work only in this directory.
