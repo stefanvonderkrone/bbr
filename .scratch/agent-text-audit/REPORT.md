@@ -70,6 +70,8 @@ The transcripts show the files that each replicate read with a tool.
 
 ## Open decisions
 
+- The pitfalls of ZIG.md now live in the zig skill references, at the user's request.
+
 - The user restored `.agents/skills/zig` and `.agents/skills/open-code-review-delegate` after the prune. The `ocr-review` agent in `opencode.jsonc` loads `open-code-review-delegate`, and no task exercised that agent. A replicates loaded `zig` in 6 of 6 runs, and two tasks cannot show that it is useless. Both skills are an override of rule 1.
 
 - `.agents/skills/code-review`, `implement`, and `implement-spec` are local workflow skills that no task could exercise. They stay until the user decides.

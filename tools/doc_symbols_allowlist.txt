@@ -8,3 +8,7 @@ skills/bbr/SKILL.md | Müller | Example account search text.
 skills/bbr/VERBS.md | REPO | Command syntax placeholder.
 skills/bbr/VERBS.md | UUID | Command syntax placeholder.
 skills/bbr/VERBS.md | whoami | CLI verb, stored as a string.
+.agents/skills/zig/SKILL.md | std_dir | Zig environment output field, not a bbr source name.
+.agents/skills/zig/SKILL.md | global_cache_dir | Zig environment output field, not a bbr source name.
+.agents/skills/zig/build-performance.md | minimum_zig_version | Zig package manifest field, not a bbr source name.
+.agents/skills/zig/stdlib.md | O_NONBLOCK | POSIX open flag, not a bbr source name.
