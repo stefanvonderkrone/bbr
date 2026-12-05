@@ -609,10 +609,37 @@ def ratchet_changes(root, ratchet):
             yield f"{name}: {found} {ratchet.finding}, {allowed} allowed. Lower the count in {ratchet.baseline} to {found}."
 
 
+def unnamed_cancellation_catches(lines):
+    """Direct sleep/await catches must switch on their cause and name Canceled."""
+    text, line_of = joined(lines)
+    for call in re.finditer(r"\.\s*(?:sleep|await)\s*\(", text):
+        depth = 1
+        end = call.end()
+        while end < len(text) and depth:
+            depth += (text[end] == "(") - (text[end] == ")")
+            end += 1
+        if not re.match(r"\s*catch\b", text[end:]):
+            continue
+        switch = re.match(r"\s*catch\s*\|(\w+)\|\s*switch\s*\(\s*\1\s*\)\s*\{", text[end:])
+        if switch:
+            start = end + switch.end() - 1
+            body = text[start:handler_end(text, start)]
+            if re.search(r"\berror\s*\.\s*Canceled\s*(?:,\s*error\s*\.\s*\w+\s*)*,?\s*=>", body):
+                continue
+        yield line_of(call.start())
+
+
 def violations(root):
     for path, lines in zig_files(root, ("src",), literals=False):
         owner = None
         production_lines = list(production(lines))
+        for number in unnamed_cancellation_catches(production_lines):
+            yield (
+                f"{path}:{number}: a direct sleep/await catch does not name error.Canceled. "
+                "Use catch |err| switch (err) with an error.Canceled prong. "
+                "Propagate cancellation, call io.recancel(), or use unreachable only under blocked cancel protection. "
+                "Do not hide cancellation in else."
+            )
         for number, line in production_lines:
             declaration = re.search(r"\bfn\s+(\w+)\s*\(", line)
             if declaration:

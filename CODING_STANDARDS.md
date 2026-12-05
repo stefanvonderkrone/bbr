@@ -45,9 +45,9 @@ A `catch` whose error set contains `error.Canceled` names `error.Canceled`. The 
 - It calls `io.recancel()`.
 - It stands under `io.swapCancelProtection(.blocked)` and is `unreachable`.
 
-`std.Io.sleep` and `std.Io.Group.await` return `error{Canceled}`, so an `else` on those calls is unreachable. An `else` on a wider set that returns the cause also returns `error.Canceled`. `std/Io.zig` says that code which ignores `error.Canceled` is usually wrong, because the next cancelation point does not signal it again.
+Ignoring `error.Canceled` loses the signal at the next cancellation point.
 
-No check: a line check cannot see an error set, and a list of call names misses a `try` through another function. The compiler rejects a missing `error.Canceled` prong only when the `switch` has no `else`. Related checked rule: [A catch captures and records its cause](docs/rules/diagnostics.md#a-catch-captures-and-records-its-cause).
+No check can see every error set or prove that a prong preserves cancellation. The [direct sleep and await check](docs/rules/diagnostics.md#direct-sleep-and-await-catches-name-cancellation) covers only those call names.
 
 ## Build and checks
 

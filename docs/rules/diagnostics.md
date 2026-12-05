@@ -4,6 +4,13 @@ This document holds the checked rules for a `catch`, an error return, an error c
 
 [ADR-0014](../adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md) gives the reasons for the record-once design. [Diagnostic logging](../diagnostic-logging.md) describes the Sink, the record fields, and the evidence owners.
 
+## Direct sleep and await catches name cancellation
+
+The check uses call names, not resolved error sets.
+The [coding standard](../../CODING_STANDARDS.md#a-catch-names-errorcanceled) covers other error sets and the action of the cancellation prong.
+
+Enforcement: `tools/check_diagnostics.py` requires a direct `sleep` or `await` catch in production `src/` to switch on its captured error and name `error.Canceled` in a prong. It skips test blocks. It does not follow helpers, `try`, or error-union `if` expressions. `tests/check_cancellation_test.py` tests the check. `zig build test` runs both.
+
 ## A CLI failure message goes through cli_failure.fail
 
 A CLI site that records a failure and prints its message uses `bbr.cli_failure.fail`. The helper records the cause through `fail` first and keeps its `error.Reported` result. Then it prints the message and returns that result, so a failed write cannot drop the record. When the stderr write fails, the helper records that failure once with its native cause. Then it stops output without a second flush and returns `error.Reported`.

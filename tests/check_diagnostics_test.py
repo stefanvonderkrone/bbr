@@ -235,6 +235,7 @@ class DiagnosticsCheckTest(unittest.TestCase):
                 "const pair = start() catch |launch_error| {",
                 "    _ = req.diagnostic.failure(.launch, .{ .zig = launch_error }, @src());",
                 "    const old = old_future.await(io) catch |err| switch (err) {",
+                "        error.Canceled => return error.Canceled,",
                 "        error.OutOfMemory => return error.OutOfMemory,",
                 "    };",
                 "    return .{ .old = old };",
