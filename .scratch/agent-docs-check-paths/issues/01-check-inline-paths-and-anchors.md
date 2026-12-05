@@ -15,7 +15,7 @@ This ticket prevents future drift. An agent session retro found this kind of dri
 ## Proposal
 
 - In the documents that the check already reads, also check each inline-code span that is a repo-relative path. A path counts when it has a file extension and starts with a known prefix. The prefixes are `src/`, `tests/`, `tools/`, `docs/`, `skills/`, `.agents/skills/`, and `.scratch/`. A root file such as `CODING_STANDARDS.md` or `GLOSSARY-MAP.md` also counts. Triage decides the exact pattern and if glob patterns such as `src/**/GLOSSARY.md` are skipped.
-- For each link with `#anchor` to a Markdown file, check that the target file has a heading with that anchor. Use the GitHub anchor rules: lower case, spaces become `-`, and punctuation is removed. Triage decides if a same-file link such as `#entry-points` is also checked. The current check skips it, because its path is empty.
+- For each link with `#anchor` to a Markdown file, check that the target file has a heading with that anchor. Use the GitHub anchor rules: lower case, and spaces become `-`. Punctuation is removed, but `-` and `_` stay. Triage decides if a same-file link such as `#entry-points` is also checked. The current check skips it, because its path is empty.
 - Keep fenced code blocks excluded, as they are today.
 - Triage decides if `skills/bbr/*.md` and the other `docs/*.md` files join the checked documents.
 - The inline-path check skips `.scratch/` by default. Tickets name planned and example files that do not exist yet, this ticket too. Triage can add a way for a ticket to mark a planned path instead.
