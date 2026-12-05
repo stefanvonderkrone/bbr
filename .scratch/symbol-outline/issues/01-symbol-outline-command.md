@@ -18,6 +18,7 @@ Repeated reads show the lookup cost. They do not prove that every read was unnec
 
 Add a small read-only command that prints a symbol outline of a Zig file from the current checkout. Triage decides the command name and its location: `tools/`, a build step, or a `bbr` dev subcommand. Follow the rules of the chosen location: `docs/rules/build-and-checks.md` for `tools/` and the build, `docs/rules/cli.md` for `bbr`.
 
+- Scope: only container-level declarations. These are top-level declarations, members of nested containers, and `test` blocks. Function-local `const` and `var` declarations are not listed.
 - Input: a file path, and optionally a name pattern.
 - Output for each match: the declaration kind, the name, the container path, and the line range. The kinds are `fn`, `const`, `var`, `struct`, `union`, `enum`, and `test`. An example container path is `Published.jumpToFileHeader`.
 - Optional: the tests in the same file that name the symbol, and a short source excerpt with a line limit.
@@ -29,6 +30,6 @@ Add a small read-only command that prints a symbol outline of a Zig file from th
 - [ ] For a small fixture file, the command prints the kind, name, container path, and line range of each declaration.
 - [ ] For the fixture file, a name pattern limits the output to the matching declarations.
 - [ ] In the fixture file, a declaration's line range starts at its doc comment. It ends at its closing brace or semicolon.
-- [ ] The full outline of `src/tui/presentation.zig` has at most 5% of the lines of the file. This is a manual check, not a test.
+- [ ] The full outline of `src/tui/presentation.zig` has at most 5% of the lines of the file. It lists no function-local declaration. This is a manual check, not a test.
 - [ ] `docs/code-navigation.md` points to the command for large files.
 - [ ] The fixture tests are in `tests/outline_test.py`, or in a Zig test if the command is Zig code. `zig build test` runs them and passes.
