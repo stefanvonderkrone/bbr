@@ -1,0 +1,47 @@
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CHECKER = Path(__file__).resolve().parents[1] / "tools/check_read_limits.py"
+
+
+class ReadLimitsTest(unittest.TestCase):
+    def check(self, source):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/fixture.zig").write_text(source, encoding="utf-8")
+            return subprocess.run([sys.executable, str(CHECKER), str(root)], capture_output=True, text=True, timeout=5)
+
+    def test_missing_extra_byte_fails_across_lines(self):
+        for method in ("readFileAlloc", "allocRemaining"):
+            result = self.check(f"fn read() void {{\nr.{method}(\na, .limited(\nmax_bytes\n));\n}}")
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("src/fixture.zig:2:", result.stderr)
+            self.assertIn("Pass .limited(max_bytes + 1)", result.stderr)
+
+    def test_inclusive_and_precomputed_limits_pass(self):
+        for value in ("max_bytes + 1", "read_limit"):
+            result = self.check(
+                f"const read_limit = if (n == max) n else n + 1;\nr.readFileAlloc(io, p, a, .limited({value}));"
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_comments_literals_and_tests_do_not_fail(self):
+        result = self.check(
+            '// r.allocRemaining(a, .limited(n));\n'
+            'const s = "r.allocRemaining(a, .limited(n))";\n'
+            'const S = struct { test\n"name"\n{ r.allocRemaining(a, .limited(n)); } };\n'
+            'fn helper() void { r.readFileAlloc(std.testing.io, p, a, .limited(n)); }\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_comment_does_not_supply_the_extra_byte(self):
+        result = self.check("r.allocRemaining(a, .limited(n)); // + 1")
+        self.assertEqual(result.returncode, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

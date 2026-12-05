@@ -146,5 +146,6 @@ rules = {
     ],
 }
 
-target = Path(__file__).with_name("rule.json")
-target.write_text(json.dumps(rules, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+if __name__ == "__main__":
+    target = Path(__file__).with_name("rule.json")
+    target.write_text(json.dumps(rules, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

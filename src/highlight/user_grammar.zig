@@ -485,14 +485,14 @@ fn readRegularFile(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, pa
     var file = try dir.openFile(io, path, .{ .follow_symlinks = false, .resolve_beneath = true });
     defer file.close(io);
     var reader = file.reader(io, &.{});
-    return reader.interface.allocRemaining(allocator, .limited(max_file_bytes)) catch |err| switch (err) {
+    return reader.interface.allocRemaining(allocator, .limited(max_file_bytes + 1)) catch |err| switch (err) {
         error.ReadFailed => return reader.err.?,
         else => |other| return other,
     };
 }
 
 fn readArchive(allocator: std.mem.Allocator, io: std.Io, path: []const u8, diagnostic_handle: diagnostics.Handle) ![]File {
-    const compressed = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_file_bytes));
+    const compressed = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_file_bytes + 1));
     var input: std.Io.Reader = .fixed(compressed);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var decompressor = std.compress.flate.Decompress.init(&input, .gzip, &window);

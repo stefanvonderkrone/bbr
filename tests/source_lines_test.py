@@ -73,6 +73,7 @@ class ZigCodeWithoutLiteralsTest(unittest.TestCase):
 
 NO_ZIG_SOURCE = {
     "check_agent_docs.py": "reads the Markdown agent documents, not Zig source",
+    "check_review_rules.py": "compares generated JSON with its Python generator, not Zig source",
 }
 MARKDOWN_READERS = {
     "check_doc_symbols.py": "markdown_lines",

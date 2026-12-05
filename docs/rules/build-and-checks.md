@@ -34,6 +34,27 @@ Direct `addExecutable` calls use the literal name `"bbr"` or `"grammar-cli-integ
 
 Enforcement: `tools/check_benchmark_builds.py`, run by `zig build test`, rejects other names in direct `addExecutable` calls. It requires `addBenchmark` to call `dependOn` on `test_step` and rejects `addRunArtifact` calls in that function. The check reads only `build.zig`. It does not see an alias of `addExecutable` or reject run dependencies elsewhere. `tests/check_benchmark_builds_test.py` tests the check under `zig build test`.
 
+## Inclusive byte limits
+
+A bounded production file read accepts a file whose size equals the stated maximum.
+The reader limit is exclusive.
+
+Enforcement: `tools/check_read_limits.py` and `tests/check_read_limits_test.py`, run by `zig build test`. The checker requires `+ 1` in a `.limited` argument of `readFileAlloc` or `allocRemaining`, or in the preceding declaration of its named limit. It skips test blocks and calls with `std.testing` or `testing` arguments. It checks the expression text, not its arithmetic meaning.
+
+## Pinned dependency commits
+
+Enforcement: `tools/check_dependency_pins.py` and `tests/check_dependency_pins_test.py`, run by `zig build test`. Each dependency URL in `build.zig.zon` ends in `#` and a full 40-digit hexadecimal commit hash.
+
+## Explicit test import chains
+
+Every source file with tests has an explicit test import chain from a test root.
+
+Enforcement: `tools/check_test_reach.py` and `tests/check_test_reach_test.py`, run by `zig build test`. The checker walks discard imports in test blocks from `src/root.zig` and `src/main.zig`. It fails on each source file with a test block outside that graph. It does not resolve a named module import, a conditional import, or an import through an alias.
+
+## Generated review rules
+
+Enforcement: `tools/check_review_rules.py` and `tests/check_review_rules_test.py`, run by `zig build test`. The checker compares `.opencodereview/rule.json` with the exact JSON text from `.opencodereview/build_rules.py` without writing the target.
+
 ## Test file suffixes
 
 The suffix of a file name in `tests/` decides where the file runs. No list needs an update. The suffixes are:
