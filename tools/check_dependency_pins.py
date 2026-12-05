@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject dependency URLs without a full commit hash."""
+"""Pin dependency URLs to full commits so upstream moves do not change a build."""
 
 from pathlib import Path
 import re
@@ -16,7 +16,7 @@ def violations(root):
                 number = source.count("\n", 0, match.start()) + 1
                 yield (
                     f"{path}:{number}: dependency URL has no full commit hash. "
-                    "Pin .url to a commit with # followed by 40 hexadecimal digits, then update .hash."
+                    "Pin .url to a commit with # followed by 40 hexadecimal digits, then update .hash. Upstream moves must not change this build."
                 )
 
 

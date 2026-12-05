@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Reject stale generated review rules without writing rule.json."""
+"""Reject stale generated review rules without writing rule.json.
+
+The review agent reads the JSON, so it must match the Python source of truth.
+"""
 
 import json
 from pathlib import Path
@@ -15,7 +18,8 @@ def violations(root):
     if not target.is_file() or target.read_text(encoding="utf-8") != expected:
         yield (
             ".opencodereview/rule.json: generated review rules are stale. "
-            "Edit .opencodereview/build_rules.py, then run python3 .opencodereview/build_rules.py and commit both files."
+            "Edit .opencodereview/build_rules.py, then run python3 .opencodereview/build_rules.py and commit both files. "
+            "The review agent must read the rules that the generator defines."
         )
 
 

@@ -26,13 +26,13 @@ def violations(root):
                 number = source.count("\n", 0, match.start()) + 1
                 yield (
                     f"{relative}:{number}: Buffer build omits cell_metrics. "
-                    "Use buildWithComments with .cell_metrics = tui.terminal_cell_metrics in its options."
+                    "Use buildWithComments with .cell_metrics = tui.terminal_cell_metrics in its options. Byte metrics miss the app's grapheme cost."
                 )
         for match in re.finditer(r"\bvaxis\s*\.\s*gwidth\s*\(", source):
             number = source.count("\n", 0, match.start()) + 1
             yield (
                 f"{relative}:{number}: benchmark copies the terminal width adapter. "
-                "Use tui.terminal_cell_metrics instead of vaxis.gwidth."
+                "Use tui.terminal_cell_metrics instead of vaxis.gwidth so the benchmark shares the app's measurement."
             )
         for number, line in enumerate(lines, 1):
             if BYTES_METRICS.search(line):

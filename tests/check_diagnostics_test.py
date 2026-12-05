@@ -38,17 +38,44 @@ class DiagnosticsCheckTest(unittest.TestCase):
         self.assertEqual(self.check("src/persist/sqlite_store.zig", "return diagnostic.fail(.read, cause, @src());"), [])
         self.assertEqual(self.check("src/main.zig", 'test "failure" { _ = diagnostic.fail(.read, cause, @src()); }'), [])
 
-    def check(self, path, text, baseline=None, record_baseline=None):
+    def check(self, path, text, baseline=None, record_baseline=None, oom_baseline=None):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / path
             source.parent.mkdir(parents=True)
             source.write_text(text)
-            for name, counts in ((checker.CATCH_BASELINE, baseline), (checker.RECORD_BASELINE, record_baseline)):
+            for name, counts in ((checker.CATCH_BASELINE, baseline), (checker.RECORD_BASELINE, record_baseline),
+                                 (checker.OOM_BASELINE, oom_baseline)):
                 if counts is not None:
                     (root / "tools").mkdir(exist_ok=True)
                     (root / name).write_text(counts)
             return list(checker.violations(root))
+
+    def test_card_destination_enum_argument_cannot_hide_behind_a_function_count(self):
+        text = """
+fn retry(self: *P) void {
+    self.queueCardDestination() catch |err| switch (err) {
+        error.OutOfMemory => self.failCardDestination(published, .out_of_memory),
+    };
+}
+fn failCardDestination(self: *P, published: *Published, failure: ActionError) void {
+    published.pending_card_destination = null;
+    self.showError(failure);
+}
+"""
+        found = self.check("src/tui/presentation.zig", text,
+                           oom_baseline="1 src/tui/presentation.zig retry\n")
+        self.assertTrue(any("in that prong or its helper" in message for message in found))
+        for recorded in (
+            text.replace("error.OutOfMemory => self.failCardDestination(published, .out_of_memory),",
+                         "error.OutOfMemory => { self.reportFailure(.completion, .admission, err, @src()); "
+                         "self.failCardDestination(published, .out_of_memory); },"),
+            text.replace("self.showError(failure);",
+                         "self.reportFailure(.completion, .admission, error.OutOfMemory, @src()); self.showError(failure);"),
+        ):
+            with self.subTest(recorded=recorded):
+                self.assertFalse(any("in that prong or its helper" in message
+                                     for message in self.check("src/tui/presentation.zig", recorded)))
 
     def test_a_with_diagnostics_wrapper_is_rejected(self):
         # The pair that let writeTrustQuestion drop its Handle after a merge.
@@ -451,7 +478,7 @@ QUEUE = "\n".join((
 
 
 class OutOfMemoryMessageTest(unittest.TestCase):
-    def check(self, text, baseline=""):
+    def check(self, text, baseline="", catch_baseline=""):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "src/tui/presentation.zig"
@@ -459,6 +486,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             source.write_text(text)
             (root / "tools").mkdir()
             (root / checker.OOM_BASELINE).write_text(baseline)
+            (root / checker.OOM_CATCH_BASELINE).write_text(catch_baseline)
             return list(checker.violations(root))
 
     def test_old_accepted_disclosure_without_a_record_is_rejected(self):
@@ -611,7 +639,8 @@ class OutOfMemoryMessageTest(unittest.TestCase):
 
     def test_a_baseline_site_is_allowed_and_a_new_site_in_its_function_is_rejected(self):
         baseline = "1 src/tui/presentation.zig queueRefresh\n"
-        self.assertEqual(self.check(presentation(RECORDING, QUEUE), baseline), [])
+        catch_baseline = "1 src/tui/presentation.zig queueRefresh 226597d11328b0b5\n"
+        self.assertEqual(self.check(presentation(RECORDING, QUEUE), baseline, catch_baseline), [])
         second = QUEUE.replace("        self.prepare();\n", "        if (!self.prepare()) self.showError(.out_of_memory);\n")
         found = self.check(presentation(RECORDING, second), baseline)
         self.assertEqual(len(found), 1)
@@ -633,7 +662,8 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "        self.prepare();",
             "    }",
         ))
-        self.assertEqual(self.check(presentation(RECORDING, moved), baseline), [])
+        catch_baseline = "1 src/tui/presentation.zig queueRefresh 226597d11328b0b5\n"
+        self.assertEqual(self.check(presentation(RECORDING, moved), baseline, catch_baseline), [])
         found = self.check(presentation(RECORDING, QUEUE.replace("queueRefresh", "queueRecoveryCheck")), baseline)
         self.assertEqual(len(found), 2)
         self.assertIn("queueRecoveryCheck shows out_of_memory without a record. Found 1, allowed 0", found[0])

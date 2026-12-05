@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Check direct imports, expensive projections, cache holds, and source scan starts."""
+"""Keep Presentation independent of paint and bound work on frequent paths.
+
+Full projections cost a whole Review scan. Holds protect cached File content
+until its reader finishes. LineOwner distinguishes gap Lines from Hunk Lines.
+A source scan start takes a lease without allocation so it can always queue.
+"""
 
 from pathlib import Path
 import re
@@ -61,7 +66,7 @@ def violations(root):
     for path, lines in zig_files(root, (PRESENTATION,), literals=True):
         for number, line in production(lines):
             if re.search(r'@import\s*\(\s*"(?:vaxis|(?:[^"]*/)?theme\.zig)"\s*\)', line):
-                yield f"{path}:{number}: Presentation imports terminal paint code. Remove this import. Pass ThemeId, not Theme or vaxis, to Presentation."
+                yield f"{path}:{number}: Presentation imports terminal paint code. Remove this import. Pass ThemeId, not Theme or vaxis, to Presentation so state stays independent of terminal paint."
 
     seen = {name: {} for _, _, name, _ in CALLS}
     for path, lines in zig_files(root, ("src/tui",), literals=False):
@@ -95,7 +100,7 @@ def violations(root):
                 # This constructor retains the Session and takes a lease without allocation.
                 if re.fullmatch(r"\.\s*create\s*\(", match.group()) and text[max(body, match.start() - 16):match.start()] == "ScanReviewSource":
                     continue
-                yield f"{path}:{line_of(match.start())}: {fn} allocates or stages a cache build at source scan start. Retain the Session and take a ReadLease through ScanReviewSource.create. Do not allocate or stage a cache build here."
+                yield f"{path}:{line_of(match.start())}: {fn} allocates or stages a cache build at source scan start. Retain the Session and take a ReadLease through ScanReviewSource.create. Do not allocate or stage a cache build here. The scan must queue without an allocation failure."
     for _, allowed, name, _ in CALLS:
         for key in allowed.keys() - seen[name].keys():
             yield f"{key[0]}: {key[1]} no longer calls {name.lower()}. Remove its stale {name} entry from tools/check_tui_boundaries.py."

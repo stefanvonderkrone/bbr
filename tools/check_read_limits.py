@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Require an inclusive byte limit at bounded file reads."""
+"""Require inclusive byte limits because reader limits reject equality.
+
+A file whose size equals the advertised maximum must still be readable.
+Pass one more byte to the reader's exclusive limit.
+"""
 
 from pathlib import Path
 import re

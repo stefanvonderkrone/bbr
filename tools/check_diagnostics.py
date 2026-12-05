@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
+"""Keep a failure's cause and record it once at its boundary.
 
+Dropped causes hide failures. A plain error after a record makes callers
+record twice. Native results and client evidence must pass through their
+owners so records keep the right cause. An out_of_memory message needs its
+record before the message, including a literal passed to a helper in a catch.
+Legacy OOM catches use exact handler fingerprints. A per-function count can
+hide a new missed site when another site in that function gets fixed.
+"""
+
+import hashlib
 from pathlib import Path
 import re
 import sys
@@ -273,6 +283,7 @@ def recording_helpers(text):
 
 OOM_SOURCES = "src/tui/"
 OOM_BASELINE = "tools/oom_message_baseline.txt"
+OOM_CATCH_BASELINE = "tools/oom_catch_baseline.txt"
 OOM_SITE = re.compile(r"(?:\b(?:\w+\s*\.\s*)*[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
 # The rest of a prong pattern list after one of its names, up to its `=>`.
 PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*(?:\w+\s*)?(?:\.\s*\w+)+)*\s*,?\s*=>")
@@ -287,7 +298,8 @@ PLAIN_PREFIX = re.compile(
 BRACKET_GROUP = re.compile(r"\([^()\[\]]*\)|\[[^()\[\]]*\]")
 OOM_FIX = (
     "Call failDroppedInput(err, @src()) for a dropped user input, failMaintenance(step, operation, err, @src()) "
-    "for maintenance work, or reportFailure(operation, phase, err, @src()) before the message."
+    "for maintenance work, or reportFailure(operation, phase, err, @src()) before the message. "
+    "The message alone loses the diagnostic cause."
 )
 OOM_HEADER = (
     "Sites that show out_of_memory without a record, per `path function`. "
@@ -435,7 +447,7 @@ def on_branch(text, position, floor):
     return PLAIN_PREFIX.fullmatch(prefix.replace("\0", "()")) is None
 
 
-def oom_recording_helpers(text, functions, record):
+def oom_recording_helpers(text, functions, record, require_cause=True):
     """The void functions that take an `anyerror` cause and record on every path, such as failDroppedInput.
 
     A record covers the end of the body by the rule of `covers`, and no
@@ -449,7 +461,7 @@ def oom_recording_helpers(text, functions, record):
             pattern = re.compile(record.pattern + r"|\b(?:" + "|".join(sorted(helpers)) + r")\s*\(")
         records = {}
         for name, start, end, returned, parameters in functions:
-            cause = re.search(r":\s*anyerror\b", parameters)
+            cause = not require_cause or re.search(r":\s*anyerror\b", parameters)
             records[name] = records.get(name, True) and bool(returned.strip() == "void" and cause and any(
                 not re.search(r"\breturn\b", text[start + 1 : match.start()])
                 and covers(text, match.start(), end - 1, on_branch(text, match.start(), start))
@@ -461,7 +473,7 @@ def oom_recording_helpers(text, functions, record):
         helpers |= found
 
 
-def bare_out_of_memory(text):
+def bare_out_of_memory(text, require_cause=True):
     """The offset and the function of each site that shows `out_of_memory` without a record.
 
     A site is an `.out_of_memory` value, or a use of a wrapper. A wrapper is a
@@ -479,7 +491,7 @@ def bare_out_of_memory(text):
     def declared(position):
         return re.search(r"\bfn\s+$", text[max(0, position - 8) : position]) is not None
 
-    record = oom_recording_helpers(text, functions, OOM_RECORD)
+    record = oom_recording_helpers(text, functions, OOM_RECORD, require_cause)
     starts = []
     for match in record.finditer(text):
         function = owner(match.start())
@@ -552,6 +564,57 @@ def bare_out_of_memory_changes(root):
             yield (
                 f"{path}: {function} shows out_of_memory without a record. Found {len(lines)}, allowed {allowed}. "
                 f"Lower its count in {OOM_BASELINE} to {len(lines)}."
+            )
+
+
+def oom_catch_sites(root):
+    """Unrecorded OOM catch values, keyed by function and exact handler text.
+
+    A helper can record without an anyerror parameter. Its record must cover
+    every path. Fingerprints exclude comments and whitespace but include the
+    whole handler, so fixing a sibling cannot pay for a new unrecorded catch.
+    """
+    found = {}
+    for path, lines in zig_files(root, ("src",), literals=False):
+        if not path.as_posix().startswith(OOM_SOURCES):
+            continue
+        text, line_of = joined(production(lines))
+        spans = [(match.end(), handler_end(text, match.end())) for match in NESTED_CATCH.finditer(text)]
+        for position, function in bare_out_of_memory(text, require_cause=False):
+            if not OOM_SITE.match(text, position):
+                continue
+            handlers = [(start, end) for start, end in spans if start <= position < end]
+            if not handlers:
+                continue
+            start, end = max(handlers)
+            normalized = re.sub(r"\s+", "", text[start:end])
+            fingerprint = hashlib.sha256(normalized.encode()).hexdigest()[:16]
+            key = f"{path} {function} {fingerprint}"
+            found.setdefault(key, []).append(line_of(position))
+    return found
+
+
+def oom_catch_changes(root):
+    baseline = count_baseline.read(root / OOM_CATCH_BASELINE)
+    found = oom_catch_sites(root)
+    function_baseline = count_baseline.read(root / OOM_BASELINE)
+    function_sites = bare_out_of_memory_counts(root)
+    for key in sorted(set(baseline) | set(found)):
+        allowed = baseline.get(key, 0)
+        lines = found.get(key, [])
+        path, function, fingerprint = key.split()
+        if len(lines) > allowed:
+            function_key = f"{path} {function}"
+            if len(function_sites.get(function_key, [])) > function_baseline.get(function_key, 0):
+                continue  # The function-count check already reports this failure.
+            yield (
+                f"{path}:{lines[-1]}: {function} passes out_of_memory in a catch without a record "
+                f"in that prong or its helper. {OOM_FIX}"
+            )
+        elif len(lines) < allowed:
+            yield (
+                f"{path}: {function} catch {fingerprint} has fewer unrecorded OOM sites. "
+                f"Lower or remove its count in {OOM_CATCH_BASELINE}. Keep the baseline limited to legacy failures."
             )
 
 
@@ -638,14 +701,14 @@ def violations(root):
                 f"{path}:{number}: a direct sleep/await catch does not name error.Canceled. "
                 "Use catch |err| switch (err) with an error.Canceled prong. "
                 "Propagate cancellation, call io.recancel(), or use unreachable only under blocked cancel protection. "
-                "Do not hide cancellation in else."
+                "Do not hide cancellation in else. A dropped cancellation loses the signal at the next cancellation point."
             )
         for number, line in production_lines:
             declaration = re.search(r"\bfn\s+(\w+)\s*\(", line)
             if declaration:
                 owner = declaration[1]
             if STANDARD_LOG.search(line):
-                yield f"{path}:{number}: use a diagnostic Handle or a pure diagnostic Failure, not std.log."
+                yield f"{path}:{number}: use a diagnostic Handle or a pure diagnostic Failure, not std.log. The opt-in Sink owns private failure records."
             cli_site = (
                 str(path) in ("src/main.zig", "src/completion.zig")
                 or str(path).startswith("src/api/")
@@ -665,7 +728,7 @@ def violations(root):
                     f"Give {base} a required diagnostics.Handle parameter, so no caller can drop it with a silent `.{{}}`."
                 )
             if str(path) == "src/main.zig" and re.search(r"\bstd\.process\.exit\s*\(", line) and owner != "exitFailure":
-                yield f"{path}:{number}: use exitFailure with the real cause and @src() before an error exit."
+                yield f"{path}:{number}: use exitFailure with the real cause and @src() before an error exit so the failure has one record."
         if str(path) == CLIENT:
             for number in unnoted_client_returns(production_lines):
                 yield (
@@ -674,10 +737,11 @@ def violations(root):
                 )
         if str(path) == "src/persist/sqlite_store.zig":
             for number in unwrapped_sqlite_results(production_lines):
-                yield f"{path}:{number}: pass the SQLite result through SqliteStore.native before conversion or disposal."
+                yield f"{path}:{number}: pass the SQLite result through SqliteStore.native before conversion or disposal so the native cause reaches the boundary record."
     for ratchet in RATCHETS:
         yield from ratchet_changes(root, ratchet)
     yield from bare_out_of_memory_changes(root)
+    yield from oom_catch_changes(root)
     for path, lines in zig_files(root, ("src",), literals=True):
         for number, line in enumerate(lines, 1):
             if "bbr-submit-response.log" in line:

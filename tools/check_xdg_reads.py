@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when Zig source outside src/xdg.zig reads an XDG base directory variable."""
+"""Resolve XDG bases through one owner so empty or relative paths never become homes."""
 
 from pathlib import Path
 import re

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Reject source files with tests outside the explicit test import chain."""
+"""Reject source tests outside the explicit import chain.
+
+An unreferenced test can compile in its file but never run in the test gate.
+"""
 
 from pathlib import Path
 import re
@@ -49,7 +52,7 @@ def violations(root):
         yield (
             f"{path}: tests have no explicit import chain from src/root.zig or src/main.zig. "
             'Add test { _ = @import("relative/path.zig"); } in a reached file of the same module. '
-            "A normal import does not satisfy this check."
+            "A normal import does not satisfy this check. An unreachable test never runs in the test gate."
         )
 
 
