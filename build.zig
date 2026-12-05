@@ -266,6 +266,10 @@ pub fn build(b: *std.Build) void {
     action_errors.addFileArg(b.path("tools/check_action_errors.py"));
     action_errors.addDirectoryArg(b.path("."));
     test_step.dependOn(&action_errors.step);
+    const tui_boundaries = b.addSystemCommand(&.{"python3"});
+    tui_boundaries.addFileArg(b.path("tools/check_tui_boundaries.py"));
+    tui_boundaries.addDirectoryArg(b.path("."));
+    test_step.dependOn(&tui_boundaries.step);
     const task_spawns = b.addSystemCommand(&.{"python3"});
     task_spawns.addFileArg(b.path("tools/check_task_spawns.py"));
     task_spawns.addDirectoryArg(b.path("."));

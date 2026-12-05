@@ -62,6 +62,25 @@ class NavigationFieldsTest(unittest.TestCase):
         self.assertIn("`saved` of `Outer`", found[1])
         self.assertIn("`nav` of `an anonymous container`", found[2])
 
+    def test_a_field_type_split_across_lines_is_rejected(self):
+        found = self.check(
+            "const Kept = struct {\n"
+            "    saved:\n"
+            "        ?nav_mod.\n"
+            "        Nav = null,\n"
+            "    other:\n"
+            "        Nav,\n"
+            "};\n"
+        )
+        self.assertEqual([message.split(":")[1] for message in found], ["2", "5"])
+        self.assertIn("Store a frame.NavigationAnchor", found[0])
+
+    def test_a_split_parameter_is_not_a_field(self):
+        self.assertEqual(self.check(
+            "fn draw(\n nav:\n Nav,\n) void {}\n"
+            "const Kept = struct {\n anchor:\n frame.NavigationAnchor,\n};\n"
+        ), [])
+
     def test_tagged_packed_file_and_multiline_default_fields_are_rejected(self):
         found = self.check(
             "kept: Nav,\n"

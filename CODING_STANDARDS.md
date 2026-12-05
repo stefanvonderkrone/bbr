@@ -107,19 +107,6 @@ A change to the key handler of an Overlay that reads keys outside the Keymap cha
 
 No check: the fixed sections are text that no compile check ties to the key handlers. Related checked rule: [Help Overlay sections](docs/rules/tui-state.md#help-overlay-sections).
 
-### Presentation imports no vaxis and no Theme
-
-`presentation.zig` does not import vaxis or `theme.zig`.
-The Theme reaches Presentation only as a `ThemeId`.
-
-No check: `presentation.zig` imports `keymap.zig`, and `keymap.zig` imports vaxis, so an import check would see vaxis in the import graph. Related checked rule: none.
-
-### No full projection on a frequent path
-
-Production code does not call `projectRanges` on a frequent path other than the ones that exist.
-
-No check: the compile error covers only the full projection, and no check knows which path is frequent. Related checked rule: [Search range projection](docs/rules/tui-state.md#search-range-projection).
-
 ### Destination fields belong to builds that open an occurrence
 
 A build kind that does not open an occurrence reads no destination field.
@@ -136,16 +123,8 @@ No check: the check needs a reason for the entry, but it cannot judge the reason
 ### No row number in state that outlives its Frame
 
 State that outlives its Frame holds no row number in a `usize` field, such as the old `origin` and `VersionRestoration.visual_row`.
-A `Nav` field whose type spans lines follows the Navigation across Frames rule too.
 
-No check: a line check cannot tell a row number from another `usize`, and it reads a `Nav` field type only on one line. Related checked rule: [Navigation across Frames](docs/rules/tui-state.md#navigation-across-frames).
-
-### A source scan starts without an allocation
-
-The start of a Review Search source scan, `maybeQueueReviewSourceScan` and `ScanReviewSource.create`, allocates from no allocator.
-It also stages no cache build, because the lease of the scan keeps its File. The test "M21 kernel Review Search starts a source scan without superseding a cache build in flight" fails when the start stages a cache build while a cache update is pending, whatever its allocator.
-
-No check: the test "M21 kernel Review Search starts a source scan when no allocation succeeds" fails only when a failed allocation from the Presentation allocator stops the start. An allocation from `std.heap.page_allocator` or from the Session allocator passes it, and so does an allocation whose failure the start ignores. A `catch` makes any allocation compile in a function that returns no error union. Related checked rule: [Review Search source scan failures](docs/rules/tui-state.md#review-search-source-scan-failures).
+No check can tell a row number from another `usize`. Related checked rule: [Navigation across Frames](docs/rules/tui-state.md#navigation-across-frames).
 
 ### Maintenance work keeps the shown message
 
@@ -212,7 +191,6 @@ No check: the tests cover only the current retries. `tools/check_diagnostics.py`
 
 ### Make Line row identities through LineOwner.of
 
-No code writes a literal `.{ .hunk_line = line }` that bypasses `LineOwner.of`.
 No new `*const bbr.diff.Line` field outlives its Frame.
 
 No check: a field check cannot tell a Hunk Line from a gap Line, because both have the type `*const bbr.diff.Line`. Every existing Line pointer field is Frame-scoped or holds only Hunk Lines, so each existing field would be an exception. Related checked rule: [Row identity across Buffer builds](docs/rules/tui-state.md#row-identity-across-buffer-builds).
@@ -228,9 +206,3 @@ No check: a check would have to know every request that can reach the queue. Rel
 A surface that reads File content from the cache keeps that File out of eviction while it shows it. The DiffPane does this through the cache focus, and the Review Search Preview through its hold. A cache update evicts every other inactive File, and nothing acquires a File again only because a surface reads it.
 
 No check: a check cannot tell which projection field a painter reads as File content. Related checked rule: [Review Search Preview hold](docs/rules/tui-state.md#review-search-preview-hold).
-
-### Every scan hold site asks needsScanHold
-
-A site that adds a Review Search scan hold decides it through `ReviewSearchState.needsScanHold`. A hold that the site adds on its own can land on a File whose scan is not due. No scan then releases that hold, and the cache budget no longer covers the File.
-
-No check: a check would have to know every path that reaches `enrichment.hold` for Review Search. Related checked rule: [Review Search scan hold](docs/rules/tui-state.md#review-search-scan-hold).

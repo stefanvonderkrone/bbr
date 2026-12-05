@@ -10,6 +10,38 @@ The choice of that path stays in [the coding standard](../../CODING_STANDARDS.md
 
 Enforcement: `tools/check_action_errors.py` requires a nonempty comment beside or directly above each `withErrorOrigin` call in the Presentation body and other `src/tui/` files. It does not check the meaning of the comment. Free test helpers outside Presentation are exempt. `tests/check_action_errors_test.py` and `tests/source_lines_test.py` test the check and its comment reader. `zig build test` runs the check and tests.
 
+## Presentation imports no vaxis and no Theme
+
+The Theme reaches Presentation only as a `ThemeId`.
+This boundary keeps terminal paint code outside Presentation.
+
+Enforcement: `tools/check_tui_boundaries.py` rejects direct imports of vaxis and `theme.zig` in `src/tui/presentation.zig`. It does not follow transitive imports. `tests/check_tui_boundaries_test.py` tests the check. `zig build test` runs both.
+
+## No full projection on a frequent path
+
+A new caller needs a review of its cost before its allowlist entry changes.
+
+Enforcement: `tools/check_tui_boundaries.py` permits one `projectRanges` call per caller in its `PROJECTIONS` allowlist. It scans `src/tui/` outside test blocks and test files. It rejects a new caller, a second call, or a stale entry. `tests/check_tui_boundaries_test.py` tests the check. `zig build test` runs both.
+
+## Every scan hold site asks needsScanHold
+
+The allowlist reasons distinguish scan holds, the Preview hold, and a test fixture.
+The [surface protection standard](../../CODING_STANDARDS.md#a-surface-that-shows-file-content-protects-it-from-eviction) still covers a new reader of File content.
+
+Enforcement: `tools/check_tui_boundaries.py` permits one `enrichment.hold` call per caller in its `HOLDS` allowlist. It scans `src/tui/` outside test blocks and test files. It rejects a new caller, a second call, or a stale entry. It does not prove that the caller uses the correct guard. `tests/check_tui_boundaries_test.py` tests the check. `zig build test` runs both.
+
+## A source scan starts without an allocation
+
+The lease of the scan keeps its File, so the start needs no cache build.
+
+Enforcement: `tools/check_tui_boundaries.py` rejects direct allocator names, allocation calls, and cache staging calls in `maybeQueueReviewSourceScan` and `ScanReviewSource.create`. It permits the allocation-free `ScanReviewSource.create` call. It does not follow helper calls. `tests/check_tui_boundaries_test.py` tests the check. `zig build test` runs both. The source scan failure tests below check the runtime behavior.
+
+## Make Line row identities through LineOwner.of
+
+A gap Line needs its File, side, and line number instead of a Hunk Line pointer.
+
+Enforcement: `tools/check_tui_boundaries.py` rejects a `.hunk_line =` assignment outside `LineOwner.of` in `src/tui/`. It skips test blocks and test files. `tests/check_tui_boundaries_test.py` tests the check. `zig build test` runs both. The [coding standard](../../CODING_STANDARDS.md#make-line-row-identities-through-lineownerof) covers the lifetime of Line pointer fields.
+
 ## Resize and Composer footer
 
 A terminal resize invalidates the painted revision, also when the size does not change.
@@ -269,7 +301,7 @@ It waits in its own slot, `Presentation.queued_source_scan`, because at most one
 An enrichment build records whether Review Search holds each File, and its worker counts that hold when it previews the cache budget.
 Admission takes the recorded hold, and it retries the build when the current decision of `reviewSearchHolds` differs, because a query or Overlay change can change the decision without a Storage change.
 
-Enforcement: "M21 kernel Review Search starts a source scan when no allocation succeeds" in `src/tui/presentation.zig` fails when a failed allocation from the Presentation allocator stops the start of a source scan. It also fails when the stop goes through a `catch` that returns. Other tests in that file check the retry, the stop, and the rollback: "M21 kernel Review Search scans a File again after its source scan fails", "M21 kernel Review Search gives up on a File after its second failed source scan", "M21 kernel Review Search stops its source scans after it gives up on a File", "M21 authored failed source scan retries after reopening Review Search", "M21 kernel Review Search keeps the given-up Files of a query edit that rolls back", and "M21 kernel Review Search resumes the retry of a query edit that rolls back". The test "M21 kernel Review Search starts no source scan before its first query publishes" fails when a source scan starts before the first query results publish. "M21 kernel Review Search starts no source scan while a query edit is pending" fails when a source scan starts while the results of the previous query show. "Review recovery a Review Search query retry clears its failed scan error" fails when the reopened Overlay drops the edited query or does not queue its scan at the next event. It also fails when the Overlay shows the edited query over the previous results without the pending mark. "M21 kernel Review Search keeps an older message when a reopened query retry succeeds" fails when the successful retry clears a message that it did not set. "M21 kernel Review Search starts its source scans after first query results without a match" fails when results without a match start no source scan. "M21 kernel Review Search starts a source scan without superseding a cache build in flight" fails when the start of a source scan stages a cache build while a cache update is pending. The test "M21 kernel Review Search admits an enrichment with the hold that its build counted" fails when admission takes a hold that the build did not count. `zig build test` runs them. An allocation from another allocator is a convention, in [CODING_STANDARDS.md](../../CODING_STANDARDS.md#a-source-scan-starts-without-an-allocation).
+Enforcement: the `M21 kernel`, `M21 authored`, and `Review recovery` source scan tests in `src/tui/presentation.zig` check retry, stop, rollback, and cache hold behavior. `zig build test` runs them. [The source scan start check](#a-source-scan-starts-without-an-allocation) rejects direct allocation and cache staging.
 
 ## Search occurrence index mapping
 
@@ -294,7 +326,7 @@ The Buffer Search input holds the place where it opened as `input.start`, and no
 When the Frame lost that row, Escape puts the cursor at the top of the Buffer.
 A `Nav` struct field sits only beside the rows of its own Frame, in `frame.Projection`, `Published`, and `ReviewProjection`.
 
-Enforcement: `tools/check_navigation_fields.py`, run by `zig build test`. The `M21 kernel Buffer Search input Escape` tests in `src/tui/presentation.zig`, run by `zig build test`, check the return to the start after rows change above it.
+Enforcement: `tools/check_navigation_fields.py` rejects a `Nav` field outside its Frame owners, also when the type spans lines. `tests/check_navigation_fields_test.py` tests the check. The `M21 kernel Buffer Search input Escape` tests in `src/tui/presentation.zig` check the return to the start after rows change above it. `zig build test` runs the check and tests.
 
 ## Row identity across Buffer builds
 
@@ -356,4 +388,4 @@ A `scanned` or `given_up` File gets no scan hold until the results of a new quer
 `ReviewSearchState.needsScanHold` makes this decision for every site that adds a scan hold: admission through `reviewSearchHolds`, and opening or a query change through `holdReviewSearchFiles`.
 Otherwise a scanned File that the Preview acquires again, or that the Overlay holds again when it opens, keeps a hold that no scan releases, and the cache budget no longer covers it.
 
-Enforcement: the tests "M21 kernel a scanned File that the Review Search Preview acquires again is evictable after the selection leaves it" and "M21 kernel reopening Review Search holds no File that its query already scanned" in `src/tui/presentation.zig`, run by `zig build test`. [The coding standard](../../CODING_STANDARDS.md#every-scan-hold-site-asks-needsscanhold) covers a new site that adds a scan hold.
+Enforcement: the tests "M21 kernel a scanned File that the Review Search Preview acquires again is evictable after the selection leaves it" and "M21 kernel reopening Review Search holds no File that its query already scanned" in `src/tui/presentation.zig`, run by `zig build test`. [The hold caller check](#every-scan-hold-site-asks-needsscanhold) covers a new site that adds a scan hold.
