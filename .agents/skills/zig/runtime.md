@@ -3,7 +3,7 @@
 ## Concurrent work
 
 Use `std.Io` and `std.Io.Threaded` for I/O and concurrency.
-Use the Io vtable's `async`, `concurrent`, or `groupAsync` operations rather than `std.Thread.Pool`.
+Use `std.Io` operations rather than `std.Thread.Pool`.
 
 `std.Io.concurrent(fn, args)` copies the argument tuple by value.
 A slice copies only its header. Pass owned data or keep its backing storage alive through the task.
@@ -22,7 +22,7 @@ Give workers `std.heap.page_allocator`, keep `gpa` on the main thread, and trans
 ## HTTP clients
 
 `std.http.Client.fetch` returns a status and streams the body to a writer.
-Use an allocating writer through `.response_writer = &aw.writer`, then take `aw.toOwnedSlice()`.
+Use an allocating writer through `.response_writer = &aw.writer`, then call `std.Io.Writer.Allocating.toOwnedSlice`.
 The client takes `.allocator` and `.io`. Classify a status with `status.class()`.
 
 Share the Client, not a Request.
@@ -47,8 +47,8 @@ An exhaustive tagged-union switch must omit an `else` branch.
 ## C object lifetimes
 
 An arbitrary integer converted to a function pointer can fail the alignment check.
-This affects the `SQLITE_TRANSIENT` sentinel cast.
-Use `null` for `SQLITE_STATIC` only when the bound bytes remain alive through `sqlite3_step` and statement finalization.
+This affects the `c.SQLITE_TRANSIENT` sentinel cast.
+Use `null` for `c.SQLITE_STATIC` only when the bound bytes remain alive through `sqlite3_step` and statement finalization.
 
 Destroy cached tree-sitter queries and runtime packages before closing their UserGrammar dynamic library.
 Their language pointers depend on the loaded library.

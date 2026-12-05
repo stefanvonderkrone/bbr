@@ -77,12 +77,12 @@ Enforcement: `CheckersTest` in `tests/source_lines_test.py`, run by `zig build t
 
 ## Code names in rule docs
 
-A backticked dotted code name in `AGENTS.md`, `CODING_STANDARDS.md`, or `docs/rules/*.md` names current Zig code.
+A code name in a code span names current Zig code.
 Each segment names an identifier in `src/`.
 When the second-to-last segment names a struct, union, or enum, its body contains the final segment.
 Use the full `std` prefix for standard library names.
 
-Enforcement: `tools/check_doc_symbols.py` and `tests/check_doc_symbols_test.py` run under `zig build test`. CI also runs the checker directly. The checker skips fenced code blocks, file names, and names that start with `std`, `vaxis`, `zf`, or `c`. It skips the generic `error.X` placeholder. It drops a leading `bbr` or `tui` segment. Comments and string literals supply no identifiers. The checker does not see undotted names or names outside the listed docs. A name occurrence in a container body satisfies the check, even when that occurrence declares no member. The checker does not resolve imports or distinguish containers with the same name. A generic type is a function that returns a `struct`. The checker does not read it as a container. It checks the members of a generic type only as identifiers. The checker fails on a missing `AGENTS.md`, a missing `CODING_STANDARDS.md`, or an empty `docs/rules/`. It does not see a short `std` name whose segments all name identifiers in `src/`.
+Enforcement: `tools/check_doc_symbols.py` and `tests/check_doc_symbols_test.py` run under `zig build test`. The checker reads `AGENTS.md`, `CODING_STANDARDS.md`, `ZIG.md`, `GLOSSARY-MAP.md`, `docs/rules/*.md`, `src/*/GLOSSARY.md`, `src/*/IMPLEMENTATION.md`, and Markdown under `.agents/skills/zig`, `.agents/skills/verify-bbr`, and `skills/bbr`. It checks dotted and undotted names, and leading-dot tags. It skips fenced blocks, file names, external module prefixes, and the generic `error.X` placeholder. Non-source names have exact document-scoped exceptions with reasons in `tools/doc_symbols_allowlist.txt`. It checks identifiers and container body tokens, not declarations, import resolution, or prose claims. Containers with the same name share their tokens. Generic types get only identifier checks. Comments and string literals supply no names.
 
 ## Compile claims in Enforcement paragraphs
 

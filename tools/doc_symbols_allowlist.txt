@@ -1,0 +1,87 @@
+# Exact document path | non-source name | reason
+# Keep exceptions local to one document. Do not list removed source identifiers.
+AGENTS.md | wontfix | Local ticket state.
+CODING_STANDARDS.md | NEAREST | Python checker table in tools/check_search_index.py.
+docs/rules/build-and-checks.md | SHA256SUMS | Release asset name.
+docs/rules/build-and-checks.md | addBenchmark | Build helper in build.zig, outside src.
+docs/rules/build-and-checks.md | dependOn | Standard library build step method.
+docs/rules/build-and-checks.md | test_step | Local variable in build.zig, outside src.
+docs/rules/build-and-checks.md | addRunArtifact | Standard library build method.
+docs/rules/build-and-checks.md | addExecutable | Standard library build method.
+docs/rules/build-and-checks.md | python3 | Test runner command.
+docs/rules/build-and-checks.md | test_support_files | Build table in build.zig, outside src.
+docs/rules/build-and-checks.md | addTestScripts | Build helper in build.zig, outside src.
+docs/rules/build-and-checks.md | zig_files | Python helper in tools/source_lines.py.
+docs/rules/build-and-checks.md | NO_ZIG_SOURCE | Python checker table in tests/source_lines_test.py.
+docs/rules/build-and-checks.md | CheckersTest | Python test class in tests/source_lines_test.py.
+docs/rules/build-and-checks.md | .splitlines | Python string method.
+docs/rules/build-and-checks.md | MARKDOWN_READERS | Python checker table in tests/source_lines_test.py.
+docs/rules/build-and-checks.md | PATH | Environment variable.
+docs/rules/build-and-checks.md | cli_env | Python helper in tests/cli_env.py.
+docs/rules/cli.md | XDG_CONFIG_HOME | Environment variable.
+docs/rules/cli.md | XDG_DATA_HOME | Environment variable.
+docs/rules/cli.md | XDG_STATE_HOME | Environment variable.
+docs/rules/cli.md | VERB | Command syntax placeholder.
+docs/rules/diagnostics.md | NotOpenForWriting | Standard library native error name.
+docs/rules/diagnostics.md | task_diagnostics | Example of a forbidden task wrapper receiver name.
+docs/rules/diagnostics.md | XWithDiagnostics | Forbidden naming pattern, not a current declaration.
+docs/rules/diagnostics.md | X | Naming pattern placeholder.
+docs/rules/diagnostics.md | WithDiagnostics | Forbidden name suffix, not a declaration.
+docs/rules/tui-state.md | review_selected | The rule explicitly says this field does not exist.
+docs/rules/tui-state.md | NEAREST | Python checker table in tools/check_search_index.py.
+ZIG.md | std_dir | Field in zig env output.
+ZIG.md | global_cache_dir | Field in zig env output.
+src/bitbucket/GLOSSARY.md | check24 | Example Workspace slug.
+src/bitbucket/GLOSSARY.md | BITBUCKET_USERNAME | Environment variable.
+src/bitbucket/GLOSSARY.md | BITBUCKET_TOKEN | Environment variable.
+src/bitbucket/GLOSSARY.md | BITBUCKET_WORKSPACE | Environment variable.
+src/bitbucket/GLOSSARY.md | BBR_PROFILE | Environment variable.
+src/git/GLOSSARY.md | url.insteadof | Git configuration key.
+src/tui/GLOSSARY.md | N | Keyboard input.
+src/tui/GLOSSARY.md | hjkl | Keyboard inputs.
+src/tui/GLOSSARY.md | gg | Keyboard input.
+src/tui/GLOSSARY.md | G | Keyboard input.
+src/tui/GLOSSARY.md | zz | Keyboard input.
+src/bitbucket/IMPLEMENTATION.md | check24 | Workspace slug in recorded API measurements.
+.agents/skills/zig/SKILL.md | std_dir | Field in zig env output.
+.agents/skills/zig/build-performance.md | minimum_zig_version | Package manifest field outside src.
+.agents/skills/zig/errors.md | X | Error name placeholder.
+.agents/skills/zig/stdlib.md | O_NONBLOCK | System open flag.
+.agents/skills/verify-bbr/SKILL.md | PATH | Environment variable.
+.agents/skills/verify-bbr/SKILL.md | HOME | Environment variable.
+.agents/skills/verify-bbr/SKILL.md | LANG | Environment variable.
+.agents/skills/verify-bbr/SKILL.md | TERM | Environment variable.
+.agents/skills/verify-bbr/SKILL.md | XDG_STATE_HOME | Environment variable.
+.agents/skills/verify-bbr/SKILL.md | VERIFY_OLD | Fixture environment variable.
+.agents/skills/verify-bbr/SKILL.md | VERIFY_NEW | Fixture environment variable.
+.agents/skills/verify-bbr/SKILL.md | VERIFY_NOTES | Fixture environment variable.
+.agents/skills/verify-bbr/SKILL.md | BBR_VERIFY_RUN | Control helper environment variable.
+.agents/skills/verify-bbr/SKILL.md | F | Keyboard input.
+.agents/skills/verify-bbr/SKILL.md | C | Keyboard input.
+.agents/skills/verify-bbr/SKILL.md | I | Keyboard input.
+.agents/skills/verify-bbr/SKILL.md | Escape | Keyboard input.
+.agents/skills/verify-bbr/SKILL.md | doctor | Python control helper command.
+.agents/skills/verify-bbr/SKILL.md | restart | Python control helper command.
+.agents/skills/verify-bbr/features/README.md | VERIFY_NEW | Fixture environment variable.
+.agents/skills/verify-bbr/features/README.md | Gotchas | Required document heading.
+.agents/skills/verify-bbr/features/drafts.md | C | Keyboard input.
+.agents/skills/verify-bbr/features/drafts.md | I | Keyboard input.
+.agents/skills/verify-bbr/features/drafts.md | F | Keyboard input.
+.agents/skills/verify-bbr/features/drafts.md | VERIFY_NEW | Fixture environment variable.
+.agents/skills/verify-bbr/features/drafts.md | VERIFY_DISCARD_DRAFT | Fixture environment variable.
+.agents/skills/verify-bbr/features/help.md | X | Keyboard input in a help fixture.
+.agents/skills/verify-bbr/features/local-diff.md | F | Keyboard input.
+.agents/skills/verify-bbr/features/local-diff.md | VERIFY_OLD | Fixture environment variable.
+.agents/skills/verify-bbr/features/local-diff.md | VERIFY_NEW | Fixture environment variable.
+.agents/skills/verify-bbr/features/search.md | N | Keyboard input.
+.agents/skills/verify-bbr/features/search.md | Escape | Keyboard input.
+.agents/skills/verify-bbr/features/search.md | VERIFY_NOTES | Fixture environment variable.
+skills/bbr/SKILL.md | Resolve | Domain action, not a code identifier.
+skills/bbr/SKILL.md | whoami | CLI verb, stored as a string.
+skills/bbr/SKILL.md | Jorg | Example account search text.
+skills/bbr/SKILL.md | Jörg | Example account search text.
+skills/bbr/SKILL.md | Mueller | Example account search text.
+skills/bbr/SKILL.md | Müller | Example account search text.
+skills/bbr/VERBS.md | REPO | Command syntax placeholder.
+skills/bbr/VERBS.md | UUID | Command syntax placeholder.
+skills/bbr/VERBS.md | whoami | CLI verb, stored as a string.

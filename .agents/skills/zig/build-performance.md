@@ -3,7 +3,7 @@
 ## Native dependency builds
 
 Pin exact dependency commits and hashes in `build.zig.zon`.
-Set `minimum_zig_version`. libvaxis dependencies can require `b.lazyDependency`.
+Set `minimum_zig_version`. libvaxis dependencies can require `std.Build.lazyDependency`.
 
 For Linux C dependency failures, check feature macros and platform-specific source files in `build.zig`.
 Keep `-D_DEFAULT_SOURCE` on the tree-sitter runtime compiled with `-std=c11`.

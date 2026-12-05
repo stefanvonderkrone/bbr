@@ -6,7 +6,7 @@ blobs) from a DiffSource into the Line model that both anchoring and rendering d
 ## Language
 
 **DiffSource**:
-Where the unified diff text comes from: `bitbucket` (a RawDiff from the API) or `local` (a `git diff` between two Refs). Both feed the same parser, so all rendering and comment UI is source-agnostic.
+The seam that reads unified diff text through `DiffSource.read`. A Bitbucket adapter supplies a RawDiff. A Git adapter supplies the diff between two Refs. Both feed the same parser. DiffSource is not a tagged union.
 _Avoid_: provider, backend, origin.
 
 **Diff**:
@@ -38,11 +38,11 @@ What happened to a Line: `context` (unchanged Hunk content or full-content gap),
 _Avoid_: unchanged (use `context`), insert/delete, type.
 
 **IntraLineSegment**:
-A run of characters within a changed Line tagged `changed` or `unchanged`, computed by a local word-level diff over adjacent removed/added pairs. Drives the emphasized background. Purely cosmetic — never affects anchoring.
+A run of characters within a changed Line, represented by `intraline.Segment`. Its `emphasis` flag selects the emphasized background. A local word-level diff over adjacent removed and added pairs computes the segments. The segments never affect anchoring.
 _Avoid_: token (that's a highlighting term), span (that's a highlight capture), word.
 
 **Fold**:
-A collapsed run of far-from-change `context` Lines in `Changes` scope, shown as an expandable marker. Expansion reveals already-loaded lines; it never refetches.
+A collapsed run of far-from-change `context` Lines in `Scope.changes`, shown as an expandable marker. Expansion reveals loaded lines. It never fetches them again.
 _Avoid_: collapse, gap, hidden region.
 
 **Buffer**:
@@ -50,9 +50,9 @@ The flattened, ordered rows the DiffPane walks. By default it projects the whole
 _Avoid_: file (that's the domain entity), view, page.
 
 **Layout**:
-How a Buffer is arranged on screen: `Unified` (one column, removed above added) or `SideBySide` (old left, new right). One of the two orthogonal view axes.
+How a Buffer is arranged on screen. `Layout.unified` has one column, with removed Lines above added Lines. `Layout.side_by_side` has the old side on the left and the new side on the right. Layout and Scope are independent axes.
 _Avoid_: mode, split, inline.
 
 **Scope**:
-How much of a File a Buffer shows: `Changes` (hunks + context, with Folds) or `WholeFile` (every line of the file, changes inline — the hunks spliced into the file blob). The other orthogonal view axis. The UI cycles a third intermediate — *fetched-whole*, every fetched line with no folds — which is `Changes` unfolded; it's a rendering stop on the way to `WholeFile`, not a distinct model state, and `WholeFile` falls back to it until the blob loads.
+How much of a File a Buffer shows. `Scope.changes` shows Hunks and context with Folds. `Scope.fetched` shows every fetched Line without Folds. `Scope.whole` shows the full File content with the Hunks inserted. Whole scope falls back to fetched content until the blob loads.
 _Avoid_: view mode, filter, range.

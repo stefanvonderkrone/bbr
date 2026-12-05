@@ -13,7 +13,7 @@ A tree-sitter language definition plus its highlight query, selected for a File 
 _Avoid_: language (ambiguous), parser (that's the runtime object), syntax.
 
 **BuiltInGrammar**:
-A pinned Grammar shipped with bbr. The initial set is tsx/jsx, css, go, bash, json, and yaml.
+A pinned Grammar shipped with bbr. `BuiltInGrammar` defines the current set. The JSX extension selects `BuiltInGrammar.javascript`, not a separate JSX Grammar.
 _Avoid_: bundled grammar, default grammar, native grammar.
 
 **UserGrammar**:

@@ -17,7 +17,7 @@ class DocSymbolsTest(unittest.TestCase):
             for name, text in (files or {}).items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(text, encoding="utf-8")
-            for required in ("AGENTS.md", "CODING_STANDARDS.md", "docs/rules/fixture.md"):
+            for required in ("AGENTS.md", "CODING_STANDARDS.md", "ZIG.md", "GLOSSARY-MAP.md", "docs/rules/fixture.md"):
                 if required not in missing:
                     (root / required).parent.mkdir(parents=True, exist_ok=True)
                     (root / required).write_text("", encoding="utf-8")
@@ -110,6 +110,36 @@ class DocSymbolsTest(unittest.TestCase):
     def test_missing_name_in_coding_standards_fails(self):
         result = self.check("Use `Missing.member`.\n", "", path="CODING_STANDARDS.md")
         self.assert_rejected(result, "Missing.member", "CODING_STANDARDS.md:1")
+
+    def test_removed_undotted_names_fail_in_all_document_groups(self):
+        for path in (
+            "ZIG.md", "GLOSSARY-MAP.md", "src/diff/GLOSSARY.md", "src/tui/IMPLEMENTATION.md",
+            ".agents/skills/zig/runtime.md", ".agents/skills/verify-bbr/features/search.md",
+            "skills/bbr/SKILL.md",
+        ):
+            with self.subTest(path=path):
+                result = self.check("Use `RemovedName`.\n", "// RemovedName\n", path=path)
+                self.assert_rejected(result, "RemovedName", f"{path}:1")
+
+    def test_error_set_members_and_enum_tags_have_an_owner(self):
+        for declaration in ("error", "enum "):
+            with self.subTest(declaration=declaration):
+                result = self.check(
+                    "Use `ApiError.Removed`.\n",
+                    f"const ApiError = {declaration}{{ Current }};\nconst Removed = 0;\n",
+                )
+                self.assert_rejected(result, "ApiError.Removed")
+
+    def test_leading_dot_tag_must_exist(self):
+        self.assert_rejected(self.check("Use `.RemovedTag`.", "const CurrentTag = 0;"), ".RemovedTag")
+
+    def test_allowlist_is_scoped_to_one_document_and_requires_a_reason(self):
+        files = {"tools/doc_symbols_allowlist.txt": "ZIG.md | ExampleName | Example user input.\n"}
+        result = self.check("Use `ExampleName`.", "", path="ZIG.md", files=files)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_rejected(self.check("Use `ExampleName`.", "", files=files), "ExampleName")
+        files["tools/doc_symbols_allowlist.txt"] = "AGENTS.md | ExampleName | \n"
+        self.assert_rejected(self.check("Use `ExampleName`.", "", files=files), "ExampleName")
 
 
     def check_enforcement(self, document, source="", files=None):

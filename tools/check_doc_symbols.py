@@ -7,15 +7,15 @@ import sys
 from source_lines import zig_files
 
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
-SYMBOL = re.compile(r"`([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)(?:\(\))?`")
+SYMBOL = re.compile(r"(?<!`)`(\.?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\(\))?`(?!`)")
 TEST = re.compile(r'^\s*test\s+"((?:[^"\\]|\\.)*)"')
 CONTAINER = re.compile(
     r"\b(?:const|var)\s+([A-Za-z_]\w*)\s*(?::\s*type\s*)?=\s*"
-    r"(?:(?:extern|packed)\s+)?(?:struct|union|enum)\b[^{]*\{"
+    r"(?:(?:extern|packed)\s+)?(?:struct|union|enum|error)\b[^{]*\{"
 )
 FILE_EXTENSIONS = {
     "zig", "md", "py", "json", "toml", "zon", "txt", "sh",
-    "html", "yml", "yaml", "c", "h", "cc", "scm",
+    "html", "yml", "yaml", "c", "h", "cc", "scm", "jsonl", "ansi",
 }
 EXTERNAL_MODULES = {"std", "vaxis", "zf", "c"}
 
@@ -91,11 +91,24 @@ def violations(root):
         for line in lines
         if (match := TEST.match(line))
     }
-    documents = [root / "AGENTS.md", root / "CODING_STANDARDS.md"]
+    documents = [root / name for name in ("AGENTS.md", "CODING_STANDARDS.md", "ZIG.md", "GLOSSARY-MAP.md")]
     rules = sorted((root / "docs/rules").glob("*.md"))
     if not rules:
         yield "docs/rules/*.md: no rule documents found. Restore docs/rules/, or update the document list in tools/check_doc_symbols.py."
     documents.extend(rules)
+    for pattern in (
+        "src/*/GLOSSARY.md", "src/*/IMPLEMENTATION.md",
+        ".agents/skills/zig/**/*.md", ".agents/skills/verify-bbr/**/*.md", "skills/bbr/**/*.md",
+    ):
+        documents.extend(sorted(root.glob(pattern)))
+    allowlist = root / "tools/doc_symbols_allowlist.txt"
+    allowed = set()
+    if allowlist.is_file():
+        for _, line in markdown_lines(allowlist):
+            if line.strip() and not line.startswith("#"):
+                path, name, reason = line.strip().split("|", 2)
+                if reason.strip():
+                    allowed.add((path.strip(), name.strip()))
     for path in documents:
         if not path.is_file():
             yield f"{path.relative_to(root)}: the document is missing. Restore it, or update the document list in tools/check_doc_symbols.py."
@@ -120,8 +133,8 @@ def violations(root):
                 paragraph.append((number, line))
             for match in SYMBOL.finditer(line):
                 name = match[1]
-                parts = name.split(".")
-                if name == "error.X":
+                parts = name.lstrip(".").split(".")
+                if name == "error.X" or (str(path.relative_to(root)), name) in allowed:
                     continue
                 if parts[-1] in FILE_EXTENSIONS or parts[0] in EXTERNAL_MODULES:
                     continue
@@ -145,7 +158,7 @@ def main():
         print(message, file=sys.stderr)
     if found:
         return 1
-    print("Rule document code names and test names match the Zig source.")
+    print("Document code names and rule test names match the Zig source.")
     return 0
 
 

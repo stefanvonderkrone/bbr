@@ -27,7 +27,7 @@ If that boundary prints `@errorName(err)` or branches on the error name:
   The helper records the cause before the message and returns `error.Reported`.
   A failed stderr write gets one separate record with its native cause.
   The helper stops output after that failure and never retries the message.
-  The leaf has the most context for the message (TigerBeetle, `vsr.fatal`).
+   The leaf has the most context for the message.
   At a translation site, the message names the leaf cause and the translated meaning.
 - On a TUI path, the site cannot print. Return the plain error without a record, and the boundary records it once.
 

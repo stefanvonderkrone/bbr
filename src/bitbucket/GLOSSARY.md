@@ -20,7 +20,7 @@ A git repository within a Workspace, addressed by its slug.
 _Avoid_: repo slug (that's just the identifier), project.
 
 **PullRequest**:
-A proposed set of changes from a source branch to a destination branch, identified by a `PullRequestId` (integer, unique per Repository). The aggregate root a review is about.
+A proposed set of changes from a source branch to a destination branch. `PullRequest.id` is an integer unique per Repository. The Review is about this aggregate root.
 _Avoid_: PR (fine in prose, not as a type name), merge request, changeset.
 
 **Branch**:
@@ -60,7 +60,7 @@ The unified-diff text returned by the diff endpoint. The authoritative input to 
 _Avoid_: patch, diff text.
 
 **ApiError**:
-A classified Bitbucket response failure, distinct from a transport error: `rate_limited`, `server`, `unauthorized`, `forbidden`, `bad_request`, `not_found`, `conflict`. The classification, not the raw status code, drives retry, abort, or continue decisions.
+A classified Bitbucket response failure, distinct from a transport error. `ApiError` names `ApiError.Unauthorized`, `ApiError.Forbidden`, `ApiError.BadRequest`, `ApiError.NotFound`, `ApiError.RateLimited`, `ApiError.Conflict`, `ApiError.ServerError`, `ApiError.UnexpectedStatus`, and `ApiError.MalformedResponse`. The classification, not the raw status code, drives retry, abort, or continue decisions.
 _Avoid_: HTTP error, status, exception.
 
 **Credential**:

@@ -14,8 +14,8 @@ The default runtime already backs `init.io` with `std.Io.Threaded`.
 
 `std.ArrayList(T)` is unmanaged. Its methods take the allocator.
 Initialize it with `.empty`, then use `append(gpa, item)`, `deinit(gpa)`, and `toOwnedSlice(gpa)`.
-The managed variant is `array_list.Managed(T)`.
-`ArrayListUnmanaged` is a deprecated alias for `ArrayList`.
+The managed variant is `std.array_list.Managed(T)`.
+`std.ArrayListUnmanaged` is a deprecated alias for `std.ArrayList`.
 
 An unmanaged `std.ArrayList(u8)` has no `.writer()`.
 Use `list.print(gpa, fmt, args)` or `list.appendSlice(gpa, bytes)`.
@@ -28,7 +28,7 @@ Format through `writer.print(...)`.
 
 `std.Io.Dir.readFileAlloc` uses an exclusive limit.
 For an inclusive maximum, pass `.limited(max_bytes + 1)`.
-The API text-file tests cover exactly 1 MiB and one byte more.
+The inclusive-read check runs under `zig build test`.
 
 A blocking open of a FIFO waits until a writer appears.
 `std.Io.Dir.openFile` and `readFileAlloc` set `O_NONBLOCK` only with a lock and `lock_nonblocking`.
@@ -38,15 +38,15 @@ Wrap the descriptor as `std.Io.File`, then check `file.stat(io)` for `.kind == .
 `src/config_source.zig` (`Snapshot.readRegular`) shows the pattern.
 
 `error.ReadFailed` from a `std.Io.File.Reader` interface hides the cause.
-The cause is in the `err` field of the `File.Reader`. Return `reader.err.?`, not `ReadFailed`.
+The cause is in the `err` field of the `std.Io.File.Reader`. Return `reader.err.?`, not `ReadFailed`.
 
-`std.Io.Dir` has no `realpathAlloc` in Zig 0.16.
-`std.testing.tmpDir(.{})` exposes `dir`, `parent_dir`, and `sub_path`.
+Zig 0.16 has no `std.Io.Dir.realpathAlloc`.
+`std.testing.tmpDir(.{})` exposes `dir`, `std.testing.TmpDir.parent_dir`, and `sub_path`.
 For a C API path, build `.zig-cache/tmp/{s}/pending.db` from `tmp.sub_path`.
 Use `std.fmt.allocPrintSentinel(a, fmt, args, 0)` for a NUL-terminated path.
-`allocPrintZ` is removed.
+`std.fmt.allocPrintZ` is removed.
 
-`std.process.run(gpa, io, .{ .argv, .cwd })` returns `RunResult` with `term`, `stdout`, and `stderr`.
+`std.process.run(gpa, io, .{ .argv, .cwd })` returns `std.process.RunResult` with `term`, `stdout`, and `stderr`.
 `Term` is a tagged union. `Cwd` accepts `inherit`, `dir`, or `path`.
 
 ## Names and arenas
@@ -54,6 +54,7 @@ Use `std.fmt.allocPrintSentinel(a, fmt, args, 0)` for a NUL-terminated path.
 Integer type names such as `i2` and `u3` are reserved.
 Use names such as `oi` and `ni` for indexes.
 
-`ArenaAllocator.reset` takes `free_all`, `retain_capacity`, or `retain_with_limit` through its `ResetMode` union.
+`std.heap.ArenaAllocator.reset` takes `free_all`, `retain_capacity`, or `retain_with_limit` through `std.heap.ArenaAllocator.ResetMode`.
 Use a byte limit for reused Buffer and frame arenas.
-A `false` result means shrinking failed. The arena remains usable with its old memory released.
+A `false` result means that the backing resize or replacement allocation failed. The arena remains usable.
+It can keep an old backing node above the requested limit. See `std/heap/ArenaAllocator.zig:184-192`.
