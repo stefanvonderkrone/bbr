@@ -1,47 +1,58 @@
-# Add a script that merges main into a milestone branch
+# Add a script that merges main into the branch of a Worktree
 
 Status: needs-triage
 Blocked by: none
 
 ## Problem
 
-The open milestone branches (M22, M24, M27, M28, M29, M30, M32) get `origin/main` merged in again and again. On November 2, 6, and 10, a coordinator session started one subagent for each branch, 21 subagents in total. The retro in session `ses_e38baeb9cffe00nhxrCe6jCmIf` (ranked finding 8) flagged this.
+The open milestone branches get `origin/main` merged in again and again. On November 2, 6, and 10, a coordinator session started one subagent for each branch. That was 21 subagents in total. An agent session retro of 2026-11-11 flagged this.
 
-The 21 subagents made 674 tool calls with 2.65 million characters of output, about 32 calls and 126,000 characters per merge. No subagent prompt mentions a conflict. Each subagent did the same steps:
+The 21 subagents made 674 tool calls with 2.65 million characters of output. That is about 32 calls and 126,000 characters per merge. No subagent prompt mentions a conflict. Each subagent did the same steps:
 
 1. Loaded skills with `cat`, about 30,000 characters before any Git work.
 2. Ran `git status`, `git fetch`, and `git merge --no-ff --no-commit origin/main`.
 3. Read the diffs of `AGENTS.md`, `build.zig`, and `src/main.zig`, and counted the rules table rows by hand.
-4. Built an isolated test environment: HOME and the XDG directories under `$TMPDIR`, the `BITBUCKET_*` variables unset, and the Zig package cache copied in. Then it ran `zig build test`, often twice.
+4. Built an isolated test environment. HOME and the XDG directories were under `$TMPDIR`. The `BITBUCKET_*` variables were unset, and the Zig package cache was copied in. Then it ran `zig build test`, often twice.
 5. Committed with a fixed message and reported.
 
-Steps 2, 4, and 5 never change. The coordinator also repeats a long "live-environment ban" in each prompt, because the subagents must never start bbr against the real environment. An agent needs judgement only when the merge conflicts or a check fails.
+Steps 2, 4, and 5 never change. The coordinator also repeated a long "live-environment ban" in each prompt. The subagents must never start bbr against the real environment. An agent needs judgement only when the merge conflicts or a check fails.
+
+## Current state
+
+- `AGENTS.md` now holds pointers only. The rules moved to `docs/rules/*.md`, so the rules table no longer causes merge work. Most conflicts now come from `docs/rules/*.md`, `CODING_STANDARDS.md`, and shared source files.
+- `build.zig` already isolates two steps. `test-cli` passes only `PATH` and `BBR_TEST_CLI`. The `--version` check removes `BITBUCKET_*`, `HOME`, and `XDG_CONFIG_HOME`. The section "CLI check environment" of `docs/rules/build-and-checks.md` owns the `test-cli` part.
+- No tool in `tools/` merges `origin/main`.
 
 ## Proposal
 
-Add a script, for example `tools/merge_main.py <worktree>`. Triage decides the name and the language.
+Add a script, for example `tools/merge_main.py <worktree>`. Triage decides the name. A name that does not start with `check_` keeps it out of the `tools/check_*.py` line checks.
 
-- It refuses a checkout with tracked changes or a merge already in progress.
+- It refuses a Worktree with tracked changes or a merge already in progress.
+- It refuses a Worktree with a detached HEAD.
 - It fetches `origin` and runs `git merge --no-ff --no-commit origin/main`.
+- When `origin/main` is already merged, it exits with the "current" result and changes nothing.
 - On a conflict, it stops and prints the conflicted files. It leaves the merge in progress for an agent or a human.
-- It runs `zig build test` in an isolated environment: a temporary HOME and XDG directories, the `BITBUCKET_*` variables unset, and the Zig package cache available. Only this script builds that environment, so the live-environment ban becomes a property of the script, not a prompt rule.
+- When untracked files block the merge, it stops, names the files, and changes nothing.
+- It runs the whole `zig build test` in an isolated environment. HOME and the XDG directories are temporary. The `BITBUCKET_*` variables are unset. The Zig package cache stays available. The live-environment ban then becomes a property of the script, not a prompt rule.
 - When the checks pass, it commits with a standard message that names the merged `origin/main` commit.
 - When a check fails, it leaves the merge uncommitted and prints the failing step.
-- It never pushes, rebases, stashes, or resets.
-- It writes a short log that a coordinator can read: the branch, the merged commit, the result, and the check summary.
-- A coordinator can run it for each milestone worktree in a loop, and start an agent only for the branches that conflict or fail.
-
-## Related
-
-Ticket 01 in `.scratch/agents-md-pointers/` on branch `agents-md-pointers` moves the rules table out of `AGENTS.md`. Every milestone branch edits that table, so it causes most of the merge work.
+- It never pushes, rebases, stashes, resets, checks out, or aborts a merge.
+- Each result has its own exit code: merged, current, refused, conflict, and check failed.
+- It writes a short log outside the repo, in the temporary directory of the system. The log names the branch, the merged commit, the result, and the check summary.
+- A coordinator runs it for each Worktree in a loop. It starts an agent only for a conflict or a failed check.
 
 ## Acceptance criteria
 
-- [ ] The script merges `origin/main` into a clean milestone worktree, runs `zig build test` in the isolated environment, and commits when the checks pass.
-- [ ] A worktree with tracked changes or a merge in progress makes the script exit with an error, and it changes nothing.
+- [ ] The script merges `origin/main` into a clean Worktree and runs `zig build test` in the isolated environment. It commits when the checks pass.
+- [ ] A Worktree with tracked changes, a merge in progress, or a detached HEAD makes the script exit with an error. It changes nothing.
+- [ ] A Worktree that already holds `origin/main` gives the "current" result. It changes nothing.
+- [ ] Untracked files that block the merge make the script stop with the files named. It changes nothing.
 - [ ] A conflict makes the script stop with the conflicted files listed and the merge left in progress.
 - [ ] A failing check leaves the merge uncommitted and names the failing step.
-- [ ] The test run gets no `BITBUCKET_*` variable and no real HOME or XDG directory. A test proves this.
-- [ ] The script never pushes.
+- [ ] Each result has its own exit code, and a test checks each code.
+- [ ] The check run gets no `BITBUCKET_*` variable and no real HOME or XDG directory. A test checks the environment that the script passes.
+- [ ] A test fails when the script runs `push`, `rebase`, `stash`, `reset`, `checkout`, or `merge --abort`. A recording `git` shim or a bare `origin` that refuses pushes can show it.
+- [ ] The check command is injectable, or a fake `zig` comes first on `PATH`. So the tests do not run a real `zig build test` inside `zig build test`.
+- [ ] The tests are in `tests/merge_main_test.py`. They build a temporary Git repo with a local bare `origin`.
 - [ ] `docs/agents/` names the script as the first step for "merge main into a branch".
-- [ ] `zig build test` passes, with tests for the clean, conflict, dirty-checkout, and failing-check paths.
+- [ ] `zig build test` passes.
