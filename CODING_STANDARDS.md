@@ -126,6 +126,11 @@ State that outlives its Frame holds no row number in a `usize` field, such as th
 
 No check can tell a row number from another `usize`. Related checked rule: [Navigation across Frames](docs/rules/tui-state.md#navigation-across-frames).
 
+### Source scan helpers allocate no storage
+
+A source scan start calls no helper that allocates storage or stages a cache build.
+No check follows helper calls. [The source scan start check](docs/rules/tui-state.md#a-source-scan-starts-without-an-allocation) covers direct calls and allocator names.
+
 ### Maintenance work keeps the shown message
 
 [Maintenance work](src/tui/GLOSSARY.md) is work that no input asked for and that a later check does again.

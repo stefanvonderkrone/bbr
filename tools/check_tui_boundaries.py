@@ -26,7 +26,7 @@ HOLDS = {
 }
 FUNCTION = re.compile(r"\bfn\s+(\w+)\s*\(")
 CALLS = (
-    (re.compile(r"\.\s*projectRanges\s*\("), PROJECTIONS, "PROJECTIONS",
+    (re.compile(r"\bprojectRanges\s*\("), PROJECTIONS, "PROJECTIONS",
      "Use the existing range projection boundary. A frequent path must not add a full projection."),
     (re.compile(r"\.\s*enrichment\s*\.\s*hold\s*\("), HOLDS, "HOLDS",
      "A scan hold must use needsScanHold, directly or through reviewSearchHolds or enriched.hold. "
@@ -71,6 +71,8 @@ def violations(root):
         spans = list(functions(text))
         for pattern, allowed, name, fix in CALLS:
             for match in pattern.finditer(text):
+                if re.search(r"\bfn\s+$", text[:match.start()]):
+                    continue
                 owner = next((fn for fn, start, _, end in reversed(spans) if start <= match.start() < end), None)
                 key = (path.as_posix(), owner)
                 counts = seen[name]

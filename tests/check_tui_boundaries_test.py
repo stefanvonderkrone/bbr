@@ -34,6 +34,8 @@ class TuiBoundariesTest(unittest.TestCase):
         self.assertIn("frequent", found[0])
         self.assertIn("frequent path must not add a full projection", found[0])
         self.assertIn("with its reason", found[0])
+        self.assertEqual(len(self.check("fn frequent() void { projectRanges(batch); }")), 1)
+        self.assertEqual(self.check("fn projectRanges(batch: Batch) void {}"), [])
 
     def test_new_hold_call_fails(self):
         found = self.check("fn surface() void { session.enrichment\n .hold(index); }")
