@@ -49,14 +49,6 @@ Ignoring `error.Canceled` loses the signal at the next cancellation point.
 
 No check can see every error set or prove that a prong preserves cancellation. The [direct sleep and await check](docs/rules/diagnostics.md#direct-sleep-and-await-catches-name-cancellation) covers only those call names.
 
-## Build and checks
-
-### Buffer builds in benchmarks set cell metrics
-
-A benchmark Buffer build sets `cell_metrics` to `tui.terminal_cell_metrics`. A build that omits `cell_metrics` gets the `.bytes` default of `BuildOptions` in `src/tui/buffer.zig`. No file keeps its own copy of the vaxis adapter.
-
-No check: `tools/check_benchmark_metrics.py` looks for the `.bytes` name, so it cannot see a default that a build gets by omission, or a second copy of the adapter. Related checked rule: [Benchmark cell metrics](docs/rules/build-and-checks.md#benchmark-cell-metrics).
-
 ## TUI paint
 
 ### Fixed scroll bars in a layout tree

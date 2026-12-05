@@ -5,6 +5,8 @@ comment that quotes a forbidden pattern never fails a check, and a comment
 marker inside a string literal never hides code.
 """
 
+import re
+
 
 def zig_files(root, sources, *, literals, comments=False):
     """Yield `(relative_path, code_lines)` for each Zig file in `sources`.
@@ -72,3 +74,19 @@ def _literal_end(line, start, quote):
         else:
             index += 1
     return len(line)
+
+
+def block_end(source, start, opening="(", closing=")"):
+    """Return the index after a balanced group in literal-free source."""
+    depth = 1
+    position = start + 1
+    while depth and position < len(source):
+        depth += (source[position] == opening) - (source[position] == closing)
+        position += 1
+    return position
+
+
+def test_blocks(source):
+    """Yield the spans of test blocks in literal-free source, also inside structs."""
+    for match in re.finditer(r'\btest\s*(?:""\s*)?\{', source):
+        yield match.start(), block_end(source, match.end() - 1, "{", "}")

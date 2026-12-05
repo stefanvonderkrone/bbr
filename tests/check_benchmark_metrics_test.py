@@ -39,6 +39,44 @@ class BenchmarkMetricsTest(unittest.TestCase):
         self.source.write_text("const metrics = tui.cell_metrics.CellMetrics.bytes;\n", encoding="utf-8")
         self.assertEqual(len(list(checker.violations(self.root))), 1)
 
+    def test_build_without_options_and_build_with_missing_metrics_fail(self):
+        for call in (
+            "buffer_mod.build(a, diff, .unified)",
+            "tui.buffer.buildWithComments(a, diff, .unified, &.{}, .{})",
+            "Buffer\n.buildWithComments(a, diff, .unified, &.{}, .{\n.scratch_allocator = a,\n})",
+        ):
+            with self.subTest(call=call):
+                self.source.write_text(f"const b = {call};", encoding="utf-8")
+                found = list(checker.violations(self.root))
+                self.assertEqual(len(found), 1)
+                self.assertIn("Use buildWithComments with .cell_metrics = tui.terminal_cell_metrics", found[0])
+
+    def test_metrics_on_a_later_call_do_not_hide_an_omission(self):
+        self.source.write_text(
+            "buffer_mod.buildWithComments(a, diff, .unified, &.{}, .{});\n"
+            "buffer_mod.buildWithComments(a, diff, .unified, &.{}, .{\n"
+            " .cell_metrics = tui.terminal_cell_metrics,\n});\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(len(list(checker.violations(self.root))), 1)
+
+    def test_comments_and_strings_do_not_supply_metrics_or_calls(self):
+        self.source.write_text(
+            '// buffer_mod.build(a, diff, .unified);\n'
+            'const s = "buffer_mod.build(a, diff, .unified)";\n'
+            'buffer_mod.buildWithComments(a, diff, .unified, &.{}, .{\n'
+            '// .cell_metrics = tui.terminal_cell_metrics,\n'
+            '});\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(len(list(checker.violations(self.root))), 1)
+
+    def test_local_width_adapter_fails(self):
+        self.source.write_text("return vaxis\n.gwidth(text);", encoding="utf-8")
+        found = list(checker.violations(self.root))
+        self.assertEqual(len(found), 1)
+        self.assertIn("Use tui.terminal_cell_metrics instead of vaxis.gwidth", found[0])
+
     def test_terminal_metrics_fields_calls_comments_and_strings_are_allowed(self):
         self.source.write_text(
             "    return tui.frame.buildVisualRowsWithOptions(allocator, context.rows, tui.terminal_cell_metrics, .{\n"

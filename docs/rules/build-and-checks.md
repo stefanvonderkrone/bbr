@@ -24,7 +24,7 @@ Enforcement: `tests/publish_release_test.py`, run by `zig build test`.
 
 A benchmark measures cells with the vaxis measurement that the app uses, `terminal_cell_metrics` in `src/tui/terminal_cell_metrics.zig`. The benchmark module exports it as `tui.terminal_cell_metrics`. `CellMetrics.bytes` counts one cell per byte. Thus a benchmark on it misses the grapheme cost that dominates a Buffer rebuild.
 
-Enforcement: `tools/check_benchmark_metrics.py`, run by `zig build test`. It fails on `.bytes` or `CellMetrics.bytes` in `src/benchmark/` and `src/benchmark_buffer_search.zig`, and names the replacement. A `.bytes =` field initializer is not a match.
+Enforcement: `tools/check_benchmark_metrics.py` and `tests/check_benchmark_metrics_test.py`, run by `zig build test`. The checker rejects `.bytes` metrics, direct `vaxis.gwidth` calls, and Buffer builds without an explicit `cell_metrics` option in `src/benchmark/` and `src/benchmark_buffer_search.zig`. It recognizes the Buffer receivers `buffer`, `buffer_mod`, and `Buffer`. It does not resolve other aliases or validate a named options value.
 
 ## Benchmark compilation in tests
 

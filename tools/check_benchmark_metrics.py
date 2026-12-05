@@ -10,13 +10,30 @@ import re
 import sys
 
 from source_lines import zig_files
+from source_lines import block_end
 
 SOURCES = ("src/benchmark", "src/benchmark_buffer_search.zig")
 BYTES_METRICS = re.compile(r"(?:\bCellMetrics|(?<![\w)\]]))\.bytes\b(?!\s*(?:\(|=(?![=>])))")
+BUFFER_BUILD = re.compile(r"\b(?:\w+\.)?(?:buffer|buffer_mod|Buffer)\s*\.\s*(build|buildWithComments)\s*\(")
 
 
 def violations(root):
     for relative, lines in zig_files(root, SOURCES, literals=False):
+        source = "\n".join(lines)
+        for match in BUFFER_BUILD.finditer(source):
+            call = source[match.end():block_end(source, match.end() - 1)]
+            if match[1] == "build" or not re.search(r"\.cell_metrics\s*=", call):
+                number = source.count("\n", 0, match.start()) + 1
+                yield (
+                    f"{relative}:{number}: Buffer build omits cell_metrics. "
+                    "Use buildWithComments with .cell_metrics = tui.terminal_cell_metrics in its options."
+                )
+        for match in re.finditer(r"\bvaxis\s*\.\s*gwidth\s*\(", source):
+            number = source.count("\n", 0, match.start()) + 1
+            yield (
+                f"{relative}:{number}: benchmark copies the terminal width adapter. "
+                "Use tui.terminal_cell_metrics instead of vaxis.gwidth."
+            )
         for number, line in enumerate(lines, 1):
             if BYTES_METRICS.search(line):
                 yield (
