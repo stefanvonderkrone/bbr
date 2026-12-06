@@ -11,6 +11,8 @@ Replace `REPO`, `42`, and `7` with real values. Replace `UUID` with the `uuid` o
 ```sh
 # Read the Comments of the PullRequest of the current Branch
 bbr api list-comments --json
+# Find the id of the PullRequest of the current Branch, for a verb that needs --pull-request-id
+bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)" --state OPEN --json
 # Read every Comment on a PullRequest
 bbr api list-comments --repository REPO --pull-request-id 42 --json
 # Read only the Comments of other accounts, such as review findings

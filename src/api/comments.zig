@@ -65,6 +65,7 @@ const adjacent_help =
     \\Without --pull-request-id, use the AdjacentPullRequest of the current Branch.
     \\It is the one open PullRequest with that source Branch in the Repository from --repository or the Remote.
     \\Its source Repository must match the selected Workspace and Repository.
+    \\--pull-request-id needs --repository.
     \\
 ;
 
