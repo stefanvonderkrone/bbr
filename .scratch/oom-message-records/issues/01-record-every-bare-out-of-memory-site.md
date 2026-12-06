@@ -49,13 +49,28 @@ Use the phase `.prepare` for an allocation that prepares the Action. Use `.admis
 
 ### Worker-boundary marker
 
-The marker is a Presentation helper `showWorkerFailure(failure: WorkerFailure)`. It only shows the message. Its doc comment names the worker boundary that wrote the record, `recordFailures`. `WorkerFailure` names where the message shows. An `.action` shows through `showError`. A `.replacement` shows through `failReplacement`, because a failed Session load shows a `ReplacementError`. Batch 4 added the `.replacement` case for `acceptLoadedSession`.
+The marker is a Presentation helper `showWorkerFailure(recorded: RecordedFailure, failure: WorkerFailure)`. It only shows the message. Its doc comment names the worker boundary that wrote the record, `recordFailures`. `WorkerFailure` names where the message shows. An `.action` shows through `showError`. A `.replacement` shows through `failReplacement`, because a failed Session load shows a `ReplacementError`. Batch 4 added the `.replacement` case for `acceptLoadedSession`.
 
-The check does not count an `out_of_memory` inside a `showWorkerFailure` call as a site. It accepts the call only in a completion handler. The function name starts with `accept`, as the user decided. The function also takes the payload type of an `OwnedInput` whose evidence `recordFailures` records. Batch 4 added this second condition, because `acceptBufferSearch` is a key Action. The check rejects the call in all other functions.
+The check does not count an `out_of_memory` inside a `showWorkerFailure` call as a site. Batch 4 accepted the call only in a completion handler, by its name and its payload type. Batch 5 replaced that rule with the token below.
 
 A helper name is a thing that the check can find and limit. A comment marker has no tie to the code, and an agent copies it to the next site. Batch 4 adds the helper, the check rule, and a test of the rule.
 
 The user decided on 2026-12-06 to use this marker.
+
+### Batch 5: submitBufferSearch and the RecordedFailure token
+
+The user decided on 2026-12-06 to rename `acceptBufferSearch` to `submitBufferSearch`. It is a key Action and not a completion handler. The test helpers `acceptTestBufferSearch` and `acceptTestBufferSearchBeforeEnrichment` became `submitTestBufferSearch` and `submitTestBufferSearchBeforeEnrichment`. So each `accept` function now handles a completion.
+
+The user decided on 2026-12-06 to replace the name and payload rule with a token.
+
+- `RecordedFailure` in `src/tui/presentation.zig` is the proof that the worker boundary recorded a failure. Its one field `seal` has a type that only the struct names.
+- `recordFailures` in `src/tui/presentation_runtime.zig` records the evidence and returns the input. It puts a token in the `recorded` field of `SessionLoaded` and `FileEnrichmentCompleted` when it records their `evidence`. Its private `sealRecordedFailure` is the only maker of a token.
+- `recordFailures` now returns the input, so a caller cannot drop the token without a visible discard.
+- `showWorkerFailure` takes a `RecordedFailure`, so the compiler rejects a call without the token.
+- A completion without a token did not pass the worker boundary, as in a test that dispatches it. Its handler records the failure itself through `failAction` or `reportFailure`.
+- Zig has no private fields. So `tools/check_diagnostics.py` rejects a forged token outside `presentation_runtime.zig`, test blocks included. A forged token is a `.seal` field, a `RecordedFailure{` literal, or an `undefined`, zeroed, or cast `RecordedFailure`. The limit is in `docs/rules/diagnostics.md`. The check misses an alias of the type that a later statement fills. It also allows a copy of a real token from another completion.
+- The name and payload rule of batch 4 and its tests are gone. The rule that a bare `out_of_memory` site fails stays.
+- Inside a completion handler, an allocation failure of Presentation still needs `failAction` or `reportFailure`. The token cannot tell it from a worker failure.
 
 ### One reveal for each input
 
@@ -72,7 +87,8 @@ The user accepted on 2026-12-06 that `prev_file` onto the header of the active F
 - [x] Batch 1: `openInlineComposer`, `openReviewSearch`, `yank`, `queueClipboard`, `replaceBufferSearchQuery`, `insertBufferSearch`, `startCommentEdit`, `confirmCommentDelete`, `sidebarLeft`, `revealActiveFile`, and `toggleDisclosure`. The baseline went from 63 sites in 39 functions to 30 sites in 28 functions. Each `diagnostics` test that calls `sweepActionAllocations` fails each allocation of one Action in turn. It reads the operation and the phase.
 - [x] Batch 2, user Actions: `applyAction`, `applyReanchorInput`, `activateMouseTarget`, `cancelBufferSearch`, `focusFile`, `insertReviewSearch`, `openBufferSearch`, `openBufferSearchOccurrence`, `openDraftEditComposer`, `openEditComposer`, `sidebarRight`, and `toggleIsolation`. The baseline went from 30 sites in 28 functions to 18 sites in 16 functions. `focusFile` no longer reveals the File. A test shows one record for a `next_file` key press. The Sidebar File click test covers only the view build queue in an isolated view. Batch 3 adds a test of the double reveal of a click.
 - [x] Batch 3, saves and Submission: `saveComposer`, `saveComposerEdit`, `publishPreferences`, `queueRefresh`, `resize`, `advanceAfterPolicyCheck`, `recoverSubmission`, `resolveUnknownAsUnpublished`, `resumePostDraftLaunch`, and `completeRecoveredTerminal`. The baseline went from 18 sites in 16 functions to 7 sites in 6 functions. A Sidebar File click now reveals the File once, and a test compares it with the `focus_file` Action.
-- [x] Batch 4, completions: `acceptBufferSearch`, `acceptFileEnrichment`, `acceptLoadedSession`, `acceptPreparedSession`, `acceptRecoveryCheck`, and `acceptReviewSearchScanned`. `acceptFileEnrichment` and `acceptLoadedSession` show their worker failure through `showWorkerFailure`. The other sites record through `failAction` or `reportFailure`. The baseline file, the writer, its tests, and the swap limit text are deleted. The check now fails on each bare site and on each `showWorkerFailure` call outside a completion handler. Batch 4 also fixed the Submission bug in `advanceAfterPolicyCheck`.
+- [x] Batch 4, completions: `acceptBufferSearch` (now `submitBufferSearch`), `acceptFileEnrichment`, `acceptLoadedSession`, `acceptPreparedSession`, `acceptRecoveryCheck`, and `acceptReviewSearchScanned`. `acceptFileEnrichment` and `acceptLoadedSession` show their worker failure through `showWorkerFailure`. The other sites record through `failAction` or `reportFailure`. The baseline file, the writer, its tests, and the swap limit text are deleted. The check now fails on each bare site and on each `showWorkerFailure` call outside a completion handler. Batch 4 also fixed the Submission bug in `advanceAfterPolicyCheck`.
+- [x] Batch 5: `acceptBufferSearch` became `submitBufferSearch`. `showWorkerFailure` takes a `RecordedFailure` that only `recordFailures` makes. The check rejects a forged token and no longer limits the marker by name or payload type.
 
 ## Comments
 
@@ -109,8 +125,8 @@ Checks:
 - `zig build test` exits with 0.
 - `zig fmt --check src build.zig tests` passes.
 - `python3 tools/check_agent_docs.py` passes.
-- `python3 tools/check_diagnostics.py` passes. `tests/check_diagnostics_test.py` shows that it rejects a bare site and a fixed site beside a new site. It also rejects a `showWorkerFailure` call outside a completion handler.
+- `python3 tools/check_diagnostics.py` passes. `tests/check_diagnostics_test.py` shows that it rejects a bare site and a fixed site beside a new site. It also rejects each kind of forged `RecordedFailure`.
 
 Review: Open Code Review ran on each batch until it had zero findings.
 
-Commits: batch 1 is `9b030801` and merged as `a0074f37`. Batches 2 to 4 are on the branch `oom-burn-down`, from `2c039294` to `c525e7f5`, and the commit that resolves this ticket follows. Commit `1b1c713a` also deletes the baseline, so `tools/check_diagnostics.py` fails at that commit alone. The next commit `87c245fc` passes.
+Commits: batch 1 is `9b030801` and merged as `a0074f37`. Batches 2 to 5 are on the branch `oom-burn-down`, from `2c039294` to the last batch 5 commit. The batch 4 resolution is `198fc313`. Commit `1b1c713a` also deletes the baseline, so `tools/check_diagnostics.py` fails at that commit alone. The next commit `87c245fc` passes.
