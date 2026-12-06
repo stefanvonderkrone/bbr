@@ -1,7 +1,6 @@
 # Record every bare out_of_memory site and delete the baseline
 
-Status: claimed
-Claimed by: /Volumes/Work/t3-code/oom-burn-down
+Status: resolved
 Blocked by: none
 
 ## Problem
@@ -94,6 +93,7 @@ Batches 1 to 4 found these problems.
   - The test "Review recovery a found Duplicate guard persists its Draft before the next POST completes the Submission" failed before the fix. It read the old current Draft in the store.
   - The `.done` branch of the same function read the last result of the machine, not the result of `temp_id`. A skipped Reply after the decided Draft made it return with no checkpoint, so the Submission hung. A local Draft after it left a null result. Both branches now use `decidedOutcome`. The test "Review recovery a policy check that ends the Submission with a skipped Reply completes it" failed before the fix.
   - The test "Review recovery a policy check whose checkpoint fails pauses and a submit resumes the next POST" covers the pause and the resume.
+  - A persistence failure in `advanceAfterPolicyCheck` now syncs the Submission tree and publishes a written checkpoint, as `processPostDraft` does. The tests "Review recovery a policy check whose checkpoint fails pauses and a submit resumes the next POST" and "Review recovery a policy check whose completion fails publishes the checkpointed Draft" failed before these fixes.
 - Batch 4 has two sites that no test reaches. The POST of `acceptRecoveryCheck` runs only for a Submission that a recovery check did not recover. The location clone of `acceptPreparedSession` allocates from the review arena of the candidate. That arena serves it from a chunk that it already holds. The check still fails on either site without its record.
 - Before batch 3, a failed POST in `advanceAfterPolicyCheck` left the Submission in `.awaiting_duplicate`, and no submit could resume it. Batch 3 paused it in `.post_retry_paused`. Batch 4 moved the POST into `retryPersistence`, so it now pauses in `.persistence_paused`, and a submit resumes it. `completeRecoveredTerminal` now allocates the run ids before the Submission completes, so that failure changes no state.
 - No test reaches the `DisclosureKeys.create` site in `toggleDisclosure`. `DisclosureKeys.create` uses `std.heap.page_allocator`, so a test allocator cannot fail it.
@@ -113,4 +113,4 @@ Checks:
 
 Review: Open Code Review ran on each batch until it had zero findings.
 
-Commits: batch 1 is `9b030801` and merged as `a0074f37`. Batches 2 to 4 are on the branch `oom-burn-down`, from `2c039294` to the commit that resolves this ticket.
+Commits: batch 1 is `9b030801` and merged as `a0074f37`. Batches 2 to 4 are on the branch `oom-burn-down`, from `2c039294` to `c525e7f5`, and the commit that resolves this ticket follows. Commit `1b1c713a` also deletes the baseline, so `tools/check_diagnostics.py` fails at that commit alone. The next commit `87c245fc` passes.
