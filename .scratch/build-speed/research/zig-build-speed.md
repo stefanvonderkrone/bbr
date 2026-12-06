@@ -247,10 +247,14 @@ The name `check` is taken by the live Bitbucket smoke check, so use another name
 ```zig
 const exe_check = b.addExecutable(.{ .name = "bbr", .root_module = exe_mod });
 const tests_check = b.addTest(.{ .root_module = exe_mod });
+const core_tests_check = b.addTest(.{ .root_module = mod });
 const check_compile = b.step("check-compile", "Type-check bbr and its tests without emitting binaries");
 check_compile.dependOn(&exe_check.step);
 check_compile.dependOn(&tests_check.step);
+check_compile.dependOn(&core_tests_check.step);
 ```
+
+`core_tests_check` compiles the core test root `mod`, as `mod_tests` does for `zig build test`. Without it, a type error in a core test passes `check-compile`. The measurement below used the step without `core_tests_check`.
 
 Use: `zig build check-compile -fincremental --watch`.
 
