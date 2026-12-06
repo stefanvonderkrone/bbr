@@ -290,7 +290,7 @@ TOKEN_FIELD_WRITE = re.compile(r"\.\s*recorded\s*=(?!=)(?!\s*(?:null\b|" + SEALE
 DISCARDED_RECORD = re.compile(r"\b_\s*=\s*(?:\w+\s*\.\s*)*recordFailures\s*\(")
 FORGED_TOKEN_FIX = (
     "A RecordedFailure proves that the worker boundary recorded a failure. Only sealRecordedFailure in "
-    f"{RUNTIME} makes one, once, in recordFailures right after it records the evidence. Name the type only "
+    f"{RUNTIME} makes one, once, in recordFailures after it records the evidence. Name the type only "
     "as the parameter of showWorkerFailure or as a recorded field with no default other than null. "
     "Write a recorded field only with null, and take the token from the completion."
 )
@@ -301,7 +301,22 @@ DISCARDED_RECORD_FIX = (
 # A call of the worker-boundary marker. Its declaration has no `.` before the name.
 WORKER_MARKER = re.compile(r"\.\s*showWorkerFailure\s*\(")
 # The token argument of a marker call: a plain name, not `undefined`.
-TOKEN_ARGUMENT = re.compile(r"\s*(?!undefined\b)[A-Za-z_]\w*\s*,")
+TOKEN_ARGUMENT = re.compile(r"\s*([A-Za-z_]\w*)\s*,")
+
+
+def token_bound(text, start, end, name):
+    """Whether `name` holds a token of a completion between `start` and `end`.
+
+    The function binds it as `if (x.recorded) |name|` or as
+    `const name = x.recorded orelse return`, also with `break` or `continue`.
+    Any other value, such as an `undefined` local, proves nothing.
+    """
+    body = text[start:end]
+    name = re.escape(name)
+    return (
+        re.search(r"\bif\s*\(\s*[\w.]+\s*\.\s*recorded\s*\)\s*\|\s*" + name + r"\s*\|", body) is not None
+        or re.search(r"\bconst\s+" + name + r"\s*=\s*[\w.]+\s*\.\s*recorded\s+orelse\s+(?:return|break|continue)\b", body) is not None
+    )
 OOM_SITE = re.compile(r"(?:\b(?:\w+\s*\.\s*)*[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
 # The rest of a prong pattern list after one of its names, up to its `=>`.
 PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*(?:\w+\s*)?(?:\.\s*\w+)+)*\s*,?\s*=>")
@@ -509,11 +524,12 @@ def bare_out_of_memory(text):
     record = oom_recording_helpers(text, functions, OOM_RECORD)
     # The RecordedFailure argument of showWorkerFailure proves the record. An
     # `undefined` or computed argument proves nothing.
-    worker_failures = [
-        (match.end() - 1, group_end(text, match.end() - 1))
-        for match in WORKER_MARKER.finditer(text)
-        if TOKEN_ARGUMENT.match(text, match.end())
-    ]
+    worker_failures = []
+    for match in WORKER_MARKER.finditer(text):
+        argument = TOKEN_ARGUMENT.match(text, match.end())
+        function = owner(match.start())
+        if argument and function and token_bound(text, function[1], match.start(), argument[1]):
+            worker_failures.append((match.end() - 1, group_end(text, match.end() - 1)))
     starts = []
     for match in record.finditer(text):
         function = owner(match.start())
@@ -596,14 +612,22 @@ def token_mention_allowed(path, text, match):
 
 
 def sealer_calls_after_a_record(text):
-    """The offsets of the `sealRecordedFailure` calls that are not the one call after `record` in the same block of `recordFailures`."""
+    """The offsets of the `sealRecordedFailure` calls that are not the one call that a `record` call covers in `recordFailures`.
+
+    The record runs every time its block runs, and the seal is later in that block.
+    """
     functions = list(function_bodies(text))
     calls = [match for match in re.finditer(r"\b" + SEALER + r"\s*\(", text) if not re.search(r"\bfn\s+$", text[max(0, match.start() - 8) : match.start()])]
     for match in calls:
         inside = [function for function in functions if function[1] < match.start() < function[2]]
         owner = max(inside, key=lambda function: function[1])[0] if inside else None
-        recorded = re.search(r"\brecord\s*\([^{}]*$", text[max(0, match.start() - 400) : match.start()])
-        if owner != "recordFailures" or recorded is None or len(calls) > 1:
+        start = max(inside, key=lambda function: function[1])[1] if inside else 0
+        recorded = any(
+            not on_branch(text, record.start(), start) and covers(text, record.start(), match.start(), False)
+            for record in re.finditer(r"(?<![\w.])record\s*\(", text[: match.start()])
+            if record.start() > start
+        )
+        if owner != "recordFailures" or not recorded or len(calls) > 1:
             yield match.start()
 
 

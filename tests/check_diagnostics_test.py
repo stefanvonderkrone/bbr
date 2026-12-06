@@ -653,13 +653,34 @@ class OutOfMemoryMessageTest(unittest.TestCase):
         ))
         self.assertEqual(self.check(presentation(RECORDING, method)), [])
 
-    def test_the_worker_marker_without_a_named_token_exempts_nothing(self):
-        for token in ("undefined", "completed.recorded orelse undefined", "@as(RecordedFailure, undefined)"):
-            with self.subTest(token=token):
-                method = f"    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {{\n        self.showWorkerFailure({token}, .{{ .action = .out_of_memory }});\n    }}"
+    def test_the_worker_marker_without_a_bound_token_exempts_nothing(self):
+        for binding, token in (
+            ("", "undefined"),
+            ("", "completed.recorded orelse undefined"),
+            ("", "@as(RecordedFailure, undefined)"),
+            ("const token = completed.recorded orelse undefined;", "token"),
+            ("const token = undefined;", "token"),
+            ("var token = completed.recorded.?;", "token"),
+        ):
+            with self.subTest(binding=binding, token=token):
+                method = (
+                    "    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {\n"
+                    f"        {binding}\n"
+                    f"        self.showWorkerFailure({token}, .{{ .action = .out_of_memory }});\n"
+                    "    }"
+                )
                 found = [message for message in self.check(presentation(RECORDING, method)) if "shows out_of_memory" in message]
                 self.assertEqual(len(found), 1)
-                self.assertIn("src/tui/presentation.zig:13: acceptFileEnrichment shows out_of_memory without a record.", found[0])
+                self.assertIn("src/tui/presentation.zig:14: acceptFileEnrichment shows out_of_memory without a record.", found[0])
+
+    def test_the_worker_marker_with_a_bound_token_is_a_record(self):
+        for binding in (
+            "if (completed.recorded) |token| self.showWorkerFailure(token, .{ .action = .out_of_memory });",
+            "const token = completed.recorded orelse return;\n        self.showWorkerFailure(token, .{ .action = .out_of_memory });",
+        ):
+            with self.subTest(binding=binding):
+                method = f"    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {{\n        {binding}\n    }}"
+                self.assertEqual(self.check(presentation(RECORDING, method)), [])
 
     def test_the_worker_marker_covers_only_its_own_call(self):
         handler = "\n".join((
@@ -747,13 +768,13 @@ class ForgedRecordedFailureTest(unittest.TestCase):
         "}",
     ))
 
-    def check(self, text, runtime="", other=None):
+    def check(self, text, runtime="", other=None, seal=None):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "src/tui/presentation.zig"
             source.parent.mkdir(parents=True)
             source.write_text(self.TYPE + "\n" + text)
-            (root / "src/tui/presentation_runtime.zig").write_text(self.SEAL + "\n" + runtime)
+            (root / "src/tui/presentation_runtime.zig").write_text((self.SEAL if seal is None else seal) + "\n" + runtime)
             if other is not None:
                 (root / "src/tui/app.zig").write_text(other)
             (root / "tools").mkdir()
@@ -805,9 +826,9 @@ class ForgedRecordedFailureTest(unittest.TestCase):
         ):
             with self.subTest(forged=forged):
                 found = self.check(forged)
-                self.assertTrue(found, forged)
-                self.assertTrue(all("do not make a RecordedFailure here." in message for message in found), found)
-                self.assertIn("sealRecordedFailure", found[0])
+                forged_found = [message for message in found if "do not make a RecordedFailure here." in message]
+                self.assertTrue(forged_found, found)
+                self.assertIn("sealRecordedFailure", forged_found[0])
 
     def test_a_forged_token_in_another_file_is_rejected(self):
         found = self.check("", other="const token: presentation.RecordedFailure = .{ .seal = .{} };")
@@ -825,6 +846,27 @@ class ForgedRecordedFailureTest(unittest.TestCase):
                 found = self.check("", runtime=runtime)
                 self.assertTrue(found)
                 self.assertTrue(all("src/tui/presentation_runtime.zig" in message for message in found), found)
+
+    def test_a_seal_that_a_record_does_not_cover_is_rejected(self):
+        branch = "\n".join((
+            "pub fn recordFailures(handle: Handle, input_value: OwnedInput) OwnedInput {",
+            "    var input = input_value;",
+            "    if (input.session_loaded.evidence) |failure| record(handle, failure);",
+            "    input.session_loaded.recorded = sealRecordedFailure();",
+            "    return input;",
+            "}",
+            "fn sealRecordedFailure() presentation.RecordedFailure {",
+            "    return .{ .seal = .sealed };",
+            "}",
+        ))
+        found = self.check("", seal=branch)
+        self.assertEqual(len(found), 1)
+        self.assertIn("src/tui/presentation_runtime.zig:4: do not make a RecordedFailure here.", found[0])
+        covered = branch.replace(
+            "    if (input.session_loaded.evidence) |failure| record(handle, failure);\n    input.session_loaded.recorded = sealRecordedFailure();",
+            "    if (input.session_loaded.evidence) |failure| {\n        record(handle, failure);\n        input.session_loaded.recorded = sealRecordedFailure();\n    }",
+        )
+        self.assertEqual(self.check("", seal=covered), [])
 
     def test_a_discarded_record_is_rejected_unless_it_carries_no_token(self):
         allowed = "fn edit(handle: Handle, completed: Completed) void {\n    _ = recordFailures(handle, .{ .external_edit_completed = completed });\n}"
