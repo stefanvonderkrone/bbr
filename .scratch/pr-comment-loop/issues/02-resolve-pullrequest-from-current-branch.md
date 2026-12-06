@@ -16,7 +16,7 @@ Let the six Comment verbs find the AdjacentPullRequest when the call has no `--p
 - Read the Workspace and the Repository from the Remote when the call has no `--repository`. With `--repository`, the verb does not read the Remote and does no Workspace check.
 - Move the lookup of `resolve` in `src/startup.zig` to one shared function. It returns the Workspace, the Repository, and the Branch. `resolveRepo` is private and drops the Workspace today.
 - A root `create-comment` with no `--parent-id` still needs `--pull-request-id`. A wrong guess would post a new root Comment on a different PullRequest. A Reply with `--parent-id` gets the default.
-- Use the one open PullRequest whose source Branch is the current Branch.
+- Use the one open PullRequest whose source Branch is the current Branch. Its source Repository must be the Repository of the Remote. A PullRequest from a fork with the same Branch name does not match.
 - Fail when there is no open PullRequest or more than one. The message names the Branch. Unlike the TUI, the verb shows no Picker.
 - Fail when the Workspace of the Remote differs from the selected Workspace. The message names both Workspaces.
 - Give the `bbr api` handlers a GitClient seam, so that tests use a fake GitClient and run no `git`.
@@ -26,6 +26,7 @@ Let the six Comment verbs find the AdjacentPullRequest when the call has no `--p
 - [ ] A test in `src/api/comments.zig` uses a fake GitClient and `FakeHttpClient`. It checks that `list-comments` with no `--pull-request-id` lists the AdjacentPullRequest Comments.
 - [ ] A test in `src/api/comments.zig` checks the failures for no open PullRequest, for more than one, and for a detached HEAD. Each message names the Branch or the detached HEAD.
 - [ ] A test in `src/api/comments.zig` checks a call with `--repository` and `--pull-request-id`. The explicit id wins, and the verb makes no `git` call.
+- [ ] A test in `src/api/comments.zig` checks that an open PullRequest from a fork with the same Branch name does not match.
 - [ ] A test in `src/api/comments.zig` checks that a Remote in another Workspace fails. The message names both Workspaces.
 - [ ] A test in `src/api/comments.zig` checks that `--pull-request-id` with no `--repository` fails with `MissingRequired`.
 - [ ] A test in `src/api/comments.zig` checks that a root `create-comment` with no `--parent-id` and no `--pull-request-id` fails with `MissingRequired`. A Reply with `--parent-id` and no `--pull-request-id` uses the AdjacentPullRequest.

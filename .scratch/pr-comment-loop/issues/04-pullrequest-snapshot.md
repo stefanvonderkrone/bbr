@@ -33,7 +33,7 @@ Add the read-only `bbr api` verb `get-pull-request-snapshot`. It reads one or mo
 - When a fetch fails, the snapshot marks that part of that PullRequest as incomplete. It never shows a partial list as complete.
 - With an incomplete part, the verb still prints the snapshot and saves it with `--out`. Then it exits with a non-zero status. Ticket 05 limits the save when `--since` names the same file.
 - The text output is compact and uses the Comment block of ticket 01. `--json` gives the complete structure.
-- `--out PATH` saves the JSON snapshot for ticket 05. The JSON has a format version, so ticket 05 can refuse a file in an unknown format.
+- `--out PATH` saves the JSON snapshot for ticket 05. The JSON has a format version, so ticket 05 can refuse a file in an unknown format. It also records the Workspace, so ticket 05 can refuse a file from another Workspace.
 
 The client already has the parts. `getPullRequest` in `src/bitbucket/client.zig` returns the SourceCommit and the Reviewer Verdicts. `listTasks` returns the Tasks.
 
@@ -44,7 +44,7 @@ The client already has the parts. `getPullRequest` in `src/bitbucket/client.zig`
 - [ ] A test checks the id, author, CommentScope, ScopeState, resolved state, and deleted state of each Comment. It includes a Deleted Comment.
 - [ ] A test checks that the JSON output keeps the raw body of a Comment byte for byte.
 - [ ] A test checks that a failed page fetch marks that part of the PullRequest as incomplete. The verb prints and saves the marked snapshot, and then exits with a non-zero status.
-- [ ] A test checks that `--out PATH` writes the JSON snapshot with its format version.
+- [ ] A test checks that `--out PATH` writes the JSON snapshot with its format version and its Workspace.
 - [ ] A test checks that the verb sends only GET requests.
 - [ ] A test checks that a malformed `--pull-request` value fails before the verb sends a request.
 - [ ] The verb has a row in `src/api/cli.zig`. The help and `skills/bbr/VERBS.md` describe the verb. The tests `every verb's help usage shows exactly the flags of its row` and `skills/bbr/VERBS.md lists every bbr api verb once` check them.

@@ -29,6 +29,7 @@ These rules apply:
 - `--since` and `--out` can go in the same call. The verb then saves the new snapshot after the report.
 - When the new snapshot is incomplete, `--out` does not replace the file that `--since` names. So a failed fetch cannot overwrite a complete snapshot.
 - A missing or unreadable saved snapshot, or one with an unknown format version, fails before a request.
+- A saved snapshot from another Workspace fails before a request. The message names both Workspaces. The same `REPO/ID` can name a different PullRequest in another Workspace.
 
 ## Acceptance criteria
 
@@ -39,6 +40,7 @@ These rules apply:
 - [ ] A test checks that `--since PATH --out PATH` reports against the old file and then writes the new snapshot.
 - [ ] A test checks that an incomplete new snapshot does not replace the file that `--since` names.
 - [ ] A test checks that a missing file and an unknown format version each fail before a request.
+- [ ] A test checks that a snapshot from another Workspace fails before a request, and that the message names both Workspaces.
 - [ ] A test checks the report with `--json`.
 - [ ] The tests are in the `src/api/` file of the snapshot verb.
 - [ ] The help and `skills/bbr/VERBS.md` describe `--since`.
