@@ -527,7 +527,7 @@ def bare_out_of_memory(text):
 
 
 def bare_out_of_memory_sites(root):
-    """Each site that shows `out_of_memory` without a record, and each misplaced worker-boundary marker."""
+    """Each site that shows `out_of_memory` without a record."""
     for path, lines in zig_files(root, ("src",), literals=False):
         if not path.as_posix().startswith(OOM_SOURCES):
             continue
