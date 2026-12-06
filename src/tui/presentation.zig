@@ -12487,7 +12487,8 @@ pub const Presentation = struct {
         var lines: std.ArrayList(*const bbr.diff.Line) = .empty;
         if (published.navigation.selection()) |selection| {
             collectSelectedLines(published, selection[0], selection[1], &lines, allocator) catch |err| switch (err) {
-                error.NonContiguous, error.OutOfMemory => {
+                error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
+                error.NonContiguous => {
                     self.showError(.invalid_selection);
                     return;
                 },
@@ -32079,6 +32080,39 @@ test "diagnostics an inline Composer allocation failure records the composer pre
     }, .composer, .prepare);
 }
 
+fn testLocalTwoLineSession() !*session_mod.Session {
+    const session = try testLocalSession(testing.allocator);
+    errdefer session.destroy();
+    session.diff = try bbr.diff.parse(session.arena.allocator(), "diff --git a/a.zig b/a.zig\n--- a/a.zig\n+++ b/a.zig\n@@ -1 +1,2 @@\n-old\n+new\n+next\n");
+    return session;
+}
+
+test "diagnostics a local inline Composer allocation failure over a Selection records the composer preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return Presentation.init(allocator, .{ .reviews = store.store() }, .{
+                .diagnostic_state = .on,
+                .initial = .{ .key = try OwnedReviewIdentity.initLocal(1, "main", "feature"), .session = try testLocalTwoLineSession() },
+                .geometry = .{ .cols = 100, .rows = 40 },
+            });
+        }
+        fn setup(presentation: *Presentation) !void {
+            const rows = presentation.projection().review.?.buffer.rows;
+            for (rows[0 .. rows.len - 1], rows[1..], 0..) |row, next, index| {
+                if (row != .line or next != .line or row.line.line.new_no == 0 or next.line.line.new_no == 0) continue;
+                try moveToRow(presentation, index);
+                try presentation.dispatch(.{ .action = .toggle_select });
+                try presentation.dispatch(.{ .action = .down });
+                return;
+            }
+            return error.TestExpectedTwoNewLines;
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .suggest });
+        }
+    }, .composer, .prepare);
+}
+
 test "diagnostics a Review Search opening allocation failure records the Review Search preparation once" {
     try expectActionAllocationRecords(struct {
         fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
@@ -32219,6 +32253,36 @@ test "diagnostics a disclosure toggle allocation failure over Review Search disc
     try testing.expect(admitted > 0);
     try expectActionRecords(records[0..admitted], .review_search, .prepare);
     try expectActionRecords(records[admitted..], .buffer_build, .admission);
+}
+
+test "diagnostics a Buffer Search query allocation failure after a failed opening build records the query and the build queue once" {
+    var buffer: [64]ActionRecord = undefined;
+    const records = try sweepActionAllocations(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try revealTemporaryReviewFold(presentation);
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+            const job = presentation.takeCommand().?.build_buffer_disclosure;
+            job.failed = true;
+            try presentation.dispatch(.{ .buffer_disclosure_built = job });
+            const input = presentation.published.?.buffer_search.input.?;
+            try testing.expect(input.restoring_review_disclosures and !input.pending);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'x', .text = "x" } });
+        }
+    }, &buffer);
+    // The query edit prepares the query first. Then it queues the opening
+    // build again.
+    const admitted = for (records, 0..) |record, index| {
+        if (record.phase == .admission) break index;
+    } else return error.TestExpectedAdmission;
+    try testing.expect(admitted > 0);
+    try expectActionRecords(records[0..admitted], .buffer_search, .prepare);
+    try expectActionRecords(records[admitted..], .buffer_search, .admission);
 }
 
 test "diagnostics a Buffer Search query clear allocation failure records the Buffer Search admission once" {

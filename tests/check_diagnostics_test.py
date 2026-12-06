@@ -507,7 +507,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "switch (err) { error.OutOfMemory => { self.failDroppedInput(err, @src()); self.showError(.out_of_memory); } }",
             "{ self.failMaintenance(.cache_staging, .buffer_build, err, @src()); self.showError(.out_of_memory); }",
             "{ self.settleMaintenance(err); self.showError(.out_of_memory); }",
-            "{ self.failAction(.composer, .prepare, err, @src()); }",
+            "{ self.failAction(.composer, .prepare, err, @src()); self.showError(.out_of_memory); }",
         ):
             with self.subTest(handler=handler):
                 method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"

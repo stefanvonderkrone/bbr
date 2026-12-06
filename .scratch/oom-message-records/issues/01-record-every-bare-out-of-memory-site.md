@@ -66,9 +66,9 @@ A helper name is a thing that the check can find and limit. A comment marker has
 
 Batch 1 found these problems for later batches.
 
-- The `next_file` and `prev_file` Actions run `revealActiveFile` two times in one event. `focusFile` runs it, and then `applyAction` runs it again because the active File changed. When the first run fails, the second run fails too. So one key press writes two records. Batch 2 changes `focusFile` and must fix this. The batch 1 test reaches `revealActiveFile` through the File Finder, which runs it one time.
+- The `next_file` and `prev_file` Actions run `revealActiveFile` two times in one event. `focusFile` runs it, and then `applyAction` runs it again because the active File changed. When the first run fails, the second run fails too. So one key press writes two records. A mouse click on a File in the Sidebar runs it a third time, in the `defer` of `applyMouse`. Batch 2 changes `focusFile` and must fix this. The batch 1 test reaches `revealActiveFile` through the File Finder, which runs it one time.
+- In `openInlineComposer`, the tests reach only the first allocation of the Composer arena. The later sites, such as the snapshot and the seed, use a chunk that the arena already holds. So a failing test allocator does not reach them.
 - No test reaches the `DisclosureKeys.create` site in `toggleDisclosure`. `DisclosureKeys.create` uses `std.heap.page_allocator`, so a test allocator cannot fail it.
-- In `openInlineComposer`, an allocation failure in `collectSelectedLines` shows `invalid_selection` and drops the cause. The check does not see this, because the site shows no `out_of_memory`.
 
 
 The pull request of the check accepted the swap limit until this ticket is done.
