@@ -30,7 +30,7 @@ pub const help =
     \\It shows no partial list. Without the details, the threads are incomplete too,
     \\because the ScopeState of a Comment needs the SourceCommit.
     \\With an incomplete part, the command prints and saves the snapshot.
-    \\Then it fails with IncompleteSnapshot.
+    \\Then it fails with IncompleteSnapshot on stderr.
     \\
 ;
 
@@ -135,7 +135,12 @@ pub fn run(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []con
     } else {
         try printText(init, a, snapshot, incomplete);
     }
-    if (incomplete != 0) return error.IncompleteSnapshot;
+    if (incomplete != 0) return bbr.cli_failure.fail(init.io, bb.diagnostic, .execute, .{ .zig = error.IncompleteSnapshot }, @src(), writeIncomplete, .{incomplete});
+}
+
+/// Each failed part already has its record, so the summary goes out as `error.Reported` with its own message.
+fn writeIncomplete(writer: *std.Io.Writer, incomplete: usize) !void {
+    try writer.print("bbr api get-pull-request-snapshot: IncompleteSnapshot ({d} incomplete part(s))\n", .{incomplete});
 }
 
 fn read(a: std.mem.Allocator, bb: bbr.bitbucket.Client, target: Target) !PullRequestSnapshot {
@@ -237,6 +242,8 @@ fn printText(init: std.process.Init, a: std.mem.Allocator, snapshot: Snapshot, i
 const TestOutput = struct {
     buffer: [16384]u8 = undefined,
     len: usize = 0,
+    stderr_buffer: [512]u8 = undefined,
+    stderr_len: usize = 0,
 
     const real = std.testing.io;
     const vtable: std.Io.VTable = blk: {
@@ -262,18 +269,27 @@ const TestOutput = struct {
         return self.buffer[0..self.len];
     }
 
+    fn stderrBytes(self: *const TestOutput) []const u8 {
+        return self.stderr_buffer[0..self.stderr_len];
+    }
+
     fn operate(userdata: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
         const write = switch (operation) {
             .file_write_streaming => |write| write,
             else => unreachable,
         };
-        if (write.file.handle != std.Io.File.stdout().handle) return real.vtable.operate(real.userdata, operation);
         const self: *TestOutput = @ptrCast(@alignCast(userdata.?));
-        var writer = std.Io.Writer.fixed(self.buffer[self.len..]);
+        const buffer: []u8, const len: *usize = if (write.file.handle == std.Io.File.stdout().handle)
+            .{ &self.buffer, &self.len }
+        else if (write.file.handle == std.Io.File.stderr().handle)
+            .{ &self.stderr_buffer, &self.stderr_len }
+        else
+            return real.vtable.operate(real.userdata, operation);
+        var writer = std.Io.Writer.fixed(buffer[len.*..]);
         const written = writeParts(&writer, write.header, write.data, write.splat) catch |err| switch (err) {
             error.WriteFailed => return .{ .file_write_streaming = error.NoSpaceLeft },
         };
-        self.len += written;
+        len.* += written;
         return .{ .file_write_streaming = written };
     }
 
@@ -524,8 +540,9 @@ test "get-pull-request-snapshot marks a failed page fetch incomplete, prints and
         };
         var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
         var output: TestOutput = .{};
-        try std.testing.expectError(error.IncompleteSnapshot, run(output.init(), testClient(&fake), &.{ "--pull-request=sample/42", "--out", path, "--pull-request=other/7" }, json));
+        try std.testing.expectError(error.Reported, run(output.init(), testClient(&fake), &.{ "--pull-request=sample/42", "--out", path, "--pull-request=other/7" }, json));
         try std.testing.expectEqual(@as(usize, 6), fake.call_count);
+        try std.testing.expectEqualStrings("bbr api get-pull-request-snapshot: IncompleteSnapshot (3 incomplete part(s))\n", output.stderrBytes());
 
         const saved = try tmp.dir.readFileAlloc(std.testing.io, "snapshot.json", std.testing.allocator, .limited(1 << 20));
         defer std.testing.allocator.free(saved);
@@ -594,7 +611,7 @@ test "get-pull-request-snapshot sends only GET requests" {
             var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
             var output: TestOutput = .{};
             const result = run(output.init(), testClient(&fake), &(two_pull_requests ++ [_][]const u8{ "--out", path }), json);
-            if (fail) try std.testing.expectError(error.IncompleteSnapshot, result) else try result;
+            if (fail) try std.testing.expectError(error.Reported, result) else try result;
             try std.testing.expectEqual(@as(usize, 7), fake.call_count);
             for (0..fake.call_count) |index| try std.testing.expectEqual(bbr.http.client.Method.GET, fake.methodAt(index).?);
         }
@@ -630,4 +647,46 @@ test "get-pull-request-snapshot reads a repeated pair once" {
     try run(output.init(), testClient(&fake), &.{ "--pull-request=other/7", "--pull-request", "other/7" }, false);
     try std.testing.expectEqual(@as(usize, 3), fake.call_count);
     try std.testing.expectEqualStrings("other/7 [OPEN] source def456\nok: 1 pull request(s)\n", output.bytes());
+}
+
+test "diagnostics get-pull-request-snapshot records each failed request once with its evidence and the incomplete snapshot once" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(home);
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    try env.put("XDG_STATE_HOME", home);
+    var sink = bbr.diagnostics.Sink.init(a, std.testing.io, &env);
+    defer sink.deinit();
+    try std.testing.expect(sink.setEnabled(true) == .on);
+    var leaf: ?bbr.diagnostic.Leaf = null;
+    var responses = twoPullRequestResponses();
+    responses[2] = .{ .status = 500 };
+    responses[4] = .{ .status = 404 };
+    responses[5] = .{ .body = empty_page };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = responses[0..6] };
+    const bb = testClient(&fake).withDiagnostics(sink.handle(.api, .{}).withLeaf(&leaf));
+    var output: TestOutput = .{};
+    try std.testing.expectError(error.Reported, run(output.init(), bb, &two_pull_requests, false));
+    _ = sink.setEnabled(false);
+
+    var dir = try tmp.dir.openDir(std.testing.io, "bbr/diagnostics", .{ .iterate = true });
+    defer dir.close(std.testing.io);
+    var iterator = dir.iterate();
+    const entry = (try iterator.next(std.testing.io)).?;
+    const bytes = try dir.readFileAlloc(std.testing.io, entry.name, a, .limited(16384));
+    defer a.free(bytes);
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, bytes, "\n"), '\n');
+    _ = lines.next();
+    var records: std.ArrayList([]const u8) = .empty;
+    defer records.deinit(a);
+    while (lines.next()) |line| try records.append(a, line);
+    try std.testing.expectEqual(@as(usize, 3), records.items.len);
+    for (records.items, [_][]const u8{ "boundary_error=ServerError", "boundary_error=NotFound", "error=IncompleteSnapshot" }) |record, name| {
+        try std.testing.expect(std.mem.indexOf(u8, record, name) != null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, records.items[0], "status=500") != null);
+    try std.testing.expect(std.mem.indexOf(u8, records.items[1], "status=404") != null);
 }

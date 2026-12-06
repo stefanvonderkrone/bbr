@@ -12,7 +12,7 @@ Replace `REPO`, `42`, and `7` with real values. Replace `UUID` with the `uuid` o
 # Find the PullRequest of the current Branch
 bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)" --state OPEN --json
 # Read the Threads, Tasks, and Reviewer Verdicts of several PullRequests in one command
-bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request OTHER/7
+bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/7
 # Read every Comment on a PullRequest
 bbr api list-comments --repository REPO --pull-request-id 42 --json
 # Read only the unresolved Threads, with each Comment body
