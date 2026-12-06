@@ -18,7 +18,7 @@ The JSON output costs 6 to 11k characters per call. Agents fetch it about 4 time
 ## Proposal
 
 - Make the text output one compact block for each Comment. The first line has the id, the author, the CommentScope, and the ScopeState. It also has the parent id of a Reply, the resolved state, and the deleted state. A Reply block shows the resolved state of its Thread. The body lines follow with an indent.
-- Show an inline CommentScope with its diff side and its line range, such as `path:new:8` or `path:old:3-5`. An old-side and a new-side Comment on the same line then differ. Show a File-level Comment as its path, and a Review-level Comment as `review`.
+- Show an inline CommentScope with its diff side and its line range, such as `path:new:8` or `path:old:3-5`. An old-side and a new-side Comment on the same line then differ. An Anchor with both sides shows the new side, as `Anchor.top` does. Show a File-level Comment as its path, and a Review-level Comment as `review`.
 - Add `--state-filter UNRESOLVED|RESOLVED`, the same flag as `list-tasks`. The filter keeps or drops whole Threads.
 - Keep the `--json` output format unchanged.
 
@@ -30,12 +30,12 @@ The JSON output costs 6 to 11k characters per call. Agents fetch it about 4 time
 
 - [ ] A test in `src/api/comments.zig` checks the text block of each kind of Comment. The kinds are an inline root, a File-level Comment, a Review-level Comment, a Reply, and a Deleted Comment.
 - [ ] The same test checks a body with several lines, and each body line has the indent.
-- [ ] The same test checks an old-side and a new-side Comment on the same line number. Their CommentScopes differ. It also checks a range with two endpoints.
+- [ ] The same test checks an old-side and a new-side Comment on the same line number. Their CommentScopes differ. It also checks a range with two endpoints, and an Anchor with both sides.
 - [ ] A test in `src/api/comments.zig` checks `--state-filter UNRESOLVED`. It keeps an unresolved Thread and drops a resolved Thread, each with its Replies.
 - [ ] The filter and the Reply block read the resolved state from the root Comment. The verb finds the root through the parent chain, because the Thread holds the resolved flag.
 - [ ] A test in `src/api/comments.zig` checks a Reply to a Reply with no `resolution` field in a resolved Thread. The text block and the filter both treat it as resolved.
 - [ ] The JSON `resolved` field of a Reply keeps its value from `main`, so the JSON format does not change. The same test checks it.
-- [ ] `--state-filter` with `--query`, `--limit`, `--page`, or `--no-follow` fails with `BadRequest` before a request. A `--query` can remove a Thread root and keep its Replies, so the filter could not find the resolved state. A test in `src/api/comments.zig` checks this.
+- [ ] `--state-filter` with `--query`, `--limit`, `--page`, or `--no-follow` fails with `BadRequest` before a request. A `--query` can remove a Thread root. Its Replies stay. The filter then cannot find the resolved state. A test in `src/api/comments.zig` checks this.
 - [ ] A test in `src/api/comments.zig` checks that `--limit 1` gives the same first Comment in the text and JSON outputs.
 - [ ] The existing JSON tests in `src/api/comments.zig` pass without a change to their expected fields.
 - [ ] The `list-comments` row in `src/api/cli.zig` names `state-filter`. The help describes the filter and the new text output. The test `every verb's help usage shows exactly the flags of its row` checks the row.

@@ -33,7 +33,7 @@ Add the read-only `bbr api` verb `get-pull-request-snapshot`. It reads one or mo
 - When a fetch fails, the snapshot marks that part of that PullRequest as incomplete. It never shows a partial list as complete.
 - With an incomplete part, the verb still prints the snapshot and saves it with `--out`. Then it exits with a non-zero status. Ticket 05 limits the save when `--since` names the same file.
 - The text output is compact and uses the Comment block of ticket 01. `--json` gives the complete structure.
-- `--out PATH` saves the JSON snapshot for ticket 05. The JSON has a format version, so ticket 05 can refuse a file in an unknown format. It also records the Workspace, so ticket 05 can refuse a file from another Workspace.
+- `--out PATH` saves the JSON snapshot for ticket 05. The JSON has a format version, so ticket 05 can refuse a file in an unknown format. The JSON also records the Workspace, so ticket 05 can refuse a file from a different Workspace.
 
 The client already has the parts. `getPullRequest` in `src/bitbucket/client.zig` returns the SourceCommit and the Reviewer Verdicts. `listTasks` returns the Tasks.
 
