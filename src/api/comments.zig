@@ -22,7 +22,13 @@ pub const list_help =
     \\or OR Bitbucket reads "inline" as the in operator.
     \\Text output prints one block per Comment, with a header and body lines.
     \\Each body line has a two-space indent.
-    \\A Reply shows reply #PARENT and the resolved state of its Thread.
+    \\A header shows the id, the author, the scope, the scope state, and the markers.
+    \\A scope is review, PATH, PATH:new:N, PATH:old:N, or a range such as PATH:new:N-M.
+    \\A Reply shows reply #PARENT instead of a scope.
+    \\The markers are resolved, deleted, and thread-state-unknown.
+    \\A Reply shows the resolved state of its Thread root.
+    \\When the root is not in the list, the Reply shows thread-state-unknown.
+    \\--state-filter drops a Comment with an unknown Thread state.
     \\--state-filter keeps or drops whole Threads after it reads every page.
     \\It cannot be used with --query, --limit, --page, or --no-follow.
     \\Flags can appear in any order.
@@ -201,6 +207,10 @@ fn parseList(args: []const []const u8) !ListArgs {
     return parsed;
 }
 
+/// The resolved flag lives on the Thread root. A Reply whose root is not in
+/// the fetched list has an unknown Thread state.
+const ThreadState = enum { resolved, unresolved, unknown };
+
 pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []const u8, json: bool) !void {
     const p = try parseList(args);
     var arena = std.heap.ArenaAllocator.init(init.gpa);
@@ -219,32 +229,32 @@ pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const [
         }
     }
     const items = try bb.getCommentsPage(a, p.ids.repository, p.ids.pr_id, head, p.opts);
-    const thread_resolved = try a.alloc(bool, items.len);
+    const thread_states = try a.alloc(ThreadState, items.len);
     var index: std.AutoHashMapUnmanaged(u64, usize) = .empty;
     try index.ensureTotalCapacity(a, @intCast(items.len));
     for (items, 0..) |c, i| index.putAssumeCapacity(c.id, i);
-    for (items, 0..) |_, i| {
+    for (items, thread_states, 0..) |_, *state, i| {
         var root = i;
-        for (0..items.len) |_| {
-            const parent = items[root].parent_id orelse break;
-            root = index.get(parent) orelse break;
-        }
-        thread_resolved[i] = items[root].resolved;
+        state.* = for (0..items.len + 1) |_| {
+            const parent = items[root].parent_id orelse break if (items[root].resolved) .resolved else .unresolved;
+            root = index.get(parent) orelse break .unknown;
+        } else .unknown;
     }
     var count: usize = 0;
     for (items, 0..) |c, i| {
         if (p.state_filter) |filter| {
-            if (thread_resolved[i] != (filter == .resolved)) continue;
+            const wanted: ThreadState = if (filter == .resolved) .resolved else .unresolved;
+            if (thread_states[i] != wanted) continue;
         }
         items[count] = c;
-        thread_resolved[count] = thread_resolved[i];
+        thread_states[count] = thread_states[i];
         count += 1;
     }
     const kept = items[0..count];
     if (json) {
         try out.printJson(init, kept);
     } else {
-        for (kept, thread_resolved[0..count]) |c, resolved| {
+        for (kept, thread_states[0..count]) |c, thread_state| {
             const location = if (c.parent_id) |parent|
                 try std.fmt.allocPrint(a, "reply #{d}", .{parent})
             else blk: {
@@ -265,13 +275,18 @@ pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const [
                 break :blk try std.fmt.allocPrint(a, "{s} {s}", .{ scope, @tagName(c.state) });
             };
             try out.printLine(init, "#{d} {s} [{s}]{s}{s}", .{
-                c.id,                              c.author,                          location,
-                if (resolved) " resolved" else "", if (c.deleted) " deleted" else "",
+                c.id,                              c.author, location,
+                switch (thread_state) {
+                    .resolved => " resolved",
+                    .unresolved => "",
+                    .unknown => " thread-state-unknown",
+                },
+                if (c.deleted) " deleted" else "",
             });
             const body = std.mem.trimEnd(u8, c.body, "\r\n");
             if (body.len != 0) {
                 var lines = std.mem.splitScalar(u8, body, '\n');
-                while (lines.next()) |line| try out.printLine(init, "  {s}", .{line});
+                while (lines.next()) |line| try out.printLine(init, "  {s}", .{std.mem.trimEnd(u8, line, "\r")});
             }
         }
         try out.printLine(init, "ok: {d} comment(s)", .{count});
@@ -553,7 +568,7 @@ test "api comments list text blocks show scopes sides ranges replies deleted sta
         \\{"values":[
         \\{"id":1,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","to":8},"content":{"raw":"first\n\nsecond\r\n\n"},"resolution":{}},
         \\{"id":2,"user":{"display_name":"Ada"},"inline":{"path":"f.zig"}},
-        \\{"id":3,"user":{"display_name":"Ada"},"content":{"raw":"review"}},
+        \\{"id":3,"user":{"display_name":"Ada"},"content":{"raw":"review\r\nwindows"}},
         \\{"id":4,"user":{"display_name":"Ada"},"parent":{"id":1},"content":{"raw":"reply"}},
         \\{"id":12,"user":{"display_name":"Ada"},"parent":{"id":4},"content":{"raw":"nested reply"}},
         \\{"id":5,"user":{"display_name":"Ada"},"deleted":true},
@@ -571,7 +586,7 @@ test "api comments list text blocks show scopes sides ranges replies deleted sta
         "#1 Ada [f.zig:new:8 current] resolved\n" ++
             "  first\n  \n  second\n" ++
             "#2 Ada [f.zig current]\n" ++
-            "#3 Ada [review current]\n  review\n" ++
+            "#3 Ada [review current]\n  review\n  windows\n" ++
             "#4 Ada [reply #1] resolved\n  reply\n" ++
             "#12 Ada [reply #4] resolved\n  nested reply\n" ++
             "#5 Ada [review current] deleted\n" ++
@@ -671,7 +686,7 @@ test "api comments list handles missing parents and cycles without changing Comm
     };
     var output: TestOutput = .{};
     try runList(output.init(), testClient(&fake), &.{ "--repository=repo", "--pull-request-id=7", "--no-head" }, false);
-    try std.testing.expectEqualStrings("#1 Ada [reply #99] resolved\n#2 Ada [reply #3]\n#3 Ada [reply #2]\nok: 3 comment(s)\n", output.bytes());
+    try std.testing.expectEqualStrings("#1 Ada [reply #99] thread-state-unknown\n#2 Ada [reply #3] thread-state-unknown\n#3 Ada [reply #2] thread-state-unknown\nok: 3 comment(s)\n", output.bytes());
 }
 
 test "api comments list parses interleaved identifiers head and all page options" {
