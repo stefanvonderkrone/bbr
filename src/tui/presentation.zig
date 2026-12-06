@@ -8240,7 +8240,7 @@ pub const Presentation = struct {
         }
         if (self.published) |published| if (published.buffer_search.input != null) {
             if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.cancelBufferSearch();
-            if (key.matches(keymap_mod.special.enter, .{})) return self.acceptBufferSearch();
+            if (key.matches(keymap_mod.special.enter, .{})) return self.submitBufferSearch();
             if (key.matches(keymap_mod.special.backspace, .{})) return try self.editBufferSearch(.backspace);
             if (key.matches('w', .{ .ctrl = true })) return try self.editBufferSearch(.delete_word);
             if (key.matches('u', .{ .ctrl = true })) return try self.editBufferSearch(.delete_all);
@@ -9761,7 +9761,7 @@ pub const Presentation = struct {
         published.frame_revision += 1;
     }
 
-    fn acceptBufferSearch(self: *Presentation) void {
+    fn submitBufferSearch(self: *Presentation) void {
         const published = self.published orelse return;
         if (published.buffer_search.input) |*input| if (input.restoring_review_disclosures and !input.pending) {
             self.queueBufferSearchOpening(published, input.saved_expanded_disclosures) catch |err| switch (err) {
@@ -10086,7 +10086,7 @@ pub const Presentation = struct {
         completed.navigation_rows = null;
         if (active == null) self.showError(.buffer_search_no_matches) else self.clearError();
         published.frame_revision += 1;
-        if ((published.buffer_search.input orelse return).accept_when_ready) self.acceptBufferSearch();
+        if ((published.buffer_search.input orelse return).accept_when_ready) self.submitBufferSearch();
     }
 
     /// Ends a pending scan of the input without a batch. Like a scan without
@@ -10121,7 +10121,7 @@ pub const Presentation = struct {
         const input = &published.buffer_search.input.?;
         input.failPendingScan(self.allocator);
         published.frame_revision += 1;
-        if (input.accept_when_ready and !input.restoring_review_disclosures) self.acceptBufferSearch();
+        if (input.accept_when_ready and !input.restoring_review_disclosures) self.submitBufferSearch();
     }
 
     fn queueBufferDisclosure(self: *Presentation, published: *Published, batch: ?search.Batch, active: ?usize, request_id: u64, navigation_rows: ?[]SearchNavigationRow) !?*DisclosureBuild {
@@ -10267,7 +10267,7 @@ pub const Presentation = struct {
         if (job.result_error) |err| {
             self.showError(err);
         } else if (job.destination_active == null) self.showError(.buffer_search_no_matches) else self.clearError();
-        if (input.accept_when_ready) self.acceptBufferSearch();
+        if (input.accept_when_ready) self.submitBufferSearch();
     }
 
     /// A stale restore of a failed scan queues the restore again, because a
@@ -11057,10 +11057,10 @@ pub const Presentation = struct {
                 self.retryStaleBufferDisclosure(published);
             } else {
                 input.pending = false;
-                if (input.accept_when_ready) self.acceptBufferSearch();
+                if (input.accept_when_ready) self.submitBufferSearch();
             }
         }
-        if (job.kind == .clear_input and published.buffer_search.input.?.accept_when_ready) self.acceptBufferSearch();
+        if (job.kind == .clear_input and published.buffer_search.input.?.accept_when_ready) self.submitBufferSearch();
     }
 
     fn retryAcceptedDisclosure(self: *Presentation, published: *Published, job: *const DisclosureBuild) void {
@@ -32876,7 +32876,7 @@ test "diagnostics a failed Session load from the worker shows out_of_memory with
     try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
 }
 
-test "diagnostics a Buffer Search accept allocation failure after a failed opening build records the build admission once" {
+test "diagnostics a Buffer Search submit allocation failure after a failed opening build records the build admission once" {
     try expectActionAllocationRecords(struct {
         const empty_queue = {};
         fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
@@ -40194,7 +40194,7 @@ test "an allocation failure in a Review Search source publication keeps the prev
 
 /// Accepts the Buffer Search " 0", which matches "old 0" and "new 0" in File 0,
 /// and leaves the first File Enrichment commands in the queue.
-fn acceptTestBufferSearchBeforeEnrichment(store: *bbr.review.InMemoryStore) !Presentation {
+fn submitTestBufferSearchBeforeEnrichment(store: *bbr.review.InMemoryStore) !Presentation {
     var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
         .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testManyFileSession(testing.allocator, 1, 2) },
         .geometry = .{ .cols = 100, .rows = 40 },
@@ -40223,7 +40223,7 @@ fn startTestEnrichmentBuild(presentation: *Presentation) !*DisclosureBuild {
 test "Buffer Search admits an enrichment rebuild after a current occurrence move and keeps that occurrence" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
-    var presentation = try acceptTestBufferSearchBeforeEnrichment(&store);
+    var presentation = try submitTestBufferSearchBeforeEnrichment(&store);
     defer presentation.deinit();
     const published = presentation.published.?;
     const job = try startTestEnrichmentBuild(&presentation);
@@ -40775,7 +40775,7 @@ test "M21 kernel Buffer Search retries a move into an isolated File without matc
 test "Buffer Search rejects and retries an enrichment rebuild after its accepted batch changes" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
-    var presentation = try acceptTestBufferSearchBeforeEnrichment(&store);
+    var presentation = try submitTestBufferSearchBeforeEnrichment(&store);
     defer presentation.deinit();
     const published = presentation.published.?;
     const job = try startTestEnrichmentBuild(&presentation);
@@ -40960,7 +40960,7 @@ fn testCandidateSession(diff: []const u8) !*Session {
     return session;
 }
 
-fn acceptTestBufferSearch(presentation: *Presentation, text: []const u8) !void {
+fn submitTestBufferSearch(presentation: *Presentation, text: []const u8) !void {
     try presentation.dispatch(.{ .action = .open_buffer_search });
     try presentation.dispatch(.{ .key = .{ .codepoint = text[0], .text = text } });
     try completeBufferSearchScan(presentation);
@@ -41000,7 +41000,7 @@ test "a Layout switch builds the Buffer Search candidates in the order of the ne
         .geometry = .{ .cols = 140, .rows = 40 },
     });
     defer presentation.deinit();
-    try acceptTestBufferSearch(&presentation, "alpha");
+    try submitTestBufferSearch(&presentation, "alpha");
     try expectTestRelations(&presentation, &.{ .old, .old, .new, .new });
     try dispatchView(&presentation, .{ .action = .toggle_layout });
     try completeQueuedTestWork(&presentation);
@@ -41023,7 +41023,7 @@ test "a Selected Version switch in the whole-file scope builds the Buffer Search
     try testing.expectEqual(Scope.whole, presentation.preferences.scope);
     try deliverTestBufferSearchStartEnrichment(&presentation, 0, "a\nzz1\nzz2\nzz3\nzz4\nb\n", "A\nzz1\nzz2\nzz3\nzz4\nB\n");
     try completeQueuedTestWork(&presentation);
-    try acceptTestBufferSearch(&presentation, "zz1");
+    try submitTestBufferSearch(&presentation, "zz1");
     try expectTestRelations(&presentation, &.{.new});
     try dispatchView(&presentation, .{ .action = .select_old_version });
     try completeQueuedTestWork(&presentation);
@@ -41038,7 +41038,7 @@ test "only the whole-file scope adds File blob text to the Buffer Search candida
         .geometry = .{ .cols = 100, .rows = 40 },
     });
     defer presentation.deinit();
-    try acceptTestBufferSearch(&presentation, "zz");
+    try submitTestBufferSearch(&presentation, "zz");
     try testing.expectEqual(@as(usize, 2), acceptedTestOccurrences(&presentation).len);
     try deliverTestBufferSearchStartEnrichment(&presentation, 0, "a\nzz1\nzz2\nzz3\nzz4\nb\n", "A\nzz1\nzz2\nzz3\nzz4\nB\n");
     try completeQueuedTestWork(&presentation);
@@ -41063,7 +41063,7 @@ test "a File blob eviction in the whole-file scope removes its text from the Buf
     const published = presentation.published.?;
     try dispatchView(&presentation, .{ .action = .cycle_scope });
     try dispatchView(&presentation, .{ .action = .cycle_scope });
-    try acceptTestBufferSearch(&presentation, "needle");
+    try submitTestBufferSearch(&presentation, "needle");
     try testing.expectEqual(@as(usize, 1), acceptedTestOccurrences(&presentation).len);
     try presentation.dispatch(.{ .action = .to_bottom });
     try presentation.dispatch(.ensure_focused_enrichment);
@@ -41080,7 +41080,7 @@ test "an isolated File keeps only its own Buffer Search candidates" {
         .geometry = .{ .cols = 100, .rows = 40 },
     });
     defer presentation.deinit();
-    try acceptTestBufferSearch(&presentation, "A");
+    try submitTestBufferSearch(&presentation, "A");
     try testing.expectEqual(@as(usize, 2), acceptedTestOccurrences(&presentation).len);
     try dispatchView(&presentation, .{ .action = .isolate });
     try completeQueuedTestWork(&presentation);
@@ -41100,7 +41100,7 @@ test "each Draft change changes the Buffer Search candidates" {
             .delete, .reanchor => "r",
             .body => "changed",
         };
-        try acceptTestBufferSearch(&presentation, query);
+        try submitTestBufferSearch(&presentation, query);
         const before = acceptedTestOccurrences(&presentation).len;
         switch (change) {
             .add, .body => try testing.expectEqual(@as(usize, 0), before),
@@ -41139,7 +41139,7 @@ test "a Refresh with a changed Comment builds the Buffer Search candidates of th
         .geometry = .{ .cols = 100, .rows = 40 },
     });
     defer presentation.deinit();
-    try acceptTestBufferSearch(&presentation, "renamed");
+    try submitTestBufferSearch(&presentation, "renamed");
     try testing.expectEqual(@as(usize, 0), acceptedTestOccurrences(&presentation).len);
     try presentation.dispatch(.{ .action = .refresh });
     const load = while (presentation.takeCommand()) |command| switch (command) {
@@ -41160,7 +41160,7 @@ test "a Refresh with a changed Comment builds the Buffer Search candidates of th
         .outcome = .{ .loaded = refreshed },
     } });
     try completeQueuedTestWork(&presentation);
-    try acceptTestBufferSearch(&presentation, "renamed");
+    try submitTestBufferSearch(&presentation, "renamed");
     try testing.expectEqual(@as(usize, 1), acceptedTestOccurrences(&presentation).len);
 }
 
@@ -41173,7 +41173,7 @@ test "Buffer Search finds the same matches after a resize, with an accepted and 
     });
     defer presentation.deinit();
     const published = presentation.published.?;
-    try acceptTestBufferSearch(&presentation, "e");
+    try submitTestBufferSearch(&presentation, "e");
     var accepted = try published.buffer_search.accepted_batch.?.clone(testing.allocator);
     defer accepted.deinit(testing.allocator);
     try testing.expect(accepted.occurrences.len > 4);
@@ -41267,7 +41267,7 @@ test "a resize, a Changes-scope File Enrichment, and the fetched scope reuse the
     });
     defer presentation.deinit();
     const published = presentation.published.?;
-    try acceptTestBufferSearch(&presentation, "zz");
+    try submitTestBufferSearch(&presentation, "zz");
     const corpus = published.search_corpus.?;
     try presentation.dispatch(.{ .resize = .{ .cols = 80, .rows = 40 } });
     try completeQueuedTestWork(&presentation);
