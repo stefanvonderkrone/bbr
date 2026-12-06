@@ -451,13 +451,42 @@ QUEUE = "\n".join((
 ))
 
 
+# recordFailures records the evidence of a loaded Session and of a File
+# Enrichment. It records nothing for a key.
+RUNTIME = "\n".join((
+    "pub fn recordFailures(handle: Handle, input: OwnedInput) void {",
+    "    switch (input) {",
+    "        .recovery_checked => |completed| switch (completed.outcome) {",
+    "            .failed => |failure| record(handle, failure),",
+    "            .current_source => {},",
+    "        },",
+    "        inline .session_loaded,",
+    "        .file_enrichment_completed,",
+    "        => |completed| if (completed.evidence) |failure| record(handle, failure),",
+    "        .key, .action => {},",
+    "    }",
+    "}",
+))
+
+OWNED_INPUT = "\n".join((
+    "pub const OwnedInput = union(enum) {",
+    "    key: KeyStroke,",
+    "    action: Action,",
+    "    session_loaded: SessionLoaded,",
+    "    file_enrichment_completed: FileEnrichmentCompleted,",
+    "    recovery_checked: RecoveryChecked,",
+    "};",
+))
+
+
 class OutOfMemoryMessageTest(unittest.TestCase):
     def check(self, text):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "src/tui/presentation.zig"
             source.parent.mkdir(parents=True)
-            source.write_text(text)
+            source.write_text(text + "\n" + OWNED_INPUT)
+            (root / "src/tui/presentation_runtime.zig").write_text(RUNTIME)
             (root / "tools").mkdir()
             return list(checker.violations(root))
 
@@ -630,7 +659,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
 
     def test_the_worker_marker_is_accepted_in_a_completion_handler(self):
         handler = "\n".join((
-            "    fn acceptLoadedSession(self: *Presentation, replacement: Replacement, err: anyerror) void {",
+            "    fn acceptLoadedSession(self: *Presentation, completed: SessionLoaded, replacement: Replacement, err: anyerror) void {",
             "        switch (err) {",
             "            error.OutOfMemory => self.showWorkerFailure(.{ .replacement = .{ .replacement = replacement, .err = .out_of_memory } }),",
             "            else => self.showWorkerFailure(.{",
@@ -647,11 +676,50 @@ class OutOfMemoryMessageTest(unittest.TestCase):
         self.assertEqual(len(found), 2)
         self.assertIn("src/tui/presentation.zig:13: queueRefresh shows out_of_memory without a record.", found[0])
         self.assertIn("src/tui/presentation.zig:13: queueRefresh calls showWorkerFailure.", found[1])
-        self.assertIn("starts with `accept`", found[1])
+        self.assertIn("starts with `accept` and that takes", found[1])
+
+    def test_the_worker_marker_is_rejected_in_an_accept_action_without_a_worker_result(self):
+        for parameters in ("self: *Presentation", "self: *Presentation, input: KeyStroke"):
+            with self.subTest(parameters=parameters):
+                method = f"    fn acceptBufferSearch({parameters}) void {{\n        self.showWorkerFailure(.{{ .action = .out_of_memory }});\n    }}"
+                found = self.check(presentation(RECORDING, method))
+                self.assertEqual(len(found), 2)
+                self.assertIn("src/tui/presentation.zig:13: acceptBufferSearch shows out_of_memory without a record.", found[0])
+                self.assertIn("acceptBufferSearch calls showWorkerFailure.", found[1])
+
+    def test_a_nested_prong_names_the_payload_of_its_outer_tag(self):
+        method = "    fn acceptRecoveryCheck(self: *Presentation, completed: RecoveryChecked) void {\n        self.showWorkerFailure(.{ .action = .out_of_memory });\n    }"
+        self.assertEqual(self.check(presentation(RECORDING, method)), [])
+
+    def test_the_worker_marker_declaration_is_not_a_call(self):
+        method = "\n".join((
+            "    fn showWorkerFailure(self: *Presentation, failure: WorkerFailure) void {",
+            "        switch (failure) {",
+            "            .action => |err| self.showError(err),",
+            "        }",
+            "    }",
+        ))
+        self.assertEqual(self.check(presentation(RECORDING, method)), [])
+
+    def test_a_marker_in_a_function_nested_in_a_completion_handler_is_rejected(self):
+        handler = "\n".join((
+            "    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {",
+            "        const Retry = struct {",
+            "            fn run(presentation: *Presentation) void {",
+            "                presentation.showWorkerFailure(.{ .action = .out_of_memory });",
+            "            }",
+            "        };",
+            "        Retry.run(self);",
+            "    }",
+        ))
+        found = self.check(presentation(RECORDING, handler))
+        self.assertEqual(len(found), 2)
+        self.assertIn("src/tui/presentation.zig:15: run shows out_of_memory without a record.", found[0])
+        self.assertIn("src/tui/presentation.zig:15: run calls showWorkerFailure.", found[1])
 
     def test_the_worker_marker_covers_only_its_own_call(self):
         handler = "\n".join((
-            "    fn acceptFileEnrichment(self: *Presentation) void {",
+            "    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {",
             "        self.showWorkerFailure(.{ .action = .out_of_memory });",
             "        self.showError(.out_of_memory);",
             "    }",

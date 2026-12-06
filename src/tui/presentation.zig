@@ -12201,14 +12201,11 @@ pub const Presentation = struct {
                 self.commands.appendAssumeCapacity(.{ .wait_submission = command });
                 self.clearError();
             },
+            // The last result can be a skipped Reply or a local Draft, so the
+            // outcome comes from the Draft that the check decided.
             .done => {
-                const result = durable.machine.results[durable.machine.idx - 1].?;
-                const outcome: bbr.review.SubmissionOutcome = switch (result.status) {
-                    .posted => .{ .posted = result.id.? },
-                    .outcome_unknown => .outcome_unknown,
-                    .failed => .{ .failed = result.reason.? },
-                    .skipped => return,
-                };
+                const outcome = decidedOutcome(durable, temp_id);
+                if (outcome == .posted) durable.posted_any = true;
                 durable.pending_persistence = .{
                     .transition = .{ .temp_id = temp_id, .state = outcome.draftState() },
                     .outcome = outcome,
@@ -13838,9 +13835,6 @@ pub const Presentation = struct {
         }
     }
 
-    /// Ends a replacement with an error. A completion input bumps no
-    /// revision in `dispatch`, so this bump repaints `replacement_error`, and
-    /// a pending-replacement notice must not outlive its replacement.
     /// A message of a worker failure, and where it shows.
     const WorkerFailure = union(enum) {
         action: ActionError,
@@ -13850,8 +13844,9 @@ pub const Presentation = struct {
     /// Shows a worker failure that `recordFailures` in
     /// `presentation_runtime.zig` recorded at the worker boundary, so it
     /// writes no second record. `tools/check_diagnostics.py` accepts its
-    /// `out_of_memory` only in a completion handler, a function whose name
-    /// starts with `accept`.
+    /// `out_of_memory` only in a completion handler: a function whose name
+    /// starts with `accept` and that takes the payload of an input whose
+    /// evidence `recordFailures` records.
     fn showWorkerFailure(self: *Presentation, failure: WorkerFailure) void {
         switch (failure) {
             .action => |err| self.showError(err),
@@ -13859,6 +13854,9 @@ pub const Presentation = struct {
         }
     }
 
+    /// Ends a replacement with an error. A completion input bumps no
+    /// revision in `dispatch`, so this bump repaints `replacement_error`, and
+    /// a pending-replacement notice must not outlive its replacement.
     fn failReplacement(self: *Presentation, replacement: Replacement, err: ReplacementError) void {
         if (replacement.cause == .reconciliation) self.finishReviewerVerdictReconciliation(replacement.key);
         self.replacement = null;
@@ -38287,6 +38285,97 @@ test "Review recovery a found Duplicate guard persists its Draft before the next
     try testing.expect(presentation.projection().submission == null);
     try testing.expectEqual(@as(usize, 2), presentation.projection().submission_result.?.posted);
     try testing.expect((try store.store().activeSubmission(arena.allocator())) == null);
+}
+
+test "Review recovery a policy check that ends the Submission with a skipped Reply completes it" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "root" });
+    try store.store().put(key.storeKey(), .{ .local_id = 2, .kind = .comment, .body = "reply", .parent = .{ .draft = 1 } });
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = store.store(),
+        .submission_locks = locks.locks(),
+    }, .{
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .viewport_rows = 8,
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .submit });
+    var first = presentation.takeCommand().?;
+    const operation_id = first.post_draft.operation_id;
+    try testing.expectEqual(@as(bbr.review.TempId, 1), first.post_draft.draft.local_id);
+    first.deinit();
+    try presentation.dispatch(.{ .post_draft_completed = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .ambiguous } });
+    var check = presentation.takeCommand().?;
+    try testing.expect(check == .find_duplicate);
+    check.deinit();
+    try presentation.dispatch(.{ .duplicate_checked = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .{ .rejected = error.NotFound } } });
+
+    try testing.expect(presentation.projection().submission == null);
+    const result = presentation.projection().submission_result.?;
+    try testing.expectEqual(@as(usize, 1), result.outcome_unknown);
+    try testing.expectEqual(@as(usize, 1), result.skipped);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expect((try store.store().activeSubmission(arena.allocator())) == null);
+}
+
+var test_checkpoint_submission: ?*const fn (ptr: *anyopaque, operation_id: bbr.review.OperationId, key: bbr.review.RemoteReviewIdentity, completed_temp_id: bbr.review.TempId, outcome: bbr.review.SubmissionOutcome, next_temp_id: ?bbr.review.TempId) anyerror!void = null;
+var test_checkpoint_failures: usize = 0;
+
+fn failTestCheckpointOnce(ptr: *anyopaque, operation_id: bbr.review.OperationId, key: bbr.review.RemoteReviewIdentity, completed_temp_id: bbr.review.TempId, outcome: bbr.review.SubmissionOutcome, next_temp_id: ?bbr.review.TempId) anyerror!void {
+    if (test_checkpoint_failures > 0) {
+        test_checkpoint_failures -= 1;
+        return error.DiskFull;
+    }
+    return test_checkpoint_submission.?(ptr, operation_id, key, completed_temp_id, outcome, next_temp_id);
+}
+
+test "Review recovery a policy check whose checkpoint fails pauses and a submit resumes the next POST" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "first" });
+    try store.store().put(key.storeKey(), .{ .local_id = 2, .kind = .comment, .body = "second" });
+    var vtable = store.store().vtable.*;
+    test_checkpoint_submission = vtable.checkpoint_submission;
+    defer test_checkpoint_submission = null;
+    vtable.checkpoint_submission = failTestCheckpointOnce;
+    var reviews = store.store();
+    reviews.vtable = &vtable;
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = reviews,
+        .submission_locks = locks.locks(),
+    }, .{
+        .diagnostic_state = .on,
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .viewport_rows = 8,
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .submit });
+    var first = presentation.takeCommand().?;
+    const operation_id = first.post_draft.operation_id;
+    first.deinit();
+    try presentation.dispatch(.{ .post_draft_completed = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .ambiguous } });
+    var check = presentation.takeCommand().?;
+    check.deinit();
+    test_checkpoint_failures = 1;
+    try presentation.dispatch(.{ .duplicate_checked = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .{ .found = 900 } } });
+    try testing.expectEqual(@as(?ActionError, .persistence_failed), presentation.projection().action_error);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+
+    try presentation.dispatch(.{ .action = .submit });
+    var second = presentation.takeCommand().?;
+    defer second.deinit();
+    try testing.expectEqual(@as(bbr.review.TempId, 2), second.post_draft.draft.local_id);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(@as(?bbr.review.TempId, 2), (try store.store().activeSubmission(arena.allocator())).?.current_temp_id);
 }
 
 test "POST launch failure pauses without reporting a remote outcome and submit retries" {
