@@ -12,10 +12,9 @@ class ConvertDropsTest(unittest.TestCase):
     def test_list_reads_the_current_checker_findings(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            script = root / ".scratch/error-handling-discipline/convert_drops.py"
-            script.parent.mkdir(parents=True)
-            shutil.copyfile(ROOT / script.relative_to(root), script)
             shutil.copytree(ROOT / "tools", root / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+            script = root / "tools/convert_drops.py"
+            self.assertTrue((script.parent / "check_build.zig").is_file())
             (root / "src").mkdir()
             (root / "src/example.zig").write_text("fn f() void { x() catch {}; }\n")
             result = subprocess.run(

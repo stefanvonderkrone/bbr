@@ -6,7 +6,7 @@ Presentation Frame where it was taken. State that outlives a Frame stores a
 `frame.NavigationAnchor`, which holds the rows by identity, and resolves it
 against the Frame that reads it. Only the containers in `FRAME_OWNERS` hold a
 `Nav` beside the rows of its own Frame. Test blocks and `*_test.zig` files
-are not production state. A field whose type spans lines is not checked.
+are not production state.
 """
 
 from pathlib import Path
@@ -35,12 +35,31 @@ FIX = (
 )
 
 
+def field_lines(lines):
+    """Join a split field type without changing its first line number."""
+    pending = ""
+    first = 0
+    for number, line in production(lines):
+        if pending:
+            pending += "\n" + line
+        elif re.match(r"^\s*(?:pub\s+)?\w+\s*:[^,={]*$", line):
+            pending, first = line, number
+        else:
+            yield number, line
+            continue
+        if re.search(r"[,={]", line):
+            yield first, pending
+            pending = ""
+    if pending:
+        yield first, pending
+
+
 def violations(root):
     for relative, lines in zig_files(root, SOURCES, literals=False):
         if relative.name.endswith("_test.zig"):
             continue
         stack = [f"the file struct of {relative.name}"]
-        for number, line in production(lines):
+        for number, line in field_lines(lines):
             field = FIELD.match(line)
             if field and stack and stack[-1] is not None and stack[-1] != "(" and NAV.search(field.group(2)):
                 container = stack[-1]

@@ -8,7 +8,7 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from source_lines import zig_code, zig_code_without_literals  # noqa: E402
+from source_lines import block_end, test_blocks, zig_code, zig_code_without_literals, zig_files  # noqa: E402
 
 
 class ZigCodeTest(unittest.TestCase):
@@ -44,6 +44,21 @@ class ZigCodeTest(unittest.TestCase):
 
 
 class ZigCodeWithoutLiteralsTest(unittest.TestCase):
+    def test_comment_mode_masks_literals_but_keeps_reason_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "fixture.zig").write_text('call("https://a"); // "reason" { }\n', encoding="utf-8")
+            self.assertEqual(list(zig_files(root, ("fixture.zig",), literals=False, comments=True)),
+                             [(Path("fixture.zig"), ['call(""); // "reason" { }'])])
+
+    def test_balanced_call_stops_before_the_next_call(self):
+        self.assertEqual(block_end("f(g(), .{}) next()", 1), 11)
+
+    def test_test_blocks_cover_multiline_and_nested_declarations(self):
+        source = 'const S = struct {\ntest\n""\n{ f(.{}); }\n};\ntest { g(); }'
+        spans = list(test_blocks(source))
+        self.assertEqual([source[start:end] for start, end in spans], ['test\n""\n{ f(.{}); }', 'test { g(); }'])
+
     def test_literals_are_emptied_and_code_stays(self):
         for line, code in (
             ('const help = "stdout().writer(";', 'const help = "";'),
@@ -58,9 +73,11 @@ class ZigCodeWithoutLiteralsTest(unittest.TestCase):
 
 NO_ZIG_SOURCE = {
     "check_agent_docs.py": "reads the Markdown agent documents, not Zig source",
+    "check_review_rules.py": "compares generated JSON with its Python generator, not Zig source",
 }
 MARKDOWN_READERS = {
     "check_doc_symbols.py": "markdown_lines",
+    "check_scratch_paths.py": "python_paths",
 }
 RAW_READS = ("read_text(", "read_bytes(", "open(", ".splitlines()")
 

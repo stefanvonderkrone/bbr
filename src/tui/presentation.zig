@@ -6862,6 +6862,7 @@ pub const Presentation = struct {
                 };
             if (initial.session.authenticated_account_unauthorized) self.authenticated_account_uuid = null;
         }
+        // Recovery belongs to Submission, so its completion must clear its error.
         self.withErrorOrigin(.submission, discoverRecovery, .{&self});
         return self;
     }
@@ -8855,6 +8856,7 @@ pub const Presentation = struct {
             // The query must not show over the results of another query
             // without the pending mark, also when its scan cannot queue.
             state.pending = true;
+            // A successful Review Search retry must clear only a Review Search error.
             self.withErrorOrigin(.review_search, retryReviewSearchQuery, .{self});
         }
         self.pumpReviewSearchAcquisition(published);
@@ -9114,6 +9116,7 @@ pub const Presentation = struct {
             else
                 null;
             if (next != null) {
+                // This acquisition serves Review Search, so its success keeps errors of other paths.
                 if (!self.withErrorOrigin(.review_search, queueMaintenanceFileEnrichment, .{ self, published, next.? })) {
                     published.review_search.opening_source = false;
                     break;
@@ -9132,6 +9135,7 @@ pub const Presentation = struct {
                 if (next == null or std.mem.order(u8, file.displayPath(), published.session.diff.files[next.?].displayPath()) == .lt) next = index;
             }
             if (next == null) break;
+            // This acquisition serves Review Search, so its success keeps errors of other paths.
             if (!self.withErrorOrigin(.review_search, queueMaintenanceFileEnrichment, .{ self, published, next.? })) break;
             // A refused path does not consume a slot; stop instead of looping.
             if (published.session.enrichment.needsEnrichment(next.?)) break;
@@ -26287,8 +26291,7 @@ test "M21 kernel a failed restore of a failed Buffer Search scan shows the build
     try presentation.dispatch(.{ .buffer_disclosure_built = restore });
     try testing.expectEqual(@as(?ActionError, .buffer_build_failed), presentation.projection().action_error);
     try testing.expect(!presentation.published.?.buffer_search.input.?.pending);
-    // The rule in docs/rules/tui-state.md: without its restore, the view
-    // keeps the disclosures of the previous preview.
+    // Without its restore, the view keeps the disclosures of the previous preview.
     try testing.expectEqual(preview, presentation.projection().review.?.buffer.rows.len);
     try testing.expect(presentation.takeCommand() == null);
 }
@@ -26510,8 +26513,7 @@ test "M21 kernel an Enter key during a failed Buffer Search query clear opens th
                 try testing.expectEqual(occurrence_row, presentation.published.?.navigation.cursor);
                 try testing.expectEqual(@as(?ActionError, .buffer_search_hit_bottom), presentation.projection().action_error);
             },
-            // The rule in docs/rules/tui-state.md: when the build of the
-            // occurrence cannot queue, the view keeps the preview.
+            // When the build of the occurrence cannot queue, the view keeps the preview.
             .queue_retry => {
                 try testing.expect(presentation.takeCommand() == null);
                 try testing.expectEqual(preview_rows, presentation.projection().review.?.buffer.rows.len);

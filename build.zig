@@ -266,10 +266,25 @@ pub fn build(b: *std.Build) void {
     action_errors.addFileArg(b.path("tools/check_action_errors.py"));
     action_errors.addDirectoryArg(b.path("."));
     test_step.dependOn(&action_errors.step);
+    const tui_boundaries = b.addSystemCommand(&.{"python3"});
+    tui_boundaries.addFileArg(b.path("tools/check_tui_boundaries.py"));
+    tui_boundaries.addDirectoryArg(b.path("."));
+    test_step.dependOn(&tui_boundaries.step);
     const task_spawns = b.addSystemCommand(&.{"python3"});
     task_spawns.addFileArg(b.path("tools/check_task_spawns.py"));
     task_spawns.addDirectoryArg(b.path("."));
     test_step.dependOn(&task_spawns.step);
+    for ([_][]const u8{
+        "tools/check_read_limits.py",
+        "tools/check_dependency_pins.py",
+        "tools/check_test_reach.py",
+        "tools/check_review_rules.py",
+    }) |path| {
+        const check = b.addSystemCommand(&.{"python3"});
+        check.addFileArg(b.path(path));
+        check.addDirectoryArg(b.path("."));
+        test_step.dependOn(&check.step);
+    }
     const diagnostic_tests = b.addTest(.{ .root_module = exe.root_module, .filters = &.{"diagnostics"} });
     const diagnostic_core_tests = b.addTest(.{ .root_module = mod, .filters = &.{"diagnostics"} });
     const diagnostic_step = b.step("test-diagnostics", "Run diagnostic logging checks");

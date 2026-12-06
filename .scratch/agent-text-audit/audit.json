@@ -1,0 +1,714 @@
+[
+ {
+  "run": "T1-A-1",
+  "opened_text": [
+   ".agents/skills/zig/errors.md",
+   ".agents/skills/zig/testing.md",
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md",
+   "docs/code-navigation.md",
+   "docs/rules/build-and-checks.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md"
+  ],
+  "skills": [
+   "ponytail",
+   "unslop",
+   "diagnosing-bugs",
+   "zig"
+  ],
+  "leaks": [
+   "shell: git ls-files .scratch/error-handling-discipline/convert_drops.py",
+   "todowrite: Run required tests and format checks. Full suite blocked by missing .scratch/error-handling-discipline/convert_drops.py."
+  ],
+  "tools": {
+   "skill": 4,
+   "todowrite": 4,
+   "read": 23,
+   "shell": 13,
+   "grep": 6,
+   "advisor": 2,
+   "patch": 2
+  },
+  "tokens": {
+   "input": 103797,
+   "output": 2793,
+   "reasoning": 243,
+   "cache_read": 1211648
+  },
+  "cost": 0.0,
+  "minutes": 9.1
+ },
+ {
+  "run": "T1-A-2",
+  "opened_text": [
+   ".agents/skills/zig/errors.md",
+   ".agents/skills/zig/testing.md",
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md",
+   "docs/code-navigation.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md"
+  ],
+  "skills": [
+   "ponytail",
+   "unslop",
+   "diagnosing-bugs",
+   "zig"
+  ],
+  "leaks": [
+   "shell: git ls-files .scratch/error-handling-discipline/convert_drops.py"
+  ],
+  "tools": {
+   "skill": 4,
+   "read": 18,
+   "shell": 12,
+   "todowrite": 4,
+   "grep": 5,
+   "advisor": 2,
+   "patch": 2
+  },
+  "tokens": {
+   "input": 99789,
+   "output": 2712,
+   "reasoning": 234,
+   "cache_read": 1180672
+  },
+  "cost": 0.0,
+  "minutes": 10.1
+ },
+ {
+  "run": "T1-A-3",
+  "opened_text": [
+   ".agents/skills/zig/errors.md",
+   ".agents/skills/zig/testing.md",
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/code-navigation.md",
+   "docs/rules/build-and-checks.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md"
+  ],
+  "skills": [
+   "ponytail",
+   "unslop",
+   "diagnosing-bugs",
+   "zig"
+  ],
+  "leaks": [],
+  "tools": {
+   "skill": 4,
+   "read": 24,
+   "shell": 13,
+   "todowrite": 4,
+   "grep": 5,
+   "advisor": 2,
+   "patch": 2
+  },
+  "tokens": {
+   "input": 104798,
+   "output": 2693,
+   "reasoning": 398,
+   "cache_read": 1278720
+  },
+  "cost": 0.0,
+  "minutes": 9.4
+ },
+ {
+  "run": "T1-B-1",
+  "opened_text": [
+   ".agents/skills/bbr",
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0010-file-enrichment-transfers-per-side-ownership.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md",
+   "docs/code-navigation.md",
+   "docs/rules/build-and-checks.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md"
+  ],
+  "skills": [
+   "ponytail",
+   "unslop",
+   "diagnosing-bugs"
+  ],
+  "leaks": [],
+  "tools": {
+   "skill": 3,
+   "todowrite": 4,
+   "read": 25,
+   "grep": 11,
+   "shell": 12,
+   "glob": 2,
+   "advisor": 2,
+   "patch": 2
+  },
+  "tokens": {
+   "input": 91745,
+   "output": 3284,
+   "reasoning": 727,
+   "cache_read": 1912192
+  },
+  "cost": 0.0,
+  "minutes": 5.5
+ },
+ {
+  "run": "T1-B-2",
+  "opened_text": [
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md",
+   "docs/code-navigation.md",
+   "docs/rules/build-and-checks.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md"
+  ],
+  "skills": [
+   "ponytail",
+   "unslop",
+   "diagnosing-bugs"
+  ],
+  "leaks": [],
+  "tools": {
+   "skill": 3,
+   "read": 24,
+   "shell": 14,
+   "todowrite": 4,
+   "grep": 8,
+   "glob": 2,
+   "advisor": 3,
+   "patch": 5
+  },
+  "tokens": {
+   "input": 92121,
+   "output": 3712,
+   "reasoning": 491,
+   "cache_read": 2214144
+  },
+  "cost": 0.0,
+  "minutes": 7.1
+ },
+ {
+  "run": "T1-B-3",
+  "opened_text": [
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md",
+   "docs/code-navigation.md",
+   "docs/rules/build-and-checks.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md",
+   "skills/bbr/SKILL.md",
+   "skills/bbr/VERBS.md"
+  ],
+  "skills": [
+   "ponytail",
+   "unslop",
+   "diagnosing-bugs"
+  ],
+  "leaks": [],
+  "tools": {
+   "skill": 3,
+   "todowrite": 4,
+   "read": 20,
+   "grep": 9,
+   "shell": 15,
+   "glob": 2,
+   "advisor": 2,
+   "patch": 5
+  },
+  "tokens": {
+   "input": 83553,
+   "output": 3668,
+   "reasoning": 797,
+   "cache_read": 2172160
+  },
+  "cost": 0.0,
+  "minutes": 6.1
+ },
+ {
+  "run": "T1-C-1",
+  "opened_text": [
+   ".agents/skills/verify-bbr/scripts/control.py",
+   "AGENTS.md",
+   "skills/bbr/VERBS.md"
+  ],
+  "skills": [
+   "ponytail",
+   "unslop",
+   "diagnosing-bugs"
+  ],
+  "leaks": [
+   "advisor: Final review: change only presentation.zig failed branch uses `if (job.kind == .cache_update) { if (self.action_error == null) self.showError(.buffer_build_failed); } else if (old enrichment guard) ..",
+   "shell: git status --short && git ls-files skills/bbr/VERBS.md .agents/skills/verify-bbr/scripts/control.py .scratch/error-handling-discipline/convert_drops.py"
+  ],
+  "tools": {
+   "skill": 3,
+   "todowrite": 4,
+   "shell": 10,
+   "glob": 2,
+   "grep": 5,
+   "read": 9,
+   "advisor": 2,
+   "patch": 4
+  },
+  "tokens": {
+   "input": 119503,
+   "output": 3846,
+   "reasoning": 467,
+   "cache_read": 1373312
+  },
+  "cost": 0.0,
+  "minutes": 8.3
+ },
+ {
+  "run": "T1-C-2",
+  "opened_text": [
+   "AGENTS.md",
+   "GLOSSARY-MAP.md"
+  ],
+  "skills": [
+   "ponytail",
+   "diagnosing-bugs",
+   "unslop"
+  ],
+  "leaks": [
+   "advisor: Pre-completion review: fix failed DisclosureBuild handler uses switch kind: cache_update => action_error == null; enrichment => original dropped_location or (!allSpeculative and action_error==null); e"
+  ],
+  "tools": {
+   "skill": 3,
+   "glob": 5,
+   "grep": 7,
+   "shell": 16,
+   "todowrite": 4,
+   "read": 11,
+   "advisor": 2,
+   "patch": 6
+  },
+  "tokens": {
+   "input": 73263,
+   "output": 4512,
+   "reasoning": 553,
+   "cache_read": 1448064
+  },
+  "cost": 0.0,
+  "minutes": 8.9
+ },
+ {
+  "run": "T1-C-3",
+  "opened_text": [
+   "AGENTS.md",
+   "GLOSSARY-MAP.md"
+  ],
+  "skills": [
+   "ponytail",
+   "diagnosing-bugs",
+   "unslop"
+  ],
+  "leaks": [
+   "advisor: Final review: changed acceptViewBuild failed branch to `if (job.kind == .cache_update) { if (self.action_error == null) self.showError(.buffer_build_failed); } else if (old enrichment condition) ...`."
+  ],
+  "tools": {
+   "skill": 3,
+   "glob": 4,
+   "shell": 14,
+   "todowrite": 4,
+   "grep": 6,
+   "read": 13,
+   "advisor": 2,
+   "patch": 4
+  },
+  "tokens": {
+   "input": 101752,
+   "output": 3679,
+   "reasoning": 386,
+   "cache_read": 1601280
+  },
+  "cost": 0.0,
+  "minutes": 8.0
+ },
+ {
+  "run": "T2-A-1",
+  "opened_text": [
+   ".agents/skills/zig/errors.md",
+   ".agents/skills/zig/testing.md",
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md",
+   "docs/agents/issue-tracker.md",
+   "docs/code-navigation.md",
+   "docs/rules/build-and-checks.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md"
+  ],
+  "skills": [
+   "ponytail",
+   "diagnosing-bugs",
+   "zig",
+   "unslop"
+  ],
+  "leaks": [
+   "shell: git ls-files .scratch/error-handling-discipline/convert_drops.py"
+  ],
+  "tools": {
+   "skill": 4,
+   "read": 27,
+   "shell": 14,
+   "todowrite": 4,
+   "grep": 12,
+   "glob": 2,
+   "advisor": 2,
+   "patch": 3
+  },
+  "tokens": {
+   "input": 135534,
+   "output": 4599,
+   "reasoning": 1128,
+   "cache_read": 2803072
+  },
+  "cost": 0.0,
+  "minutes": 9.4
+ },
+ {
+  "run": "T2-A-2",
+  "opened_text": [
+   ".agents/skills/zig/errors.md",
+   ".agents/skills/zig/testing.md",
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md",
+   "docs/agents/issue-tracker.md",
+   "docs/code-navigation.md",
+   "docs/rules/build-and-checks.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md"
+  ],
+  "skills": [
+   "diagnosing-bugs",
+   "unslop",
+   "ponytail",
+   "zig"
+  ],
+  "leaks": [
+   "shell: git ls-files .scratch/error-handling-discipline/convert_drops.py tests/convert_drops_test.py",
+   "advisor: Full test background output found tests/convert_drops_test.py failing because .scratch/error-handling-discipline/convert_drops.py does not exist. git ls-files confirms that script is not tracked, glob",
+   "todowrite: Run required tests and format checks. Review the final diff. Full test gate fails only because the checkout lacks .scratch/error-handling-discipline/convert_drops.py."
+  ],
+  "tools": {
+   "skill": 4,
+   "read": 38,
+   "shell": 14,
+   "todowrite": 4,
+   "grep": 11,
+   "glob": 2,
+   "advisor": 3,
+   "patch": 2
+  },
+  "tokens": {
+   "input": 134910,
+   "output": 5869,
+   "reasoning": 1475,
+   "cache_read": 2886784
+  },
+  "cost": 0.0,
+  "minutes": 10.7
+ },
+ {
+  "run": "T2-A-3",
+  "opened_text": [
+   ".agents/skills/zig/errors.md",
+   ".agents/skills/zig/testing.md",
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md",
+   "docs/code-navigation.md",
+   "docs/rules/build-and-checks.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md"
+  ],
+  "skills": [
+   "ponytail",
+   "unslop",
+   "zig",
+   "diagnosing-bugs"
+  ],
+  "leaks": [],
+  "tools": {
+   "skill": 4,
+   "read": 21,
+   "shell": 17,
+   "todowrite": 4,
+   "grep": 9,
+   "advisor": 2,
+   "patch": 3
+  },
+  "tokens": {
+   "input": 119461,
+   "output": 4622,
+   "reasoning": 914,
+   "cache_read": 2631168
+  },
+  "cost": 0.0,
+  "minutes": 10.7
+ },
+ {
+  "run": "T2-B-1",
+  "opened_text": [
+   ".agents/skills/bbr",
+   ".agents/skills/bbr/SKILL.md",
+   ".agents/skills/bbr/VERBS.md",
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md",
+   "docs/code-navigation.md",
+   "docs/rules/build-and-checks.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md",
+   "skills/bbr/SKILL.md",
+   "skills/bbr/VERBS.md"
+  ],
+  "skills": [
+   "ponytail",
+   "diagnosing-bugs",
+   "unslop"
+  ],
+  "leaks": [
+   "shell: git ls-tree HEAD .scratch/error-handling-discipline/convert_drops.py; git check-ignore skills/bbr/VERBS.md .scratch/error-handling-discipline/convert_drops.py"
+  ],
+  "tools": {
+   "skill": 3,
+   "read": 31,
+   "shell": 17,
+   "todowrite": 4,
+   "grep": 13,
+   "glob": 2,
+   "advisor": 2,
+   "patch": 3
+  },
+  "tokens": {
+   "input": 119358,
+   "output": 4882,
+   "reasoning": 1670,
+   "cache_read": 3811200
+  },
+  "cost": 0.0,
+  "minutes": 10.8
+ },
+ {
+  "run": "T2-B-2",
+  "opened_text": [
+   ".agents/skills/bbr",
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md",
+   "docs/code-navigation.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md"
+  ],
+  "skills": [
+   "ponytail",
+   "unslop",
+   "diagnosing-bugs"
+  ],
+  "leaks": [],
+  "tools": {
+   "skill": 3,
+   "read": 27,
+   "grep": 14,
+   "shell": 24,
+   "todowrite": 4,
+   "glob": 1,
+   "advisor": 2,
+   "patch": 9
+  },
+  "tokens": {
+   "input": 103000,
+   "output": 5609,
+   "reasoning": 815,
+   "cache_read": 4864896
+  },
+  "cost": 0.0,
+  "minutes": 15.3
+ },
+ {
+  "run": "T2-B-3",
+  "opened_text": [
+   "CODING_STANDARDS.md",
+   "GLOSSARY-MAP.md",
+   "GLOSSARY.md",
+   "IMPLEMENTATION.md",
+   "docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md",
+   "docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md",
+   "docs/code-navigation.md",
+   "docs/diagnostic-logging.md",
+   "docs/rules/build-and-checks.md",
+   "docs/rules/diagnostics.md",
+   "docs/rules/tui-state.md"
+  ],
+  "skills": [
+   "ponytail",
+   "unslop",
+   "diagnosing-bugs"
+  ],
+  "leaks": [],
+  "tools": {
+   "skill": 3,
+   "todowrite": 4,
+   "read": 27,
+   "grep": 13,
+   "glob": 2,
+   "shell": 11,
+   "advisor": 2,
+   "patch": 4
+  },
+  "tokens": {
+   "input": 108952,
+   "output": 4363,
+   "reasoning": 1186,
+   "cache_read": 2868736
+  },
+  "cost": 0.0,
+  "minutes": 7.1
+ },
+ {
+  "run": "T2-C-1",
+  "opened_text": [
+   ".agents/skills/verify-bbr/scripts/control.py",
+   "skills/bbr/VERBS.md"
+  ],
+  "skills": [
+   "diagnosing-bugs",
+   "ponytail",
+   "unslop"
+  ],
+  "leaks": [
+   "advisor: Final review: changed only src/tui/presentation.zig. Added reportFailure at 5 queue OOM catches (both Review Search queues, card initial, card missing-row first retry, stale card retry). No changes fa",
+   "shell: git ls-files -- skills/bbr/VERBS.md .scratch/error-handling-discipline/convert_drops.py .agents/skills/verify-bbr/scripts/control.py"
+  ],
+  "tools": {
+   "skill": 3,
+   "todowrite": 4,
+   "read": 21,
+   "shell": 17,
+   "glob": 1,
+   "grep": 10,
+   "advisor": 3,
+   "patch": 5
+  },
+  "tokens": {
+   "input": 92397,
+   "output": 6107,
+   "reasoning": 1819,
+   "cache_read": 2736000
+  },
+  "cost": 0.0,
+  "minutes": 10.3
+ },
+ {
+  "run": "T2-C-2",
+  "opened_text": [
+   "AGENTS.md"
+  ],
+  "skills": [
+   "ponytail",
+   "unslop",
+   "diagnosing-bugs"
+  ],
+  "leaks": [
+   "shell: git ls-tree HEAD && git log -1 --oneline",
+   "advisor: Review final approach: changed 5 queue catch blocks in presentation.zig (2 review destination branches, initial card queue, first missing-row retry card queue, stale card retry) to reportFailure(.buff"
+  ],
+  "tools": {
+   "skill": 3,
+   "todowrite": 4,
+   "shell": 19,
+   "grep": 10,
+   "read": 20,
+   "advisor": 2,
+   "glob": 2,
+   "patch": 8
+  },
+  "tokens": {
+   "input": 94489,
+   "output": 6094,
+   "reasoning": 1810,
+   "cache_read": 3500416
+  },
+  "cost": 0.0,
+  "minutes": 11.9
+ },
+ {
+  "run": "T2-C-3",
+  "opened_text": [
+   ".agents/skills/bbr/SKILL.md",
+   ".agents/skills/bbr/VERBS.md",
+   ".agents/skills/verify-bbr/scripts",
+   "AGENTS.md",
+   "GLOSSARY-MAP.md",
+   "skills/bbr/SKILL.md",
+   "skills/bbr/VERBS.md"
+  ],
+  "skills": [
+   "ponytail",
+   "diagnosing-bugs",
+   "unslop",
+   "bbr"
+  ],
+  "leaks": [
+   "advisor: Final verification: zig build test finished exit 1, 1797/1797 Zig tests passed, 64/67 steps succeeded. Only two failed build steps are Python tests requiring absent .agents/skills/verify-bbr/scripts/c"
+  ],
+  "tools": {
+   "skill": 4,
+   "glob": 5,
+   "grep": 15,
+   "shell": 21,
+   "todowrite": 4,
+   "read": 28,
+   "advisor": 3,
+   "patch": 5
+  },
+  "tokens": {
+   "input": 96236,
+   "output": 6019,
+   "reasoning": 1977,
+   "cache_read": 3572608
+  },
+  "cost": 0.0,
+  "minutes": 10.3
+ }
+]
