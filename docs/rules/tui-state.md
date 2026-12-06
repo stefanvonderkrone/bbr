@@ -203,7 +203,8 @@ Keyboard, mouse, and view-build paths all call `revealActiveFile` when the activ
 `focusFile` does not call it.
 The Action that calls `focusFile` reveals the File when it ends, if the active File changed and the DiffPane has focus.
 The File Finder runs no Action, so it calls `revealActiveFile` itself after `focusFile` puts the cursor on the File.
-A mouse event reveals the File only when it changed the active File outside an Action. `mouseTargetRunsAction` names each mouse target whose Action reveals the File, and its exhaustive switch makes a new target choose.
+A mouse event reveals the File only when it changed the active File outside an Action. `mouseTargetRunsAction` names each mouse target whose Action reveals the File.
+Its exhaustive switch makes a new target choose.
 So a failed reveal of one input writes one record.
 
 Enforcement: the tests "every File jump puts the File header on the top DiffPane row and the File Tree cursor on the File" and "M21 kernel active File reveal without collapsed ancestors needs no allocation or Buffer rebuild" in `src/tui/presentation.zig`, run by `zig build test`. The tests "diagnostics a next_file allocation failure in the File Tree reveal writes one record" and "diagnostics a File Tree allocation failure records the File Tree preparation once" fail when `focusFile` reveals again. The test "diagnostics a Sidebar File click reveals the File once like the focus_file Action" fails when a Sidebar File click reveals two times.

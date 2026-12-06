@@ -7681,6 +7681,17 @@ pub const Presentation = struct {
             }
         }
         result.completion = if (clean) .clean else .partial;
+        // The remap needs the run ids. A failed allocation must come before
+        // the Submission completes, so it changes no state.
+        const remap: ?*Published = blk: {
+            if (result.completion != .clean) break :blk null;
+            const published = self.published orelse break :blk null;
+            break :blk if (OwnedReviewIdentity.eql(published.key, notice.key)) published else null;
+        };
+        const run_ids: []bbr.review.TempId = if (remap == null) &.{} else arena.allocator().alloc(bbr.review.TempId, run.items.len) catch |err| switch (err) {
+            error.OutOfMemory => return self.failAction(.submission, .prepare, err, @src()),
+        };
+        for (run_ids, 0..) |*id, index| id.* = run.items[index].temp_id;
         const tree = SubmissionTree.createPersisted(self.allocator, notice.key, notice.operation_id, &review, run.items, result.completion) catch |err| switch (err) {
             error.OutOfMemory => return self.failAction(.submission, .prepare, err, @src()),
             error.DraftNotFound => {
@@ -7700,13 +7711,7 @@ pub const Presentation = struct {
         self.recovery = null;
         self.submission_result = result;
         self.clearError();
-        if (result.completion == .clean) if (self.published) |published| if (OwnedReviewIdentity.eql(published.key, notice.key)) {
-            const run_ids = arena.allocator().alloc(bbr.review.TempId, run.items.len) catch |err| switch (err) {
-                error.OutOfMemory => return self.failAction(.submission, .prepare, err, @src()),
-            };
-            for (run.items, run_ids) |item, *id| id.* = item.temp_id;
-            published.remapPostedReplies(run_ids, &review);
-        };
+        if (remap) |published| published.remapPostedReplies(run_ids, &review);
     }
 
     fn queueRecoveryCheck(self: *Presentation, durable: *DurableSubmission) void {
@@ -12159,7 +12164,12 @@ pub const Presentation = struct {
             .post => |post| {
                 const draft = durable.review.getConst(post.temp_id) orelse return;
                 const command = PostDraft.create(self.allocator, durable.key, draft.*, post) catch |err| switch (err) {
-                    error.OutOfMemory => return self.failAction(.submission, .prepare, err, @src()),
+                    error.OutOfMemory => {
+                        // A submit resumes the paused POST through `retryPost`.
+                        durable.phase = .post_retry_paused;
+                        self.syncSubmissionTree(durable);
+                        return self.failAction(.submission, .prepare, err, @src());
+                    },
                 };
                 command.operation_id = durable.operation_id;
                 durable.phase = .post_queued;
@@ -32609,6 +32619,7 @@ test "diagnostics a Sidebar File click reveals the File once like the focus_file
             try presentation.dispatch(.{ .action = .focus_file });
         }
         try testing.expectEqual(@as(?usize, 1), presentation.published.?.activeFile());
+        try testing.expect(presentation.projection().review.?.frame.file_tree.entries[index].active);
         // Each reveal of the active File adds one Frame revision.
         revision.* = presentation.published.?.frame_revision - before;
     }

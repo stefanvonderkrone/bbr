@@ -83,6 +83,7 @@ Batch 1 found these problems for later batches.
 - In `openInlineComposer`, the tests reach only the first allocation of the Composer arena. The later sites, such as the snapshot and the seed, use a chunk that the arena already holds. So a failing test allocator does not reach them.
 - In `applyReanchorInput`, no test reaches the snapshot site. It allocates from the review arena, which serves it from a chunk that the arena already holds.
 - Batch 3 has three sites that no test reaches. `saveComposerEdit` prepares the stored body from the Composer arena, and the second site of `completeRecoveredTerminal` allocates from a local arena. Both arenas serve the allocation from a chunk that they already hold. No test found an input sequence that reaches the POST of `advanceAfterPolicyCheck`.
+- Before batch 3, a failed POST in `advanceAfterPolicyCheck` left the Submission in `.awaiting_duplicate`, and no submit could resume it. It now pauses in `.post_retry_paused`, so a submit retries the POST. `completeRecoveredTerminal` now allocates the run ids before the Submission completes, so that failure changes no state.
 - No test reaches the `DisclosureKeys.create` site in `toggleDisclosure`. `DisclosureKeys.create` uses `std.heap.page_allocator`, so a test allocator cannot fail it.
 
 
