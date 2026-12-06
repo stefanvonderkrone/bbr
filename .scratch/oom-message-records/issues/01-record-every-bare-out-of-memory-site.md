@@ -73,6 +73,16 @@ The user decided on 2026-12-06 to replace the name and payload rule with a token
 - The name and payload rule of batch 4 and its tests are gone. The rule that a bare `out_of_memory` site fails stays.
 - Inside a completion handler, an allocation failure of Presentation still needs `failAction` or `reportFailure`. The token cannot tell it from a worker failure.
 
+### Batch 6: no line checks for the token
+
+The user decided on 2026-12-06 to stop the line-check rules for the token. The type, the seal assertion in a safe build, and the Zig tests guard it.
+
+- `tools/check_diagnostics.py` no longer has the name, seal, sealer, binding, field write, or discard rules, and their tests are gone. These replace the batch 5 check bullets above.
+- The check keeps the rule that a bare `out_of_memory` site fails. It reads the sites inside a `showWorkerFailure` call as recorded, because the call needs a `RecordedFailure` by its type.
+- `RecordedFailure`, its seal enum, the private `sealRecordedFailure`, and the seal assertion in `showWorkerFailure` stay. The boundary tests and the tests without a token stay.
+- The field keeps the name `worker_record`. Batch 5 chose it for the check, but it also says better than `recorded` what the field holds.
+- Zig has no private fields, so code can still build a token by hand. Review catches that. `docs/rules/diagnostics.md` states this limit.
+
 ### One reveal for each input
 
 The user decided on 2026-12-06 that one key press or one Sidebar click writes exactly one record. So `focusFile` does not call `revealActiveFile`. The Action that calls `focusFile` reveals the active File when it ends. The File Finder runs no Action, so it calls `revealActiveFile` itself. `focusFile` returns true when it put the cursor on the File, and only then does the File Finder reveal.
@@ -90,6 +100,7 @@ The user accepted on 2026-12-06 that `prev_file` onto the header of the active F
 - [x] Batch 3, saves and Submission: `saveComposer`, `saveComposerEdit`, `publishPreferences`, `queueRefresh`, `resize`, `advanceAfterPolicyCheck`, `recoverSubmission`, `resolveUnknownAsUnpublished`, `resumePostDraftLaunch`, and `completeRecoveredTerminal`. The baseline went from 18 sites in 16 functions to 7 sites in 6 functions. A Sidebar File click now reveals the File once, and a test compares it with the `focus_file` Action.
 - [x] Batch 4, completions: `acceptBufferSearch` (now `submitBufferSearch`), `acceptFileEnrichment`, `acceptLoadedSession`, `acceptPreparedSession`, `acceptRecoveryCheck`, and `acceptReviewSearchScanned`. `acceptFileEnrichment` and `acceptLoadedSession` show their worker failure through `showWorkerFailure`. The other sites record through `failAction` or `reportFailure`. The baseline file, the writer, its tests, and the swap limit text are deleted. The check now fails on each bare site and on each `showWorkerFailure` call outside a completion handler. Batch 5 replaced this rule with the `RecordedFailure` token. Batch 4 also fixed the Submission bug in `advanceAfterPolicyCheck`.
 - [x] Batch 5: `acceptBufferSearch` became `submitBufferSearch`. `showWorkerFailure` takes a `RecordedFailure` that only `recordFailures` makes. The check rejects a forged token and no longer limits the marker by name or payload type.
+- [x] Batch 6: the token line checks and their tests are gone. The type, the seal assertion, and the Zig tests guard the token.
 
 ## Comments
 
@@ -126,8 +137,8 @@ Checks:
 - `zig build test` exits with 0.
 - `zig fmt --check src build.zig tests` passes.
 - `python3 tools/check_agent_docs.py` passes.
-- `python3 tools/check_diagnostics.py` passes. `tests/check_diagnostics_test.py` shows that it rejects a bare site and a fixed site beside a new site. It also rejects each kind of forged `RecordedFailure`.
+- `python3 tools/check_diagnostics.py` passes. `tests/check_diagnostics_test.py` shows that it rejects a bare site and a fixed site beside a new site. Batch 5 also rejected each kind of forged `RecordedFailure`, and batch 6 removed those rules.
 
 Review: Open Code Review ran on each batch until it had zero findings.
 
-Commits: batch 1 is `9b030801` and merged as `a0074f37`. Batches 2 to 4 are on the branch `oom-burn-down`, from `2c039294` to `198fc313`. Batch 5 starts at `b8806198`. Its code commits are `b8806198`, `9b2476ee`, `c79585a4`, `7911c461`, `1a2ec978`, `9019f2c7`, `1fba3dc6`, `5bbbcb4b`, `dcbb738b`, and `7ff74321`. Commit `1b1c713a` also deletes the baseline, so `tools/check_diagnostics.py` fails at that commit alone. The next commit `87c245fc` passes.
+Commits: batch 1 is `9b030801` and merged as `a0074f37`. Batches 2 to 4 are on the branch `oom-burn-down`, from `2c039294` to `198fc313`. Batch 5 starts at `b8806198`. Its code commits are `b8806198`, `9b2476ee`, `c79585a4`, `7911c461`, `1a2ec978`, `9019f2c7`, `1fba3dc6`, `5bbbcb4b`, `dcbb738b`, and `7ff74321`. Batch 6 is `ad41ecc5`. Commit `1b1c713a` also deletes the baseline, so `tools/check_diagnostics.py` fails at that commit alone. The next commit `87c245fc` passes.
