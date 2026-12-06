@@ -1,6 +1,7 @@
 # Show the Comment body in the text output of list-comments
 
-Status: ready-for-agent
+Status: claimed
+Claimed by: Worktree /Volumes/Work/t3-code/comment-text-output
 Blocked by: none
 
 ## Problem
