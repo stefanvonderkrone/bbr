@@ -1307,8 +1307,8 @@ pub const Client = struct {
         // Bitbucket numbers the pages that `next` links to one by one.
         var page = self;
         page.diagnostic.context.page = opts.page orelse 1;
-        // A tombstone without a surviving Reply is pruned below, so it does
-        // not count toward the limit.
+        // A Deleted Comment never counts toward the limit, because the prune
+        // below drops it when no Reply survives.
         var counted: usize = 0;
         while (true) : (page.diagnostic.context.page.? += 1) {
             const res = try page.send(allocator, .{
