@@ -12172,6 +12172,7 @@ pub const Presentation = struct {
                 durable.phase = .persistence_paused;
                 const progress = durable.retryPersistence(self.allocator, self.dependencies.reviews) catch |err| {
                     self.reportFailure(.submission, .write, err, @src());
+                    self.publishDurableCheckpoint(durable);
                     self.syncSubmissionTree(durable);
                     self.showErrorFor(.persistence_failed, .init(durable.key));
                     return;
@@ -12216,6 +12217,7 @@ pub const Presentation = struct {
                 durable.phase = .persistence_paused;
                 const progress = durable.retryPersistence(self.allocator, self.dependencies.reviews) catch |err| {
                     self.reportFailure(.submission, .write, err, @src());
+                    self.publishDurableCheckpoint(durable);
                     self.syncSubmissionTree(durable);
                     self.showErrorFor(.persistence_failed, .init(durable.key));
                     return;
@@ -38381,6 +38383,55 @@ test "Review recovery a policy check whose checkpoint fails pauses and a submit 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     try testing.expectEqual(@as(?bbr.review.TempId, 2), (try store.store().activeSubmission(arena.allocator())).?.current_temp_id);
+}
+
+var test_complete_submission: ?*const fn (ptr: *anyopaque, operation_id: bbr.review.OperationId, key: bbr.review.RemoteReviewIdentity, completion: bbr.review.SubmissionCompletion) anyerror!void = null;
+var test_completion_failures: usize = 0;
+
+fn failTestCompletionOnce(ptr: *anyopaque, operation_id: bbr.review.OperationId, key: bbr.review.RemoteReviewIdentity, completion: bbr.review.SubmissionCompletion) anyerror!void {
+    if (test_completion_failures > 0) {
+        test_completion_failures -= 1;
+        return error.DiskFull;
+    }
+    return test_complete_submission.?(ptr, operation_id, key, completion);
+}
+
+test "Review recovery a policy check whose completion fails publishes the checkpointed Draft" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "only" });
+    var vtable = store.store().vtable.*;
+    test_complete_submission = vtable.complete_submission;
+    defer test_complete_submission = null;
+    vtable.complete_submission = failTestCompletionOnce;
+    var reviews = store.store();
+    reviews.vtable = &vtable;
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = reviews,
+        .submission_locks = locks.locks(),
+    }, .{
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .viewport_rows = 8,
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .submit });
+    var first = presentation.takeCommand().?;
+    const operation_id = first.post_draft.operation_id;
+    first.deinit();
+    try presentation.dispatch(.{ .post_draft_completed = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .ambiguous } });
+    var check = presentation.takeCommand().?;
+    check.deinit();
+    test_completion_failures = 1;
+    try presentation.dispatch(.{ .duplicate_checked = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .{ .found = 900 } } });
+
+    try testing.expectEqual(@as(?ActionError, .persistence_failed), presentation.projection().action_error);
+    try testing.expect(presentation.published.?.review.getConst(1).?.state == .posted);
+    try presentation.dispatch(.{ .action = .submit });
+    try testing.expect(presentation.projection().submission == null);
+    try testing.expectEqual(@as(usize, 1), presentation.projection().submission_result.?.posted);
 }
 
 test "POST launch failure pauses without reporting a remote outcome and submit retries" {
