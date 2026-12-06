@@ -1,7 +1,7 @@
 # Report the changes since a saved PullRequest snapshot
 
 Status: ready-for-agent
-Blocked by: 04
+Blocked by: 02, 04
 
 ## Problem
 
@@ -29,7 +29,7 @@ These rules apply:
 - `--since` and `--out` can go in the same call. The verb then saves the new snapshot after the report.
 - When the new snapshot is incomplete, `--out` does not replace the file that `--since` names. So a failed fetch cannot overwrite a complete snapshot.
 - A missing or unreadable saved snapshot, or one with an unknown format version, fails before a request.
-- A saved snapshot whose Workspace differs from the selected Workspace fails with `WorkspaceMismatch` before a request. The same `REPO/ID` can name a different PullRequest in a different Workspace. The first of ticket 02 and this ticket to land adds the error. Its message names both Workspace slugs.
+- A saved snapshot whose Workspace differs from the selected Workspace fails with `WorkspaceMismatch` before a request. The same `REPO/ID` can name a different PullRequest in a different Workspace. Ticket 02 adds the error and its message. This ticket reuses them.
 
 ## Acceptance criteria
 
@@ -51,6 +51,7 @@ These rules apply:
 Triaged on 2026-12-06 as `ready-for-agent`. The scope is clear after ticket 04, and the open choices have defaults.
 
 - The ticket stays blocked by 04, because it needs the snapshot verb and its JSON format.
+- The ticket is also blocked by 02, because it reuses the `WorkspaceMismatch` error of ticket 02.
 - The flag is `--since`. Ticket 04 names the verb `get-pull-request-snapshot`.
 - `--since` and `--out` in one call let an agent check and save in one command. The same `PATH` can be the input and the output, because the verb reads the old file first.
 - Changes: the ticket now adds the rules for the pairs. It also adds rules for a new PullRequest, for `--out`, and for the format version. Each test criterion now states its check. An incomplete new snapshot no longer overwrites the saved file. Deleted Tasks and Task content changes are now in the report. The ticket now uses the glossary terms Thread, Reply, ScopeState, and SourceCommit.
