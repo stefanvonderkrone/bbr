@@ -76,7 +76,7 @@ The user accepted on 2026-12-06 that `prev_file` onto the header of the active F
 
 ## Comments
 
-Batch 1 found these problems for later batches.
+Batches 1 to 3 found these problems for later batches.
 
 - The `next_file` and `prev_file` Actions ran `revealActiveFile` two times in one event. `focusFile` ran it, and then `applyAction` ran it again because the active File changed. When the first run failed, the second run failed too. So one key press wrote two records. Batch 2 fixed this.
 - A Sidebar File click ran `revealActiveFile` two times. `applyAction` ran it when it ended, and the `defer` of `applyMouse` ran it again. Batch 3 fixed this.
