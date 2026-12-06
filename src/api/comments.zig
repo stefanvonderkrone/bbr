@@ -29,6 +29,8 @@ pub const list_help =
     \\The markers are resolved, deleted, and thread-state-unknown.
     \\A Reply shows the resolved state of its Thread root.
     \\When the root is not in the list, the Reply shows thread-state-unknown.
+    \\For thread-state-unknown, run get-comment with the PARENT id of the Reply.
+    \\Or list again without --limit, --page, --no-follow, and --query.
     \\--state-filter drops a Comment with an unknown Thread state.
     \\--state-filter keeps or drops whole Threads after it reads every page.
     \\It cannot be used with --query, --limit, --page, or --no-follow.

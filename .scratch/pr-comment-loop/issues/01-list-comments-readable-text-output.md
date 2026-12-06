@@ -82,3 +82,11 @@ Checks:
 Review: four Open Code Review rounds. Round one found three defects. Round two found two defects. Round three found one defect. The fixes are in the commits. Round four found no defect.
 
 Commits: the commits on the branch `comment-text-output` after `main`.
+
+## Comments
+
+User decisions on 2026-12-06:
+
+- `--limit` counts only live Comments. The user accepts this change.
+- `thread-state-unknown` stays. An agent reads it as a missing root and fetches the root. The bound on the parent chain is only a guard against a loop.
+- The help and the `skills/bbr/VERBS.md` note tell the agent what to do for `thread-state-unknown`. It runs `get-comment` with the parent id of the Reply. Or it lists again without `--limit`, `--page`, `--no-follow`, and `--query`.
