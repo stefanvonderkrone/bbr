@@ -24,7 +24,7 @@ pub const list_help =
     \\Each body line has a two-space indent.
     \\A header shows the id, the author, the scope, the scope state, and the markers.
     \\A scope is review, PATH, PATH:new:N, PATH:old:N, or a range such as PATH:new:N-M.
-    \\A Reply shows reply #PARENT instead of a scope.
+    \\A Reply shows reply #PARENT instead of the scope and the scope state.
     \\The markers are resolved, deleted, and thread-state-unknown.
     \\A Reply shows the resolved state of its Thread root.
     \\When the root is not in the list, the Reply shows thread-state-unknown.
@@ -660,7 +660,7 @@ test "api comments state filter rejects partial Thread options and conflicting v
 
 test "api comments limit one gives the same first Comment in text and JSON" {
     const page =
-        \\{"values":[{"id":9,"user":{"display_name":"Ada"}},{"id":10}]}
+        \\{"values":[{"id":8,"deleted":true},{"id":9,"user":{"display_name":"Ada"}},{"id":10}]}
     ;
     const responses = [_]bbr.http.Canned{ .{ .body = page }, .{ .body = page } };
     var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };

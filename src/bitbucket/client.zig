@@ -1307,6 +1307,9 @@ pub const Client = struct {
         // Bitbucket numbers the pages that `next` links to one by one.
         var page = self;
         page.diagnostic.context.page = opts.page orelse 1;
+        // A tombstone without a surviving Reply is pruned below, so it does
+        // not count toward the limit.
+        var counted: usize = 0;
         while (true) : (page.diagnostic.context.page.? += 1) {
             const res = try page.send(allocator, .{
                 .method = .GET,
@@ -1326,7 +1329,7 @@ pub const Client = struct {
             defer parsed.deinit();
             for (parsed.value.values) |wire| {
                 if (opts.limit) |limit| {
-                    if (out.items.len >= limit) break;
+                    if (counted >= limit) break;
                 }
                 const item = try decodeItem(decode, page.diagnostic, .{ allocator, wire } ++ decode_args);
                 if (Item == types.Task) {
@@ -1339,10 +1342,11 @@ pub const Client = struct {
                 }
                 errdefer deinit(allocator, item);
                 try out.append(allocator, item);
+                if (!(Item == Comment and item.deleted)) counted += 1;
             }
             if (!opts.follow) break;
             if (opts.limit) |limit| {
-                if (out.items.len >= limit) break;
+                if (counted >= limit) break;
             }
             const next = parsed.value.next orelse break;
             try followed.follow(page.diagnostic, allocator, url, next);
@@ -1359,6 +1363,10 @@ pub const Client = struct {
                 }
                 if (write != index) out.items[write] = comment;
                 write += 1;
+            }
+            if (opts.limit) |limit| {
+                for (out.items[@min(limit, write)..write]) |comment| deinit(allocator, comment);
+                write = @min(limit, write);
             }
             out.shrinkRetainingCapacity(write);
         }
