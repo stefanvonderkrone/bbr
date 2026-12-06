@@ -61,11 +61,17 @@ The user decided on 2026-12-06 to use this marker.
 
 The user decided on 2026-12-06 that one key press or one Sidebar click writes exactly one record. So `focusFile` does not call `revealActiveFile`. The Action that calls `focusFile` reveals the active File when it ends. The File Finder runs no Action, so it calls `revealActiveFile` itself. `focusFile` returns true when it put the cursor on the File, and only then does the File Finder reveal.
 
+The user decided on 2026-12-06 that a Sidebar File click runs the reveal once. The `applyAction` of the click reveals the File. `applyMouse` reveals only after a mouse target that changes the active File outside an Action. `mouseTargetRunsAction` names the targets that run an Action.
+
+### Accepted behavior change
+
+The user accepted on 2026-12-06 that `prev_file` onto the header of the active File no longer expands a collapsed ancestor. The active File does not change, so no Action reveals it. The File Tree cursor still follows the active File.
+
 ## Progress
 
 - [x] Batch 1: `openInlineComposer`, `openReviewSearch`, `yank`, `queueClipboard`, `replaceBufferSearchQuery`, `insertBufferSearch`, `startCommentEdit`, `confirmCommentDelete`, `sidebarLeft`, `revealActiveFile`, and `toggleDisclosure`. The baseline went from 63 sites in 39 functions to 30 sites in 28 functions. Each `diagnostics` test that calls `sweepActionAllocations` fails each allocation of one Action in turn. It reads the operation and the phase.
 - [x] Batch 2, user Actions: `applyAction`, `applyReanchorInput`, `activateMouseTarget`, `cancelBufferSearch`, `focusFile`, `insertReviewSearch`, `openBufferSearch`, `openBufferSearchOccurrence`, `openDraftEditComposer`, `openEditComposer`, `sidebarRight`, and `toggleIsolation`. The baseline went from 30 sites in 28 functions to 18 sites in 16 functions. `focusFile` no longer reveals the File. A test shows one record for a `next_file` key press. The Sidebar File click test covers only the view build queue in an isolated view. No test covers the double reveal of a click, because neither reveal can allocate.
-- [ ] Batch 3, saves and Submission: `saveComposer`, `saveComposerEdit`, `publishPreferences`, `queueRefresh`, `resize`, `advanceAfterPolicyCheck`, `recoverSubmission`, `resolveUnknownAsUnpublished`, `resumePostDraftLaunch`, and `completeRecoveredTerminal`.
+- [x] Batch 3, saves and Submission: `saveComposer`, `saveComposerEdit`, `publishPreferences`, `queueRefresh`, `resize`, `advanceAfterPolicyCheck`, `recoverSubmission`, `resolveUnknownAsUnpublished`, `resumePostDraftLaunch`, and `completeRecoveredTerminal`. The baseline went from 18 sites in 16 functions to 7 sites in 6 functions. A Sidebar File click now reveals the File once, and a test compares it with the `focus_file` Action.
 - [ ] Batch 4, completions: `acceptBufferSearch`, `acceptFileEnrichment`, `acceptLoadedSession`, `acceptPreparedSession`, `acceptRecoveryCheck`, and `acceptReviewSearchScanned`. Add the worker-boundary marker. Then delete the baseline, the writer, its tests, and the swap limit text in `docs/rules/diagnostics.md`.
 
 ## Comments
@@ -73,9 +79,10 @@ The user decided on 2026-12-06 that one key press or one Sidebar click writes ex
 Batch 1 found these problems for later batches.
 
 - The `next_file` and `prev_file` Actions ran `revealActiveFile` two times in one event. `focusFile` ran it, and then `applyAction` ran it again because the active File changed. When the first run failed, the second run failed too. So one key press wrote two records. Batch 2 fixed this.
-- A Sidebar File click still runs `revealActiveFile` two times. `applyAction` runs it when it ends, and the `defer` of `applyMouse` runs it again. A File that the Sidebar shows has no collapsed ancestor. So both runs take the path without an allocation, and neither run can fail.
+- A Sidebar File click ran `revealActiveFile` two times. `applyAction` ran it when it ended, and the `defer` of `applyMouse` ran it again. Batch 3 fixed this.
 - In `openInlineComposer`, the tests reach only the first allocation of the Composer arena. The later sites, such as the snapshot and the seed, use a chunk that the arena already holds. So a failing test allocator does not reach them.
 - In `applyReanchorInput`, no test reaches the snapshot site. It allocates from the review arena, which serves it from a chunk that the arena already holds.
+- Batch 3 has three sites that no test reaches. `saveComposerEdit` prepares the stored body from the Composer arena, and the second site of `completeRecoveredTerminal` allocates from a local arena. Both arenas serve the allocation from a chunk that they already hold. No test found an input sequence that reaches the POST of `advanceAfterPolicyCheck`.
 - No test reaches the `DisclosureKeys.create` site in `toggleDisclosure`. `DisclosureKeys.create` uses `std.heap.page_allocator`, so a test allocator cannot fail it.
 
 

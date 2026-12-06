@@ -7342,13 +7342,15 @@ pub const Presentation = struct {
             self.mouse_press = null;
             return;
         }
-        const active_before = if (self.published) |published| published.activeFile() else null;
-        defer if (self.published) |published| if (published.focus == .diff and active_before != published.activeFile()) self.revealActiveFile(published);
         switch (mouse.button) {
             .wheel_up, .wheel_down => {
                 self.mouse_press = null;
                 self.last_review_click = null;
-                if (mouse.type == .press) self.applyMouseWheel(mouse, mouse.button == .wheel_down);
+                if (mouse.type == .press) {
+                    const active_before = self.activeFile();
+                    self.applyMouseWheel(mouse, mouse.button == .wheel_down);
+                    self.revealChangedActiveFile(active_before);
+                }
             },
             .left => switch (mouse.type) {
                 .press => {
@@ -7366,7 +7368,9 @@ pub const Presentation = struct {
                     if (pressed.revision != frame.revision) return;
                     const target = frame_mod.hitTest(frame, mouse.col, mouse.row) orelse return;
                     if (!std.meta.eql(pressed.target, target)) return;
+                    const active_before = self.activeFile();
                     self.activateMouseTarget(target, mouse.time_ns);
+                    if (!mouseTargetRunsAction(target)) self.revealChangedActiveFile(active_before);
                 },
                 .motion, .drag => unreachable,
             },
@@ -7381,6 +7385,28 @@ pub const Presentation = struct {
             },
             .middle, .right, .unsupported => self.mouse_press = null,
         }
+    }
+
+    fn activeFile(self: *const Presentation) ?usize {
+        return if (self.published) |published| published.activeFile() else null;
+    }
+
+    /// Reveals the active File when a mouse event changed it outside an
+    /// Action. An Action reveals the File itself when it ends, so a second
+    /// reveal would run in the same event.
+    fn revealChangedActiveFile(self: *Presentation, active_before: ?usize) void {
+        const published = self.published orelse return;
+        if (published.focus == .diff and active_before != published.activeFile()) self.revealActiveFile(published);
+    }
+
+    /// Whether `activateMouseTarget` changes the active File only through
+    /// `applyAction`, which reveals the File. A `diff_row` moves the cursor
+    /// before its Action runs, so the mouse event reveals it.
+    fn mouseTargetRunsAction(target: frame_mod.HitTarget) bool {
+        return switch (target) {
+            .select_old_version, .select_new_version, .sidebar_entry => true,
+            .sidebar, .diff, .diff_row, .list_entry, .review_search_entry, .review_search_list, .review_search_preview => false,
+        };
     }
 
     fn activateMouseTarget(self: *Presentation, target: frame_mod.HitTarget, time_ns: ?i96) void {
@@ -7564,10 +7590,7 @@ pub const Presentation = struct {
             return;
         };
         if (notice.current_temp_id != null) self.commands.ensureUnusedCapacity(self.allocator, 1) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.submission, .admission, err, @src()),
         };
         var lock = (locks.tryAcquire(notice.key.storeKey()) catch |err| {
             self.reportFailure(.submission_lock, .open, err, @src());
@@ -7659,10 +7682,7 @@ pub const Presentation = struct {
         }
         result.completion = if (clean) .clean else .partial;
         const tree = SubmissionTree.createPersisted(self.allocator, notice.key, notice.operation_id, &review, run.items, result.completion) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.submission, .prepare, err, @src()),
             error.DraftNotFound => {
                 self.reportFailure(.recovery_check, .prepare, err, @src());
                 self.showError(.recovery_claim_failed);
@@ -7682,10 +7702,7 @@ pub const Presentation = struct {
         self.clearError();
         if (result.completion == .clean) if (self.published) |published| if (OwnedReviewIdentity.eql(published.key, notice.key)) {
             const run_ids = arena.allocator().alloc(bbr.review.TempId, run.items.len) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.submission, .prepare, err, @src()),
             };
             for (run.items, run_ids) |item, *id| id.* = item.temp_id;
             published.remapPostedReplies(run_ids, &review);
@@ -8531,9 +8548,7 @@ pub const Presentation = struct {
         }
         const desired = published.pending_view;
         self.queueViewBuild(published, if (desired) |value| value.preferences else self.preferences, if (desired) |value| value.isolated_file else published.isolated_file, geometry, .center) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-            },
+            error.OutOfMemory => self.failAction(.buffer_build, .admission, err, @src()),
         };
     }
 
@@ -11414,10 +11429,7 @@ pub const Presentation = struct {
         }
         if (published.pending_draft_mutation != null) return;
         self.queueDraftMutation(published, .{ .temp_id = temp_id, .change = .unpublished }, null) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.mutation, .prepare, err, @src()),
         };
         self.clearError();
     }
@@ -11900,10 +11912,7 @@ pub const Presentation = struct {
             return;
         };
         const command = durable.retryPost(self.allocator) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.submission, .prepare, err, @src()),
             error.DraftNotFound => {
                 self.reportFailure(.submission, .prepare, err, @src());
                 self.showErrorFor(.persistence_failed, .init(durable.key));
@@ -12150,10 +12159,7 @@ pub const Presentation = struct {
             .post => |post| {
                 const draft = durable.review.getConst(post.temp_id) orelse return;
                 const command = PostDraft.create(self.allocator, durable.key, draft.*, post) catch |err| switch (err) {
-                    error.OutOfMemory => {
-                        self.showError(.out_of_memory);
-                        return;
-                    },
+                    error.OutOfMemory => return self.failAction(.submission, .prepare, err, @src()),
                 };
                 command.operation_id = durable.operation_id;
                 durable.phase = .post_queued;
@@ -13149,10 +13155,7 @@ pub const Presentation = struct {
             return;
         };
         const job = DisclosureBuild.create(published, self.preferences, .{ .base = published.disclosure_keys }, published.search_generation) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.buffer_build, .admission, err, @src()),
         };
         job.kind = .draft_save;
         job.new_draft = published.prepareDraft(self.dependencies.reviews, job.arena.allocator(), composer.toNewDraft()) catch |err| {
@@ -13205,10 +13208,7 @@ pub const Presentation = struct {
         }
         const draft = published.review.getConst(temp_id).?;
         const body = bbr.review.storedBody(published.composer_arena.allocator(), draft.kind, composer.body()) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
         };
         if (std.mem.eql(u8, draft.body, body)) {
             composer.deinit();
@@ -13276,9 +13276,7 @@ pub const Presentation = struct {
 
     fn publishPreferences(self: *Presentation, published: *Published, candidate: Preferences) void {
         self.queueViewBuild(published, candidate, if (published.pending_view) |desired| desired.isolated_file else published.isolated_file, if (published.pending_view) |desired| desired.geometry else published.geometry, .restore) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-            },
+            error.OutOfMemory => self.failAction(.buffer_build, .admission, err, @src()),
         };
     }
 
@@ -13731,10 +13729,7 @@ pub const Presentation = struct {
     fn queueRefresh(self: *Presentation, key: OwnedReviewIdentity) void {
         const intent = self.next_intent + 1;
         self.commands.ensureTotalCapacity(self.allocator, self.commands.items.len + 1) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.session_load, .admission, err, @src()),
         };
         self.removeQueuedSessionLoads();
         self.commands.appendAssumeCapacity(.{ .load_session = .{ .intent = intent, .key = key, .cause = .refresh } });
@@ -31975,16 +31970,22 @@ const ActionRecord = struct {
 
 /// Fails each allocation of an Action in turn, in a fresh Presentation,
 /// until the Action runs without a failure or `Case.done` is true. Each
-/// failure must show `out_of_memory` and have exactly one record of
-/// `error.OutOfMemory`. Returns the record of each failure in order.
+/// failure must show `out_of_memory`, or one of `Case.messages`, and have
+/// exactly one record of `error.OutOfMemory`. Returns the record of each
+/// failure in order.
 fn sweepActionAllocations(comptime Case: type, records: []ActionRecord) ![]ActionRecord {
     var count: usize = 0;
     var offset: usize = 0;
     while (true) : (offset += 1) {
         var store = bbr.review.InMemoryStore.init(testing.allocator);
         defer store.deinit();
+        var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+        defer locks.deinit();
         var failing = testing.FailingAllocator.init(testing.allocator, .{});
-        var presentation = try Case.init(failing.allocator(), &store);
+        var presentation = if (@hasDecl(Case, "initWithLocks"))
+            try Case.initWithLocks(failing.allocator(), &store, locks.locks())
+        else
+            try Case.init(failing.allocator(), &store);
         defer presentation.deinit();
         try Case.setup(&presentation);
         try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
@@ -31996,7 +31997,8 @@ fn sweepActionAllocations(comptime Case: type, records: []ActionRecord) ![]Actio
         try Case.run(&presentation);
         failing.fail_index = std.math.maxInt(usize);
         if (!failing.has_induced_failure or (@hasDecl(Case, "done") and Case.done(&presentation))) break;
-        try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+        const shown = presentation.projection().action_error orelse return error.TestExpectedMessage;
+        if (@hasDecl(Case, "messages")) try testing.expect(std.mem.indexOfScalar(ActionError, Case.messages, shown) != null) else try testing.expectEqual(ActionError.out_of_memory, shown);
         const command = presentation.takeCommand() orelse return error.TestExpectedRecord;
         try testing.expect(command == .report_diagnostic);
         try testing.expectEqual(error.OutOfMemory, command.report_diagnostic.cause.zig);
@@ -32013,6 +32015,17 @@ fn sweepActionAllocations(comptime Case: type, records: []ActionRecord) ![]Actio
 fn expectActionAllocationRecords(comptime Case: type, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase) !void {
     var buffer: [64]ActionRecord = undefined;
     try expectActionRecords(try sweepActionAllocations(Case, &buffer), operation, phase);
+}
+
+/// Each allocation failure of the Action of `Case` has one record, and one
+/// of the failures has the record of `operation` and `phase`.
+fn expectActionAllocationRecord(comptime Case: type, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase) !void {
+    var buffer: [64]ActionRecord = undefined;
+    const records = try sweepActionAllocations(Case, &buffer);
+    for (records) |record| {
+        if (record.operation == operation and record.phase == phase) return;
+    }
+    return error.TestExpectedRecord;
 }
 
 fn expectActionRecords(records: []const ActionRecord, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase) !void {
@@ -32574,6 +32587,192 @@ test "diagnostics a Buffer Search occurrence allocation failure records the disc
             try presentation.dispatch(.{ .key = .{ .codepoint = 'n' } });
         }
     }, .buffer_search, .admission);
+}
+
+test "diagnostics a Sidebar File click reveals the File once like the focus_file Action" {
+    var revisions: [2]u64 = undefined;
+    for ([_]bool{ false, true }, &revisions) |mouse, *revision| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try initActionRecordTest(testing.allocator, &store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        defer presentation.deinit();
+        try presentation.dispatch(.{ .action = .focus_next_pane });
+        const frame = presentation.projection().review.?.frame;
+        const index = for (frame.file_tree.entries, 0..) |entry, index| {
+            if (entry.identity == .file and entry.identity.file == 1) break index;
+        } else return error.TestExpectedSidebarFile;
+        const before = presentation.published.?.frame_revision;
+        if (mouse) {
+            try clickTestPoint(&presentation, frame.panes.sidebar_content.x + 1, frame.panes.sidebar_content.y + @as(u16, @intCast(index - frame.file_tree.scroll)));
+        } else {
+            presentation.published.?.tree.cursor = index;
+            try presentation.dispatch(.{ .action = .focus_file });
+        }
+        try testing.expectEqual(@as(?usize, 1), presentation.published.?.activeFile());
+        // Each reveal of the active File adds one Frame revision.
+        revision.* = presentation.published.?.frame_revision - before;
+    }
+    try testing.expectEqual(revisions[0], revisions[1]);
+}
+
+test "diagnostics a refresh allocation failure records the Session load admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .refresh });
+        }
+    }, .session_load, .admission);
+}
+
+test "diagnostics a Layout change allocation failure records the view build admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .toggle_layout });
+        }
+    }, .buffer_build, .admission);
+}
+
+test "diagnostics a resize allocation failure records the view build admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .resize = .{ .cols = 80, .rows = 40 } });
+        }
+    }, .buffer_build, .admission);
+}
+
+test "diagnostics a Draft save that cannot copy its inputs records the build admission once" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try initActionRecordTest(testing.allocator, &store, try testSession(testing.allocator, 1, 'a'), 9, .{ .cols = 100, .rows = 40 });
+    defer presentation.deinit();
+    for (presentation.projection().review.?.buffer.rows, 0..) |row, index| switch (row) {
+        .line => |line| if (line.line.new_no != 0) break try moveToRow(&presentation, index),
+        else => {},
+    } else return error.TestExpectedAddedLine;
+    try presentation.dispatch(.{ .action = .inline_comment });
+    try presentation.dispatch(.{ .composer = .{ .insert = try TextChunk.init("body") } });
+    // `DisclosureBuild.create` refuses stale inputs with `error.OutOfMemory`.
+    presentation.published.?.disclosure_inputs_current = false;
+    try presentation.dispatch(.{ .composer = .save });
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    const command = presentation.takeCommand() orelse return error.TestExpectedRecord;
+    try testing.expectEqual(ActionRecord{ .operation = .buffer_build, .phase = .admission }, ActionRecord{ .operation = command.report_diagnostic.operation, .phase = command.report_diagnostic.phase });
+    try testing.expect(presentation.takeCommand() == null);
+}
+
+test "diagnostics a Draft edit save allocation failure records the mutation preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+            try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .scope = .review, .body = "draft body" });
+            return initActionRecordTest(allocator, store, try testCommentSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToDraftCard(presentation, 1);
+            try presentation.dispatch(.{ .action = .edit_review_item });
+            try presentation.dispatch(.{ .composer = .{ .insert = try TextChunk.init(" edited") } });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .composer = .save });
+        }
+    }, .mutation, .prepare);
+}
+
+test "diagnostics an unpublished resolution allocation failure records the mutation preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+            try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "unknown", .state = .outcome_unknown });
+            return initActionRecordTest(allocator, store, try testSession(testing.allocator, 1, 'a'), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToDraftCard(presentation, 1);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .resolve_unpublished });
+        }
+    }, .mutation, .prepare);
+}
+
+test "diagnostics a recovery claim allocation failure records the Submission admission among one record for each failure" {
+    try expectActionAllocationRecord(struct {
+        const messages: []const ActionError = &.{ .out_of_memory, .recovery_claim_failed };
+        const empty_queue = {};
+        fn initWithLocks(allocator: Allocator, store: *bbr.review.InMemoryStore, locks: bbr.review.SubmissionLocks) !Presentation {
+            const key = try OwnedReviewIdentity.init("workspace", "repo", 7);
+            try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "root" });
+            try store.store().put(key.storeKey(), .{ .local_id = 2, .kind = .comment, .body = "reply", .parent = .{ .draft = 1 } });
+            const operation_id = try store.store().beginSubmission(key.storeKey(), "old-head", &.{ .{ .temp_id = 1, .parent = null }, .{ .temp_id = 2, .parent = .{ .draft = 1 } } });
+            try store.store().checkpointSubmission(operation_id, key.storeKey(), 1, .{ .posted = 900 }, 2);
+            return Presentation.init(allocator, .{ .reviews = store.store(), .submission_locks = locks }, .{ .diagnostic_state = .on, .viewport_rows = 8 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .recover_submission });
+        }
+    }, .submission, .admission);
+}
+
+test "diagnostics a terminal recovery allocation failure records the Submission preparation among one record for each failure" {
+    try expectActionAllocationRecord(struct {
+        const messages: []const ActionError = &.{ .out_of_memory, .recovery_claim_failed };
+        fn initWithLocks(allocator: Allocator, store: *bbr.review.InMemoryStore, locks: bbr.review.SubmissionLocks) !Presentation {
+            const key = try OwnedReviewIdentity.init("workspace", "repo", 7);
+            try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "posted" });
+            const operation_id = try store.store().beginSubmission(key.storeKey(), "head", &.{.{ .temp_id = 1, .parent = null }});
+            try store.store().checkpointSubmission(operation_id, key.storeKey(), 1, .{ .posted = 900 }, null);
+            return Presentation.init(allocator, .{ .reviews = store.store(), .submission_locks = locks }, .{
+                .diagnostic_state = .on,
+                .initial = .{ .key = key, .session = try testSession(testing.allocator, 7, 'a') },
+                .viewport_rows = 8,
+            });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .recover_submission });
+        }
+        fn done(presentation: *Presentation) bool {
+            return presentation.projection().recovery == null;
+        }
+    }, .submission, .prepare);
+}
+
+test "diagnostics a POST launch retry allocation failure records the Submission preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn initWithLocks(allocator: Allocator, store: *bbr.review.InMemoryStore, locks: bbr.review.SubmissionLocks) !Presentation {
+            const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+            try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "retry launch" });
+            return Presentation.init(allocator, .{ .reviews = store.store(), .submission_locks = locks }, .{
+                .diagnostic_state = .on,
+                .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+                .viewport_rows = 8,
+            });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .submit });
+            var first = presentation.takeCommand().?;
+            const operation_id = first.post_draft.operation_id;
+            first.deinit();
+            try presentation.dispatch(.{ .post_draft_launch_failed = .{ .operation_id = operation_id, .temp_id = 1 } });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .submit });
+        }
+    }, .submission, .prepare);
 }
 
 test "M21 kernel dropped Selected Version enrichment retries and restores the reading location" {

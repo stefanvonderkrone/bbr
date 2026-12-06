@@ -5,13 +5,3 @@
 2 src/tui/presentation.zig acceptPreparedSession
 1 src/tui/presentation.zig acceptRecoveryCheck
 1 src/tui/presentation.zig acceptReviewSearchScanned
-1 src/tui/presentation.zig advanceAfterPolicyCheck
-2 src/tui/presentation.zig completeRecoveredTerminal
-1 src/tui/presentation.zig publishPreferences
-1 src/tui/presentation.zig queueRefresh
-1 src/tui/presentation.zig recoverSubmission
-1 src/tui/presentation.zig resize
-1 src/tui/presentation.zig resolveUnknownAsUnpublished
-1 src/tui/presentation.zig resumePostDraftLaunch
-1 src/tui/presentation.zig saveComposer
-1 src/tui/presentation.zig saveComposerEdit
