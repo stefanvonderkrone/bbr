@@ -89,4 +89,4 @@ User decisions on 2026-12-06:
 
 - `--limit` counts only live Comments. The user accepts this change.
 - `thread-state-unknown` stays. An agent reads it as a missing root and fetches the root. The bound on the parent chain is only a guard against a loop.
-- The help and the `skills/bbr/VERBS.md` note tell the agent what to do for `thread-state-unknown`. It runs `get-comment` with the parent id of the Reply. Or it lists again without `--limit`, `--page`, `--no-follow`, and `--query`.
+- The help and the `skills/bbr/VERBS.md` note tell the agent what to do for `thread-state-unknown`. It runs `get-comment` with the parent id of the Reply. The parent can be a Reply too. So the agent repeats with each parent id until the Comment has no parent. Or it lists again without `--limit`, `--page`, `--no-follow`, and `--query`.

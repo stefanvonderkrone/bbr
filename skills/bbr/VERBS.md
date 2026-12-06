@@ -19,10 +19,11 @@ bbr api list-comments --repository REPO --pull-request-id 42 --state-filter UNRE
 bbr api list-comments --repository REPO --pull-request-id 42 --query 'user.uuid != "UUID"' --json
 # Bitbucket rejects resolution and parent in --query. Use --state-filter for resolution.
 # Read the parent_id field of the JSON for parentage.
-# For thread-state-unknown, read the root with the parent id of [reply #7].
-bbr api get-comment --repository REPO --pull-request-id 42 --comment-id 7
-# Or list again without --limit, --page, --no-follow, and --query.
 # Wrap each inline.path term in parentheses, such as 'user.uuid != "UUID" AND (inline.path != null)'.
+# Find the Thread root of a thread-state-unknown Reply, such as [reply #7]
+bbr api get-comment --repository REPO --pull-request-id 42 --comment-id 7
+# Repeat with each parent id until the Comment has no parent. That is the root.
+# Or list again without --limit, --page, --no-follow, and --query.
 # Reply to Comment 7 (write)
 bbr api create-comment --repository REPO --pull-request-id 42 --parent-id 7 --body-file reply.md
 # Replace the PullRequest description (write)
