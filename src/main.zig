@@ -1520,6 +1520,7 @@ test {
     _ = @import("api/pullrequests.zig");
     _ = @import("api/comments.zig");
     _ = @import("api/tasks.zig");
+    _ = @import("api/snapshots.zig");
     _ = @import("api/files.zig");
     _ = @import("api/commits.zig");
     _ = @import("api/branches.zig");
