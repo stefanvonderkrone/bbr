@@ -126,7 +126,7 @@ A Run step with side effects runs every time it is in the build graph:
 - `.infer_from_args` with side effects inherits stdout and stderr (`std/Build/Step/Run.zig:1555-1568`).
 - A step that inherits stdio holds the global stderr lock while its child process runs (`std/Build/Step/Run.zig:1584-1592`). The source documents this at `std/Build/Step/Run.zig:36-40` and `:130-135`.
 
-Because of the lock, these steps run one at a time: the Python CLI checks, the UserGrammar run, and the two shell scripts.
+The lock makes these steps run one at a time. They are the Python CLI checks, the UserGrammar run, and the two shell scripts.
 Without the version identity script, the no-op test run spends about 20 s on them. The parts are 5, 11, 1, 1, and 2 s.
 
 `expectExitCode` sets the stdio mode to `.check` (`std/Build/Step/Run.zig:628-631`).
@@ -290,5 +290,5 @@ One-shot `-fincremental` without `--watch` is slower, so do not add it to script
 
 - Read `build.zig`, `build.zig.zon`, `tests/*.sh`, `tests/*.py`, `tools/check_xdg_reads.py`, `.github/workflows/ci.yml`, and `.claude/skills/zig/`.
 - Read `std/Build.zig`, `std/Build/Step/Run.zig`, `std/Build/Step/Compile.zig`, `compiler/build_runner.zig`, and `compiler/test_runner.zig` from the installed 0.16.0 toolchain.
-- Ran the experiments in a `git archive` copy of `HEAD` (ede2fda) in a temporary directory. The copy has no Git metadata, so I set the four `BBR_VERSION_*` variables and `SOURCE_DATE_EPOCH`. `tests/release_validation_test.sh` fails in that copy, because the copy is not a Git repository. So the copy measurements leave it out.
+- Ran the experiments in a `git archive` copy of `HEAD` (ede2fda) in a temporary directory. The copy has no Git metadata, so I set `SOURCE_DATE_EPOCH` and the three `BBR_VERSION_*` variables. `tests/release_validation_test.sh` fails in that copy, because the copy is not a Git repository. So the copy measurements leave it out.
 - Left the tracked files in this repository unchanged.
