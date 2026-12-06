@@ -1012,9 +1012,9 @@ pub const SessionLoadOutcome = union(enum) {
 /// Only `sealRecordedFailure` in `presentation_runtime.zig` makes one, after
 /// `recordFailures` recorded the evidence. `tools/check_diagnostics.py`
 /// allows the name only here, as the return type of `sealRecordedFailure`,
-/// and as the type of a field or a parameter. It allows a write of `.seal`
-/// only in `sealRecordedFailure`, and it rejects a write of a `recorded`
-/// field with another value than `null` or a new seal.
+/// as the parameter of `showWorkerFailure`, and as a `recorded` field. It
+/// allows a write of `.seal` only in `sealRecordedFailure`, and it rejects a
+/// write of a `recorded` field with another value than `null` or a new seal.
 pub const RecordedFailure = struct {
     seal: Seal,
 

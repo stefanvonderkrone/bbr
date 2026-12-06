@@ -290,9 +290,9 @@ TOKEN_FIELD_WRITE = re.compile(r"\.\s*recorded\s*=(?!=)(?!\s*(?:null\b|" + SEALE
 DISCARDED_RECORD = re.compile(r"\b_\s*=\s*(?:\w+\s*\.\s*)*recordFailures\s*\(")
 FORGED_TOKEN_FIX = (
     "A RecordedFailure proves that the worker boundary recorded a failure. Only sealRecordedFailure in "
-    f"{RUNTIME} makes one, after recordFailures records the evidence. Name the type only as the type of a "
-    "field or a parameter, with no default other than null. Write a recorded field only with null, "
-    "and take the token from the completion."
+    f"{RUNTIME} makes one, once, in recordFailures right after it records the evidence. Name the type only "
+    "as the parameter of showWorkerFailure or as a recorded field with no default other than null. "
+    "Write a recorded field only with null, and take the token from the completion."
 )
 DISCARDED_RECORD_FIX = (
     "recordFailures returns the input with its RecordedFailure. Dispatch or post that input, "
@@ -572,8 +572,10 @@ def bare_out_of_memory_sites(root):
 def token_mention_allowed(path, text, match):
     """Whether this mention of RecordedFailure cannot make a token.
 
-    The declaration, the return type of the sealer, and the type of a field or
-    a parameter with no default other than `null` are allowed.
+    The declaration, the return type of the sealer, the parameter of
+    `showWorkerFailure`, and a `recorded` field with no default other than
+    `null` are allowed. A parameter of another function could take
+    `undefined` from its caller.
     """
     prefix = text[max(0, match.start() - 200) : match.start()]
     suffix = text[match.end() :]
@@ -581,9 +583,28 @@ def token_mention_allowed(path, text, match):
         return True
     if path.as_posix() == RUNTIME and re.search(r"\bfn\s+" + SEALER + r"\s*\(\s*\)\s*(?:\w+\s*\.\s*)*$", prefix):
         return True
-    if not TOKEN_ANNOTATION.search(prefix):
+    annotation = TOKEN_ANNOTATION.search(prefix)
+    if not annotation:
+        return False
+    before = text[: match.start()]
+    if before.count("(") > before.count(")"):
+        functions = re.findall(r"\bfn\s+(\w+)\s*\(", before)
+        return path.as_posix() == PRESENTATION and bool(functions) and functions[-1] == "showWorkerFailure"
+    if re.match(r"(?:^|[(,{\n])\s*recorded\s*:", annotation[0]) is None:
         return False
     return not re.match(r"\s*=", suffix) or re.match(r"\s*=\s*null\b", suffix) is not None
+
+
+def sealer_calls_after_a_record(text):
+    """The offsets of the `sealRecordedFailure` calls that are not the one call after `record` in the same block of `recordFailures`."""
+    functions = list(function_bodies(text))
+    calls = [match for match in re.finditer(r"\b" + SEALER + r"\s*\(", text) if not re.search(r"\bfn\s+$", text[max(0, match.start() - 8) : match.start()])]
+    for match in calls:
+        inside = [function for function in functions if function[1] < match.start() < function[2]]
+        owner = max(inside, key=lambda function: function[1])[0] if inside else None
+        recorded = re.search(r"\brecord\s*\([^{}]*$", text[max(0, match.start() - 400) : match.start()])
+        if owner != "recordFailures" or recorded is None or len(calls) > 1:
+            yield match.start()
 
 
 def forged_tokens(root):
@@ -597,6 +618,7 @@ def forged_tokens(root):
             found.update(line_of(match.start()) for match in SEALER_CALL.finditer(text))
         else:
             found.update(line_of(match.start()) for match in re.finditer(r"\bpub\s+fn\s+sealRecordedFailure\b", text))
+            found.update(line_of(position) for position in sealer_calls_after_a_record(text))
         seals = list(SEAL.finditer(text))
         for match in seals:
             inside = [function for function in functions if function[1] < match.start() < function[2]]

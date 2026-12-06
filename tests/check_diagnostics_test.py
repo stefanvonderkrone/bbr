@@ -631,7 +631,8 @@ class OutOfMemoryMessageTest(unittest.TestCase):
 
     def test_the_worker_marker_exempts_the_sites_of_its_own_call(self):
         handler = "\n".join((
-            "    fn acceptLoadedSession(self: *Presentation, recorded: RecordedFailure, replacement: Replacement, err: anyerror) void {",
+            "    fn acceptLoadedSession(self: *Presentation, completed: SessionLoaded, replacement: Replacement, err: anyerror) void {",
+            "        const recorded = completed.recorded orelse return;",
             "        switch (err) {",
             "            error.OutOfMemory => self.showWorkerFailure(recorded, .{ .replacement = .{ .replacement = replacement, .err = .out_of_memory } }),",
             "            else => self.showWorkerFailure(recorded, .{",
@@ -662,14 +663,15 @@ class OutOfMemoryMessageTest(unittest.TestCase):
 
     def test_the_worker_marker_covers_only_its_own_call(self):
         handler = "\n".join((
-            "    fn acceptFileEnrichment(self: *Presentation, recorded: RecordedFailure) void {",
+            "    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {",
+            "        const recorded = completed.recorded orelse return;",
             "        self.showWorkerFailure(recorded, .{ .action = .out_of_memory });",
             "        self.showError(.out_of_memory);",
             "    }",
         ))
         found = self.check(presentation(RECORDING, handler))
         self.assertEqual(len(found), 1)
-        self.assertIn("src/tui/presentation.zig:14: acceptFileEnrichment shows out_of_memory without a record.", found[0])
+        self.assertIn("src/tui/presentation.zig:15: acceptFileEnrichment shows out_of_memory without a record.", found[0])
 
 
     def test_each_call_of_a_wrapper_is_a_site_and_its_body_is_not(self):
@@ -734,7 +736,10 @@ class ForgedRecordedFailureTest(unittest.TestCase):
     SEAL = "\n".join((
         "pub fn recordFailures(handle: Handle, input_value: OwnedInput) OwnedInput {",
         "    var input = input_value;",
-        "    input.session_loaded.recorded = sealRecordedFailure();",
+        "    if (input.session_loaded.evidence) |failure| {",
+        "        record(handle, failure);",
+        "        input.session_loaded.recorded = sealRecordedFailure();",
+        "    }",
         "    return input;",
         "}",
         "fn sealRecordedFailure() presentation.RecordedFailure {",
@@ -756,21 +761,20 @@ class ForgedRecordedFailureTest(unittest.TestCase):
 
     def test_the_type_fields_parameters_and_the_sealer_are_allowed(self):
         text = "\n".join((
-            "fn show(self: *Presentation, recorded: RecordedFailure, loaded: SessionLoaded) void {",
+            "fn showWorkerFailure(self: *Presentation, recorded: RecordedFailure, failure: WorkerFailure) void {",
+            "    std.debug.assert(recorded.seal == .sealed);",
+            "}",
+            "fn show(self: *Presentation, loaded: SessionLoaded) void {",
             "    if (loaded.recorded) |token| self.showWorkerFailure(token, .{ .action = .out_of_memory });",
-            "    self.showWorkerFailure(recorded, .{ .action = .out_of_memory });",
             "    var scratch: u8 = undefined;",
             "    _ = &scratch;",
             "}",
             "const Holder = struct {",
-            "    token: ?presentation.RecordedFailure = null,",
+            "    recorded: ?presentation.RecordedFailure = null,",
             "};",
             "fn clear(loaded: *SessionLoaded) void {",
             "    loaded.recorded = null;",
             "    if (loaded.recorded == null) return;",
-            "}",
-            "fn valid(token: RecordedFailure) bool {",
-            "    return token.seal == .sealed;",
             "}",
         ))
         self.assertEqual(self.check(text), [])
@@ -795,6 +799,8 @@ class ForgedRecordedFailureTest(unittest.TestCase):
             "const loaded: SessionLoaded = .{ .recorded = undefined };",
             "fn copy(loaded: *SessionLoaded, other: SessionLoaded) void {\n    loaded.recorded = other.recorded;\n}",
             "const token = presentation_runtime.sealRecordedFailure();",
+            "fn viaHelper(self: *Presentation, token: RecordedFailure) void {\n    self.showWorkerFailure(token, .{ .action = .out_of_memory });\n}",
+            "const Holder = struct {\n    token: ?RecordedFailure = null,\n};",
             "fn forge(loaded: *SessionLoaded) void {\n    loaded.recorded = sealRecordedFailure();\n}",
         ):
             with self.subTest(forged=forged):
@@ -813,6 +819,7 @@ class ForgedRecordedFailureTest(unittest.TestCase):
             "fn sealAgain() presentation.RecordedFailure {\n    return .{ .seal = .{} };\n}",
             'test "seal" {\n    const token: presentation.RecordedFailure = .{ .seal = .{} };\n    _ = token;\n}',
             "pub fn sealRecordedFailure() presentation.RecordedFailure {\n    return .{ .seal = .sealed };\n}",
+            "pub fn deliver(sink: Sink, input_value: OwnedInput) void {\n    var input = input_value;\n    input.session_loaded.recorded = sealRecordedFailure();\n    sink.post(input);\n}",
         ):
             with self.subTest(runtime=runtime):
                 found = self.check("", runtime=runtime)
