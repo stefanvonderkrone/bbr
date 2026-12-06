@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check code names in AGENTS.md and the executable bbr skill references.
+"""Check code names in AGENTS.md, the bbr skill references, and the zig skill references.
 
 Stale names send readers to code that does not exist. Keep names current or
 give a document-scoped reason for a non-code name in the allowlist.
@@ -48,7 +48,7 @@ def markdown_lines(path):
 
 def violations(root):
     identifiers, containers = source_names(root)
-    documents = [root / "AGENTS.md", *sorted(root.glob("skills/bbr/**/*.md"))]
+    documents = [root / "AGENTS.md", *sorted(root.glob("skills/bbr/**/*.md")), *sorted(root.glob(".agents/skills/zig/**/*.md"))]
     allowlist = root / "tools/doc_symbols_allowlist.txt"
     allowed = set()
     if allowlist.is_file():
