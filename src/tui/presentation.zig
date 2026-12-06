@@ -1011,8 +1011,8 @@ pub const SessionLoadOutcome = union(enum) {
 /// Proof that the worker boundary recorded the `evidence` of a completion.
 /// Only `sealRecordedFailure` in `presentation_runtime.zig` makes one, after
 /// `recordFailures` recorded the evidence. `tools/check_diagnostics.py`
-/// rejects a `.seal` field and an `undefined` or zeroed value of this type in
-/// every other file.
+/// allows the name only as the type of a field or a parameter, and `.seal`
+/// only in `sealRecordedFailure`.
 pub const RecordedFailure = struct {
     seal: Seal,
 
@@ -13166,6 +13166,7 @@ pub const Presentation = struct {
                             else
                                 self.failAction(.file_enrichment, .execute, error.OutOfMemory, @src());
                         } else {
+                            if (completed.recorded == null) self.reportFailure(.file_enrichment, .execute, error.OutOfMemory, @src());
                             self.requestShutdown();
                             self.fatal_error = .file_enrichment_out_of_memory;
                         }

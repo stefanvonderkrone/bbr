@@ -105,11 +105,15 @@ pub fn recordFailures(handle: bbr.diagnostics.Handle, input_value: presentation.
         => |completed| if (completed.evidence) |failure| record(handle, failure),
         .diagnostics_changed, .choose_pull_request, .key, .mouse, .push_count_digit, .resize_viewport, .resize, .action, .composer, .unknown_resolution, .reanchor, .delete_confirmation, .ensure_focused_enrichment, .picker_tick, .dismiss_submission_result, .request_shutdown => {},
     }
+    // Each completion with a `recorded` field gets its token here, so a
+    // new one cannot miss it.
     switch (input) {
-        inline .session_loaded, .file_enrichment_completed => |*completed| {
-            if (completed.evidence != null) completed.recorded = sealRecordedFailure();
+        inline else => |*payload| {
+            const Payload = @TypeOf(payload.*);
+            if (@typeInfo(Payload) == .@"struct" and @hasField(Payload, "recorded")) {
+                if (payload.evidence != null) payload.recorded = sealRecordedFailure();
+            }
         },
-        else => {},
     }
     return input;
 }
@@ -409,6 +413,73 @@ fn expectOneBufferBuildRecord(path: enum { worker, launch }) !void {
         .worker => "cause=zig error=OutOfMemory",
         .launch => "cause=zig error=ConcurrencyUnavailable",
     }));
+}
+
+test "diagnostics deliver seals each recorded worker failure for its handler" {
+    var sink: CapturingSink = .{};
+    deliver(sink.sink(), .{ .file_enrichment_completed = .{
+        .evidence = bbr.diagnostic.Failure.capture(.file_enrichment, .execute, .{}, .{ .zig = error.OutOfMemory }, @src()),
+        .work_id = 1,
+        .session_epoch = 1,
+        .file_index = 0,
+        .outcome = .{ .failed = .out_of_memory },
+    } });
+    try testing.expect(sink.input.?.file_enrichment_completed.recorded != null);
+    sink.input.?.deinit();
+    deliver(sink.sink(), .{ .session_loaded = .{
+        .evidence = bbr.diagnostic.Failure.capture(.session_load, .execute, .{}, .{ .zig = error.OutOfMemory }, @src()),
+        .intent = 1,
+        .outcome = .{ .failed = error.OutOfMemory },
+    } });
+    try testing.expect(sink.input.?.session_loaded.recorded != null);
+    sink.input.?.deinit();
+    deliver(sink.sink(), .{ .file_enrichment_completed = .{ .work_id = 1, .session_epoch = 1, .file_index = 0, .outcome = .{ .failed = .launch_failed } } });
+    try testing.expect(sink.input.?.file_enrichment_completed.recorded == null);
+    sink.input.?.deinit();
+}
+
+test "diagnostics a Session load that cannot launch for lack of memory has one record from the command drain" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(home);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("XDG_STATE_HOME", home);
+    var diagnostic_sink = bbr.diagnostics.Sink.init(testing.allocator, testing.io, &env);
+    defer diagnostic_sink.deinit();
+    try testing.expect(diagnostic_sink.setEnabled(true) == .on);
+    const session = try @import("session.zig").create(testing.allocator);
+    session.header = .{ .title = "Review", .source_ref = "feature", .base_ref = "main", .source_commit = "source", .base_commit = "base", .locator = "repo", .source_label = "Local" };
+    session.source = .{ .local = .{ .common_dir = "." } };
+    session.diff = try bbr.diff.parse(session.arena.allocator(), "diff --git a/a.zig b/a.zig\n--- a/a.zig\n+++ b/a.zig\n@@ -1 +1 @@\n-old\n+new\n");
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try presentation.Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .diagnostic_state = .on,
+        .initial = .{ .key = try presentation.OwnedReviewIdentity.initLocal(1, "main", "feature"), .session = session },
+    });
+    defer state.deinit();
+    while (state.takeCommand()) |command| {
+        var owned = command;
+        owned.deinit();
+    }
+    try state.dispatch(.{ .action = .refresh });
+    var command = state.takeCommand().?;
+    try testing.expect(command == .load_session);
+    try dispatchLaunchFailure(&state, diagnostic_sink.handle(.session_load, .{}), &command, error.OutOfMemory);
+    try testing.expectEqual(@as(?presentation.ReplacementError, .out_of_memory), state.projection().replacement_error);
+    try testing.expect(state.takeCommand() == null);
+    _ = diagnostic_sink.setEnabled(false);
+    var dir = try tmp.dir.openDir(testing.io, "bbr/diagnostics", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var iterator = dir.iterate();
+    const entry = (try iterator.next(testing.io)).?;
+    const bytes = try dir.readFileAlloc(testing.io, entry.name, testing.allocator, .limited(8192));
+    defer testing.allocator.free(bytes);
+    // The first line is the header of the log.
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, std.mem.trimEnd(u8, bytes, "\n"), "\n"));
+    try testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, bytes, "\n"), "cause=zig error=OutOfMemory"));
 }
 
 test "diagnostics launch failure retains actual cause and command work identities" {

@@ -720,44 +720,68 @@ class ForgedRecordedFailureTest(unittest.TestCase):
         "};",
         "pub const SessionLoaded = struct {",
         "    recorded: ?RecordedFailure = null,",
+        "    scratch: [4]u8 = undefined,",
         "};",
     ))
     SEAL = "\n".join((
+        "pub fn recordFailures(handle: Handle, input_value: OwnedInput) OwnedInput {",
+        "    var input = input_value;",
+        "    input.session_loaded.recorded = sealRecordedFailure();",
+        "    return input;",
+        "}",
         "fn sealRecordedFailure() presentation.RecordedFailure {",
         "    return .{ .seal = .{} };",
         "}",
     ))
 
-    def check(self, text, runtime=SEAL, other=None):
+    def check(self, text, runtime="", other=None):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "src/tui/presentation.zig"
             source.parent.mkdir(parents=True)
             source.write_text(self.TYPE + "\n" + text)
-            (root / "src/tui/presentation_runtime.zig").write_text(runtime)
+            (root / "src/tui/presentation_runtime.zig").write_text(self.SEAL + "\n" + runtime)
             if other is not None:
                 (root / "src/tui/app.zig").write_text(other)
             (root / "tools").mkdir()
-            return [found for found in checker.violations(root) if "do not make a RecordedFailure" in found]
+            return [found for found in checker.violations(root) if "RecordedFailure" in found or "recordFailures" in found]
 
-    def test_the_type_and_its_seal_in_the_worker_boundary_are_allowed(self):
-        self.assertEqual(self.check(""), [])
+    def test_the_type_fields_parameters_and_the_sealer_are_allowed(self):
+        text = "\n".join((
+            "fn show(self: *Presentation, recorded: RecordedFailure, loaded: SessionLoaded) void {",
+            "    if (loaded.recorded) |token| self.showWorkerFailure(token, .{ .action = .out_of_memory });",
+            "    self.showWorkerFailure(recorded, .{ .action = .out_of_memory });",
+            "    var scratch: u8 = undefined;",
+            "    _ = &scratch;",
+            "}",
+            "const Holder = struct {",
+            "    token: ?presentation.RecordedFailure = null,",
+            "};",
+        ))
+        self.assertEqual(self.check(text), [])
 
     def test_each_forged_token_is_rejected_also_in_a_test(self):
         for forged in (
             "const token: RecordedFailure = .{ .seal = .{} };",
             "const token = RecordedFailure{ .seal = .{} };",
             "var token: RecordedFailure = undefined;",
+            "var token: RecordedFailure =\n    undefined;",
             "const token = std.mem.zeroes(RecordedFailure);",
+            "const token = std.mem.zeroInit(RecordedFailure, .{});",
             "const token: RecordedFailure = @bitCast(@as(u0, 0));",
+            "const token: *const RecordedFailure = @ptrCast(&byte);",
             "const token = @as(RecordedFailure, undefined);",
+            "const token = std.mem.bytesToValue(RecordedFailure, &bytes);",
+            "var token: RecordedFailure = blk: {\n    break :blk undefined;\n};",
+            "const Token = presentation.RecordedFailure;",
+            "fn forge() RecordedFailure {\n    return undefined;\n}",
+            "const Holder = struct {\n    token: RecordedFailure = undefined,\n};",
             'test "forge" {\n    const token: RecordedFailure = undefined;\n    _ = token;\n}',
         ):
             with self.subTest(forged=forged):
                 found = self.check(forged)
-                self.assertEqual(len(found), 1, found)
-                line = 9 if forged.startswith("test") else 8
-                self.assertIn(f"src/tui/presentation.zig:{line}: do not make a RecordedFailure here.", found[0])
+                self.assertTrue(found, forged)
+                self.assertTrue(all("do not make a RecordedFailure here." in message for message in found), found)
                 self.assertIn("sealRecordedFailure", found[0])
 
     def test_a_forged_token_in_another_file_is_rejected(self):
@@ -765,15 +789,25 @@ class ForgedRecordedFailureTest(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("src/tui/app.zig:1: do not make a RecordedFailure here.", found[0])
 
-    def test_a_token_passed_on_or_compared_with_null_is_allowed(self):
-        text = "\n".join((
-            "fn show(completed: SessionLoaded) void {",
-            "    if (completed.recorded) |recorded| presentation.showWorkerFailure(recorded, .{ .action = .out_of_memory });",
-            "    var scratch: u8 = undefined;",
-            "    _ = &scratch;",
-            "}",
-        ))
-        self.assertEqual(self.check(text), [])
+    def test_a_second_seal_in_the_worker_boundary_is_rejected(self):
+        for runtime in (
+            "fn sealAgain() presentation.RecordedFailure {\n    return .{ .seal = .{} };\n}",
+            'test "seal" {\n    const token: presentation.RecordedFailure = .{ .seal = .{} };\n    _ = token;\n}',
+        ):
+            with self.subTest(runtime=runtime):
+                found = self.check("", runtime=runtime)
+                self.assertTrue(found)
+                self.assertTrue(all("src/tui/presentation_runtime.zig" in message for message in found), found)
+
+    def test_a_discarded_record_is_rejected_unless_it_carries_no_token(self):
+        allowed = "fn edit(handle: Handle, completed: Completed) void {\n    _ = recordFailures(handle, .{ .external_edit_completed = completed });\n}"
+        self.assertEqual(self.check("", other=allowed), [])
+        discarded = "fn post(sink: Sink, input: OwnedInput) void {\n    _ = presentation_runtime.recordFailures(sink.diagnostic, input);\n    sink.post(input);\n}"
+        found = self.check("", other=discarded)
+        self.assertEqual(len(found), 1)
+        self.assertIn("src/tui/app.zig:2: do not discard the result of recordFailures.", found[0])
+        in_test = 'test "records" {\n    _ = recordFailures(handle, input);\n}'
+        self.assertEqual(self.check("", other=in_test), [])
 
 
 if __name__ == "__main__":

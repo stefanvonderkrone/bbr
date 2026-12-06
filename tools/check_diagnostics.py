@@ -274,15 +274,23 @@ def recording_helpers(text):
 OOM_SOURCES = "src/tui/"
 # The worker boundary file, the only maker of a RecordedFailure.
 RUNTIME = "src/tui/presentation_runtime.zig"
-# A RecordedFailure made outside `sealRecordedFailure`: a `.seal` field, a
-# typed literal, or an `undefined`, zeroed, or cast value of the type.
-FORGED_TOKEN = re.compile(
-    r"\.\s*seal\b|\bRecordedFailure\s*\{|\bRecordedFailure\b[^;{}]*?(?:\bundefined\b|\bzeroes\b|@bitCast|@ptrCast)"
-    r"|(?:\bundefined\b|\bzeroes\b|@bitCast|@ptrCast)[^;{}]*?\bRecordedFailure\b"
-)
+# The file that declares RecordedFailure.
+PRESENTATION = "src/tui/presentation.zig"
+TOKEN = re.compile(r"\bRecordedFailure\b")
+SEAL = re.compile(r"\.\s*seal\b")
+SEALER = "sealRecordedFailure"
+# The type of a field or a parameter: a name and a colon right after `(`, `,`,
+# `{`, or a line start, so not a `const` or `var` declaration.
+TOKEN_ANNOTATION = re.compile(r"(?:^|[(,{\n])\s*\w+\s*:\s*\??\s*(?:\w+\s*\.\s*)*$")
+DISCARDED_RECORD = re.compile(r"\b_\s*=\s*(?:\w+\s*\.\s*)*recordFailures\s*\(")
 FORGED_TOKEN_FIX = (
     "A RecordedFailure proves that the worker boundary recorded a failure. Only sealRecordedFailure in "
-    f"{RUNTIME} makes one, after recordFailures records the evidence. Take the token from the completion."
+    f"{RUNTIME} makes one, after recordFailures records the evidence. Name the type only as the type of a "
+    "field or a parameter, with no default other than null, and take the token from the completion."
+)
+DISCARDED_RECORD_FIX = (
+    "recordFailures returns the input with its RecordedFailure. Dispatch or post that input, "
+    "not the one you passed in. Only an External Edit completion, which carries no token, can discard it."
 )
 # A call of the worker-boundary marker. Its declaration has no `.` before the name.
 WORKER_MARKER = re.compile(r"\.\s*showWorkerFailure\s*\(")
@@ -548,14 +556,42 @@ def bare_out_of_memory_sites(root):
             yield f"{path}:{line_of(position)}: {function} shows out_of_memory without a record. {OOM_FIX}"
 
 
+def token_mention_allowed(path, text, match):
+    """Whether this mention of RecordedFailure cannot make a token.
+
+    The declaration, the return type of the sealer, and the type of a field or
+    a parameter with no default other than `null` are allowed.
+    """
+    prefix = text[max(0, match.start() - 200) : match.start()]
+    suffix = text[match.end() :]
+    if path.as_posix() == PRESENTATION and re.search(r"\bconst\s+$", prefix) and re.match(r"\s*=\s*struct\b", suffix):
+        return True
+    if path.as_posix() == RUNTIME and re.search(r"\bfn\s+" + SEALER + r"\s*\(\s*\)\s*(?:\w+\s*\.\s*)*$", prefix):
+        return True
+    if not TOKEN_ANNOTATION.search(prefix):
+        return False
+    return not re.match(r"\s*=", suffix) or re.match(r"\s*=\s*null\b", suffix) is not None
+
+
 def forged_tokens(root):
-    """Each RecordedFailure made outside the worker boundary file, also in a test."""
+    """Each line that can make a RecordedFailure outside `sealRecordedFailure`, also in a test."""
     for path, lines in zig_files(root, ("src",), literals=False):
-        if path.as_posix() == RUNTIME:
-            continue
         text, line_of = joined(enumerate(lines, 1))
-        for line in sorted({line_of(match.start()) for match in FORGED_TOKEN.finditer(text)}):
+        functions = list(function_bodies(text))
+        found = {line_of(match.start()) for match in TOKEN.finditer(text) if not token_mention_allowed(path, text, match)}
+        seals = list(SEAL.finditer(text))
+        for match in seals:
+            inside = [function for function in functions if function[1] < match.start() < function[2]]
+            owner = max(inside, key=lambda function: function[1])[0] if inside else None
+            if path.as_posix() != RUNTIME or owner != SEALER or len(seals) > 1:
+                found.add(line_of(match.start()))
+        for line in sorted(found):
             yield f"{path}:{line}: do not make a RecordedFailure here. {FORGED_TOKEN_FIX}"
+        production_text, production_line_of = joined(production(lines))
+        for match in DISCARDED_RECORD.finditer(production_text):
+            arguments = production_text[match.end() - 1 : group_end(production_text, match.end() - 1)]
+            if not re.search(r"\.\s*external_edit_completed\b", arguments):
+                yield f"{path}:{production_line_of(match.start())}: do not discard the result of recordFailures. {DISCARDED_RECORD_FIX}"
 
 
 class Ratchet(NamedTuple):
