@@ -661,6 +661,8 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             ("const token = completed.recorded orelse undefined;", "token"),
             ("const token = undefined;", "token"),
             ("var token = completed.recorded.?;", "token"),
+            ("if (completed.recorded) |token| {\n            _ = token;\n        }\n        const token = undefined;", "token"),
+            ("const token = completed.recorded orelse {\n            self.log();\n        };", "token"),
         ):
             with self.subTest(binding=binding, token=token):
                 method = (
@@ -671,12 +673,15 @@ class OutOfMemoryMessageTest(unittest.TestCase):
                 )
                 found = [message for message in self.check(presentation(RECORDING, method)) if "shows out_of_memory" in message]
                 self.assertEqual(len(found), 1)
-                self.assertIn("src/tui/presentation.zig:14: acceptFileEnrichment shows out_of_memory without a record.", found[0])
+                line = 13 + binding.count("\n") + 1
+                self.assertIn(f"src/tui/presentation.zig:{line}: acceptFileEnrichment shows out_of_memory without a record.", found[0])
 
     def test_the_worker_marker_with_a_bound_token_is_a_record(self):
         for binding in (
             "if (completed.recorded) |token| self.showWorkerFailure(token, .{ .action = .out_of_memory });",
             "const token = completed.recorded orelse return;\n        self.showWorkerFailure(token, .{ .action = .out_of_memory });",
+            "const token = completed.recorded orelse {\n            self.reportFailure(.x, .y, error.OutOfMemory, @src());\n            return;\n        };\n        self.showWorkerFailure(token, .{ .action = .out_of_memory });",
+            "if (completed.recorded) |token| {\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
         ):
             with self.subTest(binding=binding):
                 method = f"    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {{\n        {binding}\n    }}"

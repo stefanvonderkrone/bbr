@@ -305,18 +305,42 @@ TOKEN_ARGUMENT = re.compile(r"\s*([A-Za-z_]\w*)\s*,")
 
 
 def token_bound(text, start, end, name):
-    """Whether `name` holds a token of a completion between `start` and `end`.
+    """Whether `name` holds a token of a completion at the call at `end`.
 
-    The function binds it as `if (x.recorded) |name|` or as
-    `const name = x.recorded orelse return`, also with `break` or `continue`.
-    Any other value, such as an `undefined` local, proves nothing.
+    The function binds it as `if (x.recorded) |name|`, and the call is in that
+    branch. Or it binds it as `const name = x.recorded orelse return`, also
+    with `break`, `continue`, or a block that ends in one of them, and the
+    call is in the same block or a nested one. Zig forbids a shadowing name in
+    that scope. Any other value, such as an `undefined` local, proves nothing.
     """
-    body = text[start:end]
     name = re.escape(name)
-    return (
-        re.search(r"\bif\s*\(\s*[\w.]+\s*\.\s*recorded\s*\)\s*\|\s*" + name + r"\s*\|", body) is not None
-        or re.search(r"\bconst\s+" + name + r"\s*=\s*[\w.]+\s*\.\s*recorded\s+orelse\s+(?:return|break|continue)\b", body) is not None
-    )
+    for capture in re.finditer(r"\bif\s*\(\s*[\w.]+\s*\.\s*recorded\s*\)\s*\|\s*" + name + r"\s*\|\s*", text[:end]):
+        if capture.start() < start:
+            continue
+        branch = capture.end()
+        branch_end = group_end(text, branch) if text.startswith("{", branch) else text.find(";", branch)
+        if branch < end < branch_end:
+            return True
+    for binding in re.finditer(r"\bconst\s+" + name + r"\s*=\s*[\w.]+\s*\.\s*recorded\s+orelse\s*", text[:end]):
+        if binding.start() < start:
+            continue
+        rest = binding.end()
+        if text.startswith("{", rest):
+            if not re.search(r"\b(?:return|break|continue)\b[^;{}]*;\s*\}$", text[rest : group_end(text, rest)]):
+                continue
+        elif not re.match(r"(?:return|break|continue)\b", text[rest:]):
+            continue
+        depth = 0
+        for char in text[rest:end]:
+            depth += char in OPENS
+            depth -= char in CLOSES
+            if depth < 0:
+                break
+        else:
+            return True
+    return False
+
+
 OOM_SITE = re.compile(r"(?:\b(?:\w+\s*\.\s*)*[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
 # The rest of a prong pattern list after one of its names, up to its `=>`.
 PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*(?:\w+\s*)?(?:\.\s*\w+)+)*\s*,?\s*=>")
