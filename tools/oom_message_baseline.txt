@@ -1,7 +1,0 @@
-# Sites that show out_of_memory without a record, per `path function`. tools/check_diagnostics.py fails when a count changes. Lower only.
-1 src/tui/presentation.zig acceptBufferSearch
-1 src/tui/presentation.zig acceptFileEnrichment
-1 src/tui/presentation.zig acceptLoadedSession
-2 src/tui/presentation.zig acceptPreparedSession
-1 src/tui/presentation.zig acceptRecoveryCheck
-1 src/tui/presentation.zig acceptReviewSearchScanned

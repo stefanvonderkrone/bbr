@@ -12161,19 +12161,24 @@ pub const Presentation = struct {
             return;
         };
         switch (durable.machine.advance()) {
-            .post => |post| {
-                const draft = durable.review.getConst(post.temp_id) orelse return;
-                const command = PostDraft.create(self.allocator, durable.key, draft.*, post) catch |err| switch (err) {
-                    error.OutOfMemory => {
-                        // A submit resumes the paused POST through `retryPost`.
-                        durable.phase = .post_retry_paused;
-                        self.syncSubmissionTree(durable);
-                        return self.failAction(.submission, .prepare, err, @src());
-                    },
+            // A check that is not decided waits before the next POST of the
+            // same Draft. So a POST here is of the next Draft, and the check
+            // decided `temp_id`. Its outcome persists first, as after a POST.
+            .post => |next| {
+                const outcome = decidedOutcome(durable, temp_id);
+                if (outcome == .posted) durable.posted_any = true;
+                durable.pending_persistence = .{
+                    .transition = .{ .temp_id = temp_id, .state = outcome.draftState() },
+                    .outcome = outcome,
+                    .next = next,
                 };
-                command.operation_id = durable.operation_id;
-                durable.phase = .post_queued;
-                self.commands.appendAssumeCapacity(.{ .post_draft = command });
+                durable.phase = .persistence_paused;
+                const progress = durable.retryPersistence(self.allocator, self.dependencies.reviews) catch |err| {
+                    self.reportFailure(.submission, .write, err, @src());
+                    self.showErrorFor(.persistence_failed, .init(durable.key));
+                    return;
+                };
+                self.publishSubmissionProgress(durable, progress);
                 self.clearError();
             },
             .check => {
@@ -12222,6 +12227,22 @@ pub const Presentation = struct {
             },
             .aborted => unreachable,
         }
+    }
+
+    /// The outcome that the machine decided for `temp_id`. Only a decided
+    /// Draft asks for it, and a checked Draft is never skipped.
+    fn decidedOutcome(durable: *const DurableSubmission, temp_id: bbr.review.TempId) bbr.review.SubmissionOutcome {
+        for (durable.machine.results) |maybe| {
+            const result = maybe orelse continue;
+            if (result.temp_id != temp_id) continue;
+            return switch (result.status) {
+                .posted => .{ .posted = result.id.? },
+                .outcome_unknown => .outcome_unknown,
+                .failed => .{ .failed = result.reason.? },
+                .skipped => unreachable,
+            };
+        }
+        unreachable;
     }
 
     fn persistDuplicateResolution(self: *Presentation, durable: *DurableSubmission) void {
@@ -38068,6 +38089,47 @@ test "a paused POST retry with a missing Draft reports an invalid Submission" {
     try testing.expectEqual(ActionError.submission_launch_failed, presentation.projection().action_error.?);
     const failure = presentation.takeCommand().?.report_diagnostic;
     try testing.expectEqual(error.InvalidSubmissionState, failure.cause.zig);
+}
+
+test "Review recovery a found Duplicate guard persists its Draft before the next POST completes the Submission" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "first" });
+    try store.store().put(key.storeKey(), .{ .local_id = 2, .kind = .comment, .body = "second" });
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = store.store(),
+        .submission_locks = locks.locks(),
+    }, .{
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .viewport_rows = 8,
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .submit });
+    var first = presentation.takeCommand().?;
+    const operation_id = first.post_draft.operation_id;
+    const first_temp_id = first.post_draft.draft.local_id;
+    first.deinit();
+    try presentation.dispatch(.{ .post_draft_completed = .{ .operation_id = operation_id, .temp_id = first_temp_id, .outcome = .ambiguous } });
+    var check = presentation.takeCommand().?;
+    try testing.expect(check == .find_duplicate);
+    check.deinit();
+    try presentation.dispatch(.{ .duplicate_checked = .{ .operation_id = operation_id, .temp_id = first_temp_id, .outcome = .{ .found = 900 } } });
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var second = presentation.takeCommand().?;
+    const second_temp_id = second.post_draft.draft.local_id;
+    try testing.expectEqual(@as(?bbr.review.TempId, second_temp_id), (try store.store().activeSubmission(arena.allocator())).?.current_temp_id);
+    try testing.expect(second_temp_id != first_temp_id);
+    second.deinit();
+    try presentation.dispatch(.{ .post_draft_completed = .{ .operation_id = operation_id, .temp_id = second_temp_id, .outcome = .{ .posted = 901 } } });
+
+    try testing.expect(presentation.projection().submission == null);
+    try testing.expectEqual(@as(usize, 2), presentation.projection().submission_result.?.posted);
+    try testing.expect((try store.store().activeSubmission(arena.allocator())) == null);
 }
 
 test "POST launch failure pauses without reporting a remote outcome and submit retries" {
