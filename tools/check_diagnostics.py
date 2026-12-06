@@ -307,18 +307,18 @@ TOKEN_ARGUMENT = re.compile(r"\s*([A-Za-z_]\w*)\s*,")
 def token_bound(text, start, end, name):
     """Whether `name` holds a token of a completion at the call at `end`.
 
-    The function binds it as `if (x.recorded) |name|`, and the call is in that
-    branch. Or it binds it as `const name = x.recorded orelse return`, also
-    with `break`, `continue`, or a block that ends in one of them, and the
-    call is in the same block or a nested one. Zig forbids a shadowing name in
-    that scope. Any other value, such as an `undefined` local, proves nothing.
+    One binding is `if (x.recorded) |name|`, and the call is in its branch.
+    The other binding is `const name = x.recorded orelse return`. A `break`,
+    a `continue`, or a block that ends in one of them also works. The call is
+    in the same block or a nested one. Zig forbids a shadowing name there. Any
+    other value, such as an `undefined` local, proves nothing.
     """
     name = re.escape(name)
     for capture in re.finditer(r"\bif\s*\(\s*[\w.]+\s*\.\s*recorded\s*\)\s*\|\s*" + name + r"\s*\|\s*", text[:end]):
         if capture.start() < start:
             continue
         branch = capture.end()
-        branch_end = group_end(text, branch) if text.startswith("{", branch) else text.find(";", branch)
+        branch_end = handler_end(text, branch)
         if branch < end < branch_end:
             return True
     for binding in re.finditer(r"\bconst\s+" + name + r"\s*=\s*[\w.]+\s*\.\s*recorded\s+orelse\s*", text[:end]):

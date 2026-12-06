@@ -682,6 +682,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "const token = completed.recorded orelse return;\n        self.showWorkerFailure(token, .{ .action = .out_of_memory });",
             "const token = completed.recorded orelse {\n            self.reportFailure(.x, .y, error.OutOfMemory, @src());\n            return;\n        };\n        self.showWorkerFailure(token, .{ .action = .out_of_memory });",
             "if (completed.recorded) |token| {\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
+            "if (completed.recorded) |token| switch (kind) {\n            .a => {\n                self.log();\n                self.showWorkerFailure(token, .{ .action = .out_of_memory });\n            },\n        };",
         ):
             with self.subTest(binding=binding):
                 method = f"    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {{\n        {binding}\n    }}"
