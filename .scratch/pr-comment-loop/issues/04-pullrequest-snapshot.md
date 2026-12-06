@@ -1,6 +1,6 @@
 # Read a PullRequest snapshot in one command
 
-Status: needs-info
+Status: ready-for-agent
 Blocked by: 01
 
 ## Problem
@@ -18,9 +18,10 @@ On `main`, `bbr api` has one verb for each resource. No verb reads several PullR
 
 ## Proposal
 
-Add a read-only `bbr api` verb that reads one or more PullRequests and prints one snapshot.
+Add the read-only `bbr api` verb `get-pull-request-snapshot`. It reads one or more PullRequests and prints one snapshot.
 
-- The input is one or more Repository and PullRequest id pairs. The pairs can be in different Repositories of the selected Workspace.
+- The input is one or more `--pull-request REPO/ID` flags, such as `--pull-request sample/42`. Each value holds one Repository and PullRequest id pair. The pairs can be in different Repositories of the selected Workspace.
+- A value with no `/`, an empty part, or an id that is not a number fails as a usage error. The error name follows the errors in `src/api/cli.zig`.
 - For each PullRequest, the snapshot has:
   - the SourceCommit and the PullRequest state
   - each Thread: the root Comment, then its Replies in order
@@ -45,23 +46,19 @@ The client already has the parts. `getPullRequest` in `src/bitbucket/client.zig`
 - [ ] A test checks that a failed page fetch marks that part of the PullRequest as incomplete. The verb prints and saves the marked snapshot, and then exits with a non-zero status.
 - [ ] A test checks that `--out PATH` writes the JSON snapshot with its format version.
 - [ ] A test checks that the verb sends only GET requests.
+- [ ] A test checks that a malformed `--pull-request` value fails before the verb sends a request.
 - [ ] The verb has a row in `src/api/cli.zig`. The help and `skills/bbr/VERBS.md` describe the verb. The tests `every verb's help usage shows exactly the flags of its row` and `skills/bbr/VERBS.md lists every bbr api verb once` check them.
 - [ ] The tests are in the `src/api/` file of the verb.
 - [ ] `zig build test` passes.
 
 ## Triage
 
-Triaged on 2026-12-06 as `needs-info`. The scope is clear, but the user must name the verb and its input form.
+Triaged on 2026-12-06 as `needs-info`. The user decided the open questions on 2026-12-06, so the state is now `ready-for-agent`.
 
-Questions:
+Decisions:
 
-1. What is the name of the verb?
-   - `get-pull-request-snapshot`. Recommended, because the `get-` prefix marks a read, like `get-pull-request`.
-   - `snapshot-pull-requests`. The verb name then says that it reads several PullRequests.
-   - `review-status`. This name is short, but it uses no glossary term.
-2. How does a call name each PullRequest?
-   - A repeated `--pull-request REPO/ID`, such as `--pull-request sample/42`. Recommended, because each value holds one pair.
-   - Repeated `--repository` and `--pull-request-id` flags, paired by order. A missing flag then shifts every later pair.
+- The verb name is `get-pull-request-snapshot`. The `get-` prefix marks a read, like `get-pull-request`.
+- A call names each PullRequest with a repeated `--pull-request REPO/ID` flag. Each value holds one pair, so a missing flag cannot shift the later pairs.
 
 Changes:
 

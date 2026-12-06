@@ -33,8 +33,8 @@ On `main`, step 3 of `skills/bbr/SKILL.md` no longer makes `--help` mandatory. I
 Triaged on 2026-12-06 as `ready-for-agent`. The skill change is clear when tickets 01, 02, 04, and 05 are resolved.
 
 - The blockers are right. The commands use the flags, the default, and the verb of these four tickets.
-- Ticket 02 asks the user which Comment verbs get the AdjacentPullRequest default. The reply and resolve commands follow that answer.
-- Ticket 04 asks the user for the verb name and the input form. The snapshot commands follow that answer.
+- Ticket 02 gives the AdjacentPullRequest default to all six Comment verbs. A root `create-comment` still needs `--pull-request-id`.
+- Ticket 04 names the verb `get-pull-request-snapshot`. A call names each PullRequest with a repeated `--pull-request REPO/ID` flag.
 - Changes: the problem no longer says that step 3 makes `--help` mandatory, because `main` changed step 3. The title now names the remaining work.
 - Changes: the manual check against `--help` is gone, because the copied-command test checks each command.
 - Changes: the copy to `~/.agents/skills/bbr` is gone. That copy is the local install of the user, and no check in the repo reads it.

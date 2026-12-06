@@ -9,7 +9,7 @@ Agents ask again and again: "Is there new feedback since my last check?" Today a
 
 ## Proposal
 
-Add `--since PATH` to the snapshot verb of ticket 04. `PATH` is a JSON snapshot that `--out` saved. The verb then reports only the changes for each PullRequest:
+Add `--since PATH` to `get-pull-request-snapshot`, the snapshot verb of ticket 04. `PATH` is a JSON snapshot that `--out` saved. The verb then reports only the changes for each PullRequest:
 
 - new root Comments (new findings)
 - new Replies, each shown with its root Comment for context
@@ -49,6 +49,6 @@ These rules apply:
 Triaged on 2026-12-06 as `ready-for-agent`. The scope is clear after ticket 04, and the open choices have defaults.
 
 - The ticket stays blocked by 04, because it needs the snapshot verb and its JSON format.
-- The flag is `--since`. Its name does not depend on the verb name that ticket 04 asks for.
+- The flag is `--since`. Ticket 04 names the verb `get-pull-request-snapshot`.
 - `--since` and `--out` in one call let an agent check and save in one command. The same `PATH` can be the input and the output, because the verb reads the old file first.
 - Changes: the ticket now adds the rules for the pairs. It also adds rules for a new PullRequest, for `--out`, and for the format version. Each test criterion now states its check. An incomplete new snapshot no longer overwrites the saved file. Deleted Tasks and Task content changes are now in the report. The ticket now uses the glossary terms Thread, Reply, ScopeState, and SourceCommit.
