@@ -11314,10 +11314,10 @@ pub const Presentation = struct {
     }
 
     /// Moves the cursor to the header of a File, or queues the view build
-    /// that does. It does not reveal the File in the File Tree. An Action
-    /// reveals the active File when it ends, if the active File changed and
-    /// the DiffPane has focus. So a reveal here can run a second time in the
-    /// same event. Returns whether the cursor is on the File now.
+    /// that does. It does not reveal the File in the File Tree, because the
+    /// Action or the mouse event of the caller reveals the active File when
+    /// it changed and the DiffPane has focus. A second reveal here would run
+    /// in the same event. Returns whether the cursor is on the File now.
     fn focusFile(self: *Presentation, published: *Published, file_index: usize) bool {
         if (file_index >= published.session.diff.files.len) return false;
         var candidate = if (published.pending_view) |desired| desired.preferences else self.preferences;
