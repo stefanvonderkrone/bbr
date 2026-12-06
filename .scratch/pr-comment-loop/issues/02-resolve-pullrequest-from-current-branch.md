@@ -51,6 +51,7 @@ Decisions:
 
 - All six Comment verbs get the default. A root `create-comment` with no `--parent-id` still needs `--pull-request-id`.
 - The Task verbs and `get-pull-request` do not get the default in this ticket.
+- On 2026-12-06 the user decided that `delete-comment` keeps the required `--pull-request-id`. A delete must name its PullRequest explicitly.
 
 Changes:
 
