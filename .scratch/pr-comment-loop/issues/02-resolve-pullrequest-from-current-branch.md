@@ -1,6 +1,7 @@
 # Find the PullRequest of the current Branch
 
-Status: ready-for-agent
+Status: claimed
+Claimed by: worktree comment-adjacent-pullrequest
 Blocked by: none
 
 ## Problem
