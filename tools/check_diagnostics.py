@@ -277,7 +277,9 @@ RUNTIME = "src/tui/presentation_runtime.zig"
 # The file that declares RecordedFailure.
 PRESENTATION = "src/tui/presentation.zig"
 TOKEN = re.compile(r"\bRecordedFailure\b")
-SEAL = re.compile(r"\.\s*seal\b")
+# A write of the seal. A read, as in `recorded.seal == .sealed`, makes no token.
+SEAL = re.compile(r"\.\s*seal\s*=(?!=)")
+SEALER_CALL = re.compile(r"\b" + "sealRecordedFailure" + r"\s*\(|\bpub\s+fn\s+sealRecordedFailure\b")
 SEALER = "sealRecordedFailure"
 # The type of a field or a parameter: a name and a colon right after `(`, `,`,
 # `{`, or a line start, so not a `const` or `var` declaration.
@@ -298,6 +300,8 @@ DISCARDED_RECORD_FIX = (
 )
 # A call of the worker-boundary marker. Its declaration has no `.` before the name.
 WORKER_MARKER = re.compile(r"\.\s*showWorkerFailure\s*\(")
+# The token argument of a marker call: a plain name, not `undefined`.
+TOKEN_ARGUMENT = re.compile(r"\s*(?!undefined\b)[A-Za-z_]\w*\s*,")
 OOM_SITE = re.compile(r"(?:\b(?:\w+\s*\.\s*)*[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
 # The rest of a prong pattern list after one of its names, up to its `=>`.
 PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*(?:\w+\s*)?(?:\.\s*\w+)+)*\s*,?\s*=>")
@@ -503,8 +507,13 @@ def bare_out_of_memory(text):
         return re.search(r"\bfn\s+$", text[max(0, position - 8) : position]) is not None
 
     record = oom_recording_helpers(text, functions, OOM_RECORD)
-    # The RecordedFailure argument of showWorkerFailure proves the record.
-    worker_failures = [(match.end() - 1, group_end(text, match.end() - 1)) for match in WORKER_MARKER.finditer(text)]
+    # The RecordedFailure argument of showWorkerFailure proves the record. An
+    # `undefined` or computed argument proves nothing.
+    worker_failures = [
+        (match.end() - 1, group_end(text, match.end() - 1))
+        for match in WORKER_MARKER.finditer(text)
+        if TOKEN_ARGUMENT.match(text, match.end())
+    ]
     starts = []
     for match in record.finditer(text):
         function = owner(match.start())
@@ -584,6 +593,10 @@ def forged_tokens(root):
         functions = list(function_bodies(text))
         found = {line_of(match.start()) for match in TOKEN.finditer(text) if not token_mention_allowed(path, text, match)}
         found.update(line_of(match.start()) for match in TOKEN_FIELD_WRITE.finditer(text))
+        if path.as_posix() != RUNTIME:
+            found.update(line_of(match.start()) for match in SEALER_CALL.finditer(text))
+        else:
+            found.update(line_of(match.start()) for match in re.finditer(r"\bpub\s+fn\s+sealRecordedFailure\b", text))
         seals = list(SEAL.finditer(text))
         for match in seals:
             inside = [function for function in functions if function[1] < match.start() < function[2]]

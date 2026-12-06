@@ -102,18 +102,16 @@ pub fn recordFailures(handle: bbr.diagnostics.Handle, input_value: presentation.
         .buffer_search_scanned,
         .buffer_disclosure_built,
         .review_source_scanned,
-        => |completed| if (completed.evidence) |failure| record(handle, failure),
-        .diagnostics_changed, .choose_pull_request, .key, .mouse, .push_count_digit, .resize_viewport, .resize, .action, .composer, .unknown_resolution, .reanchor, .delete_confirmation, .ensure_focused_enrichment, .picker_tick, .dismiss_submission_result, .request_shutdown => {},
-    }
-    // Each completion with a `recorded` field gets its token here, so a
-    // new one cannot miss it.
-    switch (input) {
-        inline else => |*payload| {
-            const Payload = @TypeOf(payload.*);
-            if (@typeInfo(Payload) == .@"struct" and @hasField(Payload, "recorded")) {
-                if (payload.evidence != null) payload.recorded = sealRecordedFailure();
-            }
+        => |completed, tag| if (completed.evidence) |failure| {
+            record(handle, failure);
+            // The token stands for this record, so it is made only here. A
+            // completion without the field shows no worker failure through
+            // `showWorkerFailure`.
+            const Payload = @TypeOf(completed);
+            if (@typeInfo(Payload) == .@"struct" and @hasField(Payload, "recorded"))
+                @field(input, @tagName(tag)).recorded = sealRecordedFailure();
         },
+        .diagnostics_changed, .choose_pull_request, .key, .mouse, .push_count_digit, .resize_viewport, .resize, .action, .composer, .unknown_resolution, .reanchor, .delete_confirmation, .ensure_focused_enrichment, .picker_tick, .dismiss_submission_result, .request_shutdown => {},
     }
     return input;
 }
@@ -121,7 +119,7 @@ pub fn recordFailures(handle: bbr.diagnostics.Handle, input_value: presentation.
 /// The only maker of a `RecordedFailure`. Call it only after `record` wrote
 /// the evidence that the token stands for.
 fn sealRecordedFailure() presentation.RecordedFailure {
-    return .{ .seal = .{} };
+    return .{ .seal = .sealed };
 }
 
 fn record(handle: bbr.diagnostics.Handle, value: bbr.diagnostic.Failure) void {

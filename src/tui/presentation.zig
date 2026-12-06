@@ -1012,13 +1012,15 @@ pub const SessionLoadOutcome = union(enum) {
 /// Only `sealRecordedFailure` in `presentation_runtime.zig` makes one, after
 /// `recordFailures` recorded the evidence. `tools/check_diagnostics.py`
 /// allows the name only here, as the return type of `sealRecordedFailure`,
-/// and as the type of a field or a parameter. It allows `.seal` only in
-/// `sealRecordedFailure`, and it rejects a write of a `recorded` field with
-/// another value than `null` or a new seal.
+/// and as the type of a field or a parameter. It allows a write of `.seal`
+/// only in `sealRecordedFailure`, and it rejects a write of a `recorded`
+/// field with another value than `null` or a new seal.
 pub const RecordedFailure = struct {
     seal: Seal,
 
-    const Seal = struct {};
+    /// Not zero and not the `undefined` byte, so a safe build catches a
+    /// zeroed or `undefined` token in `showWorkerFailure`.
+    const Seal = enum(u8) { sealed = 0x5a, _ };
 };
 
 pub const SessionLoaded = struct {
@@ -13876,7 +13878,7 @@ pub const Presentation = struct {
     /// `presentation_runtime.zig` recorded at the worker boundary, so it
     /// writes no second record. `recorded` proves the record.
     fn showWorkerFailure(self: *Presentation, recorded: RecordedFailure, failure: WorkerFailure) void {
-        _ = recorded;
+        std.debug.assert(recorded.seal == .sealed);
         switch (failure) {
             .action => |err| self.showError(err),
             .replacement => |shown| self.failReplacement(shown.replacement, shown.err),

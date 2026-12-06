@@ -652,6 +652,14 @@ class OutOfMemoryMessageTest(unittest.TestCase):
         ))
         self.assertEqual(self.check(presentation(RECORDING, method)), [])
 
+    def test_the_worker_marker_without_a_named_token_exempts_nothing(self):
+        for token in ("undefined", "completed.recorded orelse undefined", "@as(RecordedFailure, undefined)"):
+            with self.subTest(token=token):
+                method = f"    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {{\n        self.showWorkerFailure({token}, .{{ .action = .out_of_memory }});\n    }}"
+                found = [message for message in self.check(presentation(RECORDING, method)) if "shows out_of_memory" in message]
+                self.assertEqual(len(found), 1)
+                self.assertIn("src/tui/presentation.zig:13: acceptFileEnrichment shows out_of_memory without a record.", found[0])
+
     def test_the_worker_marker_covers_only_its_own_call(self):
         handler = "\n".join((
             "    fn acceptFileEnrichment(self: *Presentation, recorded: RecordedFailure) void {",
@@ -761,6 +769,9 @@ class ForgedRecordedFailureTest(unittest.TestCase):
             "    loaded.recorded = null;",
             "    if (loaded.recorded == null) return;",
             "}",
+            "fn valid(token: RecordedFailure) bool {",
+            "    return token.seal == .sealed;",
+            "}",
         ))
         self.assertEqual(self.check(text), [])
 
@@ -783,6 +794,8 @@ class ForgedRecordedFailureTest(unittest.TestCase):
             'test "forge" {\n    const token: RecordedFailure = undefined;\n    _ = token;\n}',
             "const loaded: SessionLoaded = .{ .recorded = undefined };",
             "fn copy(loaded: *SessionLoaded, other: SessionLoaded) void {\n    loaded.recorded = other.recorded;\n}",
+            "const token = presentation_runtime.sealRecordedFailure();",
+            "fn forge(loaded: *SessionLoaded) void {\n    loaded.recorded = sealRecordedFailure();\n}",
         ):
             with self.subTest(forged=forged):
                 found = self.check(forged)
@@ -799,6 +812,7 @@ class ForgedRecordedFailureTest(unittest.TestCase):
         for runtime in (
             "fn sealAgain() presentation.RecordedFailure {\n    return .{ .seal = .{} };\n}",
             'test "seal" {\n    const token: presentation.RecordedFailure = .{ .seal = .{} };\n    _ = token;\n}',
+            "pub fn sealRecordedFailure() presentation.RecordedFailure {\n    return .{ .seal = .sealed };\n}",
         ):
             with self.subTest(runtime=runtime):
                 found = self.check("", runtime=runtime)
