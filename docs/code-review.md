@@ -14,12 +14,14 @@ They also allow a list of `git --no-pager` commands that read the repository.
 They deny `rg --pre` and `rg --hostname-bin`, because these options run a command.
 They do not allow `sed`, because a `sed` script can write a file or run a command. The read tool reads a line range.
 They do not allow `git grep`, because its `-O` option runs a command.
-A deny rule cannot catch every form of `-O`, because git accepts short forms of most long options.
+A deny rule for `-O` is not enough, because git accepts abbreviations of `--open-files-in-pager`.
+Also, `-O` can follow other short options in one argument, such as `-iO<command>`.
 The git commands can still run the textconv, filter, and external diff commands of the git config of the user.
 A git command that reads the index, such as `git status` or `git diff`, can refresh the index file.
 It can also run the `core.fsmonitor` command of the git config.
 The `rg -z` option runs fixed decompression programs, not a command that the agent names.
-OpenCode splits a compound command into its commands and checks each command against the rules.
+OpenCode splits a compound command into subcommands.
+It checks each subcommand against the rules.
 A deny rule matches the command text.
 Shell quotes in an option name can hide the option from the rule.
 For example, `rg --p""re=<command>` and `git log --out""put=<file>` can pass the deny rules.
