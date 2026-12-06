@@ -53,12 +53,18 @@ The marker is a Presentation helper `showWorkerFailure(err: ActionError)`. It on
 
 The check does not count a `showWorkerFailure(.out_of_memory)` call as a site. It accepts the call only in a function whose name starts with `accept`. Only such a completion handler receives a worker result. It rejects the call in all other functions.
 
-A helper name is a thing that the check can find and limit. A comment marker has no tie to the code, and an agent copies it to the next site. The first batch with a worker-boundary site adds the helper, the check rule, and a test of the rule.
+A helper name is a thing that the check can find and limit. A comment marker has no tie to the code, and an agent copies it to the next site. Batch 4 adds the helper, the check rule, and a test of the rule.
+
+The user decided on 2026-12-06 to use this marker.
+
+### One reveal for each input
+
+The user decided on 2026-12-06 that one key press or one Sidebar click writes exactly one record. So `focusFile` does not call `revealActiveFile`. The Action that calls `focusFile` reveals the active File when it ends. The File Finder runs no Action, so it calls `revealActiveFile` itself. `focusFile` returns true when it put the cursor on the File, and only then does the File Finder reveal.
 
 ## Progress
 
 - [x] Batch 1: `openInlineComposer`, `openReviewSearch`, `yank`, `queueClipboard`, `replaceBufferSearchQuery`, `insertBufferSearch`, `startCommentEdit`, `confirmCommentDelete`, `sidebarLeft`, `revealActiveFile`, and `toggleDisclosure`. The baseline went from 63 sites in 39 functions to 30 sites in 28 functions. Each `diagnostics` test that calls `sweepActionAllocations` fails each allocation of one Action in turn. It reads the operation and the phase.
-- [ ] Batch 2, user Actions: `applyAction`, `applyReanchorInput`, `activateMouseTarget`, `cancelBufferSearch`, `focusFile`, `insertReviewSearch`, `openBufferSearch`, `openBufferSearchOccurrence`, `openDraftEditComposer`, `openEditComposer`, `sidebarRight`, and `toggleIsolation`.
+- [x] Batch 2, user Actions: `applyAction`, `applyReanchorInput`, `activateMouseTarget`, `cancelBufferSearch`, `focusFile`, `insertReviewSearch`, `openBufferSearch`, `openBufferSearchOccurrence`, `openDraftEditComposer`, `openEditComposer`, `sidebarRight`, and `toggleIsolation`. The baseline went from 30 sites in 28 functions to 18 sites in 16 functions. `focusFile` no longer reveals the File. Two tests show one record for a `next_file` key press and for a Sidebar File click.
 - [ ] Batch 3, saves and Submission: `saveComposer`, `saveComposerEdit`, `publishPreferences`, `queueRefresh`, `resize`, `advanceAfterPolicyCheck`, `recoverSubmission`, `resolveUnknownAsUnpublished`, `resumePostDraftLaunch`, and `completeRecoveredTerminal`.
 - [ ] Batch 4, completions: `acceptBufferSearch`, `acceptFileEnrichment`, `acceptLoadedSession`, `acceptPreparedSession`, `acceptRecoveryCheck`, and `acceptReviewSearchScanned`. Add the worker-boundary marker. Then delete the baseline, the writer, its tests, and the swap limit text in `docs/rules/diagnostics.md`.
 
@@ -66,8 +72,10 @@ A helper name is a thing that the check can find and limit. A comment marker has
 
 Batch 1 found these problems for later batches.
 
-- The `next_file` and `prev_file` Actions run `revealActiveFile` two times in one event. `focusFile` runs it, and then `applyAction` runs it again because the active File changed. When the first run fails, the second run fails too. So one key press writes two records. A mouse click on a File in the Sidebar runs it a third time, in the `defer` of `applyMouse`. Batch 2 changes `focusFile` and must fix this. The batch 1 test reaches `revealActiveFile` through the File Finder, which runs it one time.
+- The `next_file` and `prev_file` Actions ran `revealActiveFile` two times in one event. `focusFile` ran it, and then `applyAction` ran it again because the active File changed. When the first run failed, the second run failed too. So one key press wrote two records. Batch 2 fixed this.
+- A Sidebar File click still runs `revealActiveFile` two times. `applyAction` runs it when it ends, and the `defer` of `applyMouse` runs it again. A File that the Sidebar shows has no collapsed ancestor. So both runs take the path without an allocation, and neither run can fail.
 - In `openInlineComposer`, the tests reach only the first allocation of the Composer arena. The later sites, such as the snapshot and the seed, use a chunk that the arena already holds. So a failing test allocator does not reach them.
+- In `applyReanchorInput`, no test reaches the snapshot site. It allocates from the review arena, which serves it from a chunk that the arena already holds.
 - No test reaches the `DisclosureKeys.create` site in `toggleDisclosure`. `DisclosureKeys.create` uses `std.heap.page_allocator`, so a test allocator cannot fail it.
 
 

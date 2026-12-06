@@ -200,8 +200,11 @@ Enforcement: the test "every File jump puts the File header on the top DiffPane 
 While the DiffPane has focus, the File Tree cursor follows the active File.
 `revealActiveFile` moves it.
 Keyboard, mouse, and view-build paths all call `revealActiveFile` when the active File changes.
+`focusFile` does not call it, because the Action that calls `focusFile` reveals the File when it ends.
+The File Finder runs no Action, so it calls `revealActiveFile` itself after `focusFile` puts the cursor on the File.
+So a failed reveal of one input writes one record.
 
-Enforcement: the tests "every File jump puts the File header on the top DiffPane row and the File Tree cursor on the File" and "M21 kernel active File reveal without collapsed ancestors needs no allocation or Buffer rebuild" in `src/tui/presentation.zig`, run by `zig build test`.
+Enforcement: the tests "every File jump puts the File header on the top DiffPane row and the File Tree cursor on the File" and "M21 kernel active File reveal without collapsed ancestors needs no allocation or Buffer rebuild" in `src/tui/presentation.zig`, run by `zig build test`. The tests "diagnostics a next_file allocation failure in the File Tree reveal writes one record" and "diagnostics a File Tree allocation failure records the File Tree preparation once" fail when `focusFile` reveals again.
 
 ## ReviewCard geometry and rails
 
