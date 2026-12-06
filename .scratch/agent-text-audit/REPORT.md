@@ -75,5 +75,5 @@ The transcripts show the files that each replicate read with a tool.
 - The user restored `.agents/skills/zig` and `.agents/skills/open-code-review-delegate` after the prune. The `ocr-review` agent in `opencode.jsonc` loads `open-code-review-delegate`, and no task exercised that agent. A replicates loaded `zig` in 6 of 6 runs, and two tasks cannot show that it is useless. Both skills are an override of rule 1.
 
 - `.agents/skills/code-review`, `implement`, and `implement-spec` are local workflow skills that no task could exercise. They stay until the user decides.
-- `verify-bbr` stays because its script and a test use it.
+- The user restored the `verify-bbr` skill after the prune. The prune had kept only its script, which a test reads. No task drove the TUI, so the eval could not test the skill.
 - The arena note: `retain_with_limit` returning false leaves the arena usable, but `src/tui/session.zig:117` treats it as `OutOfMemory`. The behavior did not change.
