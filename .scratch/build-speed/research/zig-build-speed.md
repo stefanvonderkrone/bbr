@@ -2,8 +2,14 @@
 
 Research date: 2026-10-18
 
+Status on 2026-12-06: changes 1 to 5 are still open on `main`. Three facts changed since the research date:
+
+- `build.zig` now registers the test scripts in `addTestScripts`, so the change 2 snippet needs a rewrite. The baseline times do not include later steps.
+- The version logic is in `build/version.zig`. The version identity script now runs 13 builds, not 15.
+- `zig build test` compiles every benchmark executable. So change 4 does not speed up `zig build test`.
+
 This note answers one question: how can `zig build`, `zig build test`, incremental rebuilds, and CI run faster for bbr on Zig 0.16.0?
-Each claim cites the installed Zig 0.16.0 source, the Zig 0.16.0 release notes, a Zig issue, or a measurement in this note.
+Each claim cites a source. The sources are the installed Zig 0.16.0 source, its release notes, a Zig issue, or a measurement in this note.
 
 Source paths such as `std/Build/Step/Run.zig:707` refer to the Homebrew toolchain at `/opt/homebrew/Cellar/zig/0.16.0_1/lib/zig/`.
 `zig env` reports version `0.16.0` and the native target `aarch64-macos.26.7.1`.
@@ -98,9 +104,9 @@ The existing `version_command` in `zig build test` keeps the check that the bina
 
 ### Measurement
 
-I applied this change to a temporary copy of the script and of the copied `build.zig`, and ran it from the repository.
+I applied this change to a temporary copy of the script and of the copied `build.zig`. Then I ran it from the repository.
 The script passed all its assertions in 28.1 s, against 148.2 s for the original script.
-The remaining time is mostly build runner compiles (3.4 s each for a new `build.zig` or a new cache) and the `tar` and `git` calls.
+Most of the remaining time goes to build runner compiles and to the `tar` and `git` calls. A build runner compile takes 3.4 s for each new `build.zig` or new cache.
 
 ### Alternative
 
@@ -118,14 +124,14 @@ A Run step with side effects runs every time it is in the build graph:
 - `hasSideEffects` returns `!run.hasAnyOutputArgs()` for `.infer_from_args` (`std/Build/Step/Run.zig:707-715`).
 - A cache check happens only when the step has no side effects (`std/Build/Step/Run.zig:926`).
 - `.infer_from_args` with side effects inherits stdout and stderr (`std/Build/Step/Run.zig:1555-1568`).
-- A step that inherits stdio holds the global stderr lock while its child process runs (`std/Build/Step/Run.zig:1584-1592`, documented at `std/Build/Step/Run.zig:36-40` and `:130-135`).
+- A step that inherits stdio holds the global stderr lock while its child process runs (`std/Build/Step/Run.zig:1584-1592`). The source documents this at `std/Build/Step/Run.zig:36-40` and `:130-135`.
 
-Because of the lock, the Python CLI checks, the UserGrammar run, and the two shell scripts run one at a time.
-The no-op test run spends about 20 s on them without the version identity script: 5 + 11 + 1 + 1 + 2 s.
+Because of the lock, these steps run one at a time: the Python CLI checks, the UserGrammar run, and the two shell scripts.
+Without the version identity script, the no-op test run spends about 20 s on them. The parts are 5, 11, 1, 1, and 2 s.
 
 `expectExitCode` sets the stdio mode to `.check` (`std/Build/Step/Run.zig:628-631`).
 A step with `.check` has no side effects (`std/Build/Step/Run.zig:711-713`).
-Its cache key includes the argument bytes, the content of each file argument, and the content of each artifact argument (`std/Build/Step/Run.zig:817-870`).
+Its cache key includes the argument bytes and the content of each file argument and artifact argument (`std/Build/Step/Run.zig:817-870`).
 Its cache key also includes each `addFileInput` file (`std/Build/Step/Run.zig:701-704`, `:917-919`).
 A directory argument adds only its path to the key, not the directory content (`std/Build/Step/Run.zig:827-832`).
 
@@ -152,7 +158,7 @@ It takes 85 ms, and its directory argument does not put the source content in th
 
 ### Measurement
 
-In a source copy without the two shell scripts in the `test` step, with `expectExitCode(0)` on the three CLI checks and on `run_lifecycle_test`:
+I used a source copy without the two shell scripts in the `test` step. It had `expectExitCode(0)` on the three CLI checks and on `run_lifecycle_test`:
 
 | Run | Before | After |
 | --- | --- | --- |
@@ -176,7 +182,7 @@ The `zig build` command always passes a random `--seed` to the build runner ([zi
 The build runner stores it in `graph.random_seed` (`compiler/build_runner.zig:270-279`).
 `addRunArtifact` for a test calls `enableTestRunnerMode`, which adds `--seed=0x...` to the test command (`std/Build.zig:936-960`, `std/Build/Step/Run.zig:244-252`).
 That argument is part of the Run step cache key (`std/Build/Step/Run.zig:817-820`), so each new seed reruns every unit test binary.
-The intended behavior is stated in [ziglang/zig issue 17609](https://github.com/ziglang/zig/issues/17609): "If you give the same seed, then the test runs are considered cached."
+[ziglang/zig issue 17609](https://github.com/ziglang/zig/issues/17609) states the intended behavior: "If you give the same seed, then the test runs are considered cached."
 The seed reaches tests as `std.testing.random_seed` (`compiler/test_runner.zig:55-57`).
 No file under `src/` or `tests/` reads `std.testing.random_seed`, so a fixed seed removes no test randomness from bbr.
 The seed also shuffles the build step order (`compiler/build_runner.zig:535`, `--seed` help text).
@@ -197,7 +203,7 @@ The first run took 2 s (core module) and 13 s (exe module) for the same steps.
 
 `build.zig` adds `install_bench` to the default install step.
 `bbr-bench` always compiles in ReleaseFast when the build mode is Debug (`bench_optimize`).
-So each plain `zig build` and each `zig build run` also compiles a ReleaseFast LLVM build of the core module, the Highlighting runtime, RE2, and Abseil.
+So each plain `zig build` and each `zig build run` also compiles a ReleaseFast LLVM build. It covers the core module, the Highlighting runtime, RE2, and Abseil.
 `.scratch/performance-implementation/issues/01-build-benchmark-harness.md` wants a release build to install `zig-out/bin/bbr-bench` for `hyperfine` comparisons.
 `zig build bench` already depends on `install_bench`.
 
@@ -220,7 +226,7 @@ The CPU time of a clean build also drops, because the 21 s ReleaseFast compile n
 
 ### Finding
 
-The 0.16.0 release notes say that incremental compilation "remains disabled by default in 0.16.0" and "still has known bugs, including some miscompilations".
+The 0.16.0 release notes say that incremental compilation "remains disabled by default in 0.16.0". They also say it "still has known bugs, including some miscompilations".
 They recommend `zig build -fincremental --watch` ([Incremental Compilation](https://ziglang.org/download/0.16.0/release-notes.html#Incremental-Compilation)).
 The LLVM backend now supports incremental compilation, but "this does not speed up the 'LLVM Emit Object' phase" (same section).
 The 0.15.1 release notes recommend `--watch`, `-fincremental`, and `-Dno-bin` for fast compile errors ([0.15.1 Incremental Compilation](https://ziglang.org/download/0.15.1/release-notes.html#Incremental-Compilation)).
@@ -265,9 +271,9 @@ One-shot `-fincremental` without `--watch` is slower, so do not add it to script
 ## Lower-value findings
 
 - **CI test steps.** CI runs `test-re2`, `test-user-grammar-load`, and `test-user-grammar` before `test`. `test-re2` compiles a second test binary of the exe module with a compile-time filter (`std/Build/Step/Compile.zig:1373`). The test runner has no runtime filter (`compiler/test_runner.zig:51-62`). `test` already runs `run_lifecycle_test`. These steps cost 41 to 84 s for each runner. Removing `test-re2` and `test-user-grammar` from CI, or running all targets in one `zig build test test-user-grammar-load` call, saves part of that. The separate steps give clearer failure attribution, so this is a trade-off.
-- **CI cache.** `step-security/setup-zig` caches the global Zig cache and redirects local caches into it. It clears the cache above `cache-size-limit` ([README at the pinned commit](https://github.com/step-security/setup-zig/blob/1e9fbd457bcc3587b58845344a267f12f151709c/README.md)). The restored caches in run 39118727872 were 250 MB (Linux x86_64) and 440 MB (macOS x86_64), below the 2048 MiB limit. `version_identity_test.sh` sets its own `ZIG_LOCAL_CACHE_DIR`, so its builds never use the CI cache. Change 1 makes that irrelevant.
+- **CI cache.** `step-security/setup-zig` caches the global Zig cache and redirects local caches into it. It clears the cache above `cache-size-limit` ([README at the pinned commit](https://github.com/step-security/setup-zig/blob/1e9fbd457bcc3587b58845344a267f12f151709c/README.md)). The restored caches in one CI run were 250 MB (Linux x86_64) and 440 MB (macOS x86_64). Both are below the 2048 MiB limit. `version_identity_test.sh` sets its own `ZIG_LOCAL_CACHE_DIR`, so its builds never use the CI cache. Change 1 makes that irrelevant.
 - **`-j`.** The default is all CPU cores (`compiler/build_runner.zig:422-428`, help text). A lower value only limits memory use.
-- **Dependencies.** Zig 0.16 fetches packages into `zig-pkg/` and stores a compressed copy in the global cache at `p/$HASH.tar.gz` ([Fetch Packages Into Project-Local Directory](https://ziglang.org/download/0.16.0/release-notes.html#Fetch-Packages-Into-Project-Local-Directory)). `zig-pkg/` is in `.gitignore`. Fetching is not a measurable cost here.
+- **Dependencies.** Zig 0.16 fetches packages into `zig-pkg/`. It stores a compressed copy in the global cache at `p/$HASH.tar.gz` ([Fetch Packages Into Project-Local Directory](https://ziglang.org/download/0.16.0/release-notes.html#Fetch-Packages-Into-Project-Local-Directory)). `zig-pkg/` is in `.gitignore`. Fetching is not a measurable cost here.
 - **Configure-time commands.** `build.zig` runs `xcrun --show-sdk-path` and four `git` commands on each invocation. The `xcrun` call and the `git status` call took 23 ms together.
 - **Version string and rebuilds.** The first edit after a commit changes the version string to a `.dirty` form. That change recompiles the exe module and the exe test module once. Later edits keep the same string.
 - **Local cache size.** `.zig-cache` in the working tree is 7.0 GB. Zig does not delete old cache entries. Size affects disk use, not build time.
@@ -277,12 +283,12 @@ One-shot `-fincremental` without `--watch` is slower, so do not add it to script
 1. Does the version identity test need a real `bbr --version` call for each scenario? Change 1 assumes that one `version_command` check in `zig build test` is enough.
 2. Should CI keep `test-re2` and `test-user-grammar` as separate steps for failure attribution, or merge them into one `zig build` call?
 3. Is `-fincremental --watch` stable enough on macOS for daily use? One `BrokenPipe` restart occurred in a short test. The release notes name only the ELF linker as having "much more stable support for incremental compilation".
-4. Would a static library for SQLite, tree-sitter, RE2, and Abseil, built in ReleaseFast for all modes, reduce link time or test run time? I did not measure this. The Zig cache already reuses each C and C++ object across builds.
+4. Can a static library reduce link time or test run time? It would hold SQLite, tree-sitter, RE2, and Abseil, built in ReleaseFast for all modes. I did not measure this. The Zig cache already reuses each C and C++ object across builds.
 5. Why does `tests/api_auth_cli_test.py` take 11 s? Its run time sets the lower bound for the CLI checks after change 2.
 
 ## Method
 
 - Read `build.zig`, `build.zig.zon`, `tests/*.sh`, `tests/*.py`, `tools/check_xdg_reads.py`, `.github/workflows/ci.yml`, and `.claude/skills/zig/`.
 - Read `std/Build.zig`, `std/Build/Step/Run.zig`, `std/Build/Step/Compile.zig`, `compiler/build_runner.zig`, and `compiler/test_runner.zig` from the installed 0.16.0 toolchain.
-- Ran the experiments in a `git archive` copy of `HEAD` (ede2fda) in a temporary directory, with the four `BBR_VERSION_*` and `SOURCE_DATE_EPOCH` variables set because the copy has no Git metadata. `tests/release_validation_test.sh` fails in that copy because the copy is not a Git repository, so the copy measurements leave it out.
+- Ran the experiments in a `git archive` copy of `HEAD` (ede2fda) in a temporary directory. The copy has no Git metadata, so I set the four `BBR_VERSION_*` variables and `SOURCE_DATE_EPOCH`. `tests/release_validation_test.sh` fails in that copy, because the copy is not a Git repository. So the copy measurements leave it out.
 - Left the tracked files in this repository unchanged.
