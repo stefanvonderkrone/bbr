@@ -13,12 +13,16 @@ In the shell, they allow `ocr`, `rg`, and the `git --no-pager` commands that do 
 They deny `rg --pre` and `rg --hostname-bin`, because these options run a command.
 They do not allow `sed`, because a `sed` script can write a file or run a command. The read tool reads a line range.
 They do not allow `git grep`, because its `-O` option runs a command.
-Git accepts short forms of most long options, so a deny rule for `-O` cannot catch every form.
+A deny rule cannot catch every form of `-O`, because git accepts short forms of most long options.
 The git commands can still run the textconv, filter, and external diff commands of the git config of the user.
 `git status` can refresh the index file and run the `core.fsmonitor` command of the git config.
 The `rg -z` option runs fixed decompression programs, not a command that the agent names.
+A deny rule matches the command text, so shell quotes in an option name can hide the option from the rule.
+For example, `rg --p""re=<command>` can pass the `rg --pre` rule if OpenCode does not remove the quotes first.
 The read tool cannot open `.env` files, but other tools can still show their content.
-The grep tool and `rg` can match lines in them, because a grep rule matches the pattern, not the path.
+The grep tool can match lines in them, because a grep rule matches the pattern, not the path.
+The `rg *` rule matches the command, not the path, so `rg` can also match lines in them.
+`rg` and `git diff --no-index` can also read files outside the repository.
 The allowed git commands, such as `git show` and `git cat-file`, can print a tracked `.env` file.
 
 ## Install the CLI
