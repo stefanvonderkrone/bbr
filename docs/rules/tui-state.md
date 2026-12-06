@@ -200,7 +200,8 @@ Enforcement: the test "every File jump puts the File header on the top DiffPane 
 While the DiffPane has focus, the File Tree cursor follows the active File.
 `revealActiveFile` moves it.
 Keyboard, mouse, and view-build paths all call `revealActiveFile` when the active File changes.
-`focusFile` does not call it, because the Action that calls `focusFile` reveals the File when it ends.
+`focusFile` does not call it.
+The Action that calls `focusFile` reveals the File when it ends, if the active File changed and the DiffPane has focus.
 The File Finder runs no Action, so it calls `revealActiveFile` itself after `focusFile` puts the cursor on the File.
 So a failed reveal of one input writes one record.
 
