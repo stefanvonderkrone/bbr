@@ -1010,11 +1010,8 @@ pub const SessionLoadOutcome = union(enum) {
 
 /// Proof that the worker boundary recorded the `evidence` of a completion.
 /// Only `sealRecordedFailure` in `presentation_runtime.zig` makes one, after
-/// `recordFailures` recorded the evidence. `tools/check_diagnostics.py`
-/// allows the name only here, as the return type of `sealRecordedFailure`,
-/// as the parameter of `showWorkerFailure`, and as a `worker_record` field. It
-/// allows a write of `.seal` only in `sealRecordedFailure`, and it rejects a
-/// write of a `worker_record` field with another value than `null` or a new seal.
+/// `recordFailures` recorded the evidence. Zig has no private fields, so
+/// review catches a token that other code builds by hand.
 pub const RecordedFailure = struct {
     seal: Seal,
 

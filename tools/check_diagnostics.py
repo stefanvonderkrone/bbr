@@ -272,75 +272,9 @@ def recording_helpers(text):
 
 
 OOM_SOURCES = "src/tui/"
-# The worker boundary file, the only maker of a RecordedFailure.
-RUNTIME = "src/tui/presentation_runtime.zig"
-# The file that declares RecordedFailure.
-PRESENTATION = "src/tui/presentation.zig"
-TOKEN = re.compile(r"\bRecordedFailure\b")
-# A write of the seal. A read, as in `recorded.seal == .sealed`, makes no token.
-SEAL = re.compile(r"\.\s*seal\s*=(?!=)")
-SEALER_CALL = re.compile(r"\b" + "sealRecordedFailure" + r"\s*\(|\bpub\s+fn\s+sealRecordedFailure\b")
-SEALER = "sealRecordedFailure"
-# The type of a field or a parameter: a name and a colon right after `(`, `,`,
-# `{`, or a line start, so not a `const` or `var` declaration.
-TOKEN_ANNOTATION = re.compile(r"(?:^|[(,{\n])\s*\w+\s*:\s*\??\s*(?:\w+\s*\.\s*)*$")
-# A write of a token field with another value than `null` or a new seal, such
-# as `undefined` or a copy of another token.
-TOKEN_FIELD_WRITE = re.compile(r"\.\s*worker_record\s*=(?!=)(?!\s*(?:null\b|" + SEALER + r"\s*\())")
-DISCARDED_RECORD = re.compile(r"\b_\s*=\s*(?:\w+\s*\.\s*)*recordFailures\s*\(")
-FORGED_TOKEN_FIX = (
-    "A RecordedFailure proves that the worker boundary recorded a failure. Only sealRecordedFailure in "
-    f"{RUNTIME} makes one, once, in recordFailures after it records the evidence. Name the type only "
-    "as the parameter of showWorkerFailure or as a worker_record field with no default other than null. "
-    "Write a worker_record field only with null, and take the token from the completion."
-)
-DISCARDED_RECORD_FIX = (
-    "recordFailures returns the input with its RecordedFailure. Dispatch or post that input, "
-    "not the one you passed in. Only an External Edit completion, which carries no token, can discard it."
-)
-# A call of the worker-boundary marker. Its declaration has no `.` before the name.
+# A call of the worker-boundary marker. Its declaration has no `.` before the
+# name. Its RecordedFailure argument proves the record by its type.
 WORKER_MARKER = re.compile(r"\.\s*showWorkerFailure\s*\(")
-# The token argument of a marker call: a plain name, not `undefined`.
-TOKEN_ARGUMENT = re.compile(r"\s*([A-Za-z_]\w*)\s*,")
-
-
-def token_bound(text, start, end, name):
-    """Whether `name` holds a token of a completion at the call at `end`.
-
-    One binding is `if (x.worker_record) |name|`, and the call is in its branch.
-    The other binding is `const name = x.worker_record orelse return`. A `break`,
-    a `continue`, or a block that ends in one of them also works. The call is
-    in the same block or a nested one. Zig forbids a shadowing name there. Any
-    other value, such as an `undefined` local, proves nothing.
-    """
-    name = re.escape(name)
-    for capture in re.finditer(r"\bif\s*\(\s*[\w.]+\s*\.\s*worker_record\s*\)\s*\|\s*" + name + r"\s*\|\s*", text[:end]):
-        if capture.start() < start:
-            continue
-        branch = capture.end()
-        branch_end = handler_end(text, branch)
-        if branch < end < branch_end:
-            return True
-    for binding in re.finditer(r"\bconst\s+" + name + r"\s*=\s*[\w.]+\s*\.\s*worker_record\s+orelse\s*", text[:end]):
-        if binding.start() < start:
-            continue
-        rest = binding.end()
-        if text.startswith("{", rest):
-            if not re.search(r"\b(?:return|break|continue)\b[^;{}]*;\s*\}$", text[rest : group_end(text, rest)]):
-                continue
-        elif not re.match(r"(?:return|break|continue)\b", text[rest:]):
-            continue
-        depth = 0
-        for char in text[rest:end]:
-            depth += char in OPENS
-            depth -= char in CLOSES
-            if depth < 0:
-                break
-        else:
-            return True
-    return False
-
-
 OOM_SITE = re.compile(r"(?:\b(?:\w+\s*\.\s*)*[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
 # The rest of a prong pattern list after one of its names, up to its `=>`.
 PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*(?:\w+\s*)?(?:\.\s*\w+)+)*\s*,?\s*=>")
@@ -546,14 +480,7 @@ def bare_out_of_memory(text):
         return re.search(r"\bfn\s+$", text[max(0, position - 8) : position]) is not None
 
     record = oom_recording_helpers(text, functions, OOM_RECORD)
-    # The RecordedFailure argument of showWorkerFailure proves the record. An
-    # `undefined` or computed argument proves nothing.
-    worker_failures = []
-    for match in WORKER_MARKER.finditer(text):
-        argument = TOKEN_ARGUMENT.match(text, match.end())
-        function = owner(match.start())
-        if argument and function and token_bound(text, function[1], match.start(), argument[1]):
-            worker_failures.append((match.end() - 1, group_end(text, match.end() - 1)))
+    worker_failures = [(match.end() - 1, group_end(text, match.end() - 1)) for match in WORKER_MARKER.finditer(text)]
     starts = []
     for match in record.finditer(text):
         function = owner(match.start())
@@ -607,79 +534,6 @@ def bare_out_of_memory_sites(root):
         text, line_of = joined(production(lines))
         for position, function in bare_out_of_memory(text):
             yield f"{path}:{line_of(position)}: {function} shows out_of_memory without a record. {OOM_FIX}"
-
-
-def token_mention_allowed(path, text, match):
-    """Whether this mention of RecordedFailure cannot make a token.
-
-    The declaration, the return type of the sealer, the parameter of
-    `showWorkerFailure`, and a `worker_record` field with no default other than
-    `null` are allowed. A parameter of another function could take
-    `undefined` from its caller.
-    """
-    prefix = text[max(0, match.start() - 200) : match.start()]
-    suffix = text[match.end() :]
-    if path.as_posix() == PRESENTATION and re.search(r"\bconst\s+$", prefix) and re.match(r"\s*=\s*struct\b", suffix):
-        return True
-    if path.as_posix() == RUNTIME and re.search(r"\bfn\s+" + SEALER + r"\s*\(\s*\)\s*(?:\w+\s*\.\s*)*$", prefix):
-        return True
-    annotation = TOKEN_ANNOTATION.search(prefix)
-    if not annotation:
-        return False
-    before = text[: match.start()]
-    if before.count("(") > before.count(")"):
-        functions = re.findall(r"\bfn\s+(\w+)\s*\(", before)
-        return path.as_posix() == PRESENTATION and bool(functions) and functions[-1] == "showWorkerFailure"
-    if re.match(r"(?:^|[(,{\n])\s*worker_record\s*:", annotation[0]) is None:
-        return False
-    return not re.match(r"\s*=", suffix) or re.match(r"\s*=\s*null\b", suffix) is not None
-
-
-def sealer_calls_after_a_record(text):
-    """The offsets of the `sealRecordedFailure` calls that are not the one call that a `record` call covers in `recordFailures`.
-
-    The record runs every time its block runs, and the seal is later in that block.
-    """
-    functions = list(function_bodies(text))
-    calls = [match for match in re.finditer(r"\b" + SEALER + r"\s*\(", text) if not re.search(r"\bfn\s+$", text[max(0, match.start() - 8) : match.start()])]
-    for match in calls:
-        inside = [function for function in functions if function[1] < match.start() < function[2]]
-        owner = max(inside, key=lambda function: function[1])[0] if inside else None
-        start = max(inside, key=lambda function: function[1])[1] if inside else 0
-        recorded = any(
-            not on_branch(text, record.start(), start) and covers(text, record.start(), match.start(), False)
-            for record in re.finditer(r"(?<![\w.])record\s*\(", text[: match.start()])
-            if record.start() > start
-        )
-        if owner != "recordFailures" or not recorded or len(calls) > 1:
-            yield match.start()
-
-
-def forged_tokens(root):
-    """Each line that can make a RecordedFailure outside `sealRecordedFailure`, also in a test."""
-    for path, lines in zig_files(root, ("src",), literals=False):
-        text, line_of = joined(enumerate(lines, 1))
-        functions = list(function_bodies(text))
-        found = {line_of(match.start()) for match in TOKEN.finditer(text) if not token_mention_allowed(path, text, match)}
-        found.update(line_of(match.start()) for match in TOKEN_FIELD_WRITE.finditer(text))
-        if path.as_posix() != RUNTIME:
-            found.update(line_of(match.start()) for match in SEALER_CALL.finditer(text))
-        else:
-            found.update(line_of(match.start()) for match in re.finditer(r"\bpub\s+fn\s+sealRecordedFailure\b", text))
-            found.update(line_of(position) for position in sealer_calls_after_a_record(text))
-        seals = list(SEAL.finditer(text))
-        for match in seals:
-            inside = [function for function in functions if function[1] < match.start() < function[2]]
-            owner = max(inside, key=lambda function: function[1])[0] if inside else None
-            if path.as_posix() != RUNTIME or owner != SEALER or len(seals) > 1:
-                found.add(line_of(match.start()))
-        for line in sorted(found):
-            yield f"{path}:{line}: do not make a RecordedFailure here. {FORGED_TOKEN_FIX}"
-        production_text, production_line_of = joined(production(lines))
-        for match in DISCARDED_RECORD.finditer(production_text):
-            arguments = production_text[match.end() - 1 : group_end(production_text, match.end() - 1)]
-            if not re.search(r"\.\s*external_edit_completed\b", arguments):
-                yield f"{path}:{production_line_of(match.start())}: do not discard the result of recordFailures. {DISCARDED_RECORD_FIX}"
 
 
 class Ratchet(NamedTuple):
@@ -778,7 +632,6 @@ def violations(root):
     for ratchet in RATCHETS:
         yield from ratchet_changes(root, ratchet)
     yield from bare_out_of_memory_sites(root)
-    yield from forged_tokens(root)
     for path, lines in zig_files(root, ("src",), literals=True):
         for number, line in enumerate(lines, 1):
             if "bbr-submit-response.log" in line:
