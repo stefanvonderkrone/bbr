@@ -1,6 +1,7 @@
 # Record every bare out_of_memory site and delete the baseline
 
-Status: resolved
+Status: claimed
+Claimed by: /Volumes/Work/t3-code/oom-burn-down
 Blocked by: none
 
 ## Problem
@@ -51,7 +52,7 @@ Use the phase `.prepare` for an allocation that prepares the Action. Use `.admis
 
 The marker is a Presentation helper `showWorkerFailure(failure: WorkerFailure)`. It only shows the message. Its doc comment names the worker boundary that wrote the record, `recordFailures`. `WorkerFailure` names where the message shows. An `.action` shows through `showError`. A `.replacement` shows through `failReplacement`, because a failed Session load shows a `ReplacementError`. Batch 4 added the `.replacement` case for `acceptLoadedSession`.
 
-The check does not count a `showWorkerFailure(.out_of_memory)` call as a site. It accepts the call only in a function whose name starts with `accept`. Only such a completion handler receives a worker result. It rejects the call in all other functions.
+The check does not count an `out_of_memory` inside a `showWorkerFailure` call as a site. It accepts the call only in a completion handler. The function name starts with `accept`, as the user decided. The function also takes the payload type of an `OwnedInput` whose evidence `recordFailures` records. Batch 4 added this second condition, because `acceptBufferSearch` is a key Action. The check rejects the call in all other functions.
 
 A helper name is a thing that the check can find and limit. A comment marker has no tie to the code, and an agent copies it to the next site. Batch 4 adds the helper, the check rule, and a test of the rule.
 
@@ -82,7 +83,7 @@ Batches 1 to 4 found these problems.
 - A Sidebar File click ran `revealActiveFile` two times. `applyAction` ran it when it ended, and the `defer` of `applyMouse` ran it again. Batch 3 fixed this.
 - In `openInlineComposer`, the tests reach only the first allocation of the Composer arena. The later sites, such as the snapshot and the seed, use a chunk that the arena already holds. So a failing test allocator does not reach them.
 - In `applyReanchorInput`, no test reaches the snapshot site. It allocates from the review arena, which serves it from a chunk that the arena already holds.
-- Batch 3 has three sites that no test reaches. `saveComposerEdit` prepares the stored body from the Composer arena, and the run ids site of `completeRecoveredTerminal` allocates from a local arena. Both arenas serve the allocation from a chunk that they already hold. No test found an input sequence that reaches the POST of `advanceAfterPolicyCheck`.
+- Batch 3 has three sites that no test reaches. `saveComposerEdit` prepares the stored body from the Composer arena, and the run ids site of `completeRecoveredTerminal` allocates from a local arena. Both arenas serve the allocation from a chunk that they already hold. Batch 4 reached the POST of `advanceAfterPolicyCheck` and found the bug below.
 - The `.post` branch of `advanceAfterPolicyCheck` did not persist the decided Draft and did not set `current_temp_id`. Batch 4 traced and fixed it. The trace follows.
   - An ambiguous POST makes `Submission.advance` return `.check`. `materializeDuplicateCheck` sets `policy_check`, because the source did not change.
   - A `.found` result makes `reportCheck` record the Draft as posted and move `idx` to the next Draft. A `.missing` result on the last attempt, a rejection, and an exhausted check do the same with another outcome.
@@ -91,11 +92,13 @@ Batches 1 to 4 found these problems.
   - `acceptPostDraft` drops a completion whose `temp_id` is not `current_temp_id`. So the POST completion of the next Draft was dropped, and the Submission waited forever.
   - The fix persists the decided outcome with the next Draft as current through `retryPersistence`, as after a POST completion. Then it queues the next POST. A failure pauses in `persistence_paused`, and a submit resumes it.
   - The test "Review recovery a found Duplicate guard persists its Draft before the next POST completes the Submission" failed before the fix. It read the old current Draft in the store.
+  - The `.done` branch of the same function read the last result of the machine, not the result of `temp_id`. A skipped Reply after the decided Draft made it return with no checkpoint, so the Submission hung. A local Draft after it left a null result. Both branches now use `decidedOutcome`. The test "Review recovery a policy check that ends the Submission with a skipped Reply completes it" failed before the fix.
+  - The test "Review recovery a policy check whose checkpoint fails pauses and a submit resumes the next POST" covers the pause and the resume.
 - Batch 4 has two sites that no test reaches. The POST of `acceptRecoveryCheck` runs only for a Submission that a recovery check did not recover. The location clone of `acceptPreparedSession` allocates from the review arena of the candidate. That arena serves it from a chunk that it already holds. The check still fails on either site without its record.
 - Before batch 3, a failed POST in `advanceAfterPolicyCheck` left the Submission in `.awaiting_duplicate`, and no submit could resume it. It now pauses in `.post_retry_paused`, so a submit retries the POST. `completeRecoveredTerminal` now allocates the run ids before the Submission completes, so that failure changes no state.
 - No test reaches the `DisclosureKeys.create` site in `toggleDisclosure`. `DisclosureKeys.create` uses `std.heap.page_allocator`, so a test allocator cannot fail it.
 
-The pull request of the check accepted the swap limit until this ticket is done.
+The pull request of the check accepted the swap limit until this ticket was done.
 
 ## Completion
 
