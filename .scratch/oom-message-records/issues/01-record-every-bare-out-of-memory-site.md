@@ -1,6 +1,6 @@
 # Record every bare out_of_memory site and delete the baseline
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 
 ## Problem
@@ -20,6 +20,55 @@ Fix the sites in batches of functions, until the baseline is empty. Add one reco
 - [ ] `docs/rules/diagnostics.md` no longer names the baseline or the swap limit.
 - [ ] `zig build test` passes.
 
+## Triage
+
+Triaged on 2026-12-04 as `ready-for-agent`. The problem, the end state, and the checks are clear.
+
+- Work in batches of about 10 functions. Each batch is one pull request and lowers the baseline.
+- Start with the largest rows. `openInlineComposer` has 8 sites. `openReviewSearch` and `yank` have 4 each.
+- Before the first batch, choose the worker-boundary marker and the helpers. Record both in this ticket.
+- Each batch adds a test for each new record path that a test can reach. The test checks the operation and the phase.
+- The last batch deletes the baseline, the writer, and the swap limit text.
+
+## Decisions
+
+These decisions apply to every batch.
+
+### Helpers
+
+Each kind of failure has one helper. Each helper records the cause once and then shows `out_of_memory`.
+
+- `failAction(operation, phase, err, @src())` is for an Action that fails at once. No later check does the Action again, so the failure replaces the shown message. The caller names the operation and the phase of the failed step.
+- `failDroppedInput(err, @src())` is for a dropped user input at a completion. It calls `failAction(.completion, .admission, …)`.
+- `failMaintenance(step, operation, err, @src())` is for maintenance work. It keeps the shown message.
+- `reviewSearchAllocationFailed(err, @src())` stays as the helper of the Review Search destination. It calls `failAction(.review_search, .prepare, …)`.
+
+Some sites show another message for the same cause, such as `normalizeActionError(err)`. Such a site calls `reportFailure(operation, phase, err, @src())` before the message.
+
+Use the phase `.prepare` for an allocation that prepares the Action. Use `.admission` for a command or a build that the Action queues. A command queue failure keeps the existing record `.completion` with `.admission`. The operation `.file_tree` is for a File Tree rebuild.
+
+### Worker-boundary marker
+
+The marker is a Presentation helper `showWorkerFailure(err: ActionError)`. It only calls `showError`. Its doc comment names the worker boundary that wrote the record, such as `recordFailures`.
+
+The check does not count a `showWorkerFailure(.out_of_memory)` call as a site. It accepts the call only in a function whose name starts with `accept`. Only such a completion handler receives a worker result. It rejects the call in all other functions.
+
+A helper name is a thing that the check can find and limit. A comment marker has no tie to the code, and an agent copies it to the next site. The first batch with a worker-boundary site adds the helper, the check rule, and a test of the rule.
+
+## Progress
+
+- [x] Batch 1: `openInlineComposer`, `openReviewSearch`, `yank`, `queueClipboard`, `replaceBufferSearchQuery`, `insertBufferSearch`, `startCommentEdit`, `confirmCommentDelete`, `sidebarLeft`, `revealActiveFile`, and `toggleDisclosure`. The baseline went from 63 sites in 39 functions to 30 sites in 28 functions. Each `diagnostics` test that calls `sweepActionAllocations` fails each allocation of one Action in turn. It reads the operation and the phase.
+- [ ] Batch 2, user Actions: `applyAction`, `applyReanchorInput`, `activateMouseTarget`, `cancelBufferSearch`, `focusFile`, `insertReviewSearch`, `openBufferSearch`, `openBufferSearchOccurrence`, `openDraftEditComposer`, `openEditComposer`, `sidebarRight`, and `toggleIsolation`.
+- [ ] Batch 3, saves and Submission: `saveComposer`, `saveComposerEdit`, `publishPreferences`, `queueRefresh`, `resize`, `advanceAfterPolicyCheck`, `recoverSubmission`, `resolveUnknownAsUnpublished`, `resumePostDraftLaunch`, and `completeRecoveredTerminal`.
+- [ ] Batch 4, completions: `acceptBufferSearch`, `acceptFileEnrichment`, `acceptLoadedSession`, `acceptPreparedSession`, `acceptRecoveryCheck`, and `acceptReviewSearchScanned`. Add the worker-boundary marker. Then delete the baseline, the writer, its tests, and the swap limit text in `docs/rules/diagnostics.md`.
+
 ## Comments
+
+Batch 1 found these problems for later batches.
+
+- The `next_file` and `prev_file` Actions run `revealActiveFile` two times in one event. `focusFile` runs it, and then `applyAction` runs it again because the active File changed. When the first run fails, the second run fails too. So one key press writes two records. A mouse click on a File in the Sidebar runs it a third time, in the `defer` of `applyMouse`. Batch 2 changes `focusFile` and must fix this. The batch 1 test reaches `revealActiveFile` through the File Finder, which runs it one time.
+- In `openInlineComposer`, the tests reach only the first allocation of the Composer arena. The later sites, such as the snapshot and the seed, use a chunk that the arena already holds. So a failing test allocator does not reach them.
+- No test reaches the `DisclosureKeys.create` site in `toggleDisclosure`. `DisclosureKeys.create` uses `std.heap.page_allocator`, so a test allocator cannot fail it.
+
 
 The pull request of the check accepted the swap limit until this ticket is done.

@@ -286,8 +286,9 @@ PLAIN_PREFIX = re.compile(
 )
 BRACKET_GROUP = re.compile(r"\([^()\[\]]*\)|\[[^()\[\]]*\]")
 OOM_FIX = (
-    "Call failDroppedInput(err, @src()) for a dropped user input, failMaintenance(step, operation, err, @src()) "
-    "for maintenance work, or reportFailure(operation, phase, err, @src()) before the message."
+    "Call failAction(operation, phase, err, @src()) for an Action that fails at once, failDroppedInput(err, @src()) "
+    "for a dropped user input, failMaintenance(step, operation, err, @src()) for maintenance work, "
+    "or reportFailure(operation, phase, err, @src()) before another message."
 )
 OOM_HEADER = (
     "Sites that show out_of_memory without a record, per `path function`. "
