@@ -1,6 +1,6 @@
 # Record every bare out_of_memory site and delete the baseline
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 ## Problem
@@ -13,12 +13,12 @@ Fix the sites in batches of functions, until the baseline is empty. Add one reco
 
 ## Acceptance criteria
 
-- [ ] Each of the 63 sites records its cause once, through a helper, before it shows `out_of_memory`. A worker-boundary site is the exception.
-- [ ] A worker-boundary site shows a failure that a worker boundary already recorded, for example in `acceptFileEnrichment`. It gets no second record (ADR-0014). The check accepts it through a marker that the implementing agent chooses.
-- [ ] `tools/oom_message_baseline.txt` and the `--write-oom-baseline` writer are deleted.
-- [ ] The check fails on any bare site that is not a worker-boundary site. A test shows it.
-- [ ] `docs/rules/diagnostics.md` no longer names the baseline or the swap limit.
-- [ ] `zig build test` passes.
+- [x] Each of the 63 sites records its cause once, through a helper, before it shows `out_of_memory`. A worker-boundary site is the exception.
+- [x] A worker-boundary site shows a failure that a worker boundary already recorded, for example in `acceptFileEnrichment`. It gets no second record (ADR-0014). The check accepts it through a marker that the implementing agent chooses.
+- [x] `tools/oom_message_baseline.txt` and the `--write-oom-baseline` writer are deleted.
+- [x] The check fails on any bare site that is not a worker-boundary site. A test shows it.
+- [x] `docs/rules/diagnostics.md` no longer names the baseline or the swap limit.
+- [x] `zig build test` passes.
 
 ## Triage
 
@@ -49,7 +49,7 @@ Use the phase `.prepare` for an allocation that prepares the Action. Use `.admis
 
 ### Worker-boundary marker
 
-The marker is a Presentation helper `showWorkerFailure(err: ActionError)`. It only calls `showError`. Its doc comment names the worker boundary that wrote the record, such as `recordFailures`.
+The marker is a Presentation helper `showWorkerFailure(failure: WorkerFailure)`. It only shows the message. Its doc comment names the worker boundary that wrote the record, `recordFailures`. `WorkerFailure` names where the message shows. An `.action` shows through `showError`. A `.replacement` shows through `failReplacement`, because a failed Session load shows a `ReplacementError`. Batch 4 added the `.replacement` case for `acceptLoadedSession`.
 
 The check does not count a `showWorkerFailure(.out_of_memory)` call as a site. It accepts the call only in a function whose name starts with `accept`. Only such a completion handler receives a worker result. It rejects the call in all other functions.
 
@@ -72,20 +72,42 @@ The user accepted on 2026-12-06 that `prev_file` onto the header of the active F
 - [x] Batch 1: `openInlineComposer`, `openReviewSearch`, `yank`, `queueClipboard`, `replaceBufferSearchQuery`, `insertBufferSearch`, `startCommentEdit`, `confirmCommentDelete`, `sidebarLeft`, `revealActiveFile`, and `toggleDisclosure`. The baseline went from 63 sites in 39 functions to 30 sites in 28 functions. Each `diagnostics` test that calls `sweepActionAllocations` fails each allocation of one Action in turn. It reads the operation and the phase.
 - [x] Batch 2, user Actions: `applyAction`, `applyReanchorInput`, `activateMouseTarget`, `cancelBufferSearch`, `focusFile`, `insertReviewSearch`, `openBufferSearch`, `openBufferSearchOccurrence`, `openDraftEditComposer`, `openEditComposer`, `sidebarRight`, and `toggleIsolation`. The baseline went from 30 sites in 28 functions to 18 sites in 16 functions. `focusFile` no longer reveals the File. A test shows one record for a `next_file` key press. The Sidebar File click test covers only the view build queue in an isolated view. Batch 3 adds a test of the double reveal of a click.
 - [x] Batch 3, saves and Submission: `saveComposer`, `saveComposerEdit`, `publishPreferences`, `queueRefresh`, `resize`, `advanceAfterPolicyCheck`, `recoverSubmission`, `resolveUnknownAsUnpublished`, `resumePostDraftLaunch`, and `completeRecoveredTerminal`. The baseline went from 18 sites in 16 functions to 7 sites in 6 functions. A Sidebar File click now reveals the File once, and a test compares it with the `focus_file` Action.
-- [ ] Batch 4, completions: `acceptBufferSearch`, `acceptFileEnrichment`, `acceptLoadedSession`, `acceptPreparedSession`, `acceptRecoveryCheck`, and `acceptReviewSearchScanned`. Add the worker-boundary marker. Then delete the baseline, the writer, its tests, and the swap limit text in `docs/rules/diagnostics.md`.
+- [x] Batch 4, completions: `acceptBufferSearch`, `acceptFileEnrichment`, `acceptLoadedSession`, `acceptPreparedSession`, `acceptRecoveryCheck`, and `acceptReviewSearchScanned`. `acceptFileEnrichment` and `acceptLoadedSession` show their worker failure through `showWorkerFailure`. The other sites record through `failAction` or `reportFailure`. The baseline file, the writer, its tests, and the swap limit text are deleted. The check now fails on each bare site and on each `showWorkerFailure` call outside an `accept` function. Batch 4 also fixed the Submission bug in `advanceAfterPolicyCheck`.
 
 ## Comments
 
-Batches 1 to 3 found these problems for later batches.
+Batches 1 to 4 found these problems.
 
 - The `next_file` and `prev_file` Actions ran `revealActiveFile` two times in one event. `focusFile` ran it, and then `applyAction` ran it again because the active File changed. When the first run failed, the second run failed too. So one key press wrote two records. Batch 2 fixed this.
 - A Sidebar File click ran `revealActiveFile` two times. `applyAction` ran it when it ended, and the `defer` of `applyMouse` ran it again. Batch 3 fixed this.
 - In `openInlineComposer`, the tests reach only the first allocation of the Composer arena. The later sites, such as the snapshot and the seed, use a chunk that the arena already holds. So a failing test allocator does not reach them.
 - In `applyReanchorInput`, no test reaches the snapshot site. It allocates from the review arena, which serves it from a chunk that the arena already holds.
 - Batch 3 has three sites that no test reaches. `saveComposerEdit` prepares the stored body from the Composer arena, and the run ids site of `completeRecoveredTerminal` allocates from a local arena. Both arenas serve the allocation from a chunk that they already hold. No test found an input sequence that reaches the POST of `advanceAfterPolicyCheck`.
-- The `.post` branch of `advanceAfterPolicyCheck` does not set `current_temp_id` after a `.found` check. Then `acceptPostDraft` can drop the POST completion of the next Draft. Nobody traced this fully. Check it first when a test reaches that branch.
+- The `.post` branch of `advanceAfterPolicyCheck` did not persist the decided Draft and did not set `current_temp_id`. Batch 4 traced and fixed it. The trace follows.
+  - An ambiguous POST makes `Submission.advance` return `.check`. `materializeDuplicateCheck` sets `policy_check`, because the source did not change.
+  - A `.found` result makes `reportCheck` record the Draft as posted and move `idx` to the next Draft. A `.missing` result on the last attempt, a rejection, and an exhausted check do the same with another outcome.
+  - A check that decides nothing sets `must_wait`, so `advance` returns `.wait` for the same Draft. So a `.post` after a policy check is always the POST of the next Draft.
+  - The old `.post` branch queued that POST with no checkpoint. So the store kept the decided Draft as current, and `current_temp_id` kept its id.
+  - `acceptPostDraft` drops a completion whose `temp_id` is not `current_temp_id`. So the POST completion of the next Draft was dropped, and the Submission waited forever.
+  - The fix persists the decided outcome with the next Draft as current through `retryPersistence`, as after a POST completion. Then it queues the next POST. A failure pauses in `persistence_paused`, and a submit resumes it.
+  - The test "Review recovery a found Duplicate guard persists its Draft before the next POST completes the Submission" failed before the fix. It read the old current Draft in the store.
+- Batch 4 has two sites that no test reaches. The POST of `acceptRecoveryCheck` runs only for a Submission that a recovery check did not recover. The location clone of `acceptPreparedSession` allocates from the review arena of the candidate. That arena serves it from a chunk that it already holds. The check still fails on either site without its record.
 - Before batch 3, a failed POST in `advanceAfterPolicyCheck` left the Submission in `.awaiting_duplicate`, and no submit could resume it. It now pauses in `.post_retry_paused`, so a submit retries the POST. `completeRecoveredTerminal` now allocates the run ids before the Submission completes, so that failure changes no state.
 - No test reaches the `DisclosureKeys.create` site in `toggleDisclosure`. `DisclosureKeys.create` uses `std.heap.page_allocator`, so a test allocator cannot fail it.
 
-
 The pull request of the check accepted the swap limit until this ticket is done.
+
+## Completion
+
+Each `out_of_memory` site in `src/tui/` records its cause once through a helper, or it shows a worker failure through `showWorkerFailure`. `tools/check_diagnostics.py` fails on each other site, so a fix cannot hide a new site. The baseline, its writer, and the swap limit text are gone.
+
+Checks:
+
+- `zig build test` passes, through `zt.sh`.
+- `zig fmt --check src build.zig tests` passes.
+- `python3 tools/check_agent_docs.py` passes.
+- `python3 tools/check_diagnostics.py` passes. `tests/check_diagnostics_test.py` shows that it rejects a bare site and a fixed site beside a new site. It also rejects a `showWorkerFailure` call outside an `accept` function.
+
+Review: Open Code Review ran on each batch until it had zero findings.
+
+Commits: batch 1 is `9b030801` and merged as `a0074f37`. Batches 2 to 4 are on the branch `oom-burn-down`, from `2c039294` to the commit that resolves this ticket.
