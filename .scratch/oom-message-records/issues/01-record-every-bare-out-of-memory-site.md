@@ -64,11 +64,11 @@ The user decided on 2026-12-06 to rename `acceptBufferSearch` to `submitBufferSe
 The user decided on 2026-12-06 to replace the name and payload rule with a token.
 
 - `RecordedFailure` in `src/tui/presentation.zig` is the proof that the worker boundary recorded a failure. Its one field `seal` has a type that only the struct names.
-- `recordFailures` in `src/tui/presentation_runtime.zig` records the evidence and returns the input. It puts a token in the `recorded` field of `SessionLoaded` and `FileEnrichmentCompleted` when it records their `evidence`. Its private `sealRecordedFailure` is the only maker of a token.
-- `recordFailures` now returns the input, so a caller cannot drop the token without a visible discard.
+- `recordFailures` in `src/tui/presentation_runtime.zig` records the evidence and returns the input. When it records the `evidence`, it puts a token in the `recorded` field of the completion. Today `SessionLoaded` and `FileEnrichmentCompleted` have that field. Its private `sealRecordedFailure` is the only maker of a token.
+- `recordFailures` now returns the input. The check rejects a discarded result, except for an External Edit completion, which carries no token.
 - `showWorkerFailure` takes a `RecordedFailure`, so the compiler rejects a call without the token.
-- A completion without a token did not pass the worker boundary, as in a test that dispatches it. Its handler records the failure itself through `failAction` or `reportFailure`.
-- Zig has no private fields. So `tools/check_diagnostics.py` rejects a forged token outside `presentation_runtime.zig`, test blocks included. A forged token is a `.seal` field, a `RecordedFailure{` literal, or an `undefined`, zeroed, or cast `RecordedFailure`. The limit is in `docs/rules/diagnostics.md`. The check misses an alias of the type that a later statement fills. It also allows a copy of a real token from another completion.
+- A completion without a token did not pass the worker boundary, as in a test that dispatches it. Its handler records the failure itself through `failAction` or `reportFailure`. This includes the enrichment failure that shuts down the review.
+- Zig has no private fields. So `tools/check_diagnostics.py` allows the name `RecordedFailure` in three places only. These are its declaration, the return type of `sealRecordedFailure`, and the type of a field or a parameter. That type has no default other than `null`. It allows `.seal` only once, in `sealRecordedFailure`. It reads every file under `src/`, test blocks included. The limit is in `docs/rules/diagnostics.md`. The check cannot see a zeroed or `undefined` value of a struct that holds a token field. It also allows a copy of a real token from another completion.
 - The name and payload rule of batch 4 and its tests are gone. The rule that a bare `out_of_memory` site fails stays.
 - Inside a completion handler, an allocation failure of Presentation still needs `failAction` or `reportFailure`. The token cannot tell it from a worker failure.
 
@@ -129,4 +129,4 @@ Checks:
 
 Review: Open Code Review ran on each batch until it had zero findings.
 
-Commits: batch 1 is `9b030801` and merged as `a0074f37`. Batches 2 to 5 are on the branch `oom-burn-down`, from `2c039294` to the last batch 5 commit. The batch 4 resolution is `198fc313`. Commit `1b1c713a` also deletes the baseline, so `tools/check_diagnostics.py` fails at that commit alone. The next commit `87c245fc` passes.
+Commits: batch 1 is `9b030801` and merged as `a0074f37`. Batches 2 to 4 are on the branch `oom-burn-down`, from `2c039294` to `198fc313`. Batch 5 starts at `b8806198`, and its last code commit is `c79585a4`. Commit `1b1c713a` also deletes the baseline, so `tools/check_diagnostics.py` fails at that commit alone. The next commit `87c245fc` passes.
