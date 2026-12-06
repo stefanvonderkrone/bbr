@@ -5,15 +5,16 @@ Blocked by: none
 
 ## Problem
 
-Before an agent reads the Comments, it runs 3 to 5 commands: `git remote -v`, `git branch --show-current`, `list-pull-requests` with `--source-branch`, and then `list-comments` with the PullRequest id. The retro found 48 `list-pull-requests` calls in 22 sessions for this lookup.
+Before an agent reads the Comments, it runs 3 to 5 commands. Examples are `git remote -v`, `git branch --show-current`, `list-pull-requests` with `--source-branch`, and then `list-comments` with the PullRequest id. The retro found 48 `list-pull-requests` calls in 22 sessions for this lookup.
 
 The TUI already finds the AdjacentPullRequest. `resolve` in `src/startup.zig` reads the Repository from the Remote and the current Branch from the WorkingCopy. `bbr api` has no GitClient, and each Comment verb requires `--repository` and `--pull-request-id`.
 
 ## Proposal
 
-Let the Comment verbs find the AdjacentPullRequest when the call has no `--pull-request-id`:
+Let the Comment verbs find the AdjacentPullRequest when the call has no `--pull-request-id`. An explicit `--repository` still names the Repository.
 
-- Read the Repository from the Remote when the call has no `--repository`. Use the same lookup as `src/startup.zig`.
+- Read the Workspace and the Repository from the Remote when the call has no `--repository`.
+- Move the lookup of `resolve` in `src/startup.zig` to one shared function. It returns the Workspace, the Repository, and the Branch. `resolveRepo` is private and drops the Workspace today.
 - Read the current Branch from the WorkingCopy.
 - Use the one open PullRequest whose source Branch is the current Branch.
 - Fail when there is no open PullRequest or more than one. The message names the Branch. Unlike the TUI, the verb shows no Picker.
@@ -24,9 +25,11 @@ Let the Comment verbs find the AdjacentPullRequest when the call has no `--pull-
 
 - [ ] A test in `src/api/comments.zig` uses a fake GitClient and `FakeHttpClient`. It checks that `list-comments` with no `--pull-request-id` lists the AdjacentPullRequest Comments.
 - [ ] A test in `src/api/comments.zig` checks the failures for no open PullRequest, for more than one, and for a detached HEAD. Each message names the Branch or the detached HEAD.
-- [ ] A test checks that an explicit `--pull-request-id` wins and that the verb then makes no `git` call.
-- [ ] A test checks that a Remote in another Workspace fails with a message that names both Workspaces.
-- [ ] The test `every command in the bbr skill parses through its CLI handler` in `src/api/cli.zig` checks a command with no `--pull-request-id`. It uses a fake GitClient.
+- [ ] A test in `src/api/comments.zig` checks a call with `--repository` and `--pull-request-id`. The explicit id wins, and the verb makes no `git` call.
+- [ ] A test in `src/api/comments.zig` checks that a Remote in another Workspace fails. The message names both Workspaces.
+- [ ] The tests in `src/startup.zig` pass with the shared lookup.
+- [ ] The test `every command in the bbr skill parses through its CLI handler` in `src/api/cli.zig` checks a command with no `--pull-request-id`. It uses a fake GitClient. The command is a recipe in `skills/bbr/VERBS.md`.
+- [ ] `docs/rules/cli.md` names the fake GitClient of the copied-command check in its text and in its Enforcement line.
 - [ ] The help of each changed verb and `skills/bbr/VERBS.md` describe the default.
 - [ ] `zig build test` passes.
 
@@ -49,4 +52,6 @@ Changes:
 - The ticket now uses the glossary terms AdjacentPullRequest, Remote, and WorkingCopy.
 - The ticket names the existing lookup in `src/startup.zig`.
 - The ticket adds the GitClient seam, the Workspace check, and the skill command check. Without a fake GitClient, the skill check would run `git`.
+- The ticket moves the startup lookup to a shared function that keeps the Workspace.
+- The ticket updates `docs/rules/cli.md` for the fake GitClient.
 - The criteria now name the test files.

@@ -14,8 +14,6 @@ In each check, the agent did the same steps:
 - fetched the Comments, Tasks, and Reviewer Verdicts of each PullRequest
 - separated root Comments from Replies by hand
 
-Examples: the sessions "Fetch both PR comments", "Check split cluster findings", and "Check three split PRs".
-
 On `main`, `bbr api` has one verb for each resource. No verb reads several PullRequests or groups Comments into Threads.
 
 ## Proposal
@@ -26,11 +24,13 @@ Add a read-only `bbr api` verb that reads one or more PullRequests and prints on
 - For each PullRequest, the snapshot has:
   - the SourceCommit and the PullRequest state
   - each Thread: the root Comment, then its Replies in order
-  - for each Comment: the id, the author, the CommentScope, the ScopeState, the resolved state, the deleted state, and the raw body
+  - for each Comment: the id, the author, the CommentScope, and the ScopeState
+  - for each Comment: the resolved state, the deleted state, and the raw body
   - the Tasks with their state
   - the Reviewer Verdict of each participant
 - The verb follows all pages.
-- When a fetch fails or stops early, the snapshot marks that part of that PullRequest as incomplete. It never shows a partial list as complete.
+- When a fetch fails, the snapshot marks that part of that PullRequest as incomplete. It never shows a partial list as complete.
+- With an incomplete part, the verb still prints the snapshot and saves it with `--out`. Then it exits with a non-zero status.
 - The text output is compact and uses the Comment block of ticket 01. `--json` gives the complete structure.
 - `--out PATH` saves the JSON snapshot for ticket 05. The JSON has a format version, so ticket 05 can refuse a file in an unknown format.
 
@@ -40,11 +40,12 @@ The client already has the parts. `getPullRequest` in `src/bitbucket/client.zig`
 
 - [ ] A test with `FakeHttpClient` checks that one command reads a snapshot of two PullRequests in different Repositories.
 - [ ] For each PullRequest, a test checks the SourceCommit, the Threads with their Replies, the Tasks, and the Reviewer Verdicts.
-- [ ] A test checks that the snapshot keeps the raw body of a Comment byte for byte.
-- [ ] A test checks that a failed page fetch marks that part of the PullRequest as incomplete. The verb then fails with a non-zero exit.
+- [ ] A test checks the id, author, CommentScope, ScopeState, resolved state, and deleted state of each Comment. It includes a Deleted Comment.
+- [ ] A test checks that the JSON output keeps the raw body of a Comment byte for byte.
+- [ ] A test checks that a failed page fetch marks that part of the PullRequest as incomplete. The verb prints and saves the marked snapshot, and then exits with a non-zero status.
 - [ ] A test checks that `--out PATH` writes the JSON snapshot with its format version.
 - [ ] A test checks that the verb sends only GET requests.
-- [ ] The verb has a row in `src/api/cli.zig`. The help and `skills/bbr/VERBS.md` describe the verb.
+- [ ] The verb has a row in `src/api/cli.zig`. The help and `skills/bbr/VERBS.md` describe the verb. The tests `every verb's help usage shows exactly the flags of its row` and `skills/bbr/VERBS.md lists every bbr api verb once` check them.
 - [ ] `zig build test` passes.
 
 ## Triage
@@ -67,5 +68,7 @@ Changes:
 - The snapshot now holds the deleted state of each Comment, because ticket 05 reports deleted Comments.
 - The JSON now has a format version for ticket 05.
 - The ticket now uses the glossary terms SourceCommit, CommentScope, ScopeState, and Thread.
-- Each criterion now names a test.
+- Each test criterion now names its test.
+- The incomplete case now prints and saves the snapshot before the non-zero exit.
+- The session titles of the retro are gone.
 - The new verb file and its tests go in `src/api/`.

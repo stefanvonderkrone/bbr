@@ -16,7 +16,7 @@ Add `--since PATH` to the snapshot verb of ticket 04. `PATH` is a JSON snapshot 
 - edited Comments, with the old and the new body
 - Threads that someone resolved or reopened
 - Comments that someone deleted, or whose ScopeState changed
-- new Tasks, and Tasks whose state changed
+- new Tasks, deleted Tasks, and Tasks whose state or content changed
 - changed Reviewer Verdicts
 - a changed SourceCommit
 
@@ -27,7 +27,8 @@ These rules apply:
 - With `--since` and no PullRequest pairs, the verb reads the pairs from the saved snapshot.
 - A PullRequest that is not in the saved snapshot shows all its content as new.
 - `--since` and `--out` can go in the same call. The verb then saves the new snapshot after the report.
-- A saved snapshot with an unknown format version fails before a request.
+- When the new snapshot is incomplete, `--out` does not replace the file that `--since` names. So a failed fetch cannot overwrite a complete snapshot.
+- A missing or unreadable saved snapshot, or one with an unknown format version, fails before a request.
 
 ## Acceptance criteria
 
@@ -36,7 +37,8 @@ These rules apply:
 - [ ] A test checks that an incomplete part on either side is named as not compared, and not shown as unchanged.
 - [ ] A test checks that `--since` with no pairs reads the pairs from the saved snapshot.
 - [ ] A test checks that `--since PATH --out PATH` reports against the old file and then writes the new snapshot.
-- [ ] A test checks that an unknown format version fails before a request.
+- [ ] A test checks that an incomplete new snapshot does not replace the file that `--since` names.
+- [ ] A test checks that a missing file and an unknown format version each fail before a request.
 - [ ] A test checks the report with `--json`.
 - [ ] The tests are in the `src/api/` file of the snapshot verb.
 - [ ] The help and `skills/bbr/VERBS.md` describe `--since`.
@@ -49,4 +51,4 @@ Triaged on 2026-12-06 as `ready-for-agent`. The scope is clear after ticket 04, 
 - The ticket stays blocked by 04, because it needs the snapshot verb and its JSON format.
 - The flag is `--since`. Its name does not depend on the verb name that ticket 04 asks for.
 - `--since` and `--out` in one call let an agent check and save in one command. The same `PATH` can be the input and the output, because the verb reads the old file first.
-- Changes: the ticket now adds the rules for the pairs, for a new PullRequest, for `--out`, and for the format version. Each criterion now names a test. The ticket now uses the glossary terms Thread, Reply, ScopeState, and SourceCommit.
+- Changes: the ticket now adds the rules for the pairs, for a new PullRequest, for `--out`, and for the format version. Each test criterion now names its test. An incomplete new snapshot no longer overwrites the saved file. Deleted Tasks and Task content changes are now in the report. The ticket now uses the glossary terms Thread, Reply, ScopeState, and SourceCommit.
