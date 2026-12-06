@@ -1,5 +1,4 @@
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -453,14 +452,13 @@ QUEUE = "\n".join((
 
 
 class OutOfMemoryMessageTest(unittest.TestCase):
-    def check(self, text, baseline=""):
+    def check(self, text):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "src/tui/presentation.zig"
             source.parent.mkdir(parents=True)
             source.write_text(text)
             (root / "tools").mkdir()
-            (root / checker.OOM_BASELINE).write_text(baseline)
             return list(checker.violations(root))
 
     def test_old_accepted_disclosure_without_a_record_is_rejected(self):
@@ -612,35 +610,60 @@ class OutOfMemoryMessageTest(unittest.TestCase):
                 self.assertEqual(len(found), 1)
                 self.assertIn("queueRefresh shows out_of_memory", found[0])
 
-    def test_a_baseline_site_is_allowed_and_a_new_site_in_its_function_is_rejected(self):
-        baseline = "1 src/tui/presentation.zig queueRefresh\n"
-        self.assertEqual(self.check(presentation(RECORDING, QUEUE), baseline), [])
-        second = QUEUE.replace("        self.prepare();\n", "        if (!self.prepare()) self.showError(.out_of_memory);\n")
-        found = self.check(presentation(RECORDING, second), baseline)
+    def test_every_bare_site_is_rejected(self):
+        found = self.check(presentation(RECORDING, QUEUE))
         self.assertEqual(len(found), 1)
-        self.assertIn("Found 2, allowed 1, at lines 13, 15.", found[0])
+        self.assertIn("src/tui/presentation.zig:15: queueRefresh shows out_of_memory without a record.", found[0])
 
-    def test_a_stale_baseline_entry_is_rejected(self):
-        found = self.check(presentation(RECORDING), "1 src/tui/presentation.zig queueRefresh\n")
-        self.assertEqual(len(found), 1)
-        self.assertIn("queueRefresh shows out_of_memory without a record. Found 0, allowed 1.", found[0])
-        self.assertIn(f"Lower its count in {checker.OOM_BASELINE} to 0.", found[0])
-
-    def test_a_site_moves_inside_its_function_but_not_to_another_function(self):
-        baseline = "1 src/tui/presentation.zig queueRefresh\n"
-        moved = "\n".join((
+    def test_a_fixed_site_does_not_hide_a_new_site_in_its_function(self):
+        swapped = "\n".join((
             "    fn queueRefresh(self: *Presentation) void {",
+            "        if (!self.prepare()) self.showError(.out_of_memory);",
             "        self.commands.ensureUnusedCapacity(self.allocator, 1) catch |err| switch (err) {",
-            "            error.OutOfMemory => self.showError(.out_of_memory),",
+            "            error.OutOfMemory => self.failDroppedInput(err, @src()),",
             "        };",
-            "        self.prepare();",
             "    }",
         ))
-        self.assertEqual(self.check(presentation(RECORDING, moved), baseline), [])
-        found = self.check(presentation(RECORDING, QUEUE.replace("queueRefresh", "queueRecoveryCheck")), baseline)
-        self.assertEqual(len(found), 2)
-        self.assertIn("queueRecoveryCheck shows out_of_memory without a record. Found 1, allowed 0", found[0])
-        self.assertIn("queueRefresh shows out_of_memory without a record. Found 0, allowed 1.", found[1])
+        found = self.check(presentation(RECORDING, swapped))
+        self.assertEqual(len(found), 1)
+        self.assertIn("src/tui/presentation.zig:13: queueRefresh shows out_of_memory without a record.", found[0])
+
+    def test_the_worker_marker_exempts_the_sites_of_its_own_call(self):
+        handler = "\n".join((
+            "    fn acceptLoadedSession(self: *Presentation, completed: SessionLoaded, replacement: Replacement, err: anyerror) void {",
+            "        const recorded = completed.worker_record orelse return;",
+            "        switch (err) {",
+            "            error.OutOfMemory => self.showWorkerFailure(recorded, .{ .replacement = .{ .replacement = replacement, .err = .out_of_memory } }),",
+            "            else => self.showWorkerFailure(recorded, .{",
+            "                .action = .out_of_memory,",
+            "            }),",
+            "        }",
+            "    }",
+        ))
+        self.assertEqual(self.check(presentation(RECORDING, handler)), [])
+
+    def test_the_worker_marker_declaration_is_not_a_call(self):
+        method = "\n".join((
+            "    fn showWorkerFailure(self: *Presentation, recorded: RecordedFailure, failure: WorkerFailure) void {",
+            "        switch (failure) {",
+            "            .action => |err| self.showError(err),",
+            "        }",
+            "    }",
+        ))
+        self.assertEqual(self.check(presentation(RECORDING, method)), [])
+
+    def test_the_worker_marker_covers_only_its_own_call(self):
+        handler = "\n".join((
+            "    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {",
+            "        const recorded = completed.worker_record orelse return;",
+            "        self.showWorkerFailure(recorded, .{ .action = .out_of_memory });",
+            "        self.showError(.out_of_memory);",
+            "    }",
+        ))
+        found = self.check(presentation(RECORDING, handler))
+        self.assertEqual(len(found), 1)
+        self.assertIn("src/tui/presentation.zig:15: acceptFileEnrichment shows out_of_memory without a record.", found[0])
+
 
     def test_each_call_of_a_wrapper_is_a_site_and_its_body_is_not(self):
         wrappers = "\n".join((
@@ -663,8 +686,9 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "const Rest = struct {",
         ))
         found = self.check(presentation(RECORDING, wrappers))
-        self.assertEqual(len(found), 1)
-        self.assertIn("openReviewSearchOccurrence shows out_of_memory without a record. Found 3, allowed 0, at lines 17, 19, 20.", found[0])
+        self.assertEqual(len(found), 3)
+        for message, line in zip(found, (17, 19, 20)):
+            self.assertIn(f"src/tui/presentation.zig:{line}: openReviewSearchOccurrence shows out_of_memory without a record.", message)
 
     def test_a_struct_return_type_is_not_the_body(self):
         method = "\n".join((
@@ -687,57 +711,6 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "}",
         ))
         self.assertEqual(self.check(text), [])
-
-
-class WriteOutOfMemoryBaselineTest(unittest.TestCase):
-    """The writer only lowers counts, so a fix cannot hide a new site in another function."""
-
-    def write(self, text, baseline=None):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source = root / "src/tui/presentation.zig"
-            source.parent.mkdir(parents=True)
-            source.write_text(text, encoding="utf-8")
-            (root / "tools").mkdir()
-            path = root / checker.OOM_BASELINE
-            if baseline is not None:
-                path.write_text(baseline, encoding="utf-8")
-            result = subprocess.run(
-                [sys.executable, str(ROOT / "tools/check_diagnostics.py"), "--write-oom-baseline", str(root)],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                timeout=60,
-            )
-            stored = path.read_text(encoding="utf-8") if path.exists() else None
-            return result, stored
-
-    def test_an_increase_is_rejected_and_the_file_is_unchanged(self):
-        baseline = "1 src/tui/presentation.zig queueRefresh\n"
-        second = QUEUE.replace("        self.prepare();\n", "        if (!self.prepare()) self.showError(.out_of_memory);\n")
-        result, stored = self.write(presentation(RECORDING, second), baseline)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(stored, baseline)
-        self.assertIn("src/tui/presentation.zig queueRefresh", result.stderr)
-
-    def test_a_new_function_is_rejected_when_another_function_is_fixed(self):
-        baseline = "1 src/tui/presentation.zig queueRefresh\n"
-        result, stored = self.write(presentation(RECORDING, ACCEPTED_DISCLOSURE), baseline)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(stored, baseline)
-        self.assertIn("src/tui/presentation.zig acceptAcceptedDisclosure", result.stderr)
-        self.assertNotIn("queueRefresh", result.stderr)
-
-    def test_a_decrease_is_written(self):
-        baseline = "2 src/tui/presentation.zig queueRefresh\n1 src/tui/presentation.zig acceptAcceptedDisclosure\n"
-        result, stored = self.write(presentation(RECORDING, QUEUE), baseline)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([line for line in stored.splitlines() if not line.startswith("#")], ["1 src/tui/presentation.zig queueRefresh"])
-
-    def test_a_missing_baseline_is_created(self):
-        result, stored = self.write(presentation(RECORDING, QUEUE))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([line for line in stored.splitlines() if not line.startswith("#")], ["1 src/tui/presentation.zig queueRefresh"])
 
 
 if __name__ == "__main__":
