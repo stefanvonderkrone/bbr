@@ -9509,6 +9509,7 @@ pub const Presentation = struct {
         };
         const results = self.allocator.alloc(ReviewSearchResult, batch.occurrences.len) catch |err| switch (err) {
             error.OutOfMemory => {
+                self.reportFailure(.review_search, .prepare, err, @src());
                 batch.deinit(self.allocator);
                 std.heap.page_allocator.free(ranges);
                 self.rollbackReviewSearchQuery(published);
@@ -9764,10 +9765,7 @@ pub const Presentation = struct {
         const published = self.published orelse return;
         if (published.buffer_search.input) |*input| if (input.restoring_review_disclosures and !input.pending) {
             self.queueBufferSearchOpening(published, input.saved_expanded_disclosures) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.buffer_search, .admission, err, @src()),
             };
             input.pending = true;
         };
@@ -12076,8 +12074,7 @@ pub const Presentation = struct {
                 const command = PostDraft.create(self.allocator, durable.key, draft.*, post) catch |err| switch (err) {
                     error.OutOfMemory => {
                         durable.phase = .recovery_check_paused;
-                        self.showError(.out_of_memory);
-                        return;
+                        return self.failAction(.submission, .prepare, err, @src());
                     },
                 };
                 command.operation_id = durable.operation_id;
@@ -13147,7 +13144,7 @@ pub const Presentation = struct {
                         if (current.review_search.open) {
                             if (reviewSearchOpeningFile(&current.review_search) == completed.file_index)
                                 current.review_search.opening_source = false;
-                            self.showError(.out_of_memory);
+                            self.showWorkerFailure(.{ .action = .out_of_memory });
                         } else {
                             self.requestShutdown();
                             self.fatal_error = .file_enrichment_out_of_memory;
@@ -13823,11 +13820,11 @@ pub const Presentation = struct {
                         durable.destroy();
                     }
                 };
-                self.failReplacement(replacement, switch (err) {
-                    error.OutOfMemory => .out_of_memory,
-                    error.Timeout => .session_load_timed_out,
-                    else => .session_load_failed,
-                });
+                switch (err) {
+                    error.OutOfMemory => self.showWorkerFailure(.{ .replacement = .{ .replacement = replacement, .err = .out_of_memory } }),
+                    error.Timeout => self.failReplacement(replacement, .session_load_timed_out),
+                    else => self.failReplacement(replacement, .session_load_failed),
+                }
             },
             .loaded => |session| {
                 self.queueCandidateSession(session, replacement.intent, replacement.key) catch |err| {
@@ -13844,6 +13841,24 @@ pub const Presentation = struct {
     /// Ends a replacement with an error. A completion input bumps no
     /// revision in `dispatch`, so this bump repaints `replacement_error`, and
     /// a pending-replacement notice must not outlive its replacement.
+    /// A message of a worker failure, and where it shows.
+    const WorkerFailure = union(enum) {
+        action: ActionError,
+        replacement: struct { replacement: Replacement, err: ReplacementError },
+    };
+
+    /// Shows a worker failure that `recordFailures` in
+    /// `presentation_runtime.zig` recorded at the worker boundary, so it
+    /// writes no second record. `tools/check_diagnostics.py` accepts its
+    /// `out_of_memory` only in a completion handler, a function whose name
+    /// starts with `accept`.
+    fn showWorkerFailure(self: *Presentation, failure: WorkerFailure) void {
+        switch (failure) {
+            .action => |err| self.showError(err),
+            .replacement => |shown| self.failReplacement(shown.replacement, shown.err),
+        }
+    }
+
     fn failReplacement(self: *Presentation, replacement: Replacement, err: ReplacementError) void {
         if (replacement.cause == .reconciliation) self.finishReviewerVerdictReconciliation(replacement.key);
         self.replacement = null;
@@ -13941,11 +13956,17 @@ pub const Presentation = struct {
         }
         var disclosures: std.ArrayList(buffer_mod.DisclosureKey) = .empty;
         disclosures.appendSlice(self.allocator, candidate.disclosure_keys.items()) catch |err| switch (err) {
-            error.OutOfMemory => return self.failReplacement(replacement, .out_of_memory),
+            error.OutOfMemory => {
+                self.reportFailure(.session_load, .prepare, err, @src());
+                return self.failReplacement(replacement, .out_of_memory);
+            },
         };
         defer disclosures.deinit(self.allocator);
         const owned_location = if (location) |target| target.clone(candidate.review_arena.allocator()) catch |err| switch (err) {
-            error.OutOfMemory => return self.failReplacement(replacement, .out_of_memory),
+            error.OutOfMemory => {
+                self.reportFailure(.session_load, .prepare, err, @src());
+                return self.failReplacement(replacement, .out_of_memory);
+            },
         } else null;
         candidate.expanded_disclosures = disclosures;
         disclosures = .empty;
@@ -32001,9 +32022,11 @@ const ActionRecord = struct {
 
 /// Fails each allocation of an Action in turn, in a fresh Presentation,
 /// until the Action runs without a failure or `Case.done` is true. Each
-/// failure must show `out_of_memory`, or one of `Case.messages`, and have
-/// exactly one record of `error.OutOfMemory`. Returns the record of each
-/// failure in order.
+/// failure must show `out_of_memory`, one of `Case.messages`, or what
+/// `Case.showsFailure` checks, and have exactly one record of
+/// `error.OutOfMemory`. With `Case.quiet_fallbacks`, a failure that shows
+/// nothing must also record nothing. Returns the record of each failure in
+/// order.
 fn sweepActionAllocations(comptime Case: type, records: []ActionRecord) ![]ActionRecord {
     var count: usize = 0;
     var offset: usize = 0;
@@ -32028,8 +32051,16 @@ fn sweepActionAllocations(comptime Case: type, records: []ActionRecord) ![]Actio
         try Case.run(&presentation);
         failing.fail_index = std.math.maxInt(usize);
         if (!failing.has_induced_failure or (@hasDecl(Case, "done") and Case.done(&presentation))) break;
-        const shown = presentation.projection().action_error orelse return error.TestExpectedMessage;
-        if (@hasDecl(Case, "messages")) try testing.expect(std.mem.indexOfScalar(ActionError, Case.messages, shown) != null) else try testing.expectEqual(ActionError.out_of_memory, shown);
+        if (@hasDecl(Case, "quiet_fallbacks") and presentation.projection().action_error == null) {
+            try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+            continue;
+        }
+        if (@hasDecl(Case, "showsFailure")) {
+            try testing.expect(Case.showsFailure(&presentation));
+        } else {
+            const shown = presentation.projection().action_error orelse return error.TestExpectedMessage;
+            if (@hasDecl(Case, "messages")) try testing.expect(std.mem.indexOfScalar(ActionError, Case.messages, shown) != null) else try testing.expectEqual(ActionError.out_of_memory, shown);
+        }
         const command = presentation.takeCommand() orelse return error.TestExpectedRecord;
         try testing.expect(command == .report_diagnostic);
         try testing.expectEqual(error.OutOfMemory, command.report_diagnostic.cause.zig);
@@ -32805,6 +32836,132 @@ test "diagnostics a POST launch retry allocation failure records the Submission 
             try presentation.dispatch(.{ .action = .submit });
         }
     }, .submission, .prepare);
+}
+
+test "diagnostics a failed File Enrichment from the worker shows out_of_memory with no second record" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try openTestReviewSourceSearchWith(&store, testing.allocator, 2, .{ .diagnostic_state = .on });
+    defer presentation.deinit();
+    var taken = while (presentation.takeCommand()) |next| {
+        var command = next;
+        if (command == .enrich_file and !command.enrich_file.speculative) break command;
+        command.deinit();
+    } else return error.TestExpectedEnrichment;
+    defer taken.deinit();
+    const enrich = taken.enrich_file;
+    try presentation.dispatch(.{ .file_enrichment_completed = .{
+        .command_id = enrich.command_id,
+        .work_id = enrich.work_id,
+        .session_epoch = enrich.session_epoch,
+        .file_index = enrich.file_index,
+        .outcome = .{ .failed = .out_of_memory },
+    } });
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+}
+
+test "diagnostics a failed Session load from the worker shows out_of_memory with no second record" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try initActionRecordTest(testing.allocator, &store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .refresh });
+    const load = presentation.takeCommand().?.load_session;
+    try presentation.dispatch(.{ .session_loaded = .{ .command_id = load.command_id, .intent = load.intent, .outcome = .{ .failed = error.OutOfMemory } } });
+    try testing.expectEqual(@as(?ReplacementError, .out_of_memory), presentation.projection().replacement_error);
+    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+}
+
+test "diagnostics a Buffer Search accept allocation failure after a failed opening build records the build admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try revealTemporaryReviewFold(presentation);
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+            const job = presentation.takeCommand().?.build_buffer_disclosure;
+            job.failed = true;
+            try presentation.dispatch(.{ .buffer_disclosure_built = job });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+        }
+    }, .buffer_search, .admission);
+}
+
+test "diagnostics a Review Search result allocation failure records the Review Search preparation once" {
+    try expectActionAllocationRecords(struct {
+        // `refreshCodeVisibility` drops a failed preview projection and shows nothing.
+        const quiet_fallbacks = {};
+        var scanned: BufferSearchScanned = undefined;
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return openTestReviewSourceSearchWith(store, allocator, 2, .{ .diagnostic_state = .on });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "e" } });
+            while (presentation.takeCommand()) |next| {
+                var command = next;
+                switch (command) {
+                    .build_buffer_disclosure => |build| {
+                        build.build();
+                        try presentation.dispatch(.{ .buffer_disclosure_built = build });
+                    },
+                    .scan_buffer_search => |*scan| {
+                        defer command.deinit();
+                        scanned = executeBufferSearchScan(testing.allocator, scan);
+                        try testing.expect(presentation.published.?.review_search.pending);
+                        return;
+                    },
+                    else => command.deinit(),
+                }
+            }
+            return error.TestExpectedScan;
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .buffer_search_scanned = scanned });
+        }
+    }, .review_search, .prepare);
+}
+
+test "diagnostics a prepared Session allocation failure records the Session preparation once" {
+    try expectActionAllocationRecords(struct {
+        var job: *PrepareSession = undefined;
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 2, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try moveToRow(presentation, findDisclosureRow(presentation.projection().review.?.buffer.rows, .{ .resolved_thread = 1 }).?);
+            try presentation.dispatch(.{ .action = .toggle_disclosure });
+            try completeDisclosureBuild(presentation);
+            try presentation.dispatch(.{ .action = .down });
+            try presentation.dispatch(.{ .action = .down });
+            try presentation.dispatch(.{ .action = .refresh });
+            const load = presentation.takeCommand().?.load_session;
+            try presentation.dispatch(.{ .session_loaded = .{ .command_id = load.command_id, .intent = load.intent, .outcome = .{ .loaded = try testDisclosureSession(testing.allocator, 1) } } });
+            while (presentation.takeCommand()) |next| {
+                var command = next;
+                if (command == .prepare_session) {
+                    job = command.prepare_session;
+                    job.build();
+                    // A review location inside the expanded Thread makes the
+                    // candidate copy its disclosures.
+                    try testing.expect(job.candidate.?.disclosure_keys.items().len > 0);
+                    return;
+                }
+                command.deinit();
+            }
+            return error.TestExpectedCandidate;
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .session_prepared = job });
+        }
+        fn showsFailure(presentation: *Presentation) bool {
+            return presentation.projection().replacement_error == .out_of_memory;
+        }
+    }, .session_load, .prepare);
 }
 
 test "M21 kernel dropped Selected Version enrichment retries and restores the reading location" {
