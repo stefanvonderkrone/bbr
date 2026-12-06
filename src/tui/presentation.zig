@@ -8030,10 +8030,7 @@ pub const Presentation = struct {
             return;
         };
         const durable = self.allocator.create(DurableCommentDelete) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.mutation, .prepare, err, @src()),
         };
         durable.* = .{
             .allocator = self.allocator,
@@ -8044,8 +8041,7 @@ pub const Presentation = struct {
         const command = DeleteComment.create(self.allocator, published.key, comment_id) catch |err| switch (err) {
             error.OutOfMemory => {
                 durable.destroy();
-                self.showError(.out_of_memory);
-                return;
+                return self.failAction(.mutation, .prepare, err, @src());
             },
         };
         self.delete_confirmation = null;
@@ -8789,29 +8785,21 @@ pub const Presentation = struct {
         self.cancelQueuedViewBuild(published);
         if (state.corpus == null) {
             const corpus = published.reviewSearchCorpus() catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.reportFailure(.review_search, .prepare, err, @src());
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
             state.corpus = corpus;
             state.candidate_count = corpus.candidates.len;
         }
         if (state.source_scans == null) {
             state.source_scans = self.allocator.alloc(SourceScan, published.session.diff.files.len) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
             @memset(state.source_scans.?, .unscanned);
             state.acquired = self.allocator.alloc(bool, published.session.diff.files.len) catch |err| switch (err) {
                 error.OutOfMemory => {
                     self.allocator.free(state.source_scans.?);
                     state.source_scans = null;
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.reviewSearchAllocationFailed(err, @src());
                 },
             };
             state.held = self.allocator.alloc(bool, published.session.diff.files.len) catch |err| switch (err) {
@@ -8820,8 +8808,7 @@ pub const Presentation = struct {
                     self.allocator.free(state.source_scans.?);
                     state.acquired = null;
                     state.source_scans = null;
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.reviewSearchAllocationFailed(err, @src());
                 },
             };
             @memset(state.held.?, false);
@@ -8833,8 +8820,7 @@ pub const Presentation = struct {
                     state.held = null;
                     state.acquired = null;
                     state.source_scans = null;
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.reviewSearchAllocationFailed(err, @src());
                 },
             };
             @memset(state.source_candidates.?, 0);
@@ -9237,7 +9223,13 @@ pub const Presentation = struct {
 
     /// No later check retries this input, so its failure replaces the shown message.
     fn failDroppedInput(self: *Presentation, err: anyerror, comptime source: std.builtin.SourceLocation) void {
-        self.reportFailure(.completion, .admission, err, source);
+        self.failAction(.completion, .admission, err, source);
+    }
+
+    /// An Action failed to allocate. No later check does it again, so its
+    /// failure has one record and replaces the shown message.
+    fn failAction(self: *Presentation, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase, err: anyerror, comptime source: std.builtin.SourceLocation) void {
+        self.reportFailure(operation, phase, err, source);
         self.showError(.out_of_memory);
     }
 
@@ -9667,8 +9659,7 @@ pub const Presentation = struct {
     }
 
     fn reviewSearchAllocationFailed(self: *Presentation, err: anyerror, comptime source: std.builtin.SourceLocation) void {
-        self.reportFailure(.review_search, .prepare, err, source);
-        self.showError(.out_of_memory);
+        self.failAction(.review_search, .prepare, err, source);
     }
 
     fn openBufferSearch(self: *Presentation) void {
@@ -9827,10 +9818,7 @@ pub const Presentation = struct {
         const input = &(published.buffer_search.input orelse return);
         const current = if (input.query) |query| query.text else "";
         const joined = self.allocator.alloc(u8, current.len + text.len) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.buffer_search, .prepare, err, @src()),
         };
         defer self.allocator.free(joined);
         @memcpy(joined[0..current.len], current);
@@ -9854,19 +9842,21 @@ pub const Presentation = struct {
         const published = self.published orelse return;
         const input = &(published.buffer_search.input orelse return);
         if (input.restoring_review_disclosures) {
-            var query: ?search.Query = if (text.len == 0) null else search.Query.init(self.allocator, text) catch |err| {
-                self.showError(switch (err) {
-                    error.TooLong => .buffer_search_query_too_long,
-                    error.OutOfMemory => .out_of_memory,
-                    else => .buffer_search_invalid_query,
-                });
-                return;
+            var query: ?search.Query = if (text.len == 0) null else search.Query.init(self.allocator, text) catch |err| switch (err) {
+                error.OutOfMemory => return self.failAction(.buffer_search, .prepare, err, @src()),
+                error.TooLong => {
+                    self.showError(.buffer_search_query_too_long);
+                    return;
+                },
+                error.InvalidUtf8, error.Nul, error.LineEnding => {
+                    self.showError(.buffer_search_invalid_query);
+                    return;
+                },
             };
             if (!input.pending) self.queueBufferSearchOpening(published, input.saved_expanded_disclosures) catch |err| switch (err) {
                 error.OutOfMemory => {
                     if (query) |*owned| owned.deinit(self.allocator);
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.failAction(.buffer_search, .admission, err, @src());
                 },
             };
             if (input.query) |*old| old.deinit(self.allocator);
@@ -9901,6 +9891,7 @@ pub const Presentation = struct {
                 input.ranges = old_ranges;
                 input.navigation_rows = old_navigation_rows;
                 input.active = old_active;
+                self.reportFailure(.buffer_search, .admission, err, @src());
                 self.showError(normalizeActionError(err));
                 return;
             };
@@ -11290,14 +11281,12 @@ pub const Presentation = struct {
         const entry = published.sidebarEntry() orelse return;
         if (entry.identity == .directory and entry.expanded) {
             published.collapseDirectory(entry.identity.directory) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.file_tree, .prepare, err, @src()),
             };
             published.rebuildFileTree() catch |err| {
                 const path = published.collapsed_directories.pop().?;
                 published.allocator.free(path);
+                self.reportFailure(.file_tree, .prepare, err, @src());
                 self.showError(normalizeActionError(err));
             };
             return;
@@ -11385,10 +11374,7 @@ pub const Presentation = struct {
         var removed: std.ArrayList([]const u8) = .empty;
         defer removed.deinit(published.allocator);
         removed.ensureTotalCapacity(published.allocator, published.collapsed_directories.items.len) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.file_tree, .prepare, err, @src()),
         };
         var collapsed_index = published.collapsed_directories.items.len;
         while (collapsed_index > 0) {
@@ -11399,6 +11385,7 @@ pub const Presentation = struct {
         }
         published.rebuildFileTree() catch |err| {
             published.collapsed_directories.appendSliceAssumeCapacity(removed.items);
+            self.reportFailure(.file_tree, .prepare, err, @src());
             self.showError(normalizeActionError(err));
             return;
         };
@@ -12507,10 +12494,7 @@ pub const Presentation = struct {
             };
         } else if (lineAtVisualRow(published.buffer, published.cursorVisualRow().?)) |line| {
             lines.append(allocator, line) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
             };
         }
         const span = spanFromLines(lines.items, kind == .suggestion, wholeFileAnchorVersion(self.preferences, published)) catch |err| {
@@ -12526,20 +12510,14 @@ pub const Presentation = struct {
         const authored_commit = if (old_side) published.session.header.base_commit else published.session.header.source_commit;
         const anchor: bbr.review.Anchor = .{
             .path = allocator.dupe(u8, path) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
             },
             .from = span.from,
             .to = span.to,
             .start_from = span.start_from,
             .start_to = span.start_to,
             .commit = allocator.dupe(u8, authored_commit) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
             },
         };
         const noun = if (kind == .suggestion) "Suggest on" else "Comment on";
@@ -12549,16 +12527,10 @@ pub const Presentation = struct {
             std.fmt.allocPrint(allocator, "{s} {s}:{d}-{d}", .{ noun, path, first, bottom })
         else
             std.fmt.allocPrint(allocator, "{s} {s}:{d}", .{ noun, path, bottom })) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
         };
         const snapshot = if (!published.key.isRemote()) captureAnchorSnapshot(allocator, file, lines.items) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
         } else null;
         published.composer = Composer.init(allocator, .{
             .kind = kind,
@@ -12573,23 +12545,20 @@ pub const Presentation = struct {
                 if (index > 0) seed.append(allocator, '\n') catch |err| switch (err) {
                     error.OutOfMemory => {
                         published.composer = null;
-                        self.showError(.out_of_memory);
-                        return;
+                        return self.failAction(.composer, .prepare, err, @src());
                     },
                 };
                 seed.appendSlice(allocator, line.text) catch |err| switch (err) {
                     error.OutOfMemory => {
                         published.composer = null;
-                        self.showError(.out_of_memory);
-                        return;
+                        return self.failAction(.composer, .prepare, err, @src());
                     },
                 };
             }
             published.composer.?.seed(seed.items) catch |err| switch (err) {
                 error.OutOfMemory => {
                     published.composer = null;
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.failAction(.composer, .prepare, err, @src());
                 },
             };
         }
@@ -13285,10 +13254,7 @@ pub const Presentation = struct {
             return;
         };
         const durable = self.allocator.create(DurableCommentEdit) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.mutation, .prepare, err, @src()),
         };
         durable.* = .{
             .allocator = self.allocator,
@@ -13298,16 +13264,14 @@ pub const Presentation = struct {
             .body = self.allocator.dupe(u8, body) catch |err| switch (err) {
                 error.OutOfMemory => {
                     self.allocator.destroy(durable);
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.failAction(.mutation, .prepare, err, @src());
                 },
             },
         };
         const command = UpdateComment.create(self.allocator, published.key, comment_id, body) catch |err| switch (err) {
             error.OutOfMemory => {
                 durable.destroy();
-                self.showError(.out_of_memory);
-                return;
+                return self.failAction(.mutation, .prepare, err, @src());
             },
         };
         published.composer.?.deinit();
@@ -13432,18 +13396,14 @@ pub const Presentation = struct {
         };
         if (target.remove == null) target.add.append(key);
         const job = self.queueAcceptedDisclosure(published, target, null, .general, null) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.buffer_build, .admission, err, @src()),
         };
         if (saved) |keys| {
             job.review_saved_disclosures = DisclosureKeys.create(keys) catch |err| switch (err) {
                 error.OutOfMemory => {
                     var queued = self.commands.pop().?;
                     queued.deinit();
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.failAction(.buffer_build, .admission, err, @src());
                 },
             };
         }
@@ -13505,9 +13465,7 @@ pub const Presentation = struct {
     fn yank(self: *Presentation, published: *Published, count: usize) void {
         if (published.navigation.selection()) |selection| {
             self.yankSelection(published, selection) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                },
+                error.OutOfMemory => self.failAction(.clipboard, .prepare, err, @src()),
             };
             return;
         }
@@ -13539,10 +13497,7 @@ pub const Presentation = struct {
                 break;
             };
             if (!duplicate) candidates.append(self.allocator, candidate) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.clipboard, .prepare, err, @src()),
             };
         }
         if (candidates.items.len == 0) {
@@ -13555,16 +13510,10 @@ pub const Presentation = struct {
         defer bytes.deinit(self.allocator);
         for (candidates.items, 0..) |candidate, index| {
             if (index > 0) bytes.append(self.allocator, '\n') catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.clipboard, .prepare, err, @src()),
             };
             bytes.appendSlice(self.allocator, candidate.line.text) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.clipboard, .prepare, err, @src()),
             };
         }
         self.queueClipboard(published, bytes.items);
@@ -13615,24 +13564,18 @@ pub const Presentation = struct {
 
     fn queueClipboard(self: *Presentation, published: *Published, text: []const u8) void {
         const command = self.allocator.create(ClipboardCopy) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.clipboard, .prepare, err, @src()),
         };
         const owned = self.allocator.dupe(u8, text) catch |err| switch (err) {
             error.OutOfMemory => {
                 self.allocator.destroy(command);
-                self.showError(.out_of_memory);
-                return;
+                return self.failAction(.clipboard, .prepare, err, @src());
             },
         };
         command.* = .{ .allocator = self.allocator, .text = owned };
         self.commands.append(self.allocator, .{ .copy_clipboard = command }) catch |err| {
-            self.reportFailure(.clipboard, .admission, err, @src());
             command.destroy();
-            self.showError(.out_of_memory);
-            return;
+            return self.failAction(.clipboard, .admission, err, @src());
         };
         published.navigation.clearMark();
         self.clearError();
@@ -32030,6 +31973,263 @@ fn expectCompletionAllocationRecord(presentation: *Presentation) !void {
     try testing.expectEqual(bbr.diagnostic.Phase.admission, failure.phase);
     try testing.expectEqual(error.OutOfMemory, failure.cause.zig);
     try testing.expect(presentation.takeCommand() == null);
+}
+
+const ActionRecord = struct {
+    operation: bbr.diagnostic.Operation,
+    phase: bbr.diagnostic.Phase,
+};
+
+/// Fails each allocation of an Action in turn, in a fresh Presentation,
+/// until the Action runs without a failure or `Case.done` is true. Each
+/// failure must show `out_of_memory` and have exactly one record of
+/// `error.OutOfMemory`. Returns the record of each failure in order.
+fn sweepActionAllocations(comptime Case: type, records: []ActionRecord) ![]ActionRecord {
+    var count: usize = 0;
+    var offset: usize = 0;
+    while (true) : (offset += 1) {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var failing = testing.FailingAllocator.init(testing.allocator, .{});
+        var presentation = try Case.init(failing.allocator(), &store);
+        defer presentation.deinit();
+        try Case.setup(&presentation);
+        try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+        if (@hasDecl(Case, "empty_queue")) {
+            presentation.commands.deinit(presentation.allocator);
+            presentation.commands = .empty;
+        }
+        failing.fail_index = failing.alloc_index + offset;
+        try Case.run(&presentation);
+        failing.fail_index = std.math.maxInt(usize);
+        if (!failing.has_induced_failure or (@hasDecl(Case, "done") and Case.done(&presentation))) break;
+        try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+        const command = presentation.takeCommand() orelse return error.TestExpectedRecord;
+        try testing.expect(command == .report_diagnostic);
+        try testing.expectEqual(error.OutOfMemory, command.report_diagnostic.cause.zig);
+        try testing.expect(presentation.takeCommand() == null);
+        records[count] = .{ .operation = command.report_diagnostic.operation, .phase = command.report_diagnostic.phase };
+        count += 1;
+    }
+    try testing.expect(count > 0);
+    return records[0..count];
+}
+
+/// Each allocation failure of the Action of `Case` has one record of
+/// `operation` and `phase`.
+fn expectActionAllocationRecords(comptime Case: type, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase) !void {
+    var buffer: [64]ActionRecord = undefined;
+    try expectActionRecords(try sweepActionAllocations(Case, &buffer), operation, phase);
+}
+
+fn expectActionRecords(records: []const ActionRecord, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase) !void {
+    for (records) |record| try testing.expectEqual(ActionRecord{ .operation = operation, .phase = phase }, record);
+}
+
+/// The mutation reserves its command slot first, so the first allocation
+/// failure of an empty queue is a command admission. Each later failure is
+/// in the preparation of the mutation.
+fn expectMutationAllocationRecords(comptime Case: type) !void {
+    var buffer: [64]ActionRecord = undefined;
+    const records = try sweepActionAllocations(Case, &buffer);
+    try expectActionRecords(records[0..1], .completion, .admission);
+    try testing.expect(records.len > 1);
+    try expectActionRecords(records[1..], .mutation, .prepare);
+}
+
+/// Each allocation failure of the clipboard copy of `Case` has one record.
+/// The copy prepares its text and then queues the command, so only the
+/// last failure is in the admission phase.
+fn expectClipboardAllocationRecords(comptime Case: type) !void {
+    var buffer: [64]ActionRecord = undefined;
+    const records = try sweepActionAllocations(Case, &buffer);
+    try expectActionRecords(records[0 .. records.len - 1], .clipboard, .prepare);
+    try expectActionRecords(records[records.len - 1 ..], .clipboard, .admission);
+}
+
+fn initActionRecordTest(allocator: Allocator, store: *bbr.review.InMemoryStore, session: *session_mod.Session, comments_collapsed_rows: usize, geometry: frame_mod.Geometry) !Presentation {
+    return Presentation.init(allocator, .{ .reviews = store.store(), .comments_collapsed_rows = comments_collapsed_rows }, .{
+        .diagnostic_state = .on,
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
+        .geometry = geometry,
+    });
+}
+
+fn cursorToTestSourceRow(presentation: *Presentation) !void {
+    for (presentation.projection().review.?.frame.visual_rows, 0..) |row, index| if (row.yank_candidates.new != null)
+        return moveToRow(presentation, index);
+    return error.TestExpectedSourceRow;
+}
+
+test "diagnostics an inline Composer allocation failure records the composer preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testSession(testing.allocator, 1, 'a'), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            for (presentation.projection().review.?.buffer.rows, 0..) |row, index| switch (row) {
+                .line => |line| if (line.line.new_no != 0) return moveToRow(presentation, index),
+                else => {},
+            };
+            return error.TestExpectedAddedLine;
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .suggest });
+        }
+    }, .composer, .prepare);
+}
+
+test "diagnostics a Review Search opening allocation failure records the Review Search preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testManyFileSession(testing.allocator, 1, 4), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .open_review_search });
+        }
+        fn done(presentation: *Presentation) bool {
+            return presentation.projection().review_search != null;
+        }
+    }, .review_search, .prepare);
+}
+
+test "diagnostics a yank allocation failure records the clipboard preparation or queue once" {
+    inline for ([_]bool{ false, true }) |selected| try expectClipboardAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToTestSourceRow(presentation);
+            if (selected) try presentation.dispatch(.{ .action = .toggle_select }) else try presentation.dispatch(.{ .push_count_digit = 3 });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .yank });
+        }
+    });
+}
+
+test "diagnostics a published Comment edit allocation failure records the mutation preparation once" {
+    try expectMutationAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testCommentSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToCommentCard(presentation, 99);
+            try presentation.dispatch(.{ .action = .edit_review_item });
+            try presentation.dispatch(.{ .composer = .{ .insert = try TextChunk.init(" edited") } });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .composer = .save });
+        }
+    });
+}
+
+test "diagnostics a published Comment delete allocation failure records the mutation preparation once" {
+    try expectMutationAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testCommentThreadSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToCommentCard(presentation, 99);
+            try presentation.dispatch(.{ .action = .delete_review_item });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .delete_confirmation = .confirm });
+        }
+    });
+}
+
+test "diagnostics a File Tree allocation failure records the File Tree preparation once" {
+    for ([_]bool{ false, true }) |reveal| {
+        const Cases = struct {
+            fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+                const session = try testDirectorySession(testing.allocator, 1);
+                @constCast(session.diff.files)[0].old_path = "src/nested/a.zig";
+                @constCast(session.diff.files)[0].new_path = "src/nested/a.zig";
+                return initActionRecordTest(allocator, store, session, 9, .{ .cols = 80, .rows = 8 });
+            }
+            fn collapseAll(presentation: *Presentation) !void {
+                try presentation.dispatch(.{ .action = .focus_next_pane });
+                for (0..4) |_| try presentation.dispatch(.{ .action = .left });
+                try testing.expectEqual(@as(usize, 1), presentation.projection().review.?.frame.file_tree.entries.len);
+            }
+        };
+        if (reveal) try expectActionAllocationRecords(struct {
+            const init = Cases.init;
+            fn setup(presentation: *Presentation) !void {
+                try Cases.collapseAll(presentation);
+                try presentation.dispatch(.{ .action = .focus_next_pane });
+                try presentation.dispatch(.{ .action = .open_file_finder });
+                try presentation.dispatch(.{ .key = .{ .codepoint = 'n', .text = "nested" } });
+            }
+            fn run(presentation: *Presentation) !void {
+                try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+            }
+        }, .file_tree, .prepare) else try expectActionAllocationRecords(struct {
+            const init = Cases.init;
+            fn setup(presentation: *Presentation) !void {
+                try Cases.collapseAll(presentation);
+                try presentation.dispatch(.{ .action = .right });
+            }
+            fn run(presentation: *Presentation) !void {
+                try presentation.dispatch(.{ .action = .left });
+            }
+        }, .file_tree, .prepare);
+    }
+}
+
+test "diagnostics a disclosure toggle allocation failure records the build admission once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 2, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try moveToRow(presentation, findDisclosureRow(presentation.projection().review.?.buffer.rows, .{ .resolved_thread = 1 }).?);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .toggle_disclosure });
+        }
+    }, .buffer_build, .admission);
+}
+
+test "diagnostics a Buffer Search query clear allocation failure records the Buffer Search admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 2, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try moveToRow(presentation, findDisclosureRow(presentation.projection().review.?.buffer.rows, .{ .resolved_thread = 1 }).?);
+            try presentation.dispatch(.{ .action = .toggle_disclosure });
+            try completeDisclosureBuild(presentation);
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "eight" } });
+            try completeBufferSearchScan(presentation);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+        }
+    }, .buffer_search, .admission);
+}
+
+test "diagnostics a Buffer Search query allocation failure while Review Search disclosures restore records the query preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try revealTemporaryReviewFold(presentation);
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+            try testing.expect(presentation.published.?.buffer_search.input.?.restoring_review_disclosures);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'x', .text = "x" } });
+        }
+    }, .buffer_search, .prepare);
 }
 
 test "M21 kernel dropped Selected Version enrichment retries and restores the reading location" {
