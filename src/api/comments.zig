@@ -9,16 +9,22 @@ const pages = @import("workspaces.zig");
 
 pub const list_help =
     \\usage: bbr api list-comments --repository SLUG --pull-request-id N [--source-commit H] [--destination-commit H] [--no-head]
-    \\      [--pagelen N] [--page N] [--query Q] [--sort S] [--no-follow] [--limit N] [--json]
+    \\      [--pagelen N] [--page N] [--query Q] [--sort S] [--no-follow] [--limit N] [--state-filter RESOLVED|UNRESOLVED] [--json]
     \\
     \\List comments (GET .../comments, follows pages). PR head is fetched
     \\automatically for outdated detection unless --no-head or explicit commits.
     \\--no-follow returns one page. --limit caps the number of comments fetched.
     \\--query takes a Bitbucket filter on id, user.uuid, created_on, deleted, and
     \\inline.path, such as 'user.uuid != "UUID"', with the uuid of whoami and its
-    \\braces. Bitbucket rejects resolution
-    \\and parent. Wrap each inline.path term in parentheses, because after AND
+    \\braces. Bitbucket rejects resolution and parent in --query.
+    \\Use --state-filter for resolution.
+    \\Wrap each inline.path term in parentheses, because after AND
     \\or OR Bitbucket reads "inline" as the in operator.
+    \\Text output prints one block per Comment, with a header and body lines.
+    \\Each body line has a two-space indent.
+    \\A Reply shows reply #PARENT and the resolved state of its Thread.
+    \\--state-filter keeps or drops whole Threads after it reads every page.
+    \\It cannot be used with --query, --limit, --page, or --no-follow.
     \\Flags can appear in any order.
     \\
 ++ pages.pagelenHelp(bbr.bitbucket.max_pagelen.comments);
@@ -154,6 +160,7 @@ const ListArgs = struct {
     source: ?[]const u8 = null,
     destination: ?[]const u8 = null,
     no_head: bool = false,
+    state_filter: ?bbr.bitbucket.TaskState = null,
     opts: bbr.bitbucket.PageOptions = .{ .pagelen = 100 },
 };
 
@@ -173,8 +180,23 @@ fn parseList(args: []const []const u8) !ListArgs {
         } else if (std.mem.eql(u8, f.name, "no-head")) {
             if (f.value != null) return error.UnknownFlag;
             parsed.no_head = true;
+        } else if (std.mem.eql(u8, f.name, "state-filter")) {
+            const value = try arg.takeValue(&cur, f);
+            const state: bbr.bitbucket.TaskState = if (std.mem.eql(u8, value, "RESOLVED") or std.mem.eql(u8, value, "resolved"))
+                .resolved
+            else if (std.mem.eql(u8, value, "UNRESOLVED") or std.mem.eql(u8, value, "unresolved"))
+                .unresolved
+            else
+                return error.BadRequest;
+            if (parsed.state_filter) |previous| {
+                if (previous != state) return error.BadRequest;
+            }
+            parsed.state_filter = state;
         } else return error.UnknownFlag;
     }
+    if (parsed.state_filter != null and
+        (parsed.opts.query != null or parsed.opts.limit != null or parsed.opts.page != null or !parsed.opts.follow))
+        return error.BadRequest;
     parsed.ids = try flags.ids();
     return parsed;
 }
@@ -197,18 +219,64 @@ pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const [
         }
     }
     const items = try bb.getCommentsPage(a, p.ids.repository, p.ids.pr_id, head, p.opts);
-    if (json) {
-        try out.printJson(init, items);
-    } else {
-        for (items) |c| {
-            const where: []const u8 = if (c.anchor) |anc| anc.path else "(review)";
-            const state: []const u8 = @tagName(c.state);
-            try out.printLine(init, "#{d} {s} [{s} {s}] {s}", .{
-                c.id,                                c.author, where, state,
-                if (c.resolved) " resolved" else "",
-            });
+    const thread_resolved = try a.alloc(bool, items.len);
+    var index: std.AutoHashMapUnmanaged(u64, usize) = .empty;
+    try index.ensureTotalCapacity(a, @intCast(items.len));
+    for (items, 0..) |c, i| index.putAssumeCapacity(c.id, i);
+    for (items, 0..) |_, i| {
+        var root = i;
+        for (0..items.len) |_| {
+            const parent = items[root].parent_id orelse break;
+            root = index.get(parent) orelse break;
         }
-        try out.printLine(init, "ok: {d} comment(s)", .{items.len});
+        thread_resolved[i] = items[root].resolved;
+    }
+    const kept = try a.alloc(bbr.review.Comment, items.len);
+    var count: usize = 0;
+    for (items, 0..) |c, i| {
+        if (p.state_filter) |filter| {
+            if (thread_resolved[i] != (filter == .resolved)) continue;
+        }
+        kept[count] = c;
+        count += 1;
+    }
+    if (json) {
+        try out.printJson(init, kept[0..count]);
+    } else {
+        for (items, 0..) |c, i| {
+            if (p.state_filter) |filter| {
+                if (thread_resolved[i] != (filter == .resolved)) continue;
+            }
+            const location = if (c.parent_id) |parent|
+                try std.fmt.allocPrint(a, "reply #{d}", .{parent})
+            else blk: {
+                const scope = switch (c.effectiveScope()) {
+                    .review => "review",
+                    .file => |file| file.path,
+                    .@"inline" => |anchor| inline_blk: {
+                        const new_side = anchor.to != null;
+                        const side: []const u8 = if (new_side) "new" else "old";
+                        const end = if (new_side) anchor.to.? else anchor.from.?;
+                        const start = if (new_side) anchor.start_to else anchor.start_from;
+                        break :inline_blk if (start) |first|
+                            try std.fmt.allocPrint(a, "{s}:{s}:{d}-{d}", .{ anchor.path, side, first, end })
+                        else
+                            try std.fmt.allocPrint(a, "{s}:{s}:{d}", .{ anchor.path, side, end });
+                    },
+                };
+                break :blk try std.fmt.allocPrint(a, "{s} {s}", .{ scope, @tagName(c.state) });
+            };
+            try out.printLine(init, "#{d} {s} [{s}]{s}{s}", .{
+                c.id,                                        c.author,                          location,
+                if (thread_resolved[i]) " resolved" else "", if (c.deleted) " deleted" else "",
+            });
+            const body = std.mem.trimEnd(u8, c.body, "\r\n");
+            if (body.len != 0) {
+                var lines = std.mem.splitScalar(u8, body, '\n');
+                while (lines.next()) |line| try out.printLine(init, "  {s}", .{line});
+            }
+        }
+        try out.printLine(init, "ok: {d} comment(s)", .{count});
     }
 }
 
@@ -480,6 +548,132 @@ test "human comment details distinguish scopes replies and deleted comments" {
         try std.testing.expectEqualStrings(case.expected, output.bytes());
         try std.testing.expectEqual(@as(usize, 1), fake.call_count);
     }
+}
+
+test "api comments list text blocks show scopes sides ranges replies deleted state and body lines" {
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[
+        \\{"id":1,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","to":8},"content":{"raw":"first\n\nsecond\r\n\n"},"resolution":{}},
+        \\{"id":2,"user":{"display_name":"Ada"},"inline":{"path":"f.zig"}},
+        \\{"id":3,"user":{"display_name":"Ada"},"content":{"raw":"review"}},
+        \\{"id":4,"user":{"display_name":"Ada"},"parent":{"id":1},"content":{"raw":"reply"}},
+        \\{"id":12,"user":{"display_name":"Ada"},"parent":{"id":4},"content":{"raw":"nested reply"}},
+        \\{"id":5,"user":{"display_name":"Ada"},"deleted":true},
+        \\{"id":11,"user":{"display_name":"Ada"},"parent":{"id":5}},
+        \\{"id":6,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","from":8}},
+        \\{"id":7,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","start_to":3,"to":5}},
+        \\{"id":8,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","start_from":2,"from":4}},
+        \\{"id":9,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","from":7,"to":8}},
+        \\{"id":10,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","start_to":8,"to":8}}
+        \\]}
+    };
+    var output: TestOutput = .{};
+    try runList(output.init(), testClient(&fake), &.{ "--repository=repo", "--pull-request-id=7", "--no-head" }, false);
+    try std.testing.expectEqualStrings(
+        "#1 Ada [f.zig:new:8 current] resolved\n" ++
+            "  first\n  \n  second\n" ++
+            "#2 Ada [f.zig current]\n" ++
+            "#3 Ada [review current]\n  review\n" ++
+            "#4 Ada [reply #1] resolved\n  reply\n" ++
+            "#12 Ada [reply #4] resolved\n  nested reply\n" ++
+            "#5 Ada [review current] deleted\n" ++
+            "#11 Ada [reply #5]\n" ++
+            "#6 Ada [f.zig:old:8 current]\n" ++
+            "#7 Ada [f.zig:new:3-5 current]\n" ++
+            "#8 Ada [f.zig:old:2-4 current]\n" ++
+            "#9 Ada [f.zig:new:8 current]\n" ++
+            "#10 Ada [f.zig:new:8-8 current]\n" ++
+            "ok: 12 comment(s)\n",
+        output.bytes(),
+    );
+}
+
+test "api comments state filter keeps whole Threads in text and JSON without changing Reply resolved fields" {
+    const first_page =
+        \\{"values":[{"id":3,"parent":{"id":2},"user":{"display_name":"Ada"}},{"id":2,"parent":{"id":1},"user":{"display_name":"Ada"}},{"id":4,"user":{"display_name":"Ada"}}],"next":"https://api.bitbucket.org/2.0/repositories/test-workspace/repo/pullrequests/7/comments?page=2"}
+    ;
+    const last_page =
+        \\{"values":[{"id":5,"parent":{"id":4},"user":{"display_name":"Ada"}},{"id":1,"resolution":{},"user":{"display_name":"Ada"}}]}
+    ;
+    for ([_][]const u8{ "RESOLVED", "UNRESOLVED", "resolved", "unresolved" }, 0..) |state, state_index| {
+        const resolved = state_index % 2 == 0;
+        for ([_]bool{ false, true }) |json| {
+            const responses = [_]bbr.http.Canned{ .{ .body = first_page }, .{ .body = last_page } };
+            var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+            var output: TestOutput = .{};
+            try runList(output.init(), testClient(&fake), &.{
+                "--repository=repo", "--pull-request-id=7", "--no-head",   "--state-filter", state,
+                "--state-filter",    state,                 "--pagelen=3", "--sort=id",
+            }, json);
+            try std.testing.expectEqual(@as(usize, 2), fake.call_count);
+            if (json) {
+                const parsed = try std.json.parseFromSlice([]struct { id: u64, resolved: bool }, std.testing.allocator, output.bytes(), .{ .ignore_unknown_fields = true });
+                defer parsed.deinit();
+                const expected: []const u64 = if (resolved) &.{ 3, 2, 1 } else &.{ 4, 5 };
+                try std.testing.expectEqual(expected.len, parsed.value.len);
+                for (parsed.value, expected) |c, id| {
+                    try std.testing.expectEqual(id, c.id);
+                    try std.testing.expectEqual(id == 1, c.resolved);
+                }
+            } else {
+                try std.testing.expectEqualStrings(if (resolved)
+                    "#3 Ada [reply #2] resolved\n#2 Ada [reply #1] resolved\n#1 Ada [review current] resolved\nok: 3 comment(s)\n"
+                else
+                    "#4 Ada [review current]\n#5 Ada [reply #4]\nok: 2 comment(s)\n", output.bytes());
+            }
+        }
+    }
+}
+
+test "api comments state filter rejects partial Thread options and conflicting values before any request" {
+    for ([_][]const []const u8{
+        &.{"--query=id>1"},
+        &.{"--limit=1"},
+        &.{"--page=1"},
+        &.{"--no-follow"},
+        &.{"--state-filter=RESOLVED"},
+        &.{"--state-filter=OPEN"},
+    }) |extra| {
+        var args: std.ArrayList([]const u8) = .empty;
+        defer args.deinit(std.testing.allocator);
+        try args.appendSlice(std.testing.allocator, &.{ "--repository=repo", "--pull-request-id=7", "--state-filter=UNRESOLVED" });
+        try args.appendSlice(std.testing.allocator, extra);
+        var fake: bbr.http.FakeHttpClient = .{};
+        var output: TestOutput = .{};
+        try std.testing.expectError(error.BadRequest, runList(output.init(), testClient(&fake), args.items, false));
+        try std.testing.expectEqual(@as(usize, 0), fake.call_count);
+    }
+}
+
+test "api comments limit one gives the same first Comment in text and JSON" {
+    const page =
+        \\{"values":[{"id":9,"user":{"display_name":"Ada"}},{"id":10}]}
+    ;
+    const responses = [_]bbr.http.Canned{ .{ .body = page }, .{ .body = page } };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var text: TestOutput = .{};
+    var json: TestOutput = .{};
+    const args = [_][]const u8{ "--repository=repo", "--pull-request-id=7", "--limit=1", "--no-head" };
+    try runList(text.init(), testClient(&fake), &args, false);
+    try runList(json.init(), testClient(&fake), &args, true);
+    const parsed = try std.json.parseFromSlice([]struct { id: u64 }, std.testing.allocator, json.bytes(), .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 1), parsed.value.len);
+    var lines = std.mem.splitScalar(u8, text.bytes(), '\n');
+    const first = lines.next().?;
+    const space = std.mem.indexOfScalar(u8, first, ' ').?;
+    try std.testing.expectEqual(parsed.value[0].id, try std.fmt.parseInt(u64, first[1..space], 10));
+    try std.testing.expectEqualStrings("#9 Ada [review current]\nok: 1 comment(s)\n", text.bytes());
+    try std.testing.expectEqual(@as(usize, 2), fake.call_count);
+}
+
+test "api comments list handles missing parents and cycles without changing Comment values" {
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[{"id":1,"parent":{"id":99},"resolution":{},"user":{"display_name":"Ada"}},{"id":2,"parent":{"id":3},"user":{"display_name":"Ada"}},{"id":3,"parent":{"id":2},"user":{"display_name":"Ada"}}]}
+    };
+    var output: TestOutput = .{};
+    try runList(output.init(), testClient(&fake), &.{ "--repository=repo", "--pull-request-id=7", "--no-head" }, false);
+    try std.testing.expectEqualStrings("#1 Ada [reply #99] resolved\n#2 Ada [reply #3]\n#3 Ada [reply #2]\nok: 3 comment(s)\n", output.bytes());
 }
 
 test "api comments list parses interleaved identifiers head and all page options" {

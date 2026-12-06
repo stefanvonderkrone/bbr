@@ -13,9 +13,12 @@ Replace `REPO`, `42`, and `7` with real values. Replace `UUID` with the `uuid` o
 bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)" --state OPEN --json
 # Read every Comment on a PullRequest
 bbr api list-comments --repository REPO --pull-request-id 42 --json
+# Read only the unresolved Threads, with each Comment body
+bbr api list-comments --repository REPO --pull-request-id 42 --state-filter UNRESOLVED
 # Read only the Comments of other accounts, such as review findings
 bbr api list-comments --repository REPO --pull-request-id 42 --query 'user.uuid != "UUID"' --json
-# Bitbucket cannot filter resolution or parent. Read the `resolved` and `parent_id` fields of the JSON instead.
+# Bitbucket rejects resolution and parent in --query. Use --state-filter for resolution.
+# Read the parent_id field of the JSON for parentage.
 # Wrap each inline.path term in parentheses, such as 'user.uuid != "UUID" AND (inline.path != null)'.
 # Reply to Comment 7 (write)
 bbr api create-comment --repository REPO --pull-request-id 42 --parent-id 7 --body-file reply.md
