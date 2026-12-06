@@ -108,8 +108,8 @@ pub fn recordFailures(handle: bbr.diagnostics.Handle, input_value: presentation.
             // completion without the field shows no worker failure through
             // `showWorkerFailure`.
             const Payload = @TypeOf(completed);
-            if (@typeInfo(Payload) == .@"struct" and @hasField(Payload, "recorded"))
-                @field(input, @tagName(tag)).recorded = sealRecordedFailure();
+            if (@typeInfo(Payload) == .@"struct" and @hasField(Payload, "worker_record"))
+                @field(input, @tagName(tag)).worker_record = sealRecordedFailure();
         },
         .diagnostics_changed, .choose_pull_request, .key, .mouse, .push_count_digit, .resize_viewport, .resize, .action, .composer, .unknown_resolution, .reanchor, .delete_confirmation, .ensure_focused_enrichment, .picker_tick, .dismiss_submission_result, .request_shutdown => {},
     }
@@ -422,17 +422,17 @@ test "diagnostics deliver seals each recorded worker failure for its handler" {
         .file_index = 0,
         .outcome = .{ .failed = .out_of_memory },
     } });
-    try testing.expect(sink.input.?.file_enrichment_completed.recorded != null);
+    try testing.expect(sink.input.?.file_enrichment_completed.worker_record != null);
     sink.input.?.deinit();
     deliver(sink.sink(), .{ .session_loaded = .{
         .evidence = bbr.diagnostic.Failure.capture(.session_load, .execute, .{}, .{ .zig = error.OutOfMemory }, @src()),
         .intent = 1,
         .outcome = .{ .failed = error.OutOfMemory },
     } });
-    try testing.expect(sink.input.?.session_loaded.recorded != null);
+    try testing.expect(sink.input.?.session_loaded.worker_record != null);
     sink.input.?.deinit();
     deliver(sink.sink(), .{ .file_enrichment_completed = .{ .work_id = 1, .session_epoch = 1, .file_index = 0, .outcome = .{ .failed = .launch_failed } } });
-    try testing.expect(sink.input.?.file_enrichment_completed.recorded == null);
+    try testing.expect(sink.input.?.file_enrichment_completed.worker_record == null);
     sink.input.?.deinit();
 }
 

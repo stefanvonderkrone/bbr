@@ -286,13 +286,13 @@ SEALER = "sealRecordedFailure"
 TOKEN_ANNOTATION = re.compile(r"(?:^|[(,{\n])\s*\w+\s*:\s*\??\s*(?:\w+\s*\.\s*)*$")
 # A write of a token field with another value than `null` or a new seal, such
 # as `undefined` or a copy of another token.
-TOKEN_FIELD_WRITE = re.compile(r"\.\s*recorded\s*=(?!=)(?!\s*(?:null\b|" + SEALER + r"\s*\())")
+TOKEN_FIELD_WRITE = re.compile(r"\.\s*worker_record\s*=(?!=)(?!\s*(?:null\b|" + SEALER + r"\s*\())")
 DISCARDED_RECORD = re.compile(r"\b_\s*=\s*(?:\w+\s*\.\s*)*recordFailures\s*\(")
 FORGED_TOKEN_FIX = (
     "A RecordedFailure proves that the worker boundary recorded a failure. Only sealRecordedFailure in "
     f"{RUNTIME} makes one, once, in recordFailures after it records the evidence. Name the type only "
-    "as the parameter of showWorkerFailure or as a recorded field with no default other than null. "
-    "Write a recorded field only with null, and take the token from the completion."
+    "as the parameter of showWorkerFailure or as a worker_record field with no default other than null. "
+    "Write a worker_record field only with null, and take the token from the completion."
 )
 DISCARDED_RECORD_FIX = (
     "recordFailures returns the input with its RecordedFailure. Dispatch or post that input, "
@@ -307,21 +307,21 @@ TOKEN_ARGUMENT = re.compile(r"\s*([A-Za-z_]\w*)\s*,")
 def token_bound(text, start, end, name):
     """Whether `name` holds a token of a completion at the call at `end`.
 
-    One binding is `if (x.recorded) |name|`, and the call is in its branch.
-    The other binding is `const name = x.recorded orelse return`. A `break`,
+    One binding is `if (x.worker_record) |name|`, and the call is in its branch.
+    The other binding is `const name = x.worker_record orelse return`. A `break`,
     a `continue`, or a block that ends in one of them also works. The call is
     in the same block or a nested one. Zig forbids a shadowing name there. Any
     other value, such as an `undefined` local, proves nothing.
     """
     name = re.escape(name)
-    for capture in re.finditer(r"\bif\s*\(\s*[\w.]+\s*\.\s*recorded\s*\)\s*\|\s*" + name + r"\s*\|\s*", text[:end]):
+    for capture in re.finditer(r"\bif\s*\(\s*[\w.]+\s*\.\s*worker_record\s*\)\s*\|\s*" + name + r"\s*\|\s*", text[:end]):
         if capture.start() < start:
             continue
         branch = capture.end()
         branch_end = handler_end(text, branch)
         if branch < end < branch_end:
             return True
-    for binding in re.finditer(r"\bconst\s+" + name + r"\s*=\s*[\w.]+\s*\.\s*recorded\s+orelse\s*", text[:end]):
+    for binding in re.finditer(r"\bconst\s+" + name + r"\s*=\s*[\w.]+\s*\.\s*worker_record\s+orelse\s*", text[:end]):
         if binding.start() < start:
             continue
         rest = binding.end()
@@ -613,7 +613,7 @@ def token_mention_allowed(path, text, match):
     """Whether this mention of RecordedFailure cannot make a token.
 
     The declaration, the return type of the sealer, the parameter of
-    `showWorkerFailure`, and a `recorded` field with no default other than
+    `showWorkerFailure`, and a `worker_record` field with no default other than
     `null` are allowed. A parameter of another function could take
     `undefined` from its caller.
     """
@@ -630,7 +630,7 @@ def token_mention_allowed(path, text, match):
     if before.count("(") > before.count(")"):
         functions = re.findall(r"\bfn\s+(\w+)\s*\(", before)
         return path.as_posix() == PRESENTATION and bool(functions) and functions[-1] == "showWorkerFailure"
-    if re.match(r"(?:^|[(,{\n])\s*recorded\s*:", annotation[0]) is None:
+    if re.match(r"(?:^|[(,{\n])\s*worker_record\s*:", annotation[0]) is None:
         return False
     return not re.match(r"\s*=", suffix) or re.match(r"\s*=\s*null\b", suffix) is not None
 

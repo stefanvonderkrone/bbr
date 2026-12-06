@@ -1012,9 +1012,9 @@ pub const SessionLoadOutcome = union(enum) {
 /// Only `sealRecordedFailure` in `presentation_runtime.zig` makes one, after
 /// `recordFailures` recorded the evidence. `tools/check_diagnostics.py`
 /// allows the name only here, as the return type of `sealRecordedFailure`,
-/// as the parameter of `showWorkerFailure`, and as a `recorded` field. It
+/// as the parameter of `showWorkerFailure`, and as a `worker_record` field. It
 /// allows a write of `.seal` only in `sealRecordedFailure`, and it rejects a
-/// write of a `recorded` field with another value than `null` or a new seal.
+/// write of a `worker_record` field with another value than `null` or a new seal.
 pub const RecordedFailure = struct {
     seal: Seal,
 
@@ -1026,7 +1026,7 @@ pub const RecordedFailure = struct {
 pub const SessionLoaded = struct {
     evidence: ?bbr.diagnostic.Failure = null,
     /// Set by `recordFailures` when it records `evidence`.
-    recorded: ?RecordedFailure = null,
+    worker_record: ?RecordedFailure = null,
     command_id: CommandId = 0,
     intent: LoadIntent,
     outcome: SessionLoadOutcome,
@@ -1283,7 +1283,7 @@ pub const FileEnrichmentFailure = enum {
 pub const FileEnrichmentCompleted = struct {
     evidence: ?bbr.diagnostic.Failure = null,
     /// Set by `recordFailures` when it records `evidence`.
-    recorded: ?RecordedFailure = null,
+    worker_record: ?RecordedFailure = null,
     command_id: CommandId = 0,
     work_id: WorkId,
     session_epoch: SessionEpoch,
@@ -13165,12 +13165,12 @@ pub const Presentation = struct {
                         if (current.review_search.open) {
                             if (reviewSearchOpeningFile(&current.review_search) == completed.file_index)
                                 current.review_search.opening_source = false;
-                            if (completed.recorded) |recorded|
+                            if (completed.worker_record) |recorded|
                                 self.showWorkerFailure(recorded, .{ .action = .out_of_memory })
                             else
                                 self.failAction(.file_enrichment, .execute, error.OutOfMemory, @src());
                         } else {
-                            if (completed.recorded == null) self.reportFailure(.file_enrichment, .execute, error.OutOfMemory, @src());
+                            if (completed.worker_record == null) self.reportFailure(.file_enrichment, .execute, error.OutOfMemory, @src());
                             self.requestShutdown();
                             self.fatal_error = .file_enrichment_out_of_memory;
                         }
@@ -13846,7 +13846,7 @@ pub const Presentation = struct {
                     }
                 };
                 switch (err) {
-                    error.OutOfMemory => if (completed.recorded) |recorded|
+                    error.OutOfMemory => if (completed.worker_record) |recorded|
                         self.showWorkerFailure(recorded, .{ .replacement = .{ .replacement = replacement, .err = .out_of_memory } })
                     else {
                         self.reportFailure(.session_load, .execute, err, @src());
@@ -32937,7 +32937,7 @@ test "diagnostics a failed File Enrichment from the worker boundary shows out_of
     defer presentation.deinit();
     const enrich = try takeTestFileEnrichment(&presentation);
     const recorded = @import("presentation_runtime.zig").recordFailures(records.sink.handle(.file_enrichment, .{}), testFailedEnrichment(enrich, .{ .failed = .out_of_memory }));
-    try testing.expect(recorded.file_enrichment_completed.recorded != null);
+    try testing.expect(recorded.file_enrichment_completed.worker_record != null);
     try presentation.dispatch(recorded);
     try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
     try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
@@ -33014,7 +33014,7 @@ test "diagnostics a failed Session load from the worker boundary shows out_of_me
     var presentation = try initActionRecordTest(testing.allocator, &store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
     defer presentation.deinit();
     const recorded = @import("presentation_runtime.zig").recordFailures(records.sink.handle(.session_load, .{}), try testFailedSessionLoad(&presentation));
-    try testing.expect(recorded.session_loaded.recorded != null);
+    try testing.expect(recorded.session_loaded.worker_record != null);
     try presentation.dispatch(recorded);
     try testing.expectEqual(@as(?ReplacementError, .out_of_memory), presentation.projection().replacement_error);
     try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));

@@ -632,7 +632,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
     def test_the_worker_marker_exempts_the_sites_of_its_own_call(self):
         handler = "\n".join((
             "    fn acceptLoadedSession(self: *Presentation, completed: SessionLoaded, replacement: Replacement, err: anyerror) void {",
-            "        const recorded = completed.recorded orelse return;",
+            "        const recorded = completed.worker_record orelse return;",
             "        switch (err) {",
             "            error.OutOfMemory => self.showWorkerFailure(recorded, .{ .replacement = .{ .replacement = replacement, .err = .out_of_memory } }),",
             "            else => self.showWorkerFailure(recorded, .{",
@@ -656,14 +656,14 @@ class OutOfMemoryMessageTest(unittest.TestCase):
     def test_the_worker_marker_without_a_bound_token_exempts_nothing(self):
         for binding, token in (
             ("", "undefined"),
-            ("", "completed.recorded orelse undefined"),
+            ("", "completed.worker_record orelse undefined"),
             ("", "@as(RecordedFailure, undefined)"),
-            ("const token = completed.recorded orelse undefined;", "token"),
+            ("const token = completed.worker_record orelse undefined;", "token"),
             ("const token = undefined;", "token"),
-            ("var token = completed.recorded.?;", "token"),
-            ("if (completed.recorded) |token| {\n            _ = token;\n        }\n        const token = undefined;", "token"),
-            ("const token = completed.recorded orelse {\n            self.log();\n        };", "token"),
-            ("{\n            const token = completed.recorded orelse return;\n            _ = token;\n        }\n        const token = undefined;", "token"),
+            ("var token = completed.worker_record.?;", "token"),
+            ("if (completed.worker_record) |token| {\n            _ = token;\n        }\n        const token = undefined;", "token"),
+            ("const token = completed.worker_record orelse {\n            self.log();\n        };", "token"),
+            ("{\n            const token = completed.worker_record orelse return;\n            _ = token;\n        }\n        const token = undefined;", "token"),
         ):
             with self.subTest(binding=binding, token=token):
                 method = (
@@ -679,14 +679,14 @@ class OutOfMemoryMessageTest(unittest.TestCase):
 
     def test_the_worker_marker_with_a_bound_token_is_a_record(self):
         for binding in (
-            "if (completed.recorded) |token| self.showWorkerFailure(token, .{ .action = .out_of_memory });",
-            "const token = completed.recorded orelse return;\n        self.showWorkerFailure(token, .{ .action = .out_of_memory });",
-            "const token = completed.recorded orelse {\n            self.reportFailure(.x, .y, error.OutOfMemory, @src());\n            return;\n        };\n        self.showWorkerFailure(token, .{ .action = .out_of_memory });",
-            "if (completed.recorded) |token| {\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
-            "for (completions) |completed| {\n            const token = completed.recorded orelse continue;\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
-            "while (next()) |completed| {\n            const token = completed.recorded orelse break;\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
-            "const token = completed.recorded orelse return;\n        if (open) {\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
-            "if (completed.recorded) |token| switch (kind) {\n            .a => {\n                self.log();\n                self.showWorkerFailure(token, .{ .action = .out_of_memory });\n            },\n        };",
+            "if (completed.worker_record) |token| self.showWorkerFailure(token, .{ .action = .out_of_memory });",
+            "const token = completed.worker_record orelse return;\n        self.showWorkerFailure(token, .{ .action = .out_of_memory });",
+            "const token = completed.worker_record orelse {\n            self.reportFailure(.x, .y, error.OutOfMemory, @src());\n            return;\n        };\n        self.showWorkerFailure(token, .{ .action = .out_of_memory });",
+            "if (completed.worker_record) |token| {\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
+            "for (completions) |completed| {\n            const token = completed.worker_record orelse continue;\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
+            "while (next()) |completed| {\n            const token = completed.worker_record orelse break;\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
+            "const token = completed.worker_record orelse return;\n        if (open) {\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
+            "if (completed.worker_record) |token| switch (kind) {\n            .a => {\n                self.log();\n                self.showWorkerFailure(token, .{ .action = .out_of_memory });\n            },\n        };",
         ):
             with self.subTest(binding=binding):
                 method = f"    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {{\n        {binding}\n    }}"
@@ -695,7 +695,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
     def test_the_worker_marker_covers_only_its_own_call(self):
         handler = "\n".join((
             "    fn acceptFileEnrichment(self: *Presentation, completed: FileEnrichmentCompleted) void {",
-            "        const recorded = completed.recorded orelse return;",
+            "        const recorded = completed.worker_record orelse return;",
             "        self.showWorkerFailure(recorded, .{ .action = .out_of_memory });",
             "        self.showError(.out_of_memory);",
             "    }",
@@ -760,7 +760,7 @@ class ForgedRecordedFailureTest(unittest.TestCase):
         "    const Seal = struct {};",
         "};",
         "pub const SessionLoaded = struct {",
-        "    recorded: ?RecordedFailure = null,",
+        "    worker_record: ?RecordedFailure = null,",
         "    scratch: [4]u8 = undefined,",
         "};",
     ))
@@ -769,7 +769,7 @@ class ForgedRecordedFailureTest(unittest.TestCase):
         "    var input = input_value;",
         "    if (input.session_loaded.evidence) |failure| {",
         "        record(handle, failure);",
-        "        input.session_loaded.recorded = sealRecordedFailure();",
+        "        input.session_loaded.worker_record = sealRecordedFailure();",
         "    }",
         "    return input;",
         "}",
@@ -796,16 +796,19 @@ class ForgedRecordedFailureTest(unittest.TestCase):
             "    std.debug.assert(recorded.seal == .sealed);",
             "}",
             "fn show(self: *Presentation, loaded: SessionLoaded) void {",
-            "    if (loaded.recorded) |token| self.showWorkerFailure(token, .{ .action = .out_of_memory });",
+            "    if (loaded.worker_record) |token| self.showWorkerFailure(token, .{ .action = .out_of_memory });",
             "    var scratch: u8 = undefined;",
             "    _ = &scratch;",
             "}",
             "const Holder = struct {",
-            "    recorded: ?presentation.RecordedFailure = null,",
+            "    worker_record: ?presentation.RecordedFailure = null,",
             "};",
+            "fn mark(state: *State) void {",
+            "    state.recorded = true;",
+            "}",
             "fn clear(loaded: *SessionLoaded) void {",
-            "    loaded.recorded = null;",
-            "    if (loaded.recorded == null) return;",
+            "    loaded.worker_record = null;",
+            "    if (loaded.worker_record == null) return;",
             "}",
         ))
         self.assertEqual(self.check(text), [])
@@ -827,12 +830,12 @@ class ForgedRecordedFailureTest(unittest.TestCase):
             "fn forge() RecordedFailure {\n    return undefined;\n}",
             "const Holder = struct {\n    token: RecordedFailure = undefined,\n};",
             'test "forge" {\n    const token: RecordedFailure = undefined;\n    _ = token;\n}',
-            "const loaded: SessionLoaded = .{ .recorded = undefined };",
-            "fn copy(loaded: *SessionLoaded, other: SessionLoaded) void {\n    loaded.recorded = other.recorded;\n}",
+            "const loaded: SessionLoaded = .{ .worker_record = undefined };",
+            "fn copy(loaded: *SessionLoaded, other: SessionLoaded) void {\n    loaded.worker_record = other.worker_record;\n}",
             "const token = presentation_runtime.sealRecordedFailure();",
             "fn viaHelper(self: *Presentation, token: RecordedFailure) void {\n    self.showWorkerFailure(token, .{ .action = .out_of_memory });\n}",
             "const Holder = struct {\n    token: ?RecordedFailure = null,\n};",
-            "fn forge(loaded: *SessionLoaded) void {\n    loaded.recorded = sealRecordedFailure();\n}",
+            "fn forge(loaded: *SessionLoaded) void {\n    loaded.worker_record = sealRecordedFailure();\n}",
         ):
             with self.subTest(forged=forged):
                 found = self.check(forged)
@@ -850,7 +853,7 @@ class ForgedRecordedFailureTest(unittest.TestCase):
             "fn sealAgain() presentation.RecordedFailure {\n    return .{ .seal = .{} };\n}",
             'test "seal" {\n    const token: presentation.RecordedFailure = .{ .seal = .{} };\n    _ = token;\n}',
             "pub fn sealRecordedFailure() presentation.RecordedFailure {\n    return .{ .seal = .sealed };\n}",
-            "pub fn deliver(sink: Sink, input_value: OwnedInput) void {\n    var input = input_value;\n    input.session_loaded.recorded = sealRecordedFailure();\n    sink.post(input);\n}",
+            "pub fn deliver(sink: Sink, input_value: OwnedInput) void {\n    var input = input_value;\n    input.session_loaded.worker_record = sealRecordedFailure();\n    sink.post(input);\n}",
         ):
             with self.subTest(runtime=runtime):
                 found = self.check("", runtime=runtime)
@@ -862,7 +865,7 @@ class ForgedRecordedFailureTest(unittest.TestCase):
             "pub fn recordFailures(handle: Handle, input_value: OwnedInput) OwnedInput {",
             "    var input = input_value;",
             "    if (input.session_loaded.evidence) |failure| record(handle, failure);",
-            "    input.session_loaded.recorded = sealRecordedFailure();",
+            "    input.session_loaded.worker_record = sealRecordedFailure();",
             "    return input;",
             "}",
             "fn sealRecordedFailure() presentation.RecordedFailure {",
@@ -873,8 +876,8 @@ class ForgedRecordedFailureTest(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("src/tui/presentation_runtime.zig:4: do not make a RecordedFailure here.", found[0])
         covered = branch.replace(
-            "    if (input.session_loaded.evidence) |failure| record(handle, failure);\n    input.session_loaded.recorded = sealRecordedFailure();",
-            "    if (input.session_loaded.evidence) |failure| {\n        record(handle, failure);\n        input.session_loaded.recorded = sealRecordedFailure();\n    }",
+            "    if (input.session_loaded.evidence) |failure| record(handle, failure);\n    input.session_loaded.worker_record = sealRecordedFailure();",
+            "    if (input.session_loaded.evidence) |failure| {\n        record(handle, failure);\n        input.session_loaded.worker_record = sealRecordedFailure();\n    }",
         )
         self.assertEqual(self.check("", seal=covered), [])
 
