@@ -6,7 +6,7 @@ Blocked by: none
 ## Result
 
 The pre-registered prune rule failed for both text sets, so the branch `agent-text-audit` deletes both.
-The agent-facing text in scope went from about 613 KB to about 51 KB.
+The agent-facing text in scope went from about 603 KB to about 102 KB. The prune first cut it to about 51 KB, and the user then restored four skills.
 `README.md`, `FEATURES.md`, `TODO.md`, and the ADRs were out of scope and stay.
 
 ## Scorecard
