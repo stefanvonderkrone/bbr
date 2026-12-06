@@ -73,7 +73,7 @@ The user accepted on 2026-12-06 that `prev_file` onto the header of the active F
 - [x] Batch 1: `openInlineComposer`, `openReviewSearch`, `yank`, `queueClipboard`, `replaceBufferSearchQuery`, `insertBufferSearch`, `startCommentEdit`, `confirmCommentDelete`, `sidebarLeft`, `revealActiveFile`, and `toggleDisclosure`. The baseline went from 63 sites in 39 functions to 30 sites in 28 functions. Each `diagnostics` test that calls `sweepActionAllocations` fails each allocation of one Action in turn. It reads the operation and the phase.
 - [x] Batch 2, user Actions: `applyAction`, `applyReanchorInput`, `activateMouseTarget`, `cancelBufferSearch`, `focusFile`, `insertReviewSearch`, `openBufferSearch`, `openBufferSearchOccurrence`, `openDraftEditComposer`, `openEditComposer`, `sidebarRight`, and `toggleIsolation`. The baseline went from 30 sites in 28 functions to 18 sites in 16 functions. `focusFile` no longer reveals the File. A test shows one record for a `next_file` key press. The Sidebar File click test covers only the view build queue in an isolated view. Batch 3 adds a test of the double reveal of a click.
 - [x] Batch 3, saves and Submission: `saveComposer`, `saveComposerEdit`, `publishPreferences`, `queueRefresh`, `resize`, `advanceAfterPolicyCheck`, `recoverSubmission`, `resolveUnknownAsUnpublished`, `resumePostDraftLaunch`, and `completeRecoveredTerminal`. The baseline went from 18 sites in 16 functions to 7 sites in 6 functions. A Sidebar File click now reveals the File once, and a test compares it with the `focus_file` Action.
-- [x] Batch 4, completions: `acceptBufferSearch`, `acceptFileEnrichment`, `acceptLoadedSession`, `acceptPreparedSession`, `acceptRecoveryCheck`, and `acceptReviewSearchScanned`. `acceptFileEnrichment` and `acceptLoadedSession` show their worker failure through `showWorkerFailure`. The other sites record through `failAction` or `reportFailure`. The baseline file, the writer, its tests, and the swap limit text are deleted. The check now fails on each bare site and on each `showWorkerFailure` call outside an `accept` function. Batch 4 also fixed the Submission bug in `advanceAfterPolicyCheck`.
+- [x] Batch 4, completions: `acceptBufferSearch`, `acceptFileEnrichment`, `acceptLoadedSession`, `acceptPreparedSession`, `acceptRecoveryCheck`, and `acceptReviewSearchScanned`. `acceptFileEnrichment` and `acceptLoadedSession` show their worker failure through `showWorkerFailure`. The other sites record through `failAction` or `reportFailure`. The baseline file, the writer, its tests, and the swap limit text are deleted. The check now fails on each bare site and on each `showWorkerFailure` call outside a completion handler. Batch 4 also fixed the Submission bug in `advanceAfterPolicyCheck`.
 
 ## Comments
 
@@ -109,7 +109,7 @@ Checks:
 - `zig build test` passes, through `zt.sh`.
 - `zig fmt --check src build.zig tests` passes.
 - `python3 tools/check_agent_docs.py` passes.
-- `python3 tools/check_diagnostics.py` passes. `tests/check_diagnostics_test.py` shows that it rejects a bare site and a fixed site beside a new site. It also rejects a `showWorkerFailure` call outside an `accept` function.
+- `python3 tools/check_diagnostics.py` passes. `tests/check_diagnostics_test.py` shows that it rejects a bare site and a fixed site beside a new site. It also rejects a `showWorkerFailure` call outside a completion handler.
 
 Review: Open Code Review ran on each batch until it had zero findings.
 
