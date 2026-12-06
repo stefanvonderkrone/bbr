@@ -7,7 +7,12 @@ bbr uses it in delegation mode: the coding agent reviews the change, so `ocr` ne
 
 Ask the `ocr-review` agent to review workspace changes, a commit, or a branch.
 The agent follows the `open-code-review-delegate` skill in `.agents/skills/`.
-The permissions of the agent in `opencode.jsonc` deny every action by default. They allow the read, glob, and grep tools, the skill, the output files of the shell tool, `ocr`, the read-only `git --no-pager` commands, `rg`, and `sed -n`. They deny `sed -i`, `sed` write commands, and `rg --pre`. The read tool cannot open `.env` files, but the grep tool can still match lines in them, because a grep rule matches the pattern, not the path.
+The permissions of the agent in `opencode.jsonc` deny every action by default. They allow the read, glob, and grep tools, the skill, the output files of the shell tool, `ocr`, the read-only `git --no-pager` commands, and `rg`.
+They deny `rg --pre` and `rg --hostname-bin`, because these options run a command.
+They do not allow `git grep`, because its `-O` option runs a command, and git accepts short forms of long options.
+They do not allow `sed`, because a `sed` script can write a file or run a command. The read tool reads a line range.
+The git commands can still run the textconv, filter, and external diff commands of the git config of the user.
+The read tool cannot open `.env` files, but the grep tool and `rg` can still match lines in them. A grep rule matches the pattern, not the path.
 
 ## Install the CLI
 
