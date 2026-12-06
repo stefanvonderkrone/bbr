@@ -231,22 +231,20 @@ pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const [
         }
         thread_resolved[i] = items[root].resolved;
     }
-    const kept = try a.alloc(bbr.review.Comment, items.len);
     var count: usize = 0;
     for (items, 0..) |c, i| {
         if (p.state_filter) |filter| {
             if (thread_resolved[i] != (filter == .resolved)) continue;
         }
-        kept[count] = c;
+        items[count] = c;
+        thread_resolved[count] = thread_resolved[i];
         count += 1;
     }
+    const kept = items[0..count];
     if (json) {
-        try out.printJson(init, kept[0..count]);
+        try out.printJson(init, kept);
     } else {
-        for (items, 0..) |c, i| {
-            if (p.state_filter) |filter| {
-                if (thread_resolved[i] != (filter == .resolved)) continue;
-            }
+        for (kept, thread_resolved[0..count]) |c, resolved| {
             const location = if (c.parent_id) |parent|
                 try std.fmt.allocPrint(a, "reply #{d}", .{parent})
             else blk: {
@@ -267,8 +265,8 @@ pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const [
                 break :blk try std.fmt.allocPrint(a, "{s} {s}", .{ scope, @tagName(c.state) });
             };
             try out.printLine(init, "#{d} {s} [{s}]{s}{s}", .{
-                c.id,                                        c.author,                          location,
-                if (thread_resolved[i]) " resolved" else "", if (c.deleted) " deleted" else "",
+                c.id,                              c.author,                          location,
+                if (resolved) " resolved" else "", if (c.deleted) " deleted" else "",
             });
             const body = std.mem.trimEnd(u8, c.body, "\r\n");
             if (body.len != 0) {
