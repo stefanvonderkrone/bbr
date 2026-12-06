@@ -663,6 +663,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             ("var token = completed.recorded.?;", "token"),
             ("if (completed.recorded) |token| {\n            _ = token;\n        }\n        const token = undefined;", "token"),
             ("const token = completed.recorded orelse {\n            self.log();\n        };", "token"),
+            ("{\n            const token = completed.recorded orelse return;\n            _ = token;\n        }\n        const token = undefined;", "token"),
         ):
             with self.subTest(binding=binding, token=token):
                 method = (
@@ -682,6 +683,9 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "const token = completed.recorded orelse return;\n        self.showWorkerFailure(token, .{ .action = .out_of_memory });",
             "const token = completed.recorded orelse {\n            self.reportFailure(.x, .y, error.OutOfMemory, @src());\n            return;\n        };\n        self.showWorkerFailure(token, .{ .action = .out_of_memory });",
             "if (completed.recorded) |token| {\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
+            "for (completions) |completed| {\n            const token = completed.recorded orelse continue;\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
+            "while (next()) |completed| {\n            const token = completed.recorded orelse break;\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
+            "const token = completed.recorded orelse return;\n        if (open) {\n            self.showWorkerFailure(token, .{ .action = .out_of_memory });\n        }",
             "if (completed.recorded) |token| switch (kind) {\n            .a => {\n                self.log();\n                self.showWorkerFailure(token, .{ .action = .out_of_memory });\n            },\n        };",
         ):
             with self.subTest(binding=binding):
