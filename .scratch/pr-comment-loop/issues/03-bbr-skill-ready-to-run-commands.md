@@ -20,6 +20,8 @@ On `main`, step 3 of `skills/bbr/SKILL.md` no longer makes `--help` mandatory. I
 ## Acceptance criteria
 
 - [ ] `skills/bbr/SKILL.md` has a PullRequest Comment loop section with complete commands to list the unresolved Threads, reply, and resolve.
+- [ ] The section marks the reply and resolve commands as writes.
+- [ ] The recipes in `skills/bbr/VERBS.md` use the same commands as the section.
 - [ ] `skills/bbr/SKILL.md` has complete commands to read a snapshot and to report the changes since a saved snapshot.
 - [ ] The test `every command in the bbr skill parses through its CLI handler` in `src/api/cli.zig` passes for each new command.
 - [ ] The test `skills/bbr/VERBS.md lists every bbr api verb once` in `src/api/cli.zig` passes.

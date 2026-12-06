@@ -11,11 +11,10 @@ The TUI already finds the AdjacentPullRequest. `resolve` in `src/startup.zig` re
 
 ## Proposal
 
-Let the Comment verbs find the AdjacentPullRequest when the call has no `--pull-request-id`. An explicit `--repository` still names the Repository.
+Let the Comment verbs find the AdjacentPullRequest when the call has no `--pull-request-id`. An explicit `--repository` still names the Repository. A `--pull-request-id` with no `--repository` still fails with `MissingRequired`.
 
-- Read the Workspace and the Repository from the Remote when the call has no `--repository`.
+- Read the Workspace and the Repository from the Remote when the call has no `--repository`. With `--repository`, the verb does not read the Remote and does no Workspace check.
 - Move the lookup of `resolve` in `src/startup.zig` to one shared function. It returns the Workspace, the Repository, and the Branch. `resolveRepo` is private and drops the Workspace today.
-- Read the current Branch from the WorkingCopy.
 - Use the one open PullRequest whose source Branch is the current Branch.
 - Fail when there is no open PullRequest or more than one. The message names the Branch. Unlike the TUI, the verb shows no Picker.
 - Fail when the Workspace of the Remote differs from the selected Workspace. The message names both Workspaces.
@@ -29,7 +28,7 @@ Let the Comment verbs find the AdjacentPullRequest when the call has no `--pull-
 - [ ] A test in `src/api/comments.zig` checks that a Remote in another Workspace fails. The message names both Workspaces.
 - [ ] The tests in `src/startup.zig` pass with the shared lookup.
 - [ ] The test `every command in the bbr skill parses through its CLI handler` in `src/api/cli.zig` checks a command with no `--pull-request-id`. It uses a fake GitClient. The command is a recipe in `skills/bbr/VERBS.md`.
-- [ ] `docs/rules/cli.md` names the fake GitClient of the copied-command check in its text and in its Enforcement line.
+- [ ] `docs/rules/cli.md` names the fake GitClient in the text of the copied-command check.
 - [ ] The help of each changed verb and `skills/bbr/VERBS.md` describe the default.
 - [ ] `zig build test` passes.
 

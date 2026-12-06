@@ -17,7 +17,7 @@ The JSON output costs 6 to 11k characters per call. Agents fetch it about 4 time
 
 ## Proposal
 
-- Make the text output one compact block for each Comment. The first line has the id, the author, the CommentScope, and the ScopeState. It also has the parent id of a Reply, the resolved state, and the deleted state. The body lines follow with an indent.
+- Make the text output one compact block for each Comment. The first line has the id, the author, the CommentScope, and the ScopeState. It also has the parent id of a Reply, the resolved state, and the deleted state. A Reply block shows the resolved state of its Thread. The body lines follow with an indent.
 - Show an inline CommentScope as `path:line`, a File-level Comment as its path, and a Review-level Comment as `review`.
 - Add `--state-filter UNRESOLVED|RESOLVED`, the same flag as `list-tasks`. The filter keeps or drops whole Threads.
 - Keep the `--json` output format unchanged.
@@ -31,7 +31,8 @@ The JSON output costs 6 to 11k characters per call. Agents fetch it about 4 time
 - [ ] A test in `src/api/comments.zig` checks the text block of each kind of Comment. The kinds are an inline root, a File-level Comment, a Review-level Comment, a Reply, and a Deleted Comment.
 - [ ] The same test checks a body with several lines, and each body line has the indent.
 - [ ] A test in `src/api/comments.zig` checks `--state-filter UNRESOLVED`. It keeps an unresolved Thread and drops a resolved Thread, each with its Replies.
-- [ ] The filter reads the resolved state from the root Comment, because the Thread holds the resolved flag. The same test checks a Reply with no `resolution` field in a resolved Thread.
+- [ ] The filter and the Reply block read the resolved state from the root Comment. The verb finds the root through the parent chain, because the Thread holds the resolved flag.
+- [ ] A test in `src/api/comments.zig` checks a Reply to a Reply with no `resolution` field in a resolved Thread. The text block and the filter both treat it as resolved.
 - [ ] `--state-filter` with `--limit`, `--page`, or `--no-follow` fails with `BadRequest` before a request. A test in `src/api/comments.zig` checks this.
 - [ ] A test in `src/api/comments.zig` checks that `--limit 1` gives the same first Comment in the text and JSON outputs.
 - [ ] The existing JSON tests in `src/api/comments.zig` pass without a change to their expected fields.
