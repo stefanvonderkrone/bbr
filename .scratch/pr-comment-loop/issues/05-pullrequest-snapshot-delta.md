@@ -1,31 +1,52 @@
 # Report the changes since a saved PullRequest snapshot
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: 04
 
 ## Problem
 
-Agents ask, again and again, "is there new feedback since my last check?" Today an agent fetches everything again and compares it with earlier output by hand, or it writes a script for the comparison. It must also keep new findings apart from replies that the team already wrote. This comes from the top finding of a retro.
+Agents ask again and again: "Is there new feedback since my last check?" Today an agent fetches everything again. It then compares the result with earlier output by hand, or it writes a script for the comparison. It must also keep new findings apart from the Replies that the team already wrote. This problem is the top finding of a retro.
 
 ## Proposal
 
-Let the snapshot verb from ticket 04 take a saved snapshot, for example `--since PATH`. It then reports only the changes for each PullRequest:
+Add `--since PATH` to the snapshot verb of ticket 04. `PATH` is a JSON snapshot that `--out` saved. The verb then reports only the changes for each PullRequest:
 
 - new root Comments (new findings)
-- new Replies, shown with their root Comment for context
-- edited Comments, with the old and the new text
-- Comments that someone resolved, reopened, or deleted, or that became outdated
-- new Tasks and Tasks whose state changed
+- new Replies, each shown with its root Comment for context
+- edited Comments, with the old and the new body
+- Threads that someone resolved or reopened
+- Comments that someone deleted, or whose ScopeState changed
+- new Tasks, and Tasks whose state changed
 - changed Reviewer Verdicts
-- a changed source commit
+- a changed SourceCommit
 
-When there are no changes, the report says so in one line for each PullRequest. When the saved snapshot or the new snapshot is incomplete, the report says which parts it cannot compare.
+When a PullRequest has no changes, the report says so in one line. When the saved snapshot or the new snapshot is incomplete, the report names the parts that it cannot compare.
+
+These rules apply:
+
+- With `--since` and no PullRequest pairs, the verb reads the pairs from the saved snapshot.
+- A PullRequest that is not in the saved snapshot shows all its content as new.
+- `--since` and `--out` can go in the same call. The verb then saves the new snapshot after the report.
+- A saved snapshot with an unknown format version fails before a request.
 
 ## Acceptance criteria
 
-- [ ] With a saved snapshot, the verb reports only the changes listed above, for each PullRequest.
-- [ ] A report with no changes has one line for each PullRequest.
-- [ ] An incomplete snapshot on either side makes the report name the parts it cannot compare. The report does not show those parts as unchanged.
-- [ ] The report can also be written with `--json`.
-- [ ] `skills/bbr/VERBS.md` and the verb help describe the option.
+- [ ] A test with `FakeHttpClient` and a saved snapshot checks each kind of change in the list above, for each PullRequest.
+- [ ] A test checks that a PullRequest with no changes gives one line.
+- [ ] A test checks that an incomplete part on either side is named as not compared, and not shown as unchanged.
+- [ ] A test checks that `--since` with no pairs reads the pairs from the saved snapshot.
+- [ ] A test checks that `--since PATH --out PATH` reports against the old file and then writes the new snapshot.
+- [ ] A test checks that an unknown format version fails before a request.
+- [ ] A test checks the report with `--json`.
+- [ ] The tests are in the `src/api/` file of the snapshot verb.
+- [ ] The help and `skills/bbr/VERBS.md` describe `--since`.
 - [ ] `zig build test` passes.
+
+## Triage
+
+Triaged on 2026-12-06 as `ready-for-agent`. The scope is clear after ticket 04, and the open choices have defaults.
+
+- The ticket stays blocked by 04, because it needs the snapshot verb and its JSON format.
+- The flag is `--since`. Its name does not depend on the verb name that ticket 04 asks for.
+- `--since` and `--out` in one call let an agent check and save in one command. The same `PATH` can be the input and the output, because the verb reads the old file first.
+- Changes: the ticket now adds the rules for the pairs, for a new PullRequest, for `--out`, and for the format version. Each criterion now names a test. The ticket now uses the glossary terms Thread, Reply, ScopeState, and SourceCommit.

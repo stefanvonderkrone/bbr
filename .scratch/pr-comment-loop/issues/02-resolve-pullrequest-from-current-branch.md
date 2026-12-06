@@ -1,26 +1,52 @@
 # Find the PullRequest of the current Branch
 
-Status: needs-triage
+Status: needs-info
 Blocked by: none
 
 ## Problem
 
-Before an agent reads the Comments, it runs 3 to 5 commands: `git remote -v`, `git branch --show-current`, `bbr api list-pull-requests --source-branch NAME --json`, and then `list-comments` with the PullRequest id. The retro found 48 `list-pull-requests` calls in 22 sessions for this lookup.
+Before an agent reads the Comments, it runs 3 to 5 commands: `git remote -v`, `git branch --show-current`, `list-pull-requests` with `--source-branch`, and then `list-comments` with the PullRequest id. The retro found 48 `list-pull-requests` calls in 22 sessions for this lookup.
+
+The TUI already finds the AdjacentPullRequest. `resolve` in `src/startup.zig` reads the Repository from the Remote and the current Branch from the WorkingCopy. `bbr api` has no GitClient, and each Comment verb requires `--repository` and `--pull-request-id`.
 
 ## Proposal
 
-Let the Comment verbs (`list-comments`, `create-comment`, `get-comment`, `update-comment`, `resolve-comment`, `reopen-comment`) find the PullRequest when the call has no `--pull-request-id`:
+Let the Comment verbs find the AdjacentPullRequest when the call has no `--pull-request-id`:
 
-- Read the Repository from the Git remote and the Branch from the current checkout.
+- Read the Repository from the Remote when the call has no `--repository`. Use the same lookup as `src/startup.zig`.
+- Read the current Branch from the WorkingCopy.
 - Use the one open PullRequest whose source Branch is the current Branch.
-- Fail with a clear message when there is no open PullRequest, or more than one.
-
-Triage decides the verb scope and if `--repository` can also come from the Git remote.
+- Fail when there is no open PullRequest or more than one. The message names the Branch. Unlike the TUI, the verb shows no Picker.
+- Fail when the Workspace of the Remote differs from the selected Workspace. The message names both Workspaces.
+- Give the `bbr api` handlers a GitClient seam, so that tests use a fake GitClient and run no `git`.
 
 ## Acceptance criteria
 
-- [ ] `bbr api list-comments` with no `--pull-request-id` in a checkout of a PullRequest Branch lists the Comments of that PullRequest.
-- [ ] A Branch with no open PullRequest, or with more than one, fails with a message that names the Branch.
-- [ ] An explicit `--pull-request-id` still wins.
-- [ ] `skills/bbr/VERBS.md` and the verb help describe the default.
+- [ ] A test in `src/api/comments.zig` uses a fake GitClient and `FakeHttpClient`. It checks that `list-comments` with no `--pull-request-id` lists the AdjacentPullRequest Comments.
+- [ ] A test in `src/api/comments.zig` checks the failures for no open PullRequest, for more than one, and for a detached HEAD. Each message names the Branch or the detached HEAD.
+- [ ] A test checks that an explicit `--pull-request-id` wins and that the verb then makes no `git` call.
+- [ ] A test checks that a Remote in another Workspace fails with a message that names both Workspaces.
+- [ ] The test `every command in the bbr skill parses through its CLI handler` in `src/api/cli.zig` checks a command with no `--pull-request-id`. It uses a fake GitClient.
+- [ ] The help of each changed verb and `skills/bbr/VERBS.md` describe the default.
 - [ ] `zig build test` passes.
+
+## Triage
+
+Triaged on 2026-12-06 as `needs-info`. The design is clear, but the user must decide the verb scope.
+
+Questions:
+
+1. Which Comment verbs find the AdjacentPullRequest?
+   - All six Comment verbs: `list-comments`, `get-comment`, `create-comment`, `update-comment`, `resolve-comment`, and `reopen-comment`. Recommended, because the Comment loop needs `create-comment` and `resolve-comment`.
+   - Only the reads `list-comments` and `get-comment`. A write then still needs an explicit PullRequest id.
+   - All six, but a root `create-comment` with no `--parent-id` still needs `--pull-request-id`. A Reply or a Comment id names a Comment of the PullRequest. But a new root Comment can go to the wrong PullRequest.
+2. Do the Task verbs and `get-pull-request` also get the default in this ticket?
+   - No, keep the ticket to the Comment verbs. Recommended.
+   - Yes, add every verb that takes `--pull-request-id`.
+
+Changes:
+
+- The ticket now uses the glossary terms AdjacentPullRequest, Remote, and WorkingCopy.
+- The ticket names the existing lookup in `src/startup.zig`.
+- The ticket adds the GitClient seam, the Workspace check, and the skill command check. Without a fake GitClient, the skill check would run `git`.
+- The criteria now name the test files.
