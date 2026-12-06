@@ -1,6 +1,7 @@
 # Read a PullRequest snapshot in one command
 
-Status: ready-for-agent
+Status: claimed
+Claimed by: worktree pullrequest-snapshot
 Blocked by: 01
 
 ## Problem
