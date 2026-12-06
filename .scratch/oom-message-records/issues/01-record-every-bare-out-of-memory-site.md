@@ -106,7 +106,7 @@ Each `out_of_memory` site in `src/tui/` records its cause once through a helper,
 
 Checks:
 
-- `zig build test` passes, through `zt.sh`.
+- `zig build test` exits with 0.
 - `zig fmt --check src build.zig tests` passes.
 - `python3 tools/check_agent_docs.py` passes.
 - `python3 tools/check_diagnostics.py` passes. `tests/check_diagnostics_test.py` shows that it rejects a bare site and a fixed site beside a new site. It also rejects a `showWorkerFailure` call outside a completion handler.

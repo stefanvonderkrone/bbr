@@ -12172,6 +12172,7 @@ pub const Presentation = struct {
                 durable.phase = .persistence_paused;
                 const progress = durable.retryPersistence(self.allocator, self.dependencies.reviews) catch |err| {
                     self.reportFailure(.submission, .write, err, @src());
+                    self.syncSubmissionTree(durable);
                     self.showErrorFor(.persistence_failed, .init(durable.key));
                     return;
                 };
@@ -12193,6 +12194,7 @@ pub const Presentation = struct {
                 durable.phase = .wait_retry_paused;
                 self.dependencies.reviews.checkpointSubmissionRetry(durable.operation_id, durable.key.storeKey(), wait.temp_id, wait.checkpoint) catch |err| {
                     self.reportFailure(.submission, .write, err, @src());
+                    self.syncSubmissionTree(durable);
                     self.showErrorFor(.persistence_failed, .init(durable.key));
                     return;
                 };
@@ -12214,6 +12216,7 @@ pub const Presentation = struct {
                 durable.phase = .persistence_paused;
                 const progress = durable.retryPersistence(self.allocator, self.dependencies.reviews) catch |err| {
                     self.reportFailure(.submission, .write, err, @src());
+                    self.syncSubmissionTree(durable);
                     self.showErrorFor(.persistence_failed, .init(durable.key));
                     return;
                 };
@@ -38367,6 +38370,8 @@ test "Review recovery a policy check whose checkpoint fails pauses and a submit 
     test_checkpoint_failures = 1;
     try presentation.dispatch(.{ .duplicate_checked = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .{ .found = 900 } } });
     try testing.expectEqual(@as(?ActionError, .persistence_failed), presentation.projection().action_error);
+    // The tree shows the decided outcome, as after a failed POST checkpoint.
+    try testing.expectEqual(SubmissionItemState.posted, presentation.projection().submission_tree.?.items[0].state);
     try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
 
     try presentation.dispatch(.{ .action = .submit });
