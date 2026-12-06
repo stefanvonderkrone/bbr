@@ -9,28 +9,14 @@ Ask the `ocr-review` agent to review workspace changes, a commit, or a branch.
 The agent follows the `open-code-review-delegate` skill in `.agents/skills/`.
 The permissions of the agent in `opencode.jsonc` deny every action by default.
 They allow the read, glob, and grep tools, the skill, and the output files of the shell tool.
-In the shell, they allow `ocr --version`, `ocr delegate`, and `rg`.
-They also allow a list of `git --no-pager` commands that read the repository.
-They deny `rg --pre` and `rg --hostname-bin`, because these options run a command.
-They do not allow `sed`, because a `sed` script can write a file or run a command. The read tool reads a line range.
-They do not allow `git grep`, because its `-O` option runs a command.
-A deny rule for `-O` is not enough, because git accepts abbreviations of `--open-files-in-pager`.
-Also, `-O` can follow other short options in one argument, such as `-iO<command>`.
-The git commands can still run the textconv, filter, and external diff commands of the git config of the user.
-A git command that reads the index, such as `git status` or `git diff`, can refresh the index file.
-It can also run the `core.fsmonitor` command of the git config.
-The `rg -z` option runs fixed decompression programs, not a command that the agent names.
-OpenCode splits a compound command into subcommands.
-It checks each subcommand against the rules.
-A deny rule matches the command text.
-Shell quotes in an option name can hide the option from the rule.
-For example, `rg --p""re=<command>` and `git log --out""put=<file>` can pass the deny rules.
-This is true only if OpenCode does not remove the quotes before it matches the rules.
-The read tool cannot open `.env` files, but other tools can still show their content.
-The grep tool can match lines in them, because a grep rule matches the pattern, not the path.
-The `rg *` rule matches the command, not the path, so `rg` can also match lines in them.
-`rg` and `git diff --no-index` can also read files outside the repository.
-The allowed git commands, such as `git show` and `git cat-file`, can print a tracked `.env` file.
+In the shell, they allow `ocr --version`, `ocr delegate`, `rg`, and a list of `git --no-pager` commands that read the repository.
+They deny `--output`, output redirection, `rg --pre`, and `rg --hostname-bin`.
+They do not allow `sed` or `git grep`, because a `sed` script and `git grep -O` can run a command.
+The permissions have these limits:
+
+- A deny rule matches the command text. Shell quotes in an option name, such as `--p""re`, can hide the option.
+- Git can run the textconv, filter, external diff, and `core.fsmonitor` commands of the git config. It can also refresh the index file.
+- The read tool cannot open `.env` files. The grep tool, `rg`, and `git show` can still show their content.
 
 ## Install the CLI
 
