@@ -9,10 +9,14 @@ Ask the `ocr-review` agent to review workspace changes, a commit, or a branch.
 The agent follows the `open-code-review-delegate` skill in `.agents/skills/`.
 The permissions of the agent in `opencode.jsonc` deny every action by default. They allow the read, glob, and grep tools, the skill, the output files of the shell tool, `ocr`, the read-only `git --no-pager` commands, and `rg`.
 They deny `rg --pre` and `rg --hostname-bin`, because these options run a command.
-They do not allow `git grep`, because its `-O` option runs a command, and git accepts short forms of long options.
 They do not allow `sed`, because a `sed` script can write a file or run a command. The read tool reads a line range.
+They do not allow `git grep`, because its `-O` option runs a command.
+Git accepts short forms of most long options, so a deny rule for `-O` cannot catch every form.
 The git commands can still run the textconv, filter, and external diff commands of the git config of the user.
-The read tool cannot open `.env` files, but the grep tool and `rg` can still match lines in them. A grep rule matches the pattern, not the path.
+The `rg -z` option runs fixed decompression programs, not a command that the agent names.
+The read tool cannot open `.env` files, but other tools can still show their content.
+The grep tool and `rg` can match lines in them, because a grep rule matches the pattern, not the path.
+The allowed git commands, such as `git show` and `git cat-file`, can print a tracked `.env` file.
 
 ## Install the CLI
 
