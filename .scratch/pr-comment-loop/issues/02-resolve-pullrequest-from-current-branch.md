@@ -26,7 +26,9 @@ Let the Comment verbs find the AdjacentPullRequest when the call has no `--pull-
 - [ ] A test in `src/api/comments.zig` checks the failures for no open PullRequest, for more than one, and for a detached HEAD. Each message names the Branch or the detached HEAD.
 - [ ] A test in `src/api/comments.zig` checks a call with `--repository` and `--pull-request-id`. The explicit id wins, and the verb makes no `git` call.
 - [ ] A test in `src/api/comments.zig` checks that a Remote in another Workspace fails. The message names both Workspaces.
-- [ ] The tests in `src/startup.zig` pass with the shared lookup.
+- [ ] A test in `src/api/comments.zig` checks that `--pull-request-id` with no `--repository` fails with `MissingRequired`.
+- [ ] A test in `src/api/comments.zig` checks `--repository` with no `--pull-request-id`. The verb reads the Branch, reads no Remote, and does no Workspace check.
+- [ ] The tests in `src/startup.zig` pass with the shared lookup. The shared lookup accepts an explicit Repository and then skips the Remote.
 - [ ] The test `every command in the bbr skill parses through its CLI handler` in `src/api/cli.zig` checks a command with no `--pull-request-id`. It uses a fake GitClient. The command is a recipe in `skills/bbr/VERBS.md`.
 - [ ] `docs/rules/cli.md` names the fake GitClient in the text of the copied-command check.
 - [ ] The help of each changed verb and `skills/bbr/VERBS.md` describe the default.

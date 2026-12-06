@@ -33,6 +33,7 @@ The JSON output costs 6 to 11k characters per call. Agents fetch it about 4 time
 - [ ] A test in `src/api/comments.zig` checks `--state-filter UNRESOLVED`. It keeps an unresolved Thread and drops a resolved Thread, each with its Replies.
 - [ ] The filter and the Reply block read the resolved state from the root Comment. The verb finds the root through the parent chain, because the Thread holds the resolved flag.
 - [ ] A test in `src/api/comments.zig` checks a Reply to a Reply with no `resolution` field in a resolved Thread. The text block and the filter both treat it as resolved.
+- [ ] The JSON `resolved` field of a Reply keeps its value from `main`, so the JSON format does not change. The same test checks it.
 - [ ] `--state-filter` with `--limit`, `--page`, or `--no-follow` fails with `BadRequest` before a request. A test in `src/api/comments.zig` checks this.
 - [ ] A test in `src/api/comments.zig` checks that `--limit 1` gives the same first Comment in the text and JSON outputs.
 - [ ] The existing JSON tests in `src/api/comments.zig` pass without a change to their expected fields.
