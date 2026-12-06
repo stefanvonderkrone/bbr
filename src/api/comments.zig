@@ -14,6 +14,7 @@ pub const list_help =
     \\List comments (GET .../comments, follows pages). PR head is fetched
     \\automatically for outdated detection unless --no-head or explicit commits.
     \\--no-follow returns one page. --limit caps the number of comments fetched.
+    \\A Deleted Comment does not count toward --limit.
     \\--query takes a Bitbucket filter on id, user.uuid, created_on, deleted, and
     \\inline.path, such as 'user.uuid != "UUID"', with the uuid of whoami and its
     \\braces. Bitbucket rejects resolution and parent in --query.
@@ -678,6 +679,15 @@ test "api comments limit one gives the same first Comment in text and JSON" {
     try std.testing.expectEqual(parsed.value[0].id, try std.fmt.parseInt(u64, first[1..space], 10));
     try std.testing.expectEqualStrings("#9 Ada [review current]\nok: 1 comment(s)\n", text.bytes());
     try std.testing.expectEqual(@as(usize, 2), fake.call_count);
+}
+
+test "api comments limit counts a kept Deleted Comment root outside the limit" {
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[{"id":5,"deleted":true},{"id":11,"parent":{"id":5},"user":{"display_name":"Ada"}},{"id":9}]}
+    };
+    var output: TestOutput = .{};
+    try runList(output.init(), testClient(&fake), &.{ "--repository=repo", "--pull-request-id=7", "--limit=1", "--no-head" }, false);
+    try std.testing.expectEqualStrings("#5  [review current] deleted\n#11 Ada [reply #5]\nok: 2 comment(s)\n", output.bytes());
 }
 
 test "api comments list handles missing parents and cycles without changing Comment values" {

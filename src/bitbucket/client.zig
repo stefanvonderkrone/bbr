@@ -1364,10 +1364,6 @@ pub const Client = struct {
                 if (write != index) out.items[write] = comment;
                 write += 1;
             }
-            if (opts.limit) |limit| {
-                for (out.items[@min(limit, write)..write]) |comment| deinit(allocator, comment);
-                write = @min(limit, write);
-            }
             out.shrinkRetainingCapacity(write);
         }
         return out.toOwnedSlice(allocator);
