@@ -9,7 +9,7 @@ Ask the `ocr-review` agent to review workspace changes, a commit, or a branch.
 The agent follows the `open-code-review-delegate` skill in `.agents/skills/`.
 The permissions of the agent in `opencode.jsonc` deny every action by default.
 They allow the read, glob, and grep tools, the skill, and the output files of the shell tool.
-In the shell, they allow `ocr`, `rg`, and the `git --no-pager` commands that do not change the work tree.
+In the shell, they allow `ocr --version`, `ocr delegate`, `rg`, and the `git --no-pager` commands that do not change the work tree.
 They deny `rg --pre` and `rg --hostname-bin`, because these options run a command.
 They do not allow `sed`, because a `sed` script can write a file or run a command. The read tool reads a line range.
 They do not allow `git grep`, because its `-O` option runs a command.
@@ -17,8 +17,10 @@ A deny rule cannot catch every form of `-O`, because git accepts short forms of 
 The git commands can still run the textconv, filter, and external diff commands of the git config of the user.
 `git status` can refresh the index file and run the `core.fsmonitor` command of the git config.
 The `rg -z` option runs fixed decompression programs, not a command that the agent names.
+OpenCode splits a compound command into its commands and checks each command against the rules.
 A deny rule matches the command text, so shell quotes in an option name can hide the option from the rule.
-For example, `rg --p""re=<command>` can pass the `rg --pre` rule if OpenCode does not remove the quotes first.
+For example, `rg --p""re=<command>` and `git log --out""put=<file>` can pass the deny rules.
+This is true only if OpenCode does not remove the quotes before it matches the rules.
 The read tool cannot open `.env` files, but other tools can still show their content.
 The grep tool can match lines in them, because a grep rule matches the pattern, not the path.
 The `rg *` rule matches the command, not the path, so `rg` can also match lines in them.
@@ -31,7 +33,7 @@ The review needs the `ocr` CLI, version 1.14.0, on `PATH`.
 Install the release binary for the host from the [v1.14.0 release](https://github.com/alibaba/open-code-review/releases/tag/v1.14.0), and check it against `sha256sum.txt`.
 Do not install the npm package, because it updates itself ([Open Code Review installation](https://github.com/alibaba/open-code-review/blob/v1.14.0/pages/src/content/docs/en/installation.md)).
 The troubleshooting section of the skill tells the agent to install the npm package. The prompt of the agent overrides that advice, and its shell permissions block `npm`.
-The prompt also overrides two steps of the skill. In commit mode the agent adds `--diff-merges=first-parent` to `git show`, as `ocr` does. The agent never writes a diff to a file, because the permissions deny `--output` and output redirection.
+The prompt also overrides two steps of the skill. In commit mode the agent adds `--diff-merges=first-parent` to `git show`, as `ocr` does. The prompt tells the agent not to write a diff to a file. The permissions also deny `--output` and output redirection.
 
 ## Review rules
 
