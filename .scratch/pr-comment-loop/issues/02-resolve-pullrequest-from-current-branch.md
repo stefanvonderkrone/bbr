@@ -20,6 +20,7 @@ Let the six Comment verbs find the AdjacentPullRequest when the call has no `--p
 - Add the source Repository to `PullRequestSummary` in `src/bitbucket/types.zig` and to `PrSummaryJson` in `src/bitbucket/client.zig`. The field list follows `PrSummaryJson`. Update the test that pins it.
 - The TUI keeps its current match on the Branch only. The source Repository check applies to `bbr api`.
 - Fail when there is no open PullRequest or more than one. The message names the Branch. Unlike the TUI, the verb shows no Picker.
+- Fail with `DetachedHead` when HEAD has no Branch. The message says that HEAD is detached.
 - `writeError` in `src/api/cli.zig` gets an optional context argument. It holds the Branch, the Workspace of the Remote, and the selected Workspace. The verb fills it before it returns the error. The messages print these values.
 - Fail with `WorkspaceMismatch` when the Workspace of the Remote differs from the selected Workspace. This ticket adds the error. Ticket 05 reuses it.
 - Give the `bbr api` handlers a GitClient seam, so that tests use a fake GitClient and run no `git`.
@@ -27,8 +28,8 @@ Let the six Comment verbs find the AdjacentPullRequest when the call has no `--p
 ## Acceptance criteria
 
 - [ ] A test in `src/api/comments.zig` uses a fake GitClient and `FakeHttpClient`. It checks that `list-comments` with no `--pull-request-id` lists the AdjacentPullRequest Comments.
-- [ ] A test in `src/api/comments.zig` checks the failures for no open PullRequest, for more than one, and for a detached HEAD. The test checks the error and the context values: the Branch, or the detached HEAD.
-- [ ] A test in `src/api/cli.zig` checks the three messages. Each message names the Branch or the detached HEAD.
+- [ ] A test in `src/api/comments.zig` checks the failures for no open PullRequest, for more than one, and for a detached HEAD. The test checks each error. For the two PullRequest failures, it also checks the Branch in the context.
+- [ ] A test in `src/api/cli.zig` checks the three messages. Each message names the Branch, or says that HEAD is detached.
 - [ ] A test in `src/api/comments.zig` checks a call with `--repository` and `--pull-request-id`. The explicit id wins, and the verb makes no `git` call.
 - [ ] A test in `src/api/comments.zig` checks two PullRequests with the same Branch name. One has a different source Repository. One has no source Repository. Neither matches.
 - [ ] A test in `src/bitbucket/client.zig` checks that the list of PullRequests decodes the source Repository.
