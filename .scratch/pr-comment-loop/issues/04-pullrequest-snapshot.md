@@ -1,7 +1,6 @@
 # Read a PullRequest snapshot in one command
 
-Status: claimed
-Claimed by: worktree pullrequest-snapshot
+Status: resolved
 Blocked by: 01
 
 ## Problem
@@ -40,17 +39,17 @@ The client already has the parts. `getPullRequest` in `src/bitbucket/client.zig`
 
 ## Acceptance criteria
 
-- [ ] A test with `FakeHttpClient` checks that one command reads a snapshot of two PullRequests in different Repositories.
-- [ ] For each PullRequest, a test checks the SourceCommit, the Threads with their Replies, and the Reviewer Verdicts. It also checks the id, content, and state of each Task.
-- [ ] A test checks the id, author, CommentScope, ScopeState, resolved state, and deleted state of each Comment. It includes a Deleted Comment.
-- [ ] A test checks that the JSON output keeps the raw body of a Comment byte for byte.
-- [ ] A test checks that a failed page fetch marks that part of the PullRequest as incomplete. The verb prints and saves the marked snapshot, and then exits with a non-zero status.
-- [ ] A test checks that `--out PATH` writes the JSON snapshot with its format version and its Workspace.
-- [ ] A test checks that the verb sends only GET requests.
-- [ ] A test checks that a malformed `--pull-request` value fails before the verb sends a request.
-- [ ] The verb has a row in `src/api/cli.zig`. The help and `skills/bbr/VERBS.md` describe the verb. The tests `every verb's help usage shows exactly the flags of its row` and `skills/bbr/VERBS.md lists every bbr api verb once` check them.
-- [ ] The tests are in the `src/api/` file of the verb.
-- [ ] `zig build test` passes.
+- [x] A test with `FakeHttpClient` checks that one command reads a snapshot of two PullRequests in different Repositories.
+- [x] For each PullRequest, a test checks the SourceCommit, the Threads with their Replies, and the Reviewer Verdicts. It also checks the id, content, and state of each Task.
+- [x] A test checks the id, author, CommentScope, ScopeState, resolved state, and deleted state of each Comment. It includes a Deleted Comment.
+- [x] A test checks that the JSON output keeps the raw body of a Comment byte for byte.
+- [x] A test checks that a failed page fetch marks that part of the PullRequest as incomplete. The verb prints and saves the marked snapshot, and then exits with a non-zero status.
+- [x] A test checks that `--out PATH` writes the JSON snapshot with its format version and its Workspace.
+- [x] A test checks that the verb sends only GET requests.
+- [x] A test checks that a malformed `--pull-request` value fails before the verb sends a request.
+- [x] The verb has a row in `src/api/cli.zig`. The help and `skills/bbr/VERBS.md` describe the verb. The tests `every verb's help usage shows exactly the flags of its row` and `skills/bbr/VERBS.md lists every bbr api verb once` check them.
+- [x] The tests are in the `src/api/` file of the verb.
+- [x] `zig build test` passes.
 
 ## Triage
 
@@ -72,3 +71,29 @@ Changes:
 - The incomplete case now prints and saves the snapshot before the non-zero exit.
 - The session titles of the retro are gone.
 - The new verb file and its tests go in `src/api/`.
+
+## Completion
+
+The verb `get-pull-request-snapshot` is in `src/api/snapshots.zig`. Its row is in `src/api/cli.zig`.
+
+- Each `--pull-request REPO/ID` names one PullRequest. A repeated pair is read once.
+- Each PullRequest has three parts: `details`, `threads`, and `tasks`. A part is either `complete` or `incomplete` with the error name. So no partial list can show as complete.
+- Without the details, the threads are incomplete too, because the ScopeState needs the SourceCommit.
+- `threadPlaces` and `printCommentBlock` in `src/api/comments.zig` are shared with `list-comments`. They are not copied.
+- The JSON has `format_version` 1 and `workspace`. `--out` writes the JSON before stdout.
+- Each failed request has one diagnostic record. The summary `IncompleteSnapshot` goes through `cli_failure.fail`, so the boundary writes no second record.
+- `skills/bbr/VERBS.md` has a recipe and a bullet for the verb.
+
+Checks:
+
+- `zig build test` passes with exit 0.
+- `zig fmt --check src build.zig tests` passes.
+- `python3 tools/check_agent_docs.py` passes.
+
+Review: Open Code Review on `main..pullrequest-snapshot` ran two rounds. Round 1 found a second record of the incomplete snapshot and an unexplained recipe placeholder. Both are fixed. Round 2 found zero defects.
+
+Commits on the branch `pullrequest-snapshot`:
+
+- `0b015e90` api: share the Thread places and the Comment block of list-comments
+- `ed5fe9c4` api: add get-pull-request-snapshot
+- `1a125d10` api: record an incomplete snapshot once and name REPO in the recipe
