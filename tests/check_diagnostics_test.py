@@ -757,6 +757,10 @@ class ForgedRecordedFailureTest(unittest.TestCase):
             "const Holder = struct {",
             "    token: ?presentation.RecordedFailure = null,",
             "};",
+            "fn clear(loaded: *SessionLoaded) void {",
+            "    loaded.recorded = null;",
+            "    if (loaded.recorded == null) return;",
+            "}",
         ))
         self.assertEqual(self.check(text), [])
 
@@ -777,6 +781,8 @@ class ForgedRecordedFailureTest(unittest.TestCase):
             "fn forge() RecordedFailure {\n    return undefined;\n}",
             "const Holder = struct {\n    token: RecordedFailure = undefined,\n};",
             'test "forge" {\n    const token: RecordedFailure = undefined;\n    _ = token;\n}',
+            "const loaded: SessionLoaded = .{ .recorded = undefined };",
+            "fn copy(loaded: *SessionLoaded, other: SessionLoaded) void {\n    loaded.recorded = other.recorded;\n}",
         ):
             with self.subTest(forged=forged):
                 found = self.check(forged)

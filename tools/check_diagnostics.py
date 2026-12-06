@@ -282,11 +282,15 @@ SEALER = "sealRecordedFailure"
 # The type of a field or a parameter: a name and a colon right after `(`, `,`,
 # `{`, or a line start, so not a `const` or `var` declaration.
 TOKEN_ANNOTATION = re.compile(r"(?:^|[(,{\n])\s*\w+\s*:\s*\??\s*(?:\w+\s*\.\s*)*$")
+# A write of a token field with another value than `null` or a new seal, such
+# as `undefined` or a copy of another token.
+TOKEN_FIELD_WRITE = re.compile(r"\.\s*recorded\s*=(?!=)(?!\s*(?:null\b|" + SEALER + r"\s*\())")
 DISCARDED_RECORD = re.compile(r"\b_\s*=\s*(?:\w+\s*\.\s*)*recordFailures\s*\(")
 FORGED_TOKEN_FIX = (
     "A RecordedFailure proves that the worker boundary recorded a failure. Only sealRecordedFailure in "
     f"{RUNTIME} makes one, after recordFailures records the evidence. Name the type only as the type of a "
-    "field or a parameter, with no default other than null, and take the token from the completion."
+    "field or a parameter, with no default other than null. Write a recorded field only with null, "
+    "and take the token from the completion."
 )
 DISCARDED_RECORD_FIX = (
     "recordFailures returns the input with its RecordedFailure. Dispatch or post that input, "
@@ -579,6 +583,7 @@ def forged_tokens(root):
         text, line_of = joined(enumerate(lines, 1))
         functions = list(function_bodies(text))
         found = {line_of(match.start()) for match in TOKEN.finditer(text) if not token_mention_allowed(path, text, match)}
+        found.update(line_of(match.start()) for match in TOKEN_FIELD_WRITE.finditer(text))
         seals = list(SEAL.finditer(text))
         for match in seals:
             inside = [function for function in functions if function[1] < match.start() < function[2]]

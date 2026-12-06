@@ -27,7 +27,7 @@ Both faults have one cause.
 A failure of the input work drops the batch and keeps no record of the failure.
 So the accept of an input without a batch cannot know that a restore is due. It also cannot know which message says why.
 The source ticket also gave both faults to one follow-up ticket.
-Both fixes change the same branch of `acceptBufferSearch` and the same accept rule in `docs/rules/tui-state.md`.
+Both fixes change the same branch of `submitBufferSearch` and the same accept rule in `docs/rules/tui-state.md`.
 
 ## Decisions so far
 

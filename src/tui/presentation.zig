@@ -1011,8 +1011,10 @@ pub const SessionLoadOutcome = union(enum) {
 /// Proof that the worker boundary recorded the `evidence` of a completion.
 /// Only `sealRecordedFailure` in `presentation_runtime.zig` makes one, after
 /// `recordFailures` recorded the evidence. `tools/check_diagnostics.py`
-/// allows the name only as the type of a field or a parameter, and `.seal`
-/// only in `sealRecordedFailure`.
+/// allows the name only here, as the return type of `sealRecordedFailure`,
+/// and as the type of a field or a parameter. It allows `.seal` only in
+/// `sealRecordedFailure`, and it rejects a write of a `recorded` field with
+/// another value than `null` or a new seal.
 pub const RecordedFailure = struct {
     seal: Seal,
 
@@ -32948,6 +32950,45 @@ test "diagnostics a failed File Enrichment without a worker record has its one r
     const enrich = try takeTestFileEnrichment(&presentation);
     try presentation.dispatch(testFailedEnrichment(enrich, .{ .failed = .out_of_memory }));
     try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+}
+
+/// A local review with diagnostics on and a queued File Enrichment of its
+/// active File. Review Search is closed, so an out_of_memory ends the review.
+fn initTestFatalEnrichment(store: *bbr.review.InMemoryStore) !Presentation {
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .diagnostic_state = .on,
+        .initial = .{ .key = try OwnedReviewIdentity.initLocal(42, "refs/remotes/origin/main", "refs/heads/feature"), .session = try testLocalSession(testing.allocator) },
+        .viewport_rows = 8,
+    });
+    errdefer presentation.deinit();
+    try presentation.dispatch(.ensure_focused_enrichment);
+    return presentation;
+}
+
+test "diagnostics a fatal File Enrichment failure from the worker boundary has exactly one record" {
+    var records: TestRecordFile = undefined;
+    try records.init();
+    defer records.deinit();
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try initTestFatalEnrichment(&store);
+    defer presentation.deinit();
+    const enrich = presentation.takeCommand().?.enrich_file;
+    try presentation.dispatch(@import("presentation_runtime.zig").recordFailures(records.sink.handle(.file_enrichment, .{}), testFailedEnrichment(enrich, .{ .failed = .out_of_memory })));
+    try testing.expectEqual(FatalError.file_enrichment_out_of_memory, presentation.projection().fatal_error.?);
+    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+    try testing.expectEqual(@as(usize, 1), try records.records());
+}
+
+test "diagnostics a fatal File Enrichment failure without a worker record has its one record from Presentation" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try initTestFatalEnrichment(&store);
+    defer presentation.deinit();
+    const enrich = presentation.takeCommand().?.enrich_file;
+    try presentation.dispatch(testFailedEnrichment(enrich, .{ .failed = .out_of_memory }));
+    try testing.expectEqual(FatalError.file_enrichment_out_of_memory, presentation.projection().fatal_error.?);
     try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
 }
 
