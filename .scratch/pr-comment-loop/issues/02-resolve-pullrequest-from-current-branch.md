@@ -16,7 +16,7 @@ Let the six Comment verbs find the AdjacentPullRequest when the call has no `--p
 - Read the Workspace and the Repository from the Remote when the call has no `--repository`. With `--repository`, the verb does not read the Remote and does no Workspace check.
 - Move the lookup of `resolve` in `src/startup.zig` to one shared function. It returns the Workspace, the Repository, and the Branch. `resolveRepo` is private and drops the Workspace today.
 - A root `create-comment` with no `--parent-id` still needs `--pull-request-id`. A wrong guess would post a new root Comment on a different PullRequest. A Reply with `--parent-id` gets the default.
-- Use the one open PullRequest whose source Branch is the current Branch. Its source Repository must be the Repository of the Remote. A PullRequest from a different source Repository with the same Branch name does not match. A PullRequest with no source Repository, such as one from a deleted Repository, does not match.
+- Use the one open PullRequest whose source Branch is the current Branch. Its source Repository must be the selected Repository in the selected Workspace. The Remote or `--repository` names the selected Repository. A PullRequest from a different source Repository with the same Branch name does not match. A PullRequest with no source Repository, such as one from a deleted Repository, does not match.
 - Add the source Repository to `PullRequestSummary` in `src/bitbucket/types.zig` and to `PrSummaryJson` in `src/bitbucket/client.zig`. The field list follows `PrSummaryJson`. Update the test that pins it.
 - The TUI keeps its current match on the Branch only. The source Repository check applies to `bbr api`.
 - Fail when there is no open PullRequest or more than one. The message names the Branch. Unlike the TUI, the verb shows no Picker.
@@ -27,14 +27,15 @@ Let the six Comment verbs find the AdjacentPullRequest when the call has no `--p
 ## Acceptance criteria
 
 - [ ] A test in `src/api/comments.zig` uses a fake GitClient and `FakeHttpClient`. It checks that `list-comments` with no `--pull-request-id` lists the AdjacentPullRequest Comments.
-- [ ] A test in `src/api/comments.zig` checks the failures for no open PullRequest, for more than one, and for a detached HEAD. Each message names the Branch or the detached HEAD.
+- [ ] A test in `src/api/comments.zig` checks the failures for no open PullRequest, for more than one, and for a detached HEAD. The test checks the error and the context values: the Branch, or the detached HEAD.
+- [ ] A test in `src/api/cli.zig` checks the three messages. Each message names the Branch or the detached HEAD.
 - [ ] A test in `src/api/comments.zig` checks a call with `--repository` and `--pull-request-id`. The explicit id wins, and the verb makes no `git` call.
 - [ ] A test in `src/api/comments.zig` checks two PullRequests with the same Branch name. One has a different source Repository. One has no source Repository. Neither matches.
 - [ ] A test in `src/bitbucket/client.zig` checks that the list of PullRequests decodes the source Repository.
 - [ ] A test in `src/api/comments.zig` checks that a Remote whose Workspace differs from the selected Workspace fails with `WorkspaceMismatch`. A test in `src/api/cli.zig` checks that the message names both Workspaces.
 - [ ] A test in `src/api/comments.zig` checks that `--pull-request-id` with no `--repository` fails with `MissingRequired`.
 - [ ] A test in `src/api/comments.zig` checks that a root `create-comment` with no `--parent-id` and no `--pull-request-id` fails with `MissingRequired`. A Reply with `--parent-id` and no `--pull-request-id` uses the AdjacentPullRequest.
-- [ ] A test in `src/api/comments.zig` checks `--repository` with no `--pull-request-id`. The verb reads the Branch, reads no Remote, and does no Workspace check.
+- [ ] A test in `src/api/comments.zig` checks `--repository` with no `--pull-request-id`. The verb reads the Branch, reads no Remote, and does no Workspace check. A PullRequest with a different source Repository does not match.
 - [ ] The tests in `src/startup.zig` pass with the shared lookup. The shared lookup accepts an explicit Repository and then skips the Remote.
 - [ ] The test `every command in the bbr skill parses through its CLI handler` in `src/api/cli.zig` checks a command with no `--pull-request-id`. It uses a fake GitClient. The command is a recipe in `skills/bbr/VERBS.md`.
 - [ ] `docs/rules/cli.md` names the fake GitClient in the text of the copied-command check.
