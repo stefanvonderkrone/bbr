@@ -46,8 +46,7 @@ pub fn drain(executor: CommandExecutor, sink: CompletionSink, commands: []presen
 }
 
 pub fn deliver(sink: CompletionSink, input_value: presentation.OwnedInput) void {
-    var input = input_value;
-    recordFailures(sink.diagnostic, input);
+    var input = recordFailures(sink.diagnostic, input_value);
     sink.post(input) catch |err| {
         _ = sink.diagnostic.failure(.post, .{ .zig = err }, @src());
         input.deinit();
@@ -58,8 +57,7 @@ pub fn deliver(sink: CompletionSink, input_value: presentation.OwnedInput) void 
 /// launch failure once and dispatches its completion.
 pub fn dispatchLaunchFailure(state: *presentation.Presentation, handle: bbr.diagnostics.Handle, command: *presentation.OwnedCommand, cause: anyerror) !void {
     const input = try command.launchFailed(cause);
-    recordFailures(handle, input);
-    try state.dispatch(input);
+    try state.dispatch(recordFailures(handle, input));
 }
 
 pub fn commandHandle(command: presentation.OwnedCommand, handle: bbr.diagnostics.Handle, work_id: ?u64) bbr.diagnostics.Handle {
@@ -67,7 +65,11 @@ pub fn commandHandle(command: presentation.OwnedCommand, handle: bbr.diagnostics
     return handle.forContext(diagnostic.operation, diagnostic.context);
 }
 
-pub fn recordFailures(handle: bbr.diagnostics.Handle, input: presentation.OwnedInput) void {
+/// Records the worker failure evidence of `input` once. Returns `input` with
+/// a `RecordedFailure` for each recorded evidence that a completion handler
+/// shows through `showWorkerFailure`.
+pub fn recordFailures(handle: bbr.diagnostics.Handle, input_value: presentation.OwnedInput) presentation.OwnedInput {
+    var input = input_value;
     switch (input) {
         .external_edit_completed => |completed| {
             if (completed.evidence) |failure| record(handle, failure);
@@ -103,6 +105,19 @@ pub fn recordFailures(handle: bbr.diagnostics.Handle, input: presentation.OwnedI
         => |completed| if (completed.evidence) |failure| record(handle, failure),
         .diagnostics_changed, .choose_pull_request, .key, .mouse, .push_count_digit, .resize_viewport, .resize, .action, .composer, .unknown_resolution, .reanchor, .delete_confirmation, .ensure_focused_enrichment, .picker_tick, .dismiss_submission_result, .request_shutdown => {},
     }
+    switch (input) {
+        inline .session_loaded, .file_enrichment_completed => |*completed| {
+            if (completed.evidence != null) completed.recorded = sealRecordedFailure();
+        },
+        else => {},
+    }
+    return input;
+}
+
+/// The only maker of a `RecordedFailure`. Call it only after `record` wrote
+/// the evidence that the token stands for.
+fn sealRecordedFailure() presentation.RecordedFailure {
+    return .{ .seal = .{} };
 }
 
 fn record(handle: bbr.diagnostics.Handle, value: bbr.diagnostic.Failure) void {

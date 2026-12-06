@@ -1008,8 +1008,21 @@ pub const SessionLoadOutcome = union(enum) {
     failed: anyerror,
 };
 
+/// Proof that the worker boundary recorded the `evidence` of a completion.
+/// Only `sealRecordedFailure` in `presentation_runtime.zig` makes one, after
+/// `recordFailures` recorded the evidence. `tools/check_diagnostics.py`
+/// rejects a `.seal` field and an `undefined` or zeroed value of this type in
+/// every other file.
+pub const RecordedFailure = struct {
+    seal: Seal,
+
+    const Seal = struct {};
+};
+
 pub const SessionLoaded = struct {
     evidence: ?bbr.diagnostic.Failure = null,
+    /// Set by `recordFailures` when it records `evidence`.
+    recorded: ?RecordedFailure = null,
     command_id: CommandId = 0,
     intent: LoadIntent,
     outcome: SessionLoadOutcome,
@@ -1265,6 +1278,8 @@ pub const FileEnrichmentFailure = enum {
 
 pub const FileEnrichmentCompleted = struct {
     evidence: ?bbr.diagnostic.Failure = null,
+    /// Set by `recordFailures` when it records `evidence`.
+    recorded: ?RecordedFailure = null,
     command_id: CommandId = 0,
     work_id: WorkId,
     session_epoch: SessionEpoch,
@@ -13146,7 +13161,10 @@ pub const Presentation = struct {
                         if (current.review_search.open) {
                             if (reviewSearchOpeningFile(&current.review_search) == completed.file_index)
                                 current.review_search.opening_source = false;
-                            self.showWorkerFailure(.{ .action = .out_of_memory });
+                            if (completed.recorded) |recorded|
+                                self.showWorkerFailure(recorded, .{ .action = .out_of_memory })
+                            else
+                                self.failAction(.file_enrichment, .execute, error.OutOfMemory, @src());
                         } else {
                             self.requestShutdown();
                             self.fatal_error = .file_enrichment_out_of_memory;
@@ -13823,7 +13841,12 @@ pub const Presentation = struct {
                     }
                 };
                 switch (err) {
-                    error.OutOfMemory => self.showWorkerFailure(.{ .replacement = .{ .replacement = replacement, .err = .out_of_memory } }),
+                    error.OutOfMemory => if (completed.recorded) |recorded|
+                        self.showWorkerFailure(recorded, .{ .replacement = .{ .replacement = replacement, .err = .out_of_memory } })
+                    else {
+                        self.reportFailure(.session_load, .execute, err, @src());
+                        self.failReplacement(replacement, .out_of_memory);
+                    },
                     error.Timeout => self.failReplacement(replacement, .session_load_timed_out),
                     else => self.failReplacement(replacement, .session_load_failed),
                 }
@@ -13848,11 +13871,9 @@ pub const Presentation = struct {
 
     /// Shows a worker failure that `recordFailures` in
     /// `presentation_runtime.zig` recorded at the worker boundary, so it
-    /// writes no second record. `tools/check_diagnostics.py` accepts its
-    /// `out_of_memory` only in a completion handler: a function whose name
-    /// starts with `accept` and that takes the payload of an input whose
-    /// evidence `recordFailures` records.
-    fn showWorkerFailure(self: *Presentation, failure: WorkerFailure) void {
+    /// writes no second record. `recorded` proves the record.
+    fn showWorkerFailure(self: *Presentation, recorded: RecordedFailure, failure: WorkerFailure) void {
+        _ = recorded;
         switch (failure) {
             .action => |err| self.showError(err),
             .replacement => |shown| self.failReplacement(shown.replacement, shown.err),
@@ -32841,39 +32862,129 @@ test "diagnostics a POST launch retry allocation failure records the Submission 
     }, .submission, .prepare);
 }
 
-test "diagnostics a failed File Enrichment from the worker shows out_of_memory with no second record" {
-    var store = bbr.review.InMemoryStore.init(testing.allocator);
-    defer store.deinit();
-    var presentation = try openTestReviewSourceSearchWith(&store, testing.allocator, 2, .{ .diagnostic_state = .on });
-    defer presentation.deinit();
+/// A diagnostics Sink in a temporary state home. A test counts the records
+/// that the worker boundary writes through it.
+const TestRecordFile = struct {
+    tmp: std.testing.TmpDir,
+    env: std.process.Environ.Map,
+    sink: bbr.diagnostics.Sink,
+
+    fn init(self: *TestRecordFile) !void {
+        self.tmp = testing.tmpDir(.{});
+        errdefer self.tmp.cleanup();
+        const home = try self.tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+        defer testing.allocator.free(home);
+        self.env = std.process.Environ.Map.init(testing.allocator);
+        errdefer self.env.deinit();
+        try self.env.put("XDG_STATE_HOME", home);
+        self.sink = bbr.diagnostics.Sink.init(testing.allocator, testing.io, &self.env);
+        try testing.expect(self.sink.setEnabled(true) == .on);
+    }
+
+    fn deinit(self: *TestRecordFile) void {
+        self.sink.deinit();
+        self.env.deinit();
+        self.tmp.cleanup();
+    }
+
+    /// Ends the log and returns its number of records.
+    fn records(self: *TestRecordFile) !usize {
+        _ = self.sink.setEnabled(false);
+        var dir = try self.tmp.dir.openDir(testing.io, "bbr/diagnostics", .{ .iterate = true });
+        defer dir.close(testing.io);
+        var iterator = dir.iterate();
+        const entry = (try iterator.next(testing.io)).?;
+        const bytes = try dir.readFileAlloc(testing.io, entry.name, testing.allocator, .limited(8192));
+        defer testing.allocator.free(bytes);
+        // The first line is the header of the log.
+        return std.mem.count(u8, std.mem.trimEnd(u8, bytes, "\n"), "\n");
+    }
+};
+
+fn takeTestFileEnrichment(presentation: *Presentation) !EnrichFile {
     var taken = while (presentation.takeCommand()) |next| {
         var command = next;
         if (command == .enrich_file and !command.enrich_file.speculative) break command;
         command.deinit();
     } else return error.TestExpectedEnrichment;
     defer taken.deinit();
-    const enrich = taken.enrich_file;
-    try presentation.dispatch(.{ .file_enrichment_completed = .{
+    return taken.enrich_file;
+}
+
+fn testFailedEnrichment(enrich: EnrichFile, outcome: FileEnrichmentOutcome) OwnedInput {
+    return .{ .file_enrichment_completed = .{
+        .evidence = bbr.diagnostic.Failure.capture(.file_enrichment, .execute, .{}, .{ .zig = error.OutOfMemory }, @src()),
         .command_id = enrich.command_id,
         .work_id = enrich.work_id,
         .session_epoch = enrich.session_epoch,
         .file_index = enrich.file_index,
-        .outcome = .{ .failed = .out_of_memory },
-    } });
-    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
-    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+        .outcome = outcome,
+    } };
 }
 
-test "diagnostics a failed Session load from the worker shows out_of_memory with no second record" {
+test "diagnostics a failed File Enrichment from the worker boundary shows out_of_memory with exactly one record" {
+    var records: TestRecordFile = undefined;
+    try records.init();
+    defer records.deinit();
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try openTestReviewSourceSearchWith(&store, testing.allocator, 2, .{ .diagnostic_state = .on });
+    defer presentation.deinit();
+    const enrich = try takeTestFileEnrichment(&presentation);
+    const recorded = @import("presentation_runtime.zig").recordFailures(records.sink.handle(.file_enrichment, .{}), testFailedEnrichment(enrich, .{ .failed = .out_of_memory }));
+    try testing.expect(recorded.file_enrichment_completed.recorded != null);
+    try presentation.dispatch(recorded);
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+    try testing.expectEqual(@as(usize, 1), try records.records());
+}
+
+test "diagnostics a failed File Enrichment without a worker record has its one record from Presentation" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try openTestReviewSourceSearchWith(&store, testing.allocator, 2, .{ .diagnostic_state = .on });
+    defer presentation.deinit();
+    const enrich = try takeTestFileEnrichment(&presentation);
+    try presentation.dispatch(testFailedEnrichment(enrich, .{ .failed = .out_of_memory }));
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+}
+
+fn testFailedSessionLoad(presentation: *Presentation) !OwnedInput {
+    try presentation.dispatch(.{ .action = .refresh });
+    const load = presentation.takeCommand().?.load_session;
+    return .{ .session_loaded = .{
+        .evidence = bbr.diagnostic.Failure.capture(.session_load, .execute, .{}, .{ .zig = error.OutOfMemory }, @src()),
+        .command_id = load.command_id,
+        .intent = load.intent,
+        .outcome = .{ .failed = error.OutOfMemory },
+    } };
+}
+
+test "diagnostics a failed Session load from the worker boundary shows out_of_memory with exactly one record" {
+    var records: TestRecordFile = undefined;
+    try records.init();
+    defer records.deinit();
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
     var presentation = try initActionRecordTest(testing.allocator, &store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
     defer presentation.deinit();
-    try presentation.dispatch(.{ .action = .refresh });
-    const load = presentation.takeCommand().?.load_session;
-    try presentation.dispatch(.{ .session_loaded = .{ .command_id = load.command_id, .intent = load.intent, .outcome = .{ .failed = error.OutOfMemory } } });
+    const recorded = @import("presentation_runtime.zig").recordFailures(records.sink.handle(.session_load, .{}), try testFailedSessionLoad(&presentation));
+    try testing.expect(recorded.session_loaded.recorded != null);
+    try presentation.dispatch(recorded);
     try testing.expectEqual(@as(?ReplacementError, .out_of_memory), presentation.projection().replacement_error);
     try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+    try testing.expectEqual(@as(usize, 1), try records.records());
+}
+
+test "diagnostics a failed Session load without a worker record has its one record from Presentation" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try initActionRecordTest(testing.allocator, &store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+    defer presentation.deinit();
+    try presentation.dispatch(try testFailedSessionLoad(&presentation));
+    try testing.expectEqual(@as(?ReplacementError, .out_of_memory), presentation.projection().replacement_error);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
 }
 
 test "diagnostics a Buffer Search submit allocation failure after a failed opening build records the build admission once" {

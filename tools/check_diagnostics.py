@@ -272,8 +272,18 @@ def recording_helpers(text):
 
 
 OOM_SOURCES = "src/tui/"
+# The worker boundary file, the only maker of a RecordedFailure.
 RUNTIME = "src/tui/presentation_runtime.zig"
-PRESENTATION = "src/tui/presentation.zig"
+# A RecordedFailure made outside `sealRecordedFailure`: a `.seal` field, a
+# typed literal, or an `undefined`, zeroed, or cast value of the type.
+FORGED_TOKEN = re.compile(
+    r"\.\s*seal\b|\bRecordedFailure\s*\{|\bRecordedFailure\b[^;{}]*?(?:\bundefined\b|\bzeroes\b|@bitCast|@ptrCast)"
+    r"|(?:\bundefined\b|\bzeroes\b|@bitCast|@ptrCast)[^;{}]*?\bRecordedFailure\b"
+)
+FORGED_TOKEN_FIX = (
+    "A RecordedFailure proves that the worker boundary recorded a failure. Only sealRecordedFailure in "
+    f"{RUNTIME} makes one, after recordFailures records the evidence. Take the token from the completion."
+)
 # A call of the worker-boundary marker. Its declaration has no `.` before the name.
 WORKER_MARKER = re.compile(r"\.\s*showWorkerFailure\s*\(")
 OOM_SITE = re.compile(r"(?:\b(?:\w+\s*\.\s*)*[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
@@ -292,13 +302,7 @@ OOM_FIX = (
     "Call failAction(operation, phase, err, @src()) for an Action that fails at once, failDroppedInput(err, @src()) "
     "for a dropped user input, failMaintenance(step, operation, err, @src()) for maintenance work, "
     "or reportFailure(operation, phase, err, @src()) before another message. "
-    "A completion handler shows a failure that a worker boundary recorded through showWorkerFailure."
-)
-WORKER_MARKER_FIX = (
-    "showWorkerFailure shows a worker failure that recordFailures recorded at the worker boundary. "
-    "Only a completion handler receives that result: a function whose name starts with `accept` and that takes "
-    "the payload type of an OwnedInput whose evidence recordFailures records. "
-    "Record a failure of this function through failAction, failDroppedInput, failMaintenance, or reportFailure."
+    "A completion handler shows a failure that a worker boundary recorded through showWorkerFailure and its RecordedFailure."
 )
 
 
@@ -468,54 +472,7 @@ def oom_recording_helpers(text, functions, record):
         helpers |= found
 
 
-def recorded_worker_types(root):
-    """The payload types of the `OwnedInput` tags whose evidence `recordFailures` records.
-
-    A tag counts when its top-level prong of the switch in `recordFailures`
-    calls `record(`. `OwnedInput` in the Presentation file names its payload type.
-    """
-    def code(path):
-        if not (root / path).is_file():
-            return ""
-        return "\n".join(line for _, lines in zig_files(root, (path,), literals=False) for line in lines)
-
-    runtime = code(RUNTIME)
-    tags = set()
-    declaration = re.search(r"\bfn\s+recordFailures\s*\(", runtime)
-    if declaration:
-        brace = runtime.index("{", group_end(runtime, declaration.end() - 1))
-        body = runtime[brace : group_end(runtime, brace)]
-        prongs = []
-        for prong in re.finditer(r"(?:inline\s+)?((?:\.\w+\s*,\s*)*\.\w+)\s*,?\s*=>", body):
-            prefix = body[: prong.start()]
-            depth = sum(prefix.count(char) for char in OPENS) - sum(prefix.count(char) for char in CLOSES)
-            prongs.append((depth, prong))
-        top = min((depth for depth, _ in prongs), default=0)
-        outer = [prong for depth, prong in prongs if depth == top]
-        for prong, following in zip(outer, outer[1:] + [None]):
-            handler = body[prong.end() : following.start() if following else len(body)]
-            if re.search(r"\brecord\s*\(", handler):
-                tags.update(re.findall(r"\.(\w+)", prong[1]))
-    presentation = code(PRESENTATION)
-    types = set()
-    union = re.search(r"\bOwnedInput\s*=\s*union\s*\(\s*enum\s*\)\s*\{", presentation)
-    if union:
-        body = presentation[union.end() - 1 : group_end(presentation, union.end() - 1)]
-        for name, kind in re.findall(r"^\s*(\w+)\s*:\s*\*?([\w.]+)\s*,", body, re.M):
-            if name in tags:
-                types.add(kind.split(".")[-1])
-    return types
-
-
-def completion_handler(function, worker_types):
-    """Whether `function` is a completion handler of a worker result that `recordFailures` records."""
-    name, _, _, _, parameters = function
-    return name.startswith("accept") and any(
-        re.search(r":\s*\*?(?:[\w]+\s*\.\s*)*" + re.escape(kind) + r"\b", parameters) for kind in worker_types
-    )
-
-
-def bare_out_of_memory(text, worker_types=frozenset()):
+def bare_out_of_memory(text):
     """The offset and the function of each site that shows `out_of_memory` without a record.
 
     A site is an `.out_of_memory` value, or a use of a wrapper. A wrapper is a
@@ -534,11 +491,8 @@ def bare_out_of_memory(text, worker_types=frozenset()):
         return re.search(r"\bfn\s+$", text[max(0, position - 8) : position]) is not None
 
     record = oom_recording_helpers(text, functions, OOM_RECORD)
-    worker_failures = []
-    for match in WORKER_MARKER.finditer(text):
-        function = owner(match.start())
-        if function is not None and completion_handler(function, worker_types):
-            worker_failures.append((match.end() - 1, group_end(text, match.end() - 1)))
+    # The RecordedFailure argument of showWorkerFailure proves the record.
+    worker_failures = [(match.end() - 1, group_end(text, match.end() - 1)) for match in WORKER_MARKER.finditer(text)]
     starts = []
     for match in record.finditer(text):
         function = owner(match.start())
@@ -584,28 +538,24 @@ def bare_out_of_memory(text, worker_types=frozenset()):
         wrappers |= found
 
 
-def worker_marker_calls(text, worker_types):
-    """The offset and the function of each showWorkerFailure call outside a completion handler."""
-    functions = list(function_bodies(text))
-    for match in WORKER_MARKER.finditer(text):
-        inside = [function for function in functions if function[1] < match.start() < function[2]]
-        if inside:
-            function = max(inside, key=lambda function: function[1])
-            if not completion_handler(function, worker_types):
-                yield match.start(), function[0]
-
-
 def bare_out_of_memory_sites(root):
     """Each site that shows `out_of_memory` without a record, and each misplaced worker-boundary marker."""
-    worker_types = recorded_worker_types(root)
     for path, lines in zig_files(root, ("src",), literals=False):
         if not path.as_posix().startswith(OOM_SOURCES):
             continue
         text, line_of = joined(production(lines))
-        for position, function in bare_out_of_memory(text, worker_types):
+        for position, function in bare_out_of_memory(text):
             yield f"{path}:{line_of(position)}: {function} shows out_of_memory without a record. {OOM_FIX}"
-        for position, function in worker_marker_calls(text, worker_types):
-            yield f"{path}:{line_of(position)}: {function} calls showWorkerFailure. {WORKER_MARKER_FIX}"
+
+
+def forged_tokens(root):
+    """Each RecordedFailure made outside the worker boundary file, also in a test."""
+    for path, lines in zig_files(root, ("src",), literals=False):
+        if path.as_posix() == RUNTIME:
+            continue
+        text, line_of = joined(enumerate(lines, 1))
+        for line in sorted({line_of(match.start()) for match in FORGED_TOKEN.finditer(text)}):
+            yield f"{path}:{line}: do not make a RecordedFailure here. {FORGED_TOKEN_FIX}"
 
 
 class Ratchet(NamedTuple):
@@ -704,6 +654,7 @@ def violations(root):
     for ratchet in RATCHETS:
         yield from ratchet_changes(root, ratchet)
     yield from bare_out_of_memory_sites(root)
+    yield from forged_tokens(root)
     for path, lines in zig_files(root, ("src",), literals=True):
         for number, line in enumerate(lines, 1):
             if "bbr-submit-response.log" in line:
