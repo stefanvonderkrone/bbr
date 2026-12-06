@@ -9,16 +9,19 @@ Ask the `ocr-review` agent to review workspace changes, a commit, or a branch.
 The agent follows the `open-code-review-delegate` skill in `.agents/skills/`.
 The permissions of the agent in `opencode.jsonc` deny every action by default.
 They allow the read, glob, and grep tools, the skill, and the output files of the shell tool.
-In the shell, they allow `ocr --version`, `ocr delegate`, `rg`, and the `git --no-pager` commands that do not change the work tree.
+In the shell, they allow `ocr --version`, `ocr delegate`, and `rg`.
+They also allow a list of `git --no-pager` commands that read the repository.
 They deny `rg --pre` and `rg --hostname-bin`, because these options run a command.
 They do not allow `sed`, because a `sed` script can write a file or run a command. The read tool reads a line range.
 They do not allow `git grep`, because its `-O` option runs a command.
 A deny rule cannot catch every form of `-O`, because git accepts short forms of most long options.
 The git commands can still run the textconv, filter, and external diff commands of the git config of the user.
-`git status` can refresh the index file and run the `core.fsmonitor` command of the git config.
+A git command that reads the index, such as `git status` or `git diff`, can refresh the index file.
+It can also run the `core.fsmonitor` command of the git config.
 The `rg -z` option runs fixed decompression programs, not a command that the agent names.
 OpenCode splits a compound command into its commands and checks each command against the rules.
-A deny rule matches the command text, so shell quotes in an option name can hide the option from the rule.
+A deny rule matches the command text.
+Shell quotes in an option name can hide the option from the rule.
 For example, `rg --p""re=<command>` and `git log --out""put=<file>` can pass the deny rules.
 This is true only if OpenCode does not remove the quotes before it matches the rules.
 The read tool cannot open `.env` files, but other tools can still show their content.
