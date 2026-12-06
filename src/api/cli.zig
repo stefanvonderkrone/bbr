@@ -263,6 +263,10 @@ fn writeError(writer: *std.Io.Writer, verb: ?Verb, err: anyerror, detail: ?*cons
             .{if (context) |c| c.branch orelse "unknown" else "unknown"},
         ),
         error.DetachedHead => try writer.writeAll(": HEAD is detached. Use --repository and --pull-request-id to select a PullRequest.\n"),
+        error.NotAGitRepo, error.NoRemote, error.NotBitbucket, error.MalformedUrl => try writer.print(
+            ": {s}. No Bitbucket Remote names the Repository. Use --repository and --pull-request-id to select a PullRequest.\n",
+            .{@errorName(err)},
+        ),
         error.WorkspaceMismatch => try writer.print(
             ": Remote Workspace '{s}' differs from selected Workspace '{s}'. Use --workspace to select the Remote Workspace, or use --repository and --pull-request-id.\n",
             .{
@@ -1106,6 +1110,10 @@ test "AdjacentPullRequest errors name the branch or Workspace and show explicit 
         .{
             .err = error.DetachedHead,
             .message = "bbr api list-comments: HEAD is detached. Use --repository and --pull-request-id to select a PullRequest.\n",
+        },
+        .{
+            .err = error.NoRemote,
+            .message = "bbr api list-comments: NoRemote. No Bitbucket Remote names the Repository. Use --repository and --pull-request-id to select a PullRequest.\n",
         },
         .{
             .err = error.WorkspaceMismatch,
