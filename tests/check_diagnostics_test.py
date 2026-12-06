@@ -409,9 +409,12 @@ RECORDING = "\n".join((
     "    fn reportFailure(self: *Presentation, operation: Operation, phase: Phase, err: anyerror, comptime source: SourceLocation) void {",
     "        self.reportEvidence(Failure.capture(operation, phase, .{}, .{ .zig = err }, source));",
     "    }",
-    "    fn failDroppedInput(self: *Presentation, err: anyerror, comptime source: SourceLocation) void {",
-    "        self.reportFailure(.completion, .admission, err, source);",
+    "    fn failAction(self: *Presentation, operation: Operation, phase: Phase, err: anyerror, comptime source: SourceLocation) void {",
+    "        self.reportFailure(operation, phase, err, source);",
     "        self.showError(.out_of_memory);",
+    "    }",
+    "    fn failDroppedInput(self: *Presentation, err: anyerror, comptime source: SourceLocation) void {",
+    "        self.failAction(.completion, .admission, err, source);",
     "    }",
 ))
 
@@ -463,8 +466,8 @@ class OutOfMemoryMessageTest(unittest.TestCase):
     def test_old_accepted_disclosure_without_a_record_is_rejected(self):
         found = self.check(presentation(RECORDING, ACCEPTED_DISCLOSURE))
         self.assertEqual(len(found), 1)
-        self.assertIn("src/tui/presentation.zig:14: acceptAcceptedDisclosure shows out_of_memory without a record", found[0])
-        for fix in ("failDroppedInput", "failMaintenance", "reportFailure"):
+        self.assertIn("src/tui/presentation.zig:17: acceptAcceptedDisclosure shows out_of_memory without a record", found[0])
+        for fix in ("failAction", "failDroppedInput", "failMaintenance", "reportFailure"):
             self.assertIn(fix, found[0])
         fixed = ACCEPTED_DISCLOSURE.replace("self.showError(.out_of_memory);", "self.failDroppedInput(err, @src());")
         self.assertEqual(self.check(presentation(RECORDING, fixed)), [])
@@ -504,6 +507,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             "switch (err) { error.OutOfMemory => { self.failDroppedInput(err, @src()); self.showError(.out_of_memory); } }",
             "{ self.failMaintenance(.cache_staging, .buffer_build, err, @src()); self.showError(.out_of_memory); }",
             "{ self.settleMaintenance(err); self.showError(.out_of_memory); }",
+            "{ self.failAction(.composer, .prepare, err, @src()); }",
         ):
             with self.subTest(handler=handler):
                 method = f"    fn queueRefresh(self: *Presentation) void {{\n        x() catch |err| {handler};\n    }}"
@@ -614,7 +618,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
         second = QUEUE.replace("        self.prepare();\n", "        if (!self.prepare()) self.showError(.out_of_memory);\n")
         found = self.check(presentation(RECORDING, second), baseline)
         self.assertEqual(len(found), 1)
-        self.assertIn("Found 2, allowed 1, at lines 10, 12.", found[0])
+        self.assertIn("Found 2, allowed 1, at lines 13, 15.", found[0])
 
     def test_a_stale_baseline_entry_is_rejected(self):
         found = self.check(presentation(RECORDING), "1 src/tui/presentation.zig queueRefresh\n")
@@ -660,7 +664,7 @@ class OutOfMemoryMessageTest(unittest.TestCase):
         ))
         found = self.check(presentation(RECORDING, wrappers))
         self.assertEqual(len(found), 1)
-        self.assertIn("openReviewSearchOccurrence shows out_of_memory without a record. Found 3, allowed 0, at lines 14, 16, 17.", found[0])
+        self.assertIn("openReviewSearchOccurrence shows out_of_memory without a record. Found 3, allowed 0, at lines 17, 19, 20.", found[0])
 
     def test_a_struct_return_type_is_not_the_body(self):
         method = "\n".join((

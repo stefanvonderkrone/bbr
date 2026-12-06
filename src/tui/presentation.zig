@@ -32196,6 +32196,31 @@ test "diagnostics a disclosure toggle allocation failure records the build admis
     }, .buffer_build, .admission);
 }
 
+test "diagnostics a disclosure toggle allocation failure over Review Search disclosures records each step once" {
+    var buffer: [64]ActionRecord = undefined;
+    const records = try sweepActionAllocations(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 2, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try revealTemporaryReviewFold(presentation);
+            try moveToRow(presentation, findDisclosureRow(presentation.projection().review.?.buffer.rows, .{ .resolved_thread = 1 }).?);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .toggle_disclosure });
+        }
+    }, &buffer);
+    // The toggle updates the saved Review Search disclosures first. Then it
+    // queues the build.
+    const admitted = for (records, 0..) |record, index| {
+        if (record.operation == .buffer_build) break index;
+    } else return error.TestExpectedAdmission;
+    try testing.expect(admitted > 0);
+    try expectActionRecords(records[0..admitted], .review_search, .prepare);
+    try expectActionRecords(records[admitted..], .buffer_build, .admission);
+}
+
 test "diagnostics a Buffer Search query clear allocation failure records the Buffer Search admission once" {
     try expectActionAllocationRecords(struct {
         const empty_queue = {};
