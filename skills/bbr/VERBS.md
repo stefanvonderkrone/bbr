@@ -9,8 +9,8 @@ A PullRequest is always `--pull-request-id`, a Comment `--comment-id`, and a Tas
 Replace `REPO`, `42`, and `7` with real values. Replace `UUID` with the `uuid` of `bbr api whoami --json`, which includes its braces. A write recipe still needs the approval of the mutation guard in SKILL.md.
 
 ```sh
-# Find the PullRequest of the current Branch
-bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)" --state OPEN --json
+# Read the Comments of the PullRequest of the current Branch
+bbr api list-comments --json
 # Read every Comment on a PullRequest
 bbr api list-comments --repository REPO --pull-request-id 42 --json
 # Read only the Comments of other accounts, such as review findings
@@ -62,13 +62,21 @@ bbr api update-pull-request --repository REPO --pull-request-id 42 --description
 
 ## Comments
 
-- `list-comments` — list Comments on a PullRequest. Example: `bbr api list-comments --repository sample --pull-request-id 42 --no-head --limit 10`
-- `get-comment` — get one Comment. Example: `bbr api get-comment --repository sample --pull-request-id 42 --comment-id 7`
-- `create-comment` — create a Comment or reply (live). Example: `bbr api create-comment --repository sample --pull-request-id 42 --body 'Please add a test.'`. Reply: `bbr api create-comment --repository sample --pull-request-id 42 --parent-id 7 --body 'Done.'`
-- `update-comment` — edit a Comment body (live). Example: `bbr api update-comment --repository sample --pull-request-id 42 --comment-id 7 --body 'Please test this case.'`
+Six Comment verbs use the AdjacentPullRequest when `--pull-request-id` is absent.
+The lookup must find exactly one open PullRequest.
+Its source Branch must match the current Branch.
+Its source Repository must match the selected Repository in the selected Workspace.
+The Repository comes from `--repository`, or from the Remote when the flag is absent.
+An explicit `--pull-request-id` needs `--repository` and skips this lookup.
+`delete-comment`, Task verbs, and `get-pull-request` still require `--repository` and `--pull-request-id`.
+
+- `list-comments`. List Comments on a PullRequest, with the AdjacentPullRequest as the default. Example: `bbr api list-comments --no-head --limit 10`
+- `get-comment`. Get one Comment, with the AdjacentPullRequest as the default. Example: `bbr api get-comment --comment-id 7`
+- `create-comment`. Create a live root Comment or Reply. A Reply with `--parent-id` uses the AdjacentPullRequest by default. A root Comment requires `--repository` and `--pull-request-id`. Example: `bbr api create-comment --repository sample --pull-request-id 42 --body 'Please add a test.'`. Reply: `bbr api create-comment --parent-id 7 --body 'Done.'`
+- `update-comment`. Edit a live Comment body, with the AdjacentPullRequest as the default. Example: `bbr api update-comment --comment-id 7 --body 'Please test this case.'`
 - `delete-comment` — delete a Comment (live). Example: `bbr api delete-comment --repository sample --pull-request-id 42 --comment-id 7`
-- `resolve-comment` — resolve a thread without editing prose (live). Example: `bbr api resolve-comment --repository sample --pull-request-id 42 --comment-id 7`
-- `reopen-comment` — reopen a thread (live). Example: `bbr api reopen-comment --repository sample --pull-request-id 42 --comment-id 7`
+- `resolve-comment`. Resolve a live Thread without a prose edit, with the AdjacentPullRequest as the default. Example: `bbr api resolve-comment --comment-id 7`
+- `reopen-comment`. Reopen a live Thread, with the AdjacentPullRequest as the default. Example: `bbr api reopen-comment --comment-id 7`
 
 ## Tasks
 
