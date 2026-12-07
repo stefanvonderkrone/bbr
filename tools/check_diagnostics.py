@@ -18,6 +18,7 @@ from typing import Callable, NamedTuple
 import count_baseline
 from source_lines import zig_files
 from source_lines import production, function_bodies, register_joined, block_end as group_end
+from zig_facts import for_source
 
 
 SQLITE_RESULT = re.compile(r"\bc\.sqlite3_(?:exec|prepare_v2|step|reset|finalize|bind_\w+)\s*\(")
@@ -562,28 +563,23 @@ def ratchet_changes(root, ratchet):
 def unnamed_cancellation_catches(lines):
     """Direct sleep/await catches must switch on their cause and name Canceled."""
     text, line_of = joined(lines)
-    for call in re.finditer(r"\.\s*(?:sleep|await)\s*\(", text):
-        depth = 1
-        end = call.end()
-        while end < len(text) and depth:
-            depth += (text[end] == "(") - (text[end] == ")")
-            end += 1
-        if not re.match(r"\s*catch\b", text[end:]):
+    facts = for_source(text)
+    for node in facts.select(tag="catch"):
+        if node["in_test"]:
             continue
-        switch = re.match(r"\s*catch\s*\|(\w+)\|\s*switch\s*\(\s*\1\s*\)\s*\{", text[end:])
-        if switch:
-            start = end + switch.end() - 1
-            body = text[start + 1:handler_end(text, start) - 1]
-            depth = 0
-            heads = []
-            for index, char in enumerate(body):
-                depth += char in OPENS
-                depth -= char in CLOSES
-                if depth == 0 and body.startswith("=>", index):
-                    heads.append(prong_head(body[:index + 2]))
-            if any(re.search(r"\berror\s*\.\s*Canceled\b", head) for head in heads):
+        lhs = facts.ref(node["lhs"])
+        call = lhs.get("call")
+        if not call or call["chain"][-1] not in ("sleep", "await"):
+            continue
+        if len(call["chain"]) < 2 and not call["callee"].startswith("."):
+            continue
+        switch = facts.ref(node["rhs"]).get("switch_expr")
+        if switch and node.get("payload") == facts.text(facts.ref(switch["operand"])).strip():
+            items = (facts.ref(item) for prong in switch["prongs"] for item in facts.ref(prong)["prong"]["items"])
+            if any("".join(facts.text(item).split()) == "error.Canceled" for item in items):
                 continue
-        yield line_of(call.start())
+        position = lhs["span"]["start"] + call["callee"].rfind(".")
+        yield line_of(position)
 
 
 def violations(root):
