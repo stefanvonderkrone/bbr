@@ -440,14 +440,19 @@ test "get-pull-request-snapshot keeps the id author CommentScope ScopeState reso
     const parsed = try parseSnapshot(output.bytes());
     defer parsed.deinit();
     const threads_ = parsed.value.pull_requests[0].threads.complete;
-    const Expected = struct { comment: bbr.review.Comment, author: []const u8, scope: []const u8, state: bbr.review.ScopeState, resolved: bool, deleted: bool };
+    const other_threads = parsed.value.pull_requests[1].threads.complete;
+    const Expected = struct { comment: bbr.review.Comment, id: u64, author: []const u8, scope: []const u8, state: bbr.review.ScopeState, resolved: bool, deleted: bool };
     for ([_]Expected{
-        .{ .comment = threads_[0].root, .author = "Ada", .scope = "inline", .state = .current, .resolved = true, .deleted = false },
-        .{ .comment = threads_[0].replies[0], .author = "Bo", .scope = "reply", .state = .current, .resolved = false, .deleted = false },
-        .{ .comment = threads_[1].root, .author = "Ada", .scope = "inline", .state = .outdated, .resolved = false, .deleted = false },
-        .{ .comment = threads_[2].root, .author = "", .scope = "review", .state = .current, .resolved = false, .deleted = true },
-        .{ .comment = threads_[3].root, .author = "Bo", .scope = "file", .state = .current, .resolved = false, .deleted = false },
+        .{ .comment = threads_[0].root, .id = 1, .author = "Ada", .scope = "inline", .state = .current, .resolved = true, .deleted = false },
+        .{ .comment = threads_[0].replies[0], .id = 2, .author = "Bo", .scope = "reply", .state = .current, .resolved = false, .deleted = false },
+        .{ .comment = threads_[0].replies[1], .id = 4, .author = "Ada", .scope = "reply", .state = .current, .resolved = false, .deleted = false },
+        .{ .comment = threads_[1].root, .id = 3, .author = "Ada", .scope = "inline", .state = .outdated, .resolved = false, .deleted = false },
+        .{ .comment = threads_[2].root, .id = 5, .author = "", .scope = "review", .state = .current, .resolved = false, .deleted = true },
+        .{ .comment = threads_[2].replies[0], .id = 6, .author = "Bo", .scope = "reply", .state = .current, .resolved = false, .deleted = false },
+        .{ .comment = threads_[3].root, .id = 7, .author = "Bo", .scope = "file", .state = .current, .resolved = false, .deleted = false },
+        .{ .comment = other_threads[0].root, .id = 9, .author = "Cy", .scope = "review", .state = .current, .resolved = false, .deleted = false },
     }) |case| {
+        try std.testing.expectEqual(case.id, case.comment.id);
         try std.testing.expectEqualStrings(case.author, case.comment.author);
         const scope: []const u8 = if (case.comment.parent_id != null) "reply" else @tagName(case.comment.effectiveScope());
         try std.testing.expectEqualStrings(case.scope, scope);
