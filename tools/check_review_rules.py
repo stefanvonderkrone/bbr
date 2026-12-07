@@ -2,9 +2,11 @@
 """Reject stale generated review rules without writing rule.json.
 
 The review agent reads the JSON, so it must match the Python source of truth.
+CodeRabbit must skip the same paths as OCR, so both reviews cover one file set.
 """
 
 import json
+import re
 from pathlib import Path
 import runpy
 import sys
@@ -21,6 +23,16 @@ def violations(root):
             "Edit .opencodereview/build_rules.py, then run python3 .opencodereview/build_rules.py and commit both files. "
             "The review agent must read the rules that the generator defines."
         )
+    coderabbit = root / ".coderabbit.yaml"
+    if coderabbit.is_file():
+        skipped = set(re.findall(r'^\s*-\s*"!([^"]+)"', coderabbit.read_text(encoding="utf-8"), re.M))
+        excluded = set(rules.get("exclude", []))
+        if skipped != excluded:
+            yield (
+                ".coderabbit.yaml: the path_filters exclusions differ from the exclude list in "
+                f".opencodereview/build_rules.py. Only CodeRabbit skips {sorted(skipped - excluded)}. "
+                f"Only OCR skips {sorted(excluded - skipped)}. Make both lists name the same paths."
+            )
 
 
 def main():
