@@ -59,6 +59,11 @@ class ZigCodeWithoutLiteralsTest(unittest.TestCase):
         spans = list(test_blocks(source))
         self.assertEqual([source[start:end] for start, end in spans], ['test\n""\n{ f(.{}); }', 'test { g(); }'])
 
+    def test_all_test_name_forms_have_complete_spans(self):
+        for declaration in ('test {}', 'test "" {}', "test smoke {}"):
+            with self.subTest(declaration=declaration):
+                self.assertEqual(list(test_blocks(declaration)), [(0, len(declaration))])
+
     def test_literals_are_emptied_and_code_stays(self):
         for line, code in (
             ('const help = "stdout().writer(";', 'const help = "";'),

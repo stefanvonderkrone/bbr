@@ -25,7 +25,8 @@ class ReadLimitsTest(unittest.TestCase):
     def test_inclusive_and_precomputed_limits_pass(self):
         for value in ("max_bytes + 1", "read_limit"):
             result = self.check(
-                f"const read_limit = if (n == std.math.maxInt(usize)) n else n + 1;\nr.readFileAlloc(io, p, a, .limited({value}));"
+                "fn read() void {\nconst read_limit = if (n == std.math.maxInt(usize)) n else n + 1;\n"
+                f"r.readFileAlloc(io, p, a, .limited({value}));\n}}"
             )
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -46,6 +47,28 @@ class ReadLimitsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("src/fixture.zig:7:", result.stderr)
 
+    def test_other_functions_cannot_supply_a_named_limit(self):
+        for binding in ("limit: usize", ""):
+            with self.subTest(binding=binding):
+                result = self.check(
+                    "fn a() void { const limit = n + 1; }\n"
+                    f"fn b({binding}) void {{ r.allocRemaining(a, .limited(limit)); }}"
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+        result = self.check(
+            "fn b() void { { const limit = n + 1; } r.allocRemaining(a, .limited(limit)); }"
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_plus_one_must_apply_to_the_whole_expression(self):
+        for operator in ("orelse", "catch", "|", "<<", "and", "=="):
+            for value, code in ((f"a {operator} b + 1", 1), (f"(a {operator} b) + 1", 0)):
+                with self.subTest(value=value):
+                    result = self.check(f"r.allocRemaining(a, .limited({value}));")
+                    self.assertEqual(result.returncode, code, result.stderr)
+        for value in ("a * b + 1", "a + b + 1"):
+            self.assertEqual(self.check(f"r.allocRemaining(a, .limited({value}));").returncode, 0)
+
     def test_a_plus_one_in_one_branch_is_not_inclusive(self):
         for value in ("if (c) n else m + 1", "if (n == max) n else n + 1"):
             with self.subTest(value=value):
@@ -55,6 +78,9 @@ class ReadLimitsTest(unittest.TestCase):
     def test_comment_does_not_supply_the_extra_byte(self):
         result = self.check("r.allocRemaining(a, .limited(n)); // + 1")
         self.assertEqual(result.returncode, 1)
+
+    def test_identifier_named_test_is_not_production(self):
+        self.assertEqual(self.check("test smoke { r.allocRemaining(a, .limited(n)); }").returncode, 0)
 
 
 if __name__ == "__main__":

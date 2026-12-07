@@ -9,6 +9,15 @@ import check_diagnostics as checker
 
 
 class DiagnosticsCheckTest(unittest.TestCase):
+    def test_only_outer_switch_can_name_cancellation(self):
+        nested = (
+            "io.sleep(delay) catch |err| switch (err) {\n"
+            "else => switch (other) { error.Canceled => {}, else => {}, },\n};"
+        )
+        self.assertEqual(list(checker.unnamed_cancellation_catches(enumerate(nested.splitlines(), 1))), [1])
+        direct = nested.replace("else => switch", "error.Canceled => {}, else => switch", 1)
+        self.assertEqual(list(checker.unnamed_cancellation_catches(enumerate(direct.splitlines(), 1))), [])
+
     def test_cli_fail_then_try_stderr_is_rejected(self):
         text = "\n".join((
             "pub fn runSetVerdict(init: Init, bb: Client) !void {",

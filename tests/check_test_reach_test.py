@@ -26,6 +26,10 @@ class TestReachTest(unittest.TestCase):
         self.assertIn("src/child.zig: tests have no explicit import chain", result.stderr)
         self.assertIn('Add test { _ = @import("relative/path.zig"); }', result.stderr)
 
+    def test_identifier_named_test_requires_an_import_chain(self):
+        result = self.check({"root.zig": "", "child.zig": "test smoke {}"})
+        self.assertEqual(result.returncode, 1, result.stderr)
+
     def test_transitive_nested_multiline_and_cyclic_imports_pass(self):
         result = self.check({
             "main.zig": 'test { _ = @import("tui/a.zig"); }',

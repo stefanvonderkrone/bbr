@@ -46,13 +46,17 @@ CLOSES = ")]}"
 def production(lines):
     depth = 0
     test_depth = None
+    test_opened = False
     for number, line in enumerate(lines, 1):
         if test_depth is None and re.match(r"\s*test\b", line):
             test_depth = depth
+            test_opened = False
         if test_depth is None:
             yield number, line
         depth += line.count("{") - line.count("}")
-        if test_depth is not None and depth <= test_depth:
+        if test_depth is not None and "{" in line:
+            test_opened = True
+        if test_depth is not None and test_opened and depth <= test_depth:
             test_depth = None
 
 
@@ -614,8 +618,9 @@ def unnamed_cancellation_catches(lines):
         switch = re.match(r"\s*catch\s*\|(\w+)\|\s*switch\s*\(\s*\1\s*\)\s*\{", text[end:])
         if switch:
             start = end + switch.end() - 1
-            body = text[start:handler_end(text, start)]
-            if re.search(r"\berror\s*\.\s*Canceled\s*(?:,\s*error\s*\.\s*\w+\s*)*,?\s*=>", body):
+            body = text[start + 1:handler_end(text, start) - 1]
+            if any(re.search(r"\berror\s*\.\s*Canceled\b", prong.partition("=>")[0])
+                   for prong in prongs(body)):
                 continue
         yield line_of(call.start())
 

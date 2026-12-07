@@ -10,8 +10,7 @@ from pathlib import Path
 import re
 import sys
 
-from check_diagnostics import handler_end, joined, production
-from check_row_scans import closing
+from check_diagnostics import function_bodies, handler_end, joined, production
 from source_lines import zig_files
 
 PRESENTATION = "src/tui/presentation.zig"
@@ -29,7 +28,6 @@ HOLDS = {
     (PRESENTATION, "acceptViewBuild"): "enriched.hold carries the needsScanHold decision that admission checks again",
     (PRESENTATION, "testCacheSession"): "a test fixture holds an inactive File to exercise cache eviction",
 }
-FUNCTION = re.compile(r"\bfn\s+(\w+)\s*\(")
 CALLS = (
     (re.compile(r"\bprojectRanges\s*\("), PROJECTIONS, "PROJECTIONS",
      "Use the existing range projection boundary. A frequent path must not add a full projection."),
@@ -46,11 +44,8 @@ ALLOCATION = re.compile(
 
 def functions(text):
     """The name and body bounds of each function, including a split signature."""
-    for match in FUNCTION.finditer(text):
-        end = closing(text, match.end())
-        body = text.find("{", end + 1)
-        if body >= 0:
-            yield match.group(1), match.start(), body, handler_end(text, body)
+    for name, body, end, _, _ in function_bodies(text):
+        yield name, body, body, end
 
 
 def container_body(text, name):
@@ -64,9 +59,9 @@ def container_body(text, name):
 def violations(root):
     # This is a direct-import check, not a walk through the import graph.
     for path, lines in zig_files(root, (PRESENTATION,), literals=True):
-        for number, line in production(lines):
-            if re.search(r'@import\s*\(\s*"(?:vaxis|(?:[^"]*/)?theme\.zig)"\s*\)', line):
-                yield f"{path}:{number}: Presentation imports terminal paint code. Remove this import. Pass ThemeId, not Theme or vaxis, to Presentation so state stays independent of terminal paint."
+        text, line_of = joined(production(lines))
+        for match in re.finditer(r'@import\s*\(\s*"(?:vaxis|(?:[^"]*/)?theme\.zig)"\s*\)', text):
+            yield f"{path}:{line_of(match.start())}: Presentation imports terminal paint code. Remove this import. Pass ThemeId, not Theme or vaxis, to Presentation so state stays independent of terminal paint."
 
     seen = {name: {} for _, _, name, _ in CALLS}
     for path, lines in zig_files(root, ("src/tui",), literals=False):

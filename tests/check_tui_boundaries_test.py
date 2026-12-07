@@ -37,6 +37,23 @@ class TuiBoundariesTest(unittest.TestCase):
         self.assertEqual(len(self.check("fn frequent() void { projectRanges(batch); }")), 1)
         self.assertEqual(self.check("fn projectRanges(batch: Batch) void {}"), [])
 
+    def test_error_set_return_type_does_not_hide_allocation(self):
+        found = self.check("fn maybeQueueReviewSourceScan() error{OutOfMemory}!void { list.alloc(u8, 1); }")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("Do not allocate or stage a cache build here", found[0])
+
+    def test_split_direct_import_keeps_original_line_number(self):
+        found = self.check('const x = 1;\nconst paint = @import(\n"vaxis"\n);')
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("presentation.zig:2:", found[0])
+
+    def test_multiline_test_ends_before_next_production_call(self):
+        text = 'test\n"fixture"\n{\np.projectRanges();\n}\n'
+        self.assertEqual(self.check(text), [])
+        found = self.check(text + "fn frequent() void { p.projectRanges(); }")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("presentation.zig:6:", found[0])
+
     def test_new_hold_call_fails(self):
         found = self.check("fn surface() void { session.enrichment\n .hold(index); }")
         self.assertEqual(len(found), 1, found)

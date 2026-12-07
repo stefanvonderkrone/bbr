@@ -81,6 +81,14 @@ class NavigationFieldsTest(unittest.TestCase):
             "const Kept = struct {\n anchor:\n frame.NavigationAnchor,\n};\n"
         ), [])
 
+    def test_split_callback_parameters_are_not_stored_nav_fields(self):
+        found = self.check(
+            "const Kept = struct {\ncallback:\n *const fn (\n nav: Nav,\n) void,\n"
+            "saved:\n Nav,\n};\n"
+        )
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(":6: the field `saved`", found[0])
+
     def test_tagged_packed_file_and_multiline_default_fields_are_rejected(self):
         found = self.check(
             "kept: Nav,\n"

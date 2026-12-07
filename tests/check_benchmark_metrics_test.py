@@ -72,10 +72,13 @@ class BenchmarkMetricsTest(unittest.TestCase):
         self.assertEqual(len(list(checker.violations(self.root))), 1)
 
     def test_local_width_adapter_fails(self):
-        self.source.write_text("return vaxis\n.gwidth(text);", encoding="utf-8")
-        found = list(checker.violations(self.root))
-        self.assertEqual(len(found), 1)
-        self.assertIn("Use tui.terminal_cell_metrics instead of vaxis.gwidth", found[0])
+        for call in ("vaxis.gwidth(text)", "vaxis.gwidth.gwidth(text, .unicode)",
+                     "vaxis\n .gwidth\n .gwidth(\ntext, .unicode)"):
+            with self.subTest(call=call):
+                self.source.write_text(f"return {call};", encoding="utf-8")
+                found = list(checker.violations(self.root))
+                self.assertEqual(len(found), 1)
+                self.assertIn("Use tui.terminal_cell_metrics instead of vaxis.gwidth", found[0])
 
     def test_terminal_metrics_fields_calls_comments_and_strings_are_allowed(self):
         self.source.write_text(

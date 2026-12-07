@@ -47,7 +47,18 @@ def field_lines(lines):
         else:
             yield number, line
             continue
-        if re.search(r"[,={]", line):
+        # A callback parameter comma does not end its field type.
+        depth = 0
+        complete = False
+        for char in pending:
+            if char in "([":
+                depth += 1
+            elif char in ")]":
+                depth -= 1
+            elif char in ",={" and depth == 0:
+                complete = True
+                break
+        if complete:
             yield first, pending
             pending = ""
     if pending:
@@ -61,7 +72,8 @@ def violations(root):
         stack = [f"the file struct of {relative.name}"]
         for number, line in field_lines(lines):
             field = FIELD.match(line)
-            if field and stack and stack[-1] is not None and stack[-1] != "(" and NAV.search(field.group(2)):
+            if (field and stack and stack[-1] is not None and stack[-1] != "("
+                    and not re.search(r"\bfn\s*\(", field.group(2)) and NAV.search(field.group(2))):
                 container = stack[-1]
                 if (relative, container) not in FRAME_OWNERS:
                     yield f"{relative}:{number}: the field `{field.group(1)}` of `{container}` holds a `Nav`. {FIX}"
