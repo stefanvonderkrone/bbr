@@ -2,7 +2,7 @@
 
 ## Native dependency builds
 
-`tools/check_dependency_pins.py` checks exact dependency commits and hashes in `build.zig.zon`.
+`tools/check_dependency_pins.py` checks that each dependency `.url` in `build.zig.zon` pins a full 40-digit commit. Update `.hash` with the URL.
 Set `minimum_zig_version`. libvaxis dependencies can require `std.Build.lazyDependency`.
 
 For Linux C dependency failures, check feature macros and platform-specific source files in `build.zig`.

@@ -46,17 +46,28 @@ def markdown_lines(path):
         yield from enumerate(document, 1)
 
 
+DOCUMENT_GLOBS = ("skills/bbr/**/*.md", ".agents/skills/zig/**/*.md", ".agents/skills/verify-bbr/**/*.md")
+
+
 def violations(root):
     identifiers, containers = source_names(root)
-    documents = [root / "AGENTS.md", *sorted(root.glob("skills/bbr/**/*.md")), *sorted(root.glob(".agents/skills/zig/**/*.md")), *sorted(root.glob(".agents/skills/verify-bbr/**/*.md"))]
+    documents = [root / "AGENTS.md"]
+    for pattern in DOCUMENT_GLOBS:
+        found = sorted(root.glob(pattern))
+        if not found:
+            yield f"{pattern}: no document matches. Restore the documents, or remove the pattern from DOCUMENT_GLOBS in tools/check_doc_symbols.py."
+        documents.extend(found)
     allowlist = root / "tools/doc_symbols_allowlist.txt"
     allowed = set()
     if allowlist.is_file():
-        for _, line in markdown_lines(allowlist):
+        for number, line in markdown_lines(allowlist):
             if line.strip() and not line.startswith("#"):
-                path, name, reason = line.strip().split("|", 2)
-                if reason.strip():
-                    allowed.add((path.strip(), name.strip()))
+                fields = line.strip().split("|", 2)
+                if len(fields) != 3 or not fields[2].strip():
+                    yield f"tools/doc_symbols_allowlist.txt:{number}: write `path | name | reason`, with a reason."
+                    continue
+                allowed.add((fields[0].strip(), fields[1].strip()))
+    used = set()
     for path in documents:
         if not path.is_file():
             yield f"{path.relative_to(root)}: the document is missing. Restore it, or update the document list in tools/check_doc_symbols.py."
@@ -76,7 +87,10 @@ def violations(root):
             for match in SYMBOL.finditer(line):
                 name = match[1]
                 parts = name.lstrip(".").split(".")
-                if name == "error.X" or (str(path.relative_to(root)), name) in allowed:
+                if name == "error.X":
+                    continue
+                if (str(path.relative_to(root)), name) in allowed:
+                    used.add((str(path.relative_to(root)), name))
                     continue
                 if parts[-1] in FILE_EXTENSIONS or parts[0] in EXTERNAL_MODULES:
                     continue
@@ -90,6 +104,8 @@ def violations(root):
                         f"{path.relative_to(root)}:{number}: `{name}` names no current symbol. "
                         "Rename it to the current symbol or remove it so readers can find the code."
                     )
+    for path, name in sorted(allowed - used):
+        yield f"tools/doc_symbols_allowlist.txt: `{name}` in {path} is not used. Remove the entry."
 
 
 def main():

@@ -201,7 +201,9 @@ Turn the remaining environment-dependent questions into measured decisions.
 
 M19 verification: the fan-out gate passed with 36% and 38% median reductions, two maximum
 connections, no failures, and no 429 responses. Required CI remains Credential-free, and release
-validation publishes no artifact. See `build.zig` for the verification steps.
+validation publishes no artifact. `zig build check-acquisition` measures the fan-out gate.
+`.github/workflows/ci.yml` runs the required CI. `.github/workflows/release.yml` and
+`tests/validate_release.sh` validate a release.
 
 ## M20 — Side-aware version inspection  ·  M  ·  ✅ done
 Make old-versus-new File version choice explicit after M15 establishes the Presentation contract

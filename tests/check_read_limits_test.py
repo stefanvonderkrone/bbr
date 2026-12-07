@@ -25,7 +25,7 @@ class ReadLimitsTest(unittest.TestCase):
     def test_inclusive_and_precomputed_limits_pass(self):
         for value in ("max_bytes + 1", "read_limit"):
             result = self.check(
-                f"const read_limit = if (n == max) n else n + 1;\nr.readFileAlloc(io, p, a, .limited({value}));"
+                f"const read_limit = if (n == std.math.maxInt(usize)) n else n + 1;\nr.readFileAlloc(io, p, a, .limited({value}));"
             )
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -37,6 +37,20 @@ class ReadLimitsTest(unittest.TestCase):
             'fn helper() void { r.readFileAlloc(std.testing.io, p, a, .limited(n)); }\n'
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_nearest_named_limit_counts(self):
+        result = self.check(
+            "fn a() void {\nconst limit = n + 1;\nr.allocRemaining(x, .limited(limit));\n}\n"
+            "fn b() void {\nconst limit = n;\nr.allocRemaining(x, .limited(limit));\n}"
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("src/fixture.zig:7:", result.stderr)
+
+    def test_a_plus_one_in_one_branch_is_not_inclusive(self):
+        for value in ("if (c) n else m + 1", "if (n == max) n else n + 1"):
+            with self.subTest(value=value):
+                result = self.check(f"r.allocRemaining(a, .limited({value}));")
+                self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_comment_does_not_supply_the_extra_byte(self):
         result = self.check("r.allocRemaining(a, .limited(n)); // + 1")

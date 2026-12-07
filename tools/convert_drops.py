@@ -372,6 +372,7 @@ def analyze():
             cwd=ROOT,
             capture_output=True,
             text=True,
+            timeout=3600,
         )
     finally:
         BUILD_COPY.unlink(missing_ok=True)
@@ -381,7 +382,7 @@ def analyze():
 def ast_check(paths):
     output = ""
     for path in paths:
-        result = subprocess.run(["zig", "ast-check", "--color", "off", path], cwd=ROOT, capture_output=True, text=True)
+        result = subprocess.run(["zig", "ast-check", "--color", "off", path], cwd=ROOT, capture_output=True, text=True, timeout=120)
         output += result.stdout + result.stderr
     return diagnostics(output)
 
@@ -465,10 +466,14 @@ def verify(revision):
     right after a `catch`, and `}` or `, }` after the handler. Any other token
     change fails.
     """
-    changed = subprocess.run(["git", "diff", "--name-only", revision, "--", "src"], cwd=ROOT, capture_output=True, text=True, check=True)
+    changed = subprocess.run(["git", "diff", "--name-only", "--diff-filter=M", revision, "--", "src"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60)
+    added = subprocess.run(["git", "diff", "--name-only", "--diff-filter=AD", revision, "--", "src"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60)
     failures = 0
+    for path in added.stdout.split():
+        failures += 1
+        print(f"{path}: added or deleted since {revision}. A conversion only wraps handlers in existing files.", file=sys.stderr)
     for path in changed.stdout.split():
-        old = TOKEN.findall(subprocess.run(["git", "show", f"{revision}:{path}"], cwd=ROOT, capture_output=True, text=True, check=True).stdout)
+        old = TOKEN.findall(subprocess.run(["git", "show", f"{revision}:{path}"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60).stdout)
         new = TOKEN.findall((ROOT / path).read_text(encoding="utf-8"))
         i = j = opened = closed = 0
         while i < len(old) or j < len(new):
@@ -562,11 +567,12 @@ def main():
         raise
     changed = [path for path, items in files.sites.items() if any(site.state == "resolved" for site in items)]
     if changed:
-        subprocess.run(["zig", "fmt", *changed], cwd=ROOT, check=True)
+        subprocess.run(["zig", "fmt", *changed], cwd=ROOT, check=True, timeout=300)
     code, output = analyze()
     if code != 0:
         print(output[-4000:], file=sys.stderr)
-        raise SystemExit("analysis fails after the conversion")
+        files.restore()
+        raise SystemExit("analysis fails after the conversion. The converted files are restored")
 
     for site in selected:
         key = site.key

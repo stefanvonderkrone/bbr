@@ -70,7 +70,7 @@ GUARDS = """## Do not report these
 
 TUI = """## TUI state and paint
 
-Read the TUI judgment rules in `AGENTS.md` and the relevant ADRs.
+Read the relevant ADRs. The rules below are the TUI judgment rules that no check enforces.
 - Build a label or a Title from an exhaustive `switch` over the state enum, not from a list of `if` checks.
 - No code changes a published Session through `@constCast`, a field reassignment, or a mutable alias.
 - State that outlives its Frame holds no row number and no `*const bbr.diff.Line`. Make Line row identities through `LineOwner.of`.
@@ -117,7 +117,7 @@ DOCS = """# bbr documentation rules
 
 The docs of bbr include product references, decisions, and agent instructions. A wrong doc can cause a wrong change.
 - Check each claim about code against the code: names, paths, line numbers, keys, commands, limits, and counts. Report each claim that the code does not support.
-- An Enforcement line names a mechanism that rejects the violation: a compile error, a test, or a check in `tools/`. Report a claim that a type or a convention enforces a rule when nothing fails on a violation.
+- A claim that something enforces a rule names a mechanism that rejects the violation: a compile error, a test, or a check in `tools/`. Report a claim that a type or a convention enforces a rule when nothing fails on a violation.
 - Report links to missing files, to ignored paths, or to machine-local paths such as `/var/folders/` or `file://`.
 - Use one term for each thing. Use the names in the code and the relevant ADRs.
 - Use ASD-STE100 Simplified Technical English: one thought per sentence, active voice, simple tenses, no semicolons, and no em dashes."""

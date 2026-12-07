@@ -51,7 +51,7 @@ Look for the originating spec, in this order:
 
 ### 3. Identify the standards sources
 
-Read the judgment rules in `AGENTS.md` and the relevant decisions under `docs/adr/`.
+Read `AGENTS.md`, the relevant decisions under `docs/adr/`, and the judgment rules for each path in `.opencodereview/rule.json`.
 Use the failure messages and module docstrings in `tools/check_*.py` for checked rules.
 
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:

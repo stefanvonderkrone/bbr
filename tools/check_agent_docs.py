@@ -69,7 +69,8 @@ def check(root):
     if agents.is_file() and agents.stat().st_size > AGENTS_MD_CAP:
         error(agents, f"{agents.stat().st_size:,} bytes, above the cap of {AGENTS_MD_CAP:,}. "
               "Every session loads AGENTS.md. Keep only the project summary, verify commands, "
-              "ticket location, ADR location, and short judgment rules. Put checked rules in their checks")
+              "ticket location, and ADR location. Put checked rules in their checks "
+              "and review judgment rules in .opencodereview/build_rules.py")
 
     adrs = {}
     for path in sorted(root.glob("docs/adr/*.md")):

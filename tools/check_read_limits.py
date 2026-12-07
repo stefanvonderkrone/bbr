@@ -13,6 +13,17 @@ from source_lines import zig_files
 from source_lines import block_end, test_blocks
 
 
+PLUS_ONE = re.compile(r"(?:(?!\b(?:if|else)\b)[^;])*?[^+]\+\s*1")
+# Only an overflow guard may branch: `if (n == std.math.maxInt(usize)) n else n + 1`.
+GUARDED = re.compile(r"if\s*\(\s*([\w.]+)\s*==\s*std\s*\.\s*math\s*\.\s*maxInt\s*\(\s*usize\s*\)\s*\)\s*\1\s*else\s*\1\s*\+\s*1")
+
+
+def inclusive(expression):
+    """Whether the limit is the whole expression plus 1, or the maxInt guard of it."""
+    expression = expression.strip()
+    return PLUS_ONE.fullmatch(expression) is not None or GUARDED.fullmatch(expression) is not None
+
+
 def violations(root):
     for path, lines in zig_files(root, ("src",), literals=False):
         source = "\n".join(lines)
@@ -28,10 +39,11 @@ def violations(root):
                 value = call[limit.end():block_end(call, limit.end() - 1) - 1].strip()
                 expression = value
                 if re.fullmatch(r"\w+", value):
-                    declaration = re.search(rf"\bconst\s+{re.escape(value)}\s*=\s*([^;]+);", source[:match.start()])
-                    if declaration:
-                        expression = declaration[1]
-                if not re.search(r"(?<!\+)\+\s*1\b", expression):
+                    # The nearest declaration before the call, not the first one in the file.
+                    declarations = list(re.finditer(rf"\bconst\s+{re.escape(value)}\s*(?::[^=]+)?=\s*([^;]+);", source[:match.start()]))
+                    if declarations:
+                        expression = declarations[-1][1]
+                if not inclusive(expression):
                     number = source.count("\n", 0, match.start()) + 1
                     yield (
                         f"{path}:{number}: bounded read has no inclusive byte limit. "

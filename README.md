@@ -67,6 +67,7 @@ zig build run -- --version       # print the reproducible source identity
 zig build test                   # unit tests — hermetic, no network/disk (seams are faked)
 zig build check -- <repo> <id>   # live smoke check against real Bitbucket (needs creds)
 BBR_ALLOW_PTY_SMOKE=1 zig build check-external-edit
+BBR_ALLOW_LIVE_ACQUISITION_GATE=1 zig build check-acquisition
 BBR_ALLOW_LIVE_MUTATION=1 zig build check-mutation -- <repo> <id>
 BBR_ALLOW_LIVE_MUTATION=1 zig build check-verdict -- <repo> <id>
 zig build run -- local [base-ref] [source-ref]  # committed local review (no creds)
@@ -74,7 +75,10 @@ zig build run -- local [base-ref] [source-ref]  # committed local review (no cre
 
 `zig build test` is hermetic and CI-safe. The four required native CI jobs receive no Bitbucket
 Credential. The `check*` commands are explicit local opt-ins and are never part of `test`.
-Their definitions in [`build.zig`](build.zig) name the gates and scope.
+The remote checks use a stored Profile, `--profile <name>`, `BBR_PROFILE`, or the Credential
+environment variables. The `BBR_ALLOW_*` variable of a command is its gate. Run a destructive check
+only on a disposable PullRequest. `check-verdict` refuses a PullRequest that the Authenticated
+Account opened. It changes the Reviewer Verdict and restores the initial verdict, also after a failure.
 
 Remote-review credentials are managed with `bbr auth login` / `bbr auth status` /
 `bbr auth logout` and stored in `$XDG_DATA_HOME/bbr/auth.toml` (fallback

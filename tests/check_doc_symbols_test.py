@@ -10,11 +10,13 @@ import check_doc_symbols as checker
 
 
 class DocSymbolsTest(unittest.TestCase):
-    def check(self, document, source="", path="AGENTS.md", allowlist=""):
+    def check(self, document, source="", path="AGENTS.md", allowlist="", documents=True):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
+            placeholders = (("skills/bbr/SKILL.md", ""), (".agents/skills/zig/SKILL.md", ""),
+                            (".agents/skills/verify-bbr/SKILL.md", "")) if documents else ()
             for name, text in (
-                ("AGENTS.md", ""), ("src/example.zig", source),
+                ("AGENTS.md", ""), *placeholders, ("src/example.zig", source),
                 ("tools/doc_symbols_allowlist.txt", allowlist), (path, document),
             ):
                 target = root / name
@@ -49,8 +51,21 @@ class DocSymbolsTest(unittest.TestCase):
     def test_allowlist_is_scoped_to_the_document_and_needs_a_reason(self):
         allowed = "skills/bbr/SKILL.md | Example | User input, not a symbol.\n"
         self.assertEqual(self.check("Use `Example`.", path="skills/bbr/SKILL.md", allowlist=allowed), [])
-        self.assertEqual(len(self.check("Use `Example`.", allowlist=allowed)), 1)
-        self.assertEqual(len(self.check("Use `Example`.", allowlist="AGENTS.md | Example | \n")), 1)
+        found = self.check("Use `Example`.", allowlist=allowed)
+        self.assertTrue(any("AGENTS.md:1: `Example`" in message for message in found))
+        found = self.check("Use `Example`.", allowlist="AGENTS.md | Example | \n")
+        self.assertTrue(any("write `path | name | reason`" in message for message in found))
+        self.assertTrue(any("AGENTS.md:1: `Example`" in message for message in found))
+
+    def test_an_unused_allowlist_entry_fails(self):
+        found = self.check("No names.", allowlist="AGENTS.md | Example | User input.\n")
+        self.assertEqual(len(found), 1)
+        self.assertIn("`Example` in AGENTS.md is not used", found[0])
+
+    def test_a_document_pattern_without_a_match_fails(self):
+        found = self.check("No names.", documents=False)
+        self.assertEqual(len(found), len(checker.DOCUMENT_GLOBS))
+        self.assertTrue(all("no document matches" in message for message in found))
 
     def test_bbr_and_tui_prefixes_resolve_source_names(self):
         self.assertEqual(self.check("Use `bbr.Item.field` and `tui.Item.field`.",
