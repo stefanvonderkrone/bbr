@@ -34,6 +34,7 @@ import re
 import sys
 
 from source_lines import zig_files
+from source_lines import line_facts, production
 
 SOURCES = (Path("src/tui/presentation.zig"),)
 # A member access: an expression, then `.`, then the field name.
@@ -103,7 +104,6 @@ ACCESSES = tuple(
 
 
 PRESENTATION = re.compile(r"^pub const Presentation = struct \{")
-TEST_BLOCK = re.compile(r"^test\b")
 ORIGIN_CALL = re.compile(r"(?<!fn )withErrorOrigin\((?!\s*\.[A-Za-z_]\w*\s*,)")
 ORIGIN_MESSAGE = (
     "passes a withErrorOrigin origin that is not an enum literal. Name the path, such as "
@@ -120,26 +120,16 @@ def presentation_span(lines):
     """The first and the last line index of the Presentation struct body."""
     for start, line in enumerate(lines):
         if PRESENTATION.match(line):
-            depth = 0
-            for end in range(start, len(lines)):
-                depth += lines[end].count("{") - lines[end].count("}")
-                if depth == 0:
-                    return start, end
+            for node in line_facts(lines).select("container"):
+                if node.get("container") == "Presentation" and node["span"]["line"] == start + 1:
+                    return start, node["span"]["end_line"] - 1
     return None
 
 
 def outside_tests(lines):
     """Each line number outside the top-level test blocks."""
-    depth = 0
-    in_test = False
-    for number, line in enumerate(lines, 1):
-        if depth == 0 and TEST_BLOCK.match(line):
-            in_test = True
-        if not in_test:
-            yield number
-        depth += line.count("{") - line.count("}")
-        if depth == 0:
-            in_test = False
+    for number, _ in production(lines):
+        yield number
 
 
 def literal_origin_violations(relative, lines, span):
@@ -158,22 +148,12 @@ def outside_helpers(lines, helpers, span):
     A helper is a method of Presentation, so a function of the same name in
     another struct is not one.
     """
-    helper_depth = None
-    body_open = False
-    depth = 0
-    for number, line in enumerate(lines, 1):
-        method = span[0] < number <= span[1] + 1 and depth == 1
-        if helper_depth is None and method and helpers.match(line):
-            helper_depth = depth
-            body_open = False
-        elif helper_depth is None:
-            yield number
-        depth += line.count("{") - line.count("}")
-        if helper_depth is not None:
-            # A body on the line of the signature opens and closes there.
-            body_open = body_open or depth > helper_depth or "{" in line
-            if body_open and depth <= helper_depth:
-                helper_depth = None
+    excluded = set()
+    for node in line_facts(lines).functions:
+        fn = node["function"]
+        if node.get("owner_container") == "Presentation" and helpers.match(f"fn {fn['name']}("):
+            excluded.update(range(node["span"]["line"], fn["body"]["end_line"] + 1))
+    yield from (number for number in range(1, len(lines) + 1) if number not in excluded)
 
 
 def matches(lines, helpers, pattern, numbers, span):
@@ -189,8 +169,7 @@ def violations(root):
     found = []
     for relative, lines in zig_files(root, ("src/tui",), literals=False, comments=True):
         # Test blocks and their free helpers do not override a production event.
-        code_lines = [line.partition("//")[0] for line in lines]
-        span = presentation_span(code_lines) if relative.name == "presentation.zig" else (0, len(lines) - 1)
+        span = presentation_span(lines) if relative.name == "presentation.zig" else (0, len(lines) - 1)
         if span is None:
             continue
         for index in range(span[0], span[1] + 1):

@@ -1,0 +1,203 @@
+"""Load syntax facts from the host Zig parser. No Python syntax parser is used."""
+
+from bisect import bisect_right
+import json
+import os
+from pathlib import Path
+from subprocess import run as run_process
+
+
+def executable():
+    path = Path(os.environ.get("BBR_ZIG_FACTS", Path(__file__).resolve().parents[1] / "zig-out/bin/zig_facts"))
+    if not path.is_file():
+        raise SystemExit("Zig facts tool is missing. Run `zig build zig-facts` or set BBR_ZIG_FACTS.")
+    return str(path.resolve())
+
+
+def run(paths, source=None):
+    result = run_process([executable(), *map(str, paths)], input=source, encoding="utf-8", capture_output=True)
+    if result.returncode:
+        raise RuntimeError(f"Zig facts tool failed: {result.stderr}")
+    return json.loads(result.stdout)
+
+
+class Facts:
+    def __init__(self, data, source=None, offset=None):
+        self.data = data
+        self.source = data["source"] if source is None else source
+        self._cache = {}
+        self._raw_by_id = None
+        if offset is None:
+            ends, extras = [], [0]
+            byte = 0
+            if not data.get("python_offsets"):
+                for char in self.source:
+                    width = len(char.encode())
+                    byte += width
+                    if width > 1:
+                        ends.append(byte)
+                        extras.append(extras[-1] + width - 1)
+            self.offset = lambda pos: pos - extras[bisect_right(ends, pos)]
+        else:
+            self.offset = offset
+
+    def mapped(self, value):
+        if isinstance(value, list):
+            return [self.mapped(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        return {key: self.offset(item) if key in ("start", "end") else self.mapped(item)
+                for key, item in value.items()}
+
+    def select(self, key=None, *, tag=None):
+        cache_key = (key, tag)
+        if cache_key not in self._cache:
+            selected = (node for node in self.data["nodes"] if
+                        (key is None or key in node) and (tag is None or node["tag"] == tag))
+            self._cache[cache_key] = [self.mapped(node) for node in selected]
+        return self._cache[cache_key]
+
+    @property
+    def nodes(self):
+        return self.select()
+
+    @property
+    def tests(self):
+        return self.select(tag="test_decl")
+
+    @property
+    def functions(self):
+        return [node for node in self.select("function") if node["function"].get("body") and
+                node["function"]["body"]["start"] < node["function"]["body"]["end"]]
+
+    @property
+    def tokens(self):
+        return self.mapped(self.data["tokens"])
+
+    @property
+    def groups(self):
+        if "groups" not in self._cache:
+            self._cache["groups"] = {self.offset(g["start"]): self.offset(g["end"]) for g in self.data["groups"]}
+        return self._cache["groups"]
+
+    @property
+    def by_id(self):
+        return {node["id"]: node for node in self.nodes}
+
+    def text(self, node):
+        span = node["span"]
+        return self.source[span["start"]:span["end"]]
+
+    def ref(self, index):
+        if self._raw_by_id is None:
+            self._raw_by_id = {node["id"]: node for node in self.data["nodes"]}
+        return self.mapped(self._raw_by_id[index])
+
+
+_files = {}
+_texts = {}
+
+
+def files(root, sources):
+    paths = []
+    for source in sources:
+        path = root / source
+        paths.extend(sorted(path.rglob("*.zig")) if path.is_dir() else [path] if path.exists() else [])
+    stale = []
+    for path in paths:
+        stat = path.stat()
+        key = (stat.st_mtime_ns, stat.st_size)
+        if path.resolve() not in _files or _files[path.resolve()][0] != key:
+            stale.append(path)
+    if stale:
+        for data in run(stale):
+            path = Path(data["path"])
+            stat = path.stat()
+            facts = Facts(data)
+            if data["parse_errors"]:
+                facts = with_fragment(facts)
+            _files[path.resolve()] = ((stat.st_mtime_ns, stat.st_size), facts)
+            _texts[facts.source] = facts
+    for path in paths:
+        yield path.relative_to(root), _files[path.resolve()][1]
+
+
+def _shift(value, amount, id_offset=0):
+    if isinstance(value, list):
+        return [_shift(item, amount, id_offset) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {}
+    for key, item in value.items():
+        if key in ("start", "end"):
+            result[key] = max(0, item + amount)
+        elif key in ("id", "lhs", "rhs", "init", "type", "operand", "body", "condition", "then", "otherwise") and isinstance(item, int):
+            result[key] = item + id_offset
+        elif key in ("args", "prongs", "items") and isinstance(item, list):
+            result[key] = [ref + id_offset for ref in item]
+        else:
+            result[key] = _shift(item, amount, id_offset)
+    return result
+
+
+def with_fragment(facts):
+    """Old fixtures include statements without a containing function.
+
+    Parse those statements as a Zig block, then map the AST back to the file.
+    The normal AST still owns all valid declarations and tokenizer facts.
+    """
+    prefix = "fn __facts_fragment() void {"
+    fragment = Facts(run(["-"], prefix + facts.source + "\n}")[0])
+    wrapped = fragment.nodes
+    offset = max(facts.by_id, default=0) + 1
+    seen = {(n["tag"], n["span"]["start"], n["span"]["end"]) for n in facts.nodes}
+    additions = []
+    for node in wrapped:
+        span = node["span"]
+        if span["start"] < len(prefix) or span["end"] > len(prefix) + len(facts.source):
+            continue
+        node = _shift(node, -len(prefix), offset)
+        if node.get("owner_fn") == "__facts_fragment":
+            node.pop("owner_fn")
+        if node.get("block", {}).get("start") == 0:
+            node.pop("block")
+        key = (node["tag"], node["span"]["start"], node["span"]["end"])
+        if key not in seen:
+            additions.append(node)
+    # Keep duplicate referenced nodes from the fragment AST so its IDs remain valid.
+    data = dict(facts.data, nodes=facts.nodes + additions, tokens=facts.tokens,
+                groups=[dict(start=start, end=end) for start, end in facts.groups.items()], python_offsets=True)
+    referenced = {n["id"] for n in additions}
+    for node in wrapped:
+        shifted = _shift(node, -len(prefix), offset)
+        if shifted["id"] not in referenced and node["span"]["start"] >= len(prefix):
+            data["nodes"].append(shifted)
+    return Facts(data)
+
+
+def for_source(source):
+    if source not in _texts and source + "\n" in _texts:
+        return _texts[source + "\n"]
+    if source not in _texts:
+        facts = Facts(run(["-"], source)[0])
+        _texts[source] = with_fragment(facts) if facts.data["parse_errors"] else facts
+    return _texts[source]
+
+
+def remap(facts, source, edits):
+    """Register a masked view with the original AST and adjusted byte offsets."""
+    starts = [start for start, _, _ in edits]
+    deltas = [0]
+    for start, end, replacement in edits:
+        deltas.append(deltas[-1] + len(replacement) - (end - start))
+
+    def offset(pos):
+        i = bisect_right(starts, pos)
+        if i and pos < edits[i - 1][1]:
+            start, _, replacement = edits[i - 1]
+            return start + deltas[i - 1] + min(pos - start, len(replacement))
+        return pos + deltas[i]
+
+    view = Facts(facts.data, source, lambda pos: offset(facts.offset(pos)))
+    _texts[source] = view
+    return view

@@ -17,6 +17,7 @@ from typing import Callable, NamedTuple
 
 import count_baseline
 from source_lines import zig_files
+from source_lines import production, function_bodies, register_joined, block_end as group_end
 
 
 SQLITE_RESULT = re.compile(r"\bc\.sqlite3_(?:exec|prepare_v2|step|reset|finalize|bind_\w+)\s*\(")
@@ -41,23 +42,6 @@ CLIENT = "src/bitbucket/client.zig"
 CLIENT_ERROR = re.compile(r"\berror\s*\.\s*(?!Test)\w+")
 OPENS = "([{"
 CLOSES = ")]}"
-
-
-def production(lines):
-    depth = 0
-    test_depth = None
-    test_opened = False
-    for number, line in enumerate(lines, 1):
-        if test_depth is None and re.match(r"\s*test\b", line):
-            test_depth = depth
-            test_opened = False
-        if test_depth is None:
-            yield number, line
-        depth += line.count("{") - line.count("}")
-        if test_depth is not None and "{" in line:
-            test_opened = True
-        if test_depth is not None and test_opened and depth <= test_depth:
-            test_depth = None
 
 
 def unnoted_client_returns(lines):
@@ -105,11 +89,13 @@ def unwrapped_sqlite_results(lines):
 
 def joined(lines):
     """The `(number, line)` pairs as one text, and a function from an offset in it to its line number."""
+    lines = list(lines)
     numbers = []
     text = ""
     for number, line in lines:
         numbers.append((len(text), number))
         text += line + "\n"
+    register_joined(lines, text)
     return text, lambda offset: max(number for start, number in numbers if start <= offset)
 
 
@@ -307,37 +293,6 @@ OOM_FIX = (
     "or reportFailure(operation, phase, err, @src()) before another message. "
     "A completion handler shows a failure that a worker boundary recorded through showWorkerFailure and its RecordedFailure."
 )
-
-
-def group_end(text, start):
-    """The index after the bracket group that opens at `start`."""
-    depth = 0
-    for index in range(start, len(text)):
-        depth += text[index] in OPENS
-        depth -= text[index] in CLOSES
-        if depth == 0:
-            return index + 1
-    return len(text)
-
-
-def function_bodies(text):
-    """`(name, body_start, body_end, return_type, parameters)` of each function, with `body_start` at its `{`.
-
-    A `struct`, `enum`, `union`, `opaque`, or `error` set in the return type is
-    not the body.
-    """
-    for declaration in re.finditer(r"\bfn\s+(\w+)\s*\(", text):
-        end = group_end(text, declaration.end() - 1)
-        start = end
-        while True:
-            brace = re.compile(r"[;{]").search(text, start)
-            if brace is None or brace[0] == ";":
-                break
-            if re.search(r"\b(?:struct|enum|union|opaque|error)\s*(?:\([^()]*\))?\s*$", text[end : brace.start()]):
-                start = group_end(text, brace.start())
-                continue
-            yield declaration[1], brace.start(), group_end(text, brace.start()), text[end : brace.start()], text[declaration.end() : end - 1]
-            break
 
 
 def covers(text, record, site, statement_only):

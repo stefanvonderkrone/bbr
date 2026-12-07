@@ -10,10 +10,10 @@ import re
 import sys
 
 from source_lines import zig_files
+from source_lines import production
 
 PAINTERS = (Path("src/tui/render.zig"), Path("src/tui/app.zig"))
 GLYPHS = re.compile("[\u250c-\u254b\u2552-\u2570]")
-TEST_START = re.compile(r"^test\b.*\{\s*$")
 FIX = (
     "Declare a border, a rule, or a Title on a View in src/tui/layouts.zig and paint it with view_paint.paint. "
     "To join a content row into a border, call view_paint.join. Shared geometry keeps paint and hit testing together."
@@ -22,14 +22,7 @@ FIX = (
 
 def violations(root):
     for relative, lines in zig_files(root, PAINTERS, literals=True):
-        in_test = False
-        for number, line in enumerate(lines, 1):
-            if in_test:
-                in_test = line != "}"
-                continue
-            if TEST_START.match(line):
-                in_test = True
-                continue
+        for number, line in production(lines):
             match = GLYPHS.search(line)
             if match:
                 yield f"{relative}:{number}: writes the box glyph {match.group()}. {FIX}"

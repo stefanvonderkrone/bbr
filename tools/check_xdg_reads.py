@@ -2,10 +2,10 @@
 """Resolve XDG bases through one owner so empty or relative paths never become homes."""
 
 from pathlib import Path
-import re
 import sys
 
 from source_lines import zig_files
+from source_lines import production
 
 OWNER = Path("src/xdg.zig")
 VARIABLES = ('"XDG_CONFIG_HOME"', '"XDG_DATA_HOME"', '"XDG_STATE_HOME"')
@@ -14,21 +14,13 @@ FIX = {
     '"XDG_DATA_HOME"': "xdg.dataHome",
     '"XDG_STATE_HOME"': "xdg.stateHome",
 }
-TEST_START = re.compile(r"^test\b.*\{\s*$")
 
 
 def violations(root):
     for relative, lines in zig_files(root, ("src",), literals=True):
         if relative == OWNER:
             continue
-        in_test = False
-        for number, line in enumerate(lines, 1):
-            if in_test:
-                in_test = line != "}"
-                continue
-            if TEST_START.match(line):
-                in_test = True
-                continue
+        for number, line in production(lines):
             if "env.put(" in line:
                 continue
             for variable in VARIABLES:

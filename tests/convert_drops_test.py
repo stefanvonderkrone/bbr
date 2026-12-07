@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import convert_drops as converter
+from zig_facts import executable
 
 
 class ConvertDropsTest(unittest.TestCase):
@@ -192,6 +194,7 @@ class ConvertDropsTest(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, str(script), "--list"],
                 cwd=root, text=True, capture_output=True,
+                env=dict(os.environ, BBR_ZIG_FACTS=executable()),
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("src/example.zig:1", result.stdout)
