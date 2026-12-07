@@ -21,6 +21,7 @@ pub const PullRequest = struct {
     draft: bool = false,
     description: []const u8 = "",
     close_source_branch: bool = false,
+    /// The `full_name` of the source Repository, or empty when Bitbucket omits it, such as for a deleted Repository.
     source_repository: []const u8 = "",
     destination_repository: []const u8 = "",
     url: []const u8 = "",
@@ -132,6 +133,8 @@ pub const PullRequestSummary = struct {
     source_branch: []const u8,
     destination_branch: []const u8,
     draft: bool = false,
+    /// The `full_name` of the source Repository, or empty when Bitbucket omits it, such as for a deleted Repository.
+    source_repository: []const u8 = "",
     /// The `full_name` of the Repository that owns the PullRequest, or empty when Bitbucket omits it.
     destination_repository: []const u8 = "",
 };

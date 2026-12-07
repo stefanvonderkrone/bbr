@@ -6,42 +6,60 @@ const bbr = @import("bbr");
 const arg = @import("args.zig");
 const out = @import("output.zig");
 const pages = @import("workspaces.zig");
+const adjacent = @import("adjacent.zig");
 
 pub const list_help =
-    \\usage: bbr api list-comments --repository SLUG --pull-request-id N [--source-commit H] [--destination-commit H] [--no-head]
-    \\      [--pagelen N] [--page N] [--query Q] [--sort S] [--no-follow] [--limit N] [--json]
+    \\usage: bbr api list-comments [--repository SLUG] [--pull-request-id N] [--source-commit H] [--destination-commit H] [--no-head]
+    \\      [--pagelen N] [--page N] [--query Q] [--sort S] [--no-follow] [--limit N] [--state-filter RESOLVED|UNRESOLVED] [--json]
     \\
     \\List comments (GET .../comments, follows pages). PR head is fetched
     \\automatically for outdated detection unless --no-head or explicit commits.
     \\--no-follow returns one page. --limit caps the number of comments fetched.
+    \\A Deleted Comment does not count toward --limit.
     \\--query takes a Bitbucket filter on id, user.uuid, created_on, deleted, and
     \\inline.path, such as 'user.uuid != "UUID"', with the uuid of whoami and its
-    \\braces. Bitbucket rejects resolution
-    \\and parent. Wrap each inline.path term in parentheses, because after AND
+    \\braces. Bitbucket rejects resolution and parent in --query.
+    \\Use --state-filter for resolution.
+    \\Wrap each inline.path term in parentheses, because after AND
     \\or OR Bitbucket reads "inline" as the in operator.
+    \\Text output prints one block per Comment, with a header and body lines.
+    \\Each body line has a two-space indent.
+    \\A header shows the id, the author, the scope, the scope state, and the markers.
+    \\A scope is review, PATH, PATH:new:N, PATH:old:N, or a range such as PATH:new:N-M.
+    \\A Reply shows reply #PARENT instead of the scope and the scope state.
+    \\The markers are resolved, deleted, and thread-state-unknown.
+    \\A Reply shows the resolved state of its Thread root.
+    \\When the root is not in the list, the Reply shows thread-state-unknown.
+    \\For thread-state-unknown, run get-comment with the PARENT id of the Reply.
+    \\Repeat with its parent id until the Comment has no parent. That is the root.
+    \\Or list again without --limit, --page, --no-follow, and --query.
+    \\--state-filter drops a Comment with an unknown Thread state.
+    \\--state-filter keeps or drops whole Threads after it reads every page.
+    \\It cannot be used with --query, --limit, --page, or --no-follow.
     \\Flags can appear in any order.
     \\
-++ pages.pagelenHelp(bbr.bitbucket.max_pagelen.comments);
+++ adjacent_help ++ pages.pagelenHelp(bbr.bitbucket.max_pagelen.comments);
 
 pub const get_help =
-    \\usage: bbr api get-comment --repository SLUG --pull-request-id N --comment-id N [--json]
+    \\usage: bbr api get-comment [--repository SLUG] [--pull-request-id N] --comment-id N [--json]
     \\
-;
+++ adjacent_help;
 
 pub const create_help =
-    \\usage: bbr api create-comment --repository SLUG --pull-request-id N (--body TEXT | --body-file PATH)
+    \\usage: bbr api create-comment [--repository SLUG] [--pull-request-id N] (--body TEXT | --body-file PATH)
     \\      [--parent-id N | --path P (--to N | --from N) [--start-to N] [--start-from N] | --file-path P [--source-commit H]] [--json]
     \\
     \\Scope is inferred: --parent-id = reply; --path + lines = inline;
     \\--file-path = file; otherwise review-level.
+    \\A root Comment needs --repository and --pull-request-id. A Reply can use the default.
     \\Flags can appear in any order.
     \\
-;
+++ adjacent_help;
 
 pub const update_help =
-    \\usage: bbr api update-comment --repository SLUG --pull-request-id N --comment-id N (--body TEXT | --body-file PATH) [--json]
+    \\usage: bbr api update-comment [--repository SLUG] [--pull-request-id N] --comment-id N (--body TEXT | --body-file PATH) [--json]
     \\
-;
+++ adjacent_help;
 
 pub const delete_help =
     \\usage: bbr api delete-comment --repository SLUG --pull-request-id N --comment-id N [--json]
@@ -49,18 +67,36 @@ pub const delete_help =
 ;
 
 pub const resolve_help =
-    \\usage: bbr api resolve-comment --repository SLUG --pull-request-id N --comment-id N [--json]
+    \\usage: bbr api resolve-comment [--repository SLUG] [--pull-request-id N] --comment-id N [--json]
     \\
-;
+++ adjacent_help;
 
 pub const reopen_help =
-    \\usage: bbr api reopen-comment --repository SLUG --pull-request-id N --comment-id N [--json]
+    \\usage: bbr api reopen-comment [--repository SLUG] [--pull-request-id N] --comment-id N [--json]
+    \\
+++ adjacent_help;
+
+const adjacent_help =
+    \\
+    \\Without --pull-request-id, use the AdjacentPullRequest of the current Branch.
+    \\It is the one open PullRequest with that source Branch in the Repository from --repository or the Remote.
+    \\Its source Repository must match the selected Workspace and Repository.
+    \\--pull-request-id needs --repository.
     \\
 ;
 
-const Ids = struct {
-    repository: []const u8,
-    pr_id: u64,
+const Ids = adjacent.Ids;
+
+const Target = union(enum) {
+    named: Ids,
+    adjacent: ?[]const u8,
+
+    fn resolve(self: Target, allocator: std.mem.Allocator, bb: bbr.bitbucket.Client, lookup: adjacent.Lookup) !Ids {
+        return switch (self) {
+            .named => |ids| ids,
+            .adjacent => |repository| try adjacent.find(allocator, bb, lookup, repository),
+        };
+    }
 };
 
 const IdFlags = struct {
@@ -82,16 +118,17 @@ const IdFlags = struct {
         return true;
     }
 
-    fn ids(self: IdFlags) !Ids {
-        return .{
+    fn target(self: IdFlags) !Target {
+        if (self.pr_id) |pr_id| return .{ .named = .{
             .repository = self.repository orelse return error.MissingRequired,
-            .pr_id = self.pr_id orelse return error.MissingRequired,
-        };
+            .pr_id = pr_id,
+        } };
+        return .{ .adjacent = self.repository };
     }
 };
 
 const CommentArgs = struct {
-    ids: Ids,
+    ids: Target,
     comment_id: ?u64 = null,
     body: ?[]const u8 = null,
     body_file: ?[]const u8 = null,
@@ -135,8 +172,9 @@ fn parseComment(args: []const []const u8, kind: enum { create, update, existing 
             parsed.source_commit = try arg.takeValue(&cur, f);
         } else return error.UnknownFlag;
     }
-    parsed.ids = try flags.ids();
+    parsed.ids = try flags.target();
     parsed.comment_id = flags.comment_id;
+    if (kind == .create and parsed.parent_id == null and parsed.ids == .adjacent) return error.MissingRequired;
     if (kind != .create and parsed.comment_id == null) return error.MissingRequired;
     if (kind != .existing) {
         if (parsed.body != null and parsed.body_file != null) return error.BadRequest;
@@ -150,10 +188,11 @@ fn parseComment(args: []const []const u8, kind: enum { create, update, existing 
 }
 
 const ListArgs = struct {
-    ids: Ids,
+    ids: Target,
     source: ?[]const u8 = null,
     destination: ?[]const u8 = null,
     no_head: bool = false,
+    state_filter: ?bbr.bitbucket.TaskState = null,
     opts: bbr.bitbucket.PageOptions = .{ .pagelen = 100 },
 };
 
@@ -173,52 +212,122 @@ fn parseList(args: []const []const u8) !ListArgs {
         } else if (std.mem.eql(u8, f.name, "no-head")) {
             if (f.value != null) return error.UnknownFlag;
             parsed.no_head = true;
+        } else if (std.mem.eql(u8, f.name, "state-filter")) {
+            const value = try arg.takeValue(&cur, f);
+            const state: bbr.bitbucket.TaskState = if (std.mem.eql(u8, value, "RESOLVED") or std.mem.eql(u8, value, "resolved"))
+                .resolved
+            else if (std.mem.eql(u8, value, "UNRESOLVED") or std.mem.eql(u8, value, "unresolved"))
+                .unresolved
+            else
+                return error.BadRequest;
+            if (parsed.state_filter) |previous| {
+                if (previous != state) return error.BadRequest;
+            }
+            parsed.state_filter = state;
         } else return error.UnknownFlag;
     }
-    parsed.ids = try flags.ids();
+    if (parsed.state_filter != null and
+        (parsed.opts.query != null or parsed.opts.limit != null or parsed.opts.page != null or !parsed.opts.follow))
+        return error.BadRequest;
+    parsed.ids = try flags.target();
     return parsed;
 }
 
-pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []const u8, json: bool) !void {
+/// The resolved flag lives on the Thread root. A Reply whose root is not in
+/// the fetched list has an unknown Thread state.
+const ThreadState = enum { resolved, unresolved, unknown };
+
+pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent.Lookup, args: []const []const u8, json: bool) !void {
     const p = try parseList(args);
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const a = arena.allocator();
+    const ids = try p.ids.resolve(a, bb, lookup);
     var head: bbr.bitbucket.types.HeadCommits = .{};
     if (!p.no_head) {
         if (p.source != null and p.destination != null) {
             head = .{ .source = p.source.?, .destination = p.destination.? };
         } else {
-            const pr = try bb.getPullRequest(a, p.ids.repository, p.ids.pr_id);
+            const pr = try bb.getPullRequest(a, ids.repository, ids.pr_id);
             head = .{
                 .source = p.source orelse pr.source_commit,
                 .destination = p.destination orelse pr.destination_commit,
             };
         }
     }
-    const items = try bb.getCommentsPage(a, p.ids.repository, p.ids.pr_id, head, p.opts);
-    if (json) {
-        try out.printJson(init, items);
-    } else {
-        for (items) |c| {
-            const where: []const u8 = if (c.anchor) |anc| anc.path else "(review)";
-            const state: []const u8 = @tagName(c.state);
-            try out.printLine(init, "#{d} {s} [{s} {s}] {s}", .{
-                c.id,                                c.author, where, state,
-                if (c.resolved) " resolved" else "",
-            });
+    const items = try bb.getCommentsPage(a, ids.repository, ids.pr_id, head, p.opts);
+    const thread_states = try a.alloc(ThreadState, items.len);
+    var index: std.AutoHashMapUnmanaged(u64, usize) = .empty;
+    try index.ensureTotalCapacity(a, @intCast(items.len));
+    for (items, 0..) |c, i| index.putAssumeCapacity(c.id, i);
+    for (items, thread_states, 0..) |_, *state, i| {
+        var root = i;
+        state.* = for (0..items.len + 1) |_| {
+            const parent = items[root].parent_id orelse break if (items[root].resolved) .resolved else .unresolved;
+            root = index.get(parent) orelse break .unknown;
+        } else .unknown;
+    }
+    var count: usize = 0;
+    for (items, 0..) |c, i| {
+        if (p.state_filter) |filter| {
+            const wanted: ThreadState = if (filter == .resolved) .resolved else .unresolved;
+            if (thread_states[i] != wanted) continue;
         }
-        try out.printLine(init, "ok: {d} comment(s)", .{items.len});
+        items[count] = c;
+        thread_states[count] = thread_states[i];
+        count += 1;
+    }
+    const kept = items[0..count];
+    if (json) {
+        try out.printJson(init, kept);
+    } else {
+        for (kept, thread_states[0..count]) |c, thread_state| {
+            const location = if (c.parent_id) |parent|
+                try std.fmt.allocPrint(a, "reply #{d}", .{parent})
+            else blk: {
+                const scope = switch (c.effectiveScope()) {
+                    .review => "review",
+                    .file => |file| file.path,
+                    .@"inline" => |anchor| inline_blk: {
+                        const new_side = anchor.to != null;
+                        const side: []const u8 = if (new_side) "new" else "old";
+                        const end = if (new_side) anchor.to.? else anchor.from.?;
+                        const start = if (new_side) anchor.start_to else anchor.start_from;
+                        break :inline_blk if (start) |first|
+                            try std.fmt.allocPrint(a, "{s}:{s}:{d}-{d}", .{ anchor.path, side, first, end })
+                        else
+                            try std.fmt.allocPrint(a, "{s}:{s}:{d}", .{ anchor.path, side, end });
+                    },
+                };
+                break :blk try std.fmt.allocPrint(a, "{s} {s}", .{ scope, @tagName(c.state) });
+            };
+            try out.printLine(init, "#{d} {s} [{s}]{s}{s}", .{
+                c.id,                              c.author, location,
+                switch (thread_state) {
+                    .resolved => " resolved",
+                    .unresolved => "",
+                    .unknown => " thread-state-unknown",
+                },
+                if (c.deleted) " deleted" else "",
+            });
+            const body = std.mem.trimEnd(u8, c.body, "\r\n");
+            if (body.len != 0) {
+                var lines = std.mem.splitScalar(u8, body, '\n');
+                while (lines.next()) |line| try out.printLine(init, "  {s}", .{std.mem.trimEnd(u8, line, "\r")});
+            }
+        }
+        try out.printLine(init, "ok: {d} comment(s)", .{count});
     }
 }
 
-pub fn runGet(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []const u8, json: bool) !void {
+pub fn runGet(init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent.Lookup, args: []const []const u8, json: bool) !void {
     const p = try parseComment(args, .existing);
     const cid = p.comment_id orelse return error.MissingRequired;
 
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
-    const single = try bb.getComment(arena.allocator(), p.ids.repository, p.ids.pr_id, cid);
+    const ids = try p.ids.resolve(arena.allocator(), bb, lookup);
+    const single = try bb.getComment(arena.allocator(), ids.repository, ids.pr_id, cid);
     if (json) {
         try out.printJson(init, single);
     } else {
@@ -257,7 +366,7 @@ fn readBody(init: std.process.Init, p: CommentArgs) !struct { body: []const u8, 
     return error.MissingRequired;
 }
 
-pub fn runCreate(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []const u8, json: bool) !void {
+pub fn runCreate(init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent.Lookup, args: []const []const u8, json: bool) !void {
     const p = try parseComment(args, .create);
     const read = try readBody(init, p);
     defer if (read.owned) init.gpa.free(read.body);
@@ -281,7 +390,8 @@ pub fn runCreate(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const
 
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
-    const id = try bb.createComment(arena.allocator(), p.ids.repository, p.ids.pr_id, nc);
+    const ids = try p.ids.resolve(arena.allocator(), bb, lookup);
+    const id = try bb.createComment(arena.allocator(), ids.repository, ids.pr_id, nc);
     if (json) {
         try out.printJson(init, .{ .id = id });
     } else {
@@ -289,7 +399,7 @@ pub fn runCreate(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const
     }
 }
 
-pub fn runUpdate(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []const u8, json: bool) !void {
+pub fn runUpdate(init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent.Lookup, args: []const []const u8, json: bool) !void {
     const p = try parseComment(args, .update);
     const read = try readBody(init, p);
     defer if (read.owned) init.gpa.free(read.body);
@@ -298,8 +408,9 @@ pub fn runUpdate(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const
 
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
-    try requireCommentOwner(arena.allocator(), bb, p.ids, cid);
-    try bb.updateComment(arena.allocator(), p.ids.repository, p.ids.pr_id, cid, body);
+    const ids = try p.ids.resolve(arena.allocator(), bb, lookup);
+    try requireCommentOwner(arena.allocator(), bb, ids, cid);
+    try bb.updateComment(arena.allocator(), ids.repository, ids.pr_id, cid, body);
     if (json) {
         try out.printJson(init, .{ .id = cid, .updated = true });
     } else {
@@ -309,12 +420,16 @@ pub fn runUpdate(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const
 
 pub fn runDelete(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []const u8, json: bool) !void {
     const p = try parseComment(args, .existing);
+    const ids = switch (p.ids) {
+        .named => |ids| ids,
+        .adjacent => return error.MissingRequired,
+    };
     const cid = p.comment_id orelse return error.MissingRequired;
 
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
-    try requireCommentOwner(arena.allocator(), bb, p.ids, cid);
-    try bb.deleteComment(arena.allocator(), p.ids.repository, p.ids.pr_id, cid);
+    try requireCommentOwner(arena.allocator(), bb, ids, cid);
+    try bb.deleteComment(arena.allocator(), ids.repository, ids.pr_id, cid);
     if (json) {
         try out.printJson(init, .{ .id = cid, .deleted = true });
     } else {
@@ -332,13 +447,14 @@ fn requireCommentOwner(allocator: std.mem.Allocator, bb: bbr.bitbucket.Client, i
     if (!std.mem.eql(u8, account_uuid, author_uuid)) return error.CommentOwnedByOther;
 }
 
-pub fn runResolve(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []const u8, json: bool) !void {
+pub fn runResolve(init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent.Lookup, args: []const []const u8, json: bool) !void {
     const p = try parseComment(args, .existing);
     const cid = p.comment_id orelse return error.MissingRequired;
 
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
-    try bb.resolveComment(arena.allocator(), p.ids.repository, p.ids.pr_id, cid);
+    const ids = try p.ids.resolve(arena.allocator(), bb, lookup);
+    try bb.resolveComment(arena.allocator(), ids.repository, ids.pr_id, cid);
     if (json) {
         try out.printJson(init, .{ .id = cid, .resolved = true });
     } else {
@@ -346,13 +462,14 @@ pub fn runResolve(init: std.process.Init, bb: bbr.bitbucket.Client, args: []cons
     }
 }
 
-pub fn runReopen(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []const u8, json: bool) !void {
+pub fn runReopen(init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent.Lookup, args: []const []const u8, json: bool) !void {
     const p = try parseComment(args, .existing);
     const cid = p.comment_id orelse return error.MissingRequired;
 
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
-    try bb.reopenComment(arena.allocator(), p.ids.repository, p.ids.pr_id, cid);
+    const ids = try p.ids.resolve(arena.allocator(), bb, lookup);
+    try bb.reopenComment(arena.allocator(), ids.repository, ids.pr_id, cid);
     if (json) {
         try out.printJson(init, .{ .id = cid, .resolved = false });
     } else {
@@ -363,6 +480,16 @@ pub fn runReopen(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const
 const TestOutput = struct {
     buffer: [8192]u8 = undefined,
     len: usize = 0,
+    git: bbr.git.FakeGitClient = .{},
+    context: adjacent.Context = .{ .allocator = std.testing.allocator },
+
+    fn lookup(self: *TestOutput) adjacent.Lookup {
+        return .{ .git = self.git.gitClient(), .context = &self.context };
+    }
+
+    fn deinit(self: *TestOutput) void {
+        self.context.deinit();
+    }
 
     const vtable: std.Io.VTable = blk: {
         var table = std.Io.failing.vtable.*;
@@ -476,10 +603,153 @@ test "human comment details distinguish scopes replies and deleted comments" {
     for (cases) |case| {
         var fake: bbr.http.FakeHttpClient = .{ .body = case.body };
         var output: TestOutput = .{};
-        try runGet(output.init(), testClient(&fake), &test_ids, false);
+        defer output.deinit();
+        try runGet(output.init(), testClient(&fake), output.lookup(), &test_ids, false);
         try std.testing.expectEqualStrings(case.expected, output.bytes());
         try std.testing.expectEqual(@as(usize, 1), fake.call_count);
     }
+}
+
+test "api comments list text blocks show scopes sides ranges replies deleted state and body lines" {
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[
+        \\{"id":1,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","to":8},"content":{"raw":"first\n\nsecond\r\n\n"},"resolution":{}},
+        \\{"id":2,"user":{"display_name":"Ada"},"inline":{"path":"f.zig"}},
+        \\{"id":3,"user":{"display_name":"Ada"},"content":{"raw":"review\r\nwindows"}},
+        \\{"id":4,"user":{"display_name":"Ada"},"parent":{"id":1},"content":{"raw":"reply"}},
+        \\{"id":12,"user":{"display_name":"Ada"},"parent":{"id":4},"content":{"raw":"nested reply"}},
+        \\{"id":5,"user":{"display_name":"Ada"},"deleted":true},
+        \\{"id":11,"user":{"display_name":"Ada"},"parent":{"id":5}},
+        \\{"id":6,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","from":8}},
+        \\{"id":7,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","start_to":3,"to":5}},
+        \\{"id":8,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","start_from":2,"from":4}},
+        \\{"id":9,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","from":7,"to":8}},
+        \\{"id":10,"user":{"display_name":"Ada"},"inline":{"path":"f.zig","start_to":8,"to":8}}
+        \\]}
+    };
+    var output: TestOutput = .{};
+    defer output.deinit();
+    try runList(output.init(), testClient(&fake), output.lookup(), &.{ "--repository=repo", "--pull-request-id=7", "--no-head" }, false);
+    try std.testing.expectEqualStrings(
+        "#1 Ada [f.zig:new:8 current] resolved\n" ++
+            "  first\n  \n  second\n" ++
+            "#2 Ada [f.zig current]\n" ++
+            "#3 Ada [review current]\n  review\n  windows\n" ++
+            "#4 Ada [reply #1] resolved\n  reply\n" ++
+            "#12 Ada [reply #4] resolved\n  nested reply\n" ++
+            "#5 Ada [review current] deleted\n" ++
+            "#11 Ada [reply #5]\n" ++
+            "#6 Ada [f.zig:old:8 current]\n" ++
+            "#7 Ada [f.zig:new:3-5 current]\n" ++
+            "#8 Ada [f.zig:old:2-4 current]\n" ++
+            "#9 Ada [f.zig:new:8 current]\n" ++
+            "#10 Ada [f.zig:new:8-8 current]\n" ++
+            "ok: 12 comment(s)\n",
+        output.bytes(),
+    );
+}
+
+test "api comments state filter keeps whole Threads in text and JSON without changing Reply resolved fields" {
+    const first_page =
+        \\{"values":[{"id":3,"parent":{"id":2},"user":{"display_name":"Ada"}},{"id":2,"parent":{"id":1},"user":{"display_name":"Ada"}},{"id":4,"user":{"display_name":"Ada"}}],"next":"https://api.bitbucket.org/2.0/repositories/test-workspace/repo/pullrequests/7/comments?page=2"}
+    ;
+    const last_page =
+        \\{"values":[{"id":5,"parent":{"id":4},"user":{"display_name":"Ada"}},{"id":1,"resolution":{},"user":{"display_name":"Ada"}}]}
+    ;
+    for ([_][]const u8{ "RESOLVED", "UNRESOLVED", "resolved", "unresolved" }, 0..) |state, state_index| {
+        const resolved = state_index % 2 == 0;
+        for ([_]bool{ false, true }) |json| {
+            const responses = [_]bbr.http.Canned{ .{ .body = first_page }, .{ .body = last_page } };
+            var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+            var output: TestOutput = .{};
+            defer output.deinit();
+            try runList(output.init(), testClient(&fake), output.lookup(), &.{
+                "--repository=repo", "--pull-request-id=7", "--no-head",   "--state-filter", state,
+                "--state-filter",    state,                 "--pagelen=3", "--sort=id",
+            }, json);
+            try std.testing.expectEqual(@as(usize, 2), fake.call_count);
+            if (json) {
+                const parsed = try std.json.parseFromSlice([]struct { id: u64, resolved: bool }, std.testing.allocator, output.bytes(), .{ .ignore_unknown_fields = true });
+                defer parsed.deinit();
+                const expected: []const u64 = if (resolved) &.{ 3, 2, 1 } else &.{ 4, 5 };
+                try std.testing.expectEqual(expected.len, parsed.value.len);
+                for (parsed.value, expected) |c, id| {
+                    try std.testing.expectEqual(id, c.id);
+                    try std.testing.expectEqual(id == 1, c.resolved);
+                }
+            } else {
+                try std.testing.expectEqualStrings(if (resolved)
+                    "#3 Ada [reply #2] resolved\n#2 Ada [reply #1] resolved\n#1 Ada [review current] resolved\nok: 3 comment(s)\n"
+                else
+                    "#4 Ada [review current]\n#5 Ada [reply #4]\nok: 2 comment(s)\n", output.bytes());
+            }
+        }
+    }
+}
+
+test "api comments state filter rejects partial Thread options and conflicting values before any request" {
+    for ([_][]const []const u8{
+        &.{"--query=id>1"},
+        &.{"--limit=1"},
+        &.{"--page=1"},
+        &.{"--no-follow"},
+        &.{"--state-filter=RESOLVED"},
+        &.{"--state-filter=OPEN"},
+    }) |extra| {
+        var args: std.ArrayList([]const u8) = .empty;
+        defer args.deinit(std.testing.allocator);
+        try args.appendSlice(std.testing.allocator, &.{ "--repository=repo", "--pull-request-id=7", "--state-filter=UNRESOLVED" });
+        try args.appendSlice(std.testing.allocator, extra);
+        var fake: bbr.http.FakeHttpClient = .{};
+        var output: TestOutput = .{};
+        defer output.deinit();
+        try std.testing.expectError(error.BadRequest, runList(output.init(), testClient(&fake), output.lookup(), args.items, false));
+        try std.testing.expectEqual(@as(usize, 0), fake.call_count);
+    }
+}
+
+test "api comments limit one gives the same first Comment in text and JSON" {
+    const page =
+        \\{"values":[{"id":8,"deleted":true},{"id":9,"user":{"display_name":"Ada"}},{"id":10}]}
+    ;
+    const responses = [_]bbr.http.Canned{ .{ .body = page }, .{ .body = page } };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var text: TestOutput = .{};
+    defer text.deinit();
+    var json: TestOutput = .{};
+    defer json.deinit();
+    const args = [_][]const u8{ "--repository=repo", "--pull-request-id=7", "--limit=1", "--no-head" };
+    try runList(text.init(), testClient(&fake), text.lookup(), &args, false);
+    try runList(json.init(), testClient(&fake), json.lookup(), &args, true);
+    const parsed = try std.json.parseFromSlice([]struct { id: u64 }, std.testing.allocator, json.bytes(), .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 1), parsed.value.len);
+    var lines = std.mem.splitScalar(u8, text.bytes(), '\n');
+    const first = lines.next().?;
+    const space = std.mem.indexOfScalar(u8, first, ' ').?;
+    try std.testing.expectEqual(parsed.value[0].id, try std.fmt.parseInt(u64, first[1..space], 10));
+    try std.testing.expectEqualStrings("#9 Ada [review current]\nok: 1 comment(s)\n", text.bytes());
+    try std.testing.expectEqual(@as(usize, 2), fake.call_count);
+}
+
+test "api comments limit counts a kept Deleted Comment root outside the limit" {
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[{"id":5,"deleted":true},{"id":11,"parent":{"id":5},"user":{"display_name":"Ada"}},{"id":9}]}
+    };
+    var output: TestOutput = .{};
+    defer output.deinit();
+    try runList(output.init(), testClient(&fake), output.lookup(), &.{ "--repository=repo", "--pull-request-id=7", "--limit=1", "--no-head" }, false);
+    try std.testing.expectEqualStrings("#5  [review current] deleted\n#11 Ada [reply #5]\nok: 2 comment(s)\n", output.bytes());
+}
+
+test "api comments list handles missing parents and cycles without changing Comment values" {
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[{"id":1,"parent":{"id":99},"resolution":{},"user":{"display_name":"Ada"}},{"id":2,"parent":{"id":3},"user":{"display_name":"Ada"}},{"id":3,"parent":{"id":2},"user":{"display_name":"Ada"}}]}
+    };
+    var output: TestOutput = .{};
+    defer output.deinit();
+    try runList(output.init(), testClient(&fake), output.lookup(), &.{ "--repository=repo", "--pull-request-id=7", "--no-head" }, false);
+    try std.testing.expectEqualStrings("#1 Ada [reply #99] thread-state-unknown\n#2 Ada [reply #3] thread-state-unknown\n#3 Ada [reply #2] thread-state-unknown\nok: 3 comment(s)\n", output.bytes());
 }
 
 test "api comments list parses interleaved identifiers head and all page options" {
@@ -488,8 +758,8 @@ test "api comments list parses interleaved identifiers head and all page options
         "--no-follow",        "--page",          "3",   "--destination-commit=def", "--pull-request-id", "7",
         "--sort=-created_on", "--limit",         "20",  "--no-head",
     });
-    try std.testing.expectEqualStrings("repo", p.ids.repository);
-    try std.testing.expectEqual(@as(u64, 7), p.ids.pr_id);
+    try std.testing.expectEqualStrings("repo", p.ids.named.repository);
+    try std.testing.expectEqual(@as(u64, 7), p.ids.named.pr_id);
     try std.testing.expectEqualStrings("abc", p.source.?);
     try std.testing.expectEqualStrings("def", p.destination.?);
     try std.testing.expect(p.no_head);
@@ -508,7 +778,7 @@ test "api comments list parses interleaved identifiers head and all page options
 }
 
 test "api comments list rejects missing invalid and unknown options" {
-    try std.testing.expectError(error.MissingRequired, parseList(&.{ "--page=2", "--repository=repo" }));
+    try std.testing.expectError(error.MissingRequired, parseList(&.{ "--page=2", "--pull-request-id=7" }));
     try std.testing.expectError(error.MissingValue, parseList(&.{ "--repository=repo", "--pull-request-id=7", "--sort" }));
     try std.testing.expectError(error.InvalidNumber, parseList(&.{ "--limit=-1", "--repository=repo", "--pull-request-id=7" }));
     try std.testing.expectError(error.InvalidNumber, parseList(&.{ "--page=text", "--repository=repo", "--pull-request-id=7" }));
@@ -521,7 +791,8 @@ test "api comments get uses only the single endpoint and preserves authoritative
         \\{"id":9,"content":{"raw":"original"},"user":{"display_name":"Ada"},"inline":{"path":"f.zig","to":4,"outdated":true}}
     };
     var output: TestOutput = .{};
-    try runGet(output.init(), testClient(&fake), &.{ "--comment-id=9", "--repository", "repo", "--pull-request-id=7" }, true);
+    defer output.deinit();
+    try runGet(output.init(), testClient(&fake), output.lookup(), &.{ "--comment-id=9", "--repository", "repo", "--pull-request-id=7" }, true);
     try std.testing.expectEqual(@as(usize, 1), fake.call_count);
     try std.testing.expectEqual(bbr.http.client.Method.GET, fake.methodAt(0).?);
     try std.testing.expectEqualStrings("https://api.bitbucket.org/2.0/repositories/test-workspace/repo/pullrequests/7/comments/9", fake.lastUrl().?);
@@ -556,10 +827,11 @@ test "api comments update and delete fail closed without ownership evidence" {
             const responses = [_]bbr.http.Canned{ case.account, case.comment, .{ .status = 204 } };
             var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
             var output: TestOutput = .{};
+            defer output.deinit();
             const bb = testClient(&fake);
             if (update) {
                 const args = test_ids ++ [_][]const u8{ "--body", "new body" };
-                try std.testing.expectError(case.expected, runUpdate(output.init(), bb, &args, true));
+                try std.testing.expectError(case.expected, runUpdate(output.init(), bb, output.lookup(), &args, true));
             } else {
                 try std.testing.expectError(case.expected, runDelete(output.init(), bb, &test_ids, true));
             }
@@ -576,9 +848,10 @@ test "api comments owned update sends exact body once and owned delete mutates o
         const responses = [_]bbr.http.Canned{ .{ .body = test_account }, .{ .body = test_owned_comment }, .{ .status = 204 } };
         var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
         var output: TestOutput = .{};
+        defer output.deinit();
         if (update) {
             const args = [_][]const u8{ "--comment-id=9", "--body", body, "--pull-request-id=7", "--repository=repo" };
-            try runUpdate(output.init(), testClient(&fake), &args, true);
+            try runUpdate(output.init(), testClient(&fake), output.lookup(), &args, true);
             const parsed = try std.json.parseFromSlice(struct { content: struct { raw: []const u8 } }, std.testing.allocator, fake.lastBody().?, .{});
             defer parsed.deinit();
             try std.testing.expectEqualStrings(body, parsed.value.content.raw);
@@ -625,7 +898,8 @@ test "api comments list head selection preserves automatic explicit and no-head 
         const responses = [_]bbr.http.Canned{ .{ .body = case.pr_body }, .{ .body = page } };
         var fake: bbr.http.FakeHttpClient = .{ .responses = if (case.calls == 2) &responses else responses[1..] };
         var output: TestOutput = .{};
-        try runList(output.init(), testClient(&fake), case.args, true);
+        defer output.deinit();
+        try runList(output.init(), testClient(&fake), output.lookup(), case.args, true);
         try std.testing.expectEqual(case.calls, fake.call_count);
         try std.testing.expectEqualStrings("https://api.bitbucket.org/2.0/repositories/test-workspace/repo/pullrequests/7/comments?pagelen=100", fake.lastUrl().?);
         const parsed = try std.json.parseFromSlice([]struct { state: bbr.review.ScopeState }, std.testing.allocator, output.bytes(), .{ .ignore_unknown_fields = true });
@@ -647,7 +921,8 @@ test "api comments list passes page controls and stops before fetching beyond li
     }, 0..) |args, index| {
         var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
         var output: TestOutput = .{};
-        try runList(output.init(), testClient(&fake), args, true);
+        defer output.deinit();
+        try runList(output.init(), testClient(&fake), output.lookup(), args, true);
         try std.testing.expectEqual(@as(usize, 1), fake.call_count);
         try std.testing.expectEqualStrings("https://api.bitbucket.org/2.0/repositories/test-workspace/repo/pullrequests/7/comments?pagelen=2&page=3&q=id%3E8&sort=-created_on", fake.lastUrl().?);
         const parsed = try std.json.parseFromSlice([]struct { id: u64 }, std.testing.allocator, output.bytes(), .{ .ignore_unknown_fields = true });
@@ -661,7 +936,8 @@ test "api comments create accepts scope before body and keeps literal global fla
     for ([_][]const u8{ "x", "--json", "--help" }) |body| {
         var fake: bbr.http.FakeHttpClient = .{ .status = 201, .body = "{\"id\":9}" };
         var output: TestOutput = .{};
-        try runCreate(output.init(), testClient(&fake), &.{
+        defer output.deinit();
+        try runCreate(output.init(), testClient(&fake), output.lookup(), &.{
             "--path", "f", "--to", "1", "--body", body, "--pull-request-id=7", "--repository=repo",
         }, true);
         try std.testing.expectEqual(@as(usize, 1), fake.call_count);
@@ -686,7 +962,8 @@ test "create-comment checks inline options before reading the body" {
         }) |case| {
             var fake: bbr.http.FakeHttpClient = .{};
             var output: TestOutput = .{};
-            try std.testing.expectError(case.err, runCreate(output.init(), testClient(&fake), case.args, json));
+            defer output.deinit();
+            try std.testing.expectError(case.err, runCreate(output.init(), testClient(&fake), output.lookup(), case.args, json));
             try std.testing.expectEqual(@as(usize, 0), fake.call_count);
         }
     }
@@ -713,14 +990,220 @@ test "api comments resolve and reopen accept identifiers in any order" {
     for ([_]bool{ false, true }) |reopen| {
         var fake: bbr.http.FakeHttpClient = .{ .status = 204 };
         var output: TestOutput = .{};
+        defer output.deinit();
         const args = [_][]const u8{ "--comment-id=9", "--pull-request-id", "7", "--repository=repo" };
         if (reopen) {
-            try runReopen(output.init(), testClient(&fake), &args, true);
+            try runReopen(output.init(), testClient(&fake), output.lookup(), &args, true);
         } else {
-            try runResolve(output.init(), testClient(&fake), &args, true);
+            try runResolve(output.init(), testClient(&fake), output.lookup(), &args, true);
         }
         try std.testing.expectEqual(@as(usize, 1), fake.call_count);
         try std.testing.expectEqual(if (reopen) bbr.http.client.Method.DELETE else bbr.http.client.Method.POST, fake.last_method.?);
         try std.testing.expectEqualStrings("https://api.bitbucket.org/2.0/repositories/test-workspace/repo/pullrequests/7/comments/9/resolve", fake.lastUrl().?);
+    }
+}
+
+const adjacent_pr =
+    \\{"id":42,"title":"Example","state":"OPEN","source":{"branch":{"name":"feature/example"},"repository":{"full_name":"TEST-WORKSPACE/SAMPLE"}},"destination":{"branch":{"name":"main"}}}
+;
+const adjacent_page = "{\"values\":[" ++ adjacent_pr ++ "]}";
+
+fn adjacentOutput() TestOutput {
+    return .{ .git = .{
+        .branch = "feature/example",
+        .remote_result = .{ .workspace = "Test-Workspace", .repo_slug = "sample" },
+    } };
+}
+
+test "list-comments without PullRequest id reads AdjacentPullRequest Comments" {
+    const responses = [_]bbr.http.Canned{
+        .{ .body = adjacent_page },
+        .{ .body = "{\"values\":[{\"id\":9,\"content\":{\"raw\":\"Adjacent Comment\"}}]}" },
+    };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var output = adjacentOutput();
+    defer output.deinit();
+    try runList(output.init(), testClient(&fake), output.lookup(), &.{"--no-head"}, true);
+    try std.testing.expectEqual(@as(usize, 2), fake.call_count);
+    try std.testing.expect(std.mem.startsWith(u8, fake.urlAt(0).?, "https://api.bitbucket.org/2.0/repositories/test-workspace/sample/pullrequests?"));
+    try std.testing.expect(std.mem.indexOf(u8, fake.urlAt(0).?, "state%3D%22OPEN%22") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fake.urlAt(0).?, "source.branch.name") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fake.urlAt(0).?, "feature%2Fexample") != null);
+    try std.testing.expectEqualStrings("https://api.bitbucket.org/2.0/repositories/test-workspace/sample/pullrequests/42/comments?pagelen=100", fake.urlAt(1).?);
+    try std.testing.expect(std.mem.indexOf(u8, output.bytes(), "Adjacent Comment") != null);
+}
+
+test "list-comments state filter keeps whole Threads in text output of the AdjacentPullRequest" {
+    const responses = [_]bbr.http.Canned{
+        .{ .body = adjacent_page },
+        .{ .body =
+        \\{"values":[{"id":1,"resolution":{},"user":{"display_name":"Ada"},"content":{"raw":"done"}},{"id":2,"parent":{"id":1},"user":{"display_name":"Ada"}},{"id":3,"user":{"display_name":"Ada"}}]}
+        },
+    };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var output = adjacentOutput();
+    defer output.deinit();
+    try runList(output.init(), testClient(&fake), output.lookup(), &.{ "--state-filter=RESOLVED", "--no-head" }, false);
+    try std.testing.expectEqual(@as(usize, 2), fake.call_count);
+    try std.testing.expectEqualStrings("https://api.bitbucket.org/2.0/repositories/test-workspace/sample/pullrequests/42/comments?pagelen=100", fake.urlAt(1).?);
+    try std.testing.expectEqualStrings("#1 Ada [review current] resolved\n  done\n#2 Ada [reply #1] resolved\nok: 2 comment(s)\n", output.bytes());
+}
+
+test "list-comments state filter option errors stop before the AdjacentPullRequest lookup" {
+    var fake: bbr.http.FakeHttpClient = .{};
+    var output = adjacentOutput();
+    defer output.deinit();
+    try std.testing.expectError(error.BadRequest, runList(output.init(), testClient(&fake), output.lookup(), &.{ "--state-filter=RESOLVED", "--limit=1" }, false));
+    try std.testing.expectEqual(@as(usize, 0), fake.call_count);
+    try std.testing.expect(output.context.branch == null);
+}
+
+test "list-comments AdjacentPullRequest failures keep Branch context after handler cleanup" {
+    const cases = [_]struct { page: []const u8, err: anyerror }{
+        .{ .page = "{\"values\":[]}", .err = error.NoAdjacentPullRequest },
+        .{ .page = "{\"values\":[" ++ adjacent_pr ++ "," ++ adjacent_pr ++ "]}", .err = error.SeveralAdjacentPullRequests },
+    };
+    for (cases) |case| {
+        var fake: bbr.http.FakeHttpClient = .{ .body = case.page };
+        var output = adjacentOutput();
+        defer output.deinit();
+        try std.testing.expectError(case.err, runList(output.init(), testClient(&fake), output.lookup(), &.{}, true));
+        try std.testing.expectEqualStrings("feature/example", output.context.branch.?);
+        try std.testing.expectEqual(@as(usize, 1), fake.call_count);
+    }
+}
+
+test "list-comments with detached HEAD fails before HTTP" {
+    var fake: bbr.http.FakeHttpClient = .{};
+    var output = adjacentOutput();
+    defer output.deinit();
+    output.git.branch = error.DetachedHead;
+    try std.testing.expectError(error.DetachedHead, runList(output.init(), testClient(&fake), output.lookup(), &.{}, true));
+    try std.testing.expectEqual(@as(usize, 0), fake.call_count);
+}
+
+test "list-comments explicit Repository and PullRequest id skip Git" {
+    var fake: bbr.http.FakeHttpClient = .{ .body = "{\"values\":[]}" };
+    var output: TestOutput = .{};
+    defer output.deinit();
+    try runList(output.init(), testClient(&fake), output.lookup(), &.{ "--repository=sample", "--pull-request-id=7", "--no-head" }, true);
+    try std.testing.expectEqual(@as(usize, 1), fake.call_count);
+    try std.testing.expectEqualStrings("https://api.bitbucket.org/2.0/repositories/test-workspace/sample/pullrequests/7/comments?pagelen=100", fake.lastUrl().?);
+    try std.testing.expect(output.context.branch == null);
+}
+
+test "list-comments rejects foreign and absent source Repositories with the same Branch" {
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[
+        \\{"id":41,"title":"Fork","state":"OPEN","source":{"branch":{"name":"feature/example"},"repository":{"full_name":"test-workspace/fork"}},"destination":{"branch":{"name":"main"}}},
+        \\{"id":42,"title":"Deleted","state":"OPEN","source":{"branch":{"name":"feature/example"}},"destination":{"branch":{"name":"main"}}}
+        \\]}
+    };
+    var output = adjacentOutput();
+    defer output.deinit();
+    try std.testing.expectError(error.NoAdjacentPullRequest, runList(output.init(), testClient(&fake), output.lookup(), &.{}, true));
+    try std.testing.expectEqualStrings("feature/example", output.context.branch.?);
+    try std.testing.expectEqual(@as(usize, 1), fake.call_count);
+}
+
+test "list-comments rejects Remote Workspace mismatch before HTTP" {
+    var fake: bbr.http.FakeHttpClient = .{};
+    var output = adjacentOutput();
+    defer output.deinit();
+    output.git.remote_result = .{ .workspace = "fork", .repo_slug = "sample" };
+    try std.testing.expectError(error.WorkspaceMismatch, runList(output.init(), testClient(&fake), output.lookup(), &.{}, true));
+    try std.testing.expectEqualStrings("fork", output.context.remote_workspace.?);
+    try std.testing.expectEqualStrings("test-workspace", output.context.selected_workspace.?);
+    try std.testing.expectEqual(@as(usize, 0), fake.call_count);
+}
+
+test "Comment PullRequest id without Repository fails before Git and HTTP" {
+    var fake: bbr.http.FakeHttpClient = .{};
+    var output: TestOutput = .{};
+    defer output.deinit();
+    try std.testing.expectError(error.MissingRequired, runList(output.init(), testClient(&fake), output.lookup(), &.{"--pull-request-id=7"}, true));
+    try std.testing.expectEqual(@as(usize, 0), fake.call_count);
+}
+
+test "root create-comment needs named PullRequest but Reply uses AdjacentPullRequest" {
+    const responses = [_]bbr.http.Canned{ .{ .body = adjacent_page }, .{ .status = 201, .body = "{\"id\":10}" } };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var output = adjacentOutput();
+    defer output.deinit();
+    for ([_][]const []const u8{ &.{"--body=Root"}, &.{ "--repository=sample", "--body=Root" } }) |args| {
+        try std.testing.expectError(error.MissingRequired, runCreate(output.init(), testClient(&fake), output.lookup(), args, true));
+    }
+    try std.testing.expectEqual(@as(usize, 0), fake.call_count);
+    try runCreate(output.init(), testClient(&fake), output.lookup(), &.{ "--parent-id=9", "--body=Reply" }, true);
+    try std.testing.expectEqual(@as(usize, 2), fake.call_count);
+    try std.testing.expectEqual(bbr.http.client.Method.POST, fake.methodAt(1).?);
+    try std.testing.expectEqualStrings("https://api.bitbucket.org/2.0/repositories/test-workspace/sample/pullrequests/42/comments", fake.urlAt(1).?);
+    const body = try std.json.parseFromSlice(struct { parent: struct { id: u64 } }, std.testing.allocator, fake.lastBody().?, .{ .ignore_unknown_fields = true });
+    defer body.deinit();
+    try std.testing.expectEqual(@as(u64, 9), body.value.parent.id);
+}
+
+test "list-comments explicit Repository reads Branch without Remote or Workspace check" {
+    const responses = [_]bbr.http.Canned{ .{ .body = adjacent_page }, .{ .body = "{\"values\":[]}" } };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var output = adjacentOutput();
+    defer output.deinit();
+    output.git.remote_result = error.UnexpectedRemoteRead;
+    try runList(output.init(), testClient(&fake), output.lookup(), &.{ "--repository=sample", "--no-head" }, true);
+    try std.testing.expectEqualStrings("feature/example", output.context.branch.?);
+    try std.testing.expectEqual(@as(usize, 2), fake.call_count);
+
+    fake = .{ .responses = &responses };
+    output.git.remote_result = .{ .workspace = "fork", .repo_slug = "other" };
+    try runList(output.init(), testClient(&fake), output.lookup(), &.{ "--repository=sample", "--no-head" }, true);
+    try std.testing.expectEqual(@as(usize, 2), fake.call_count);
+    try std.testing.expect(output.context.remote_workspace == null);
+}
+
+test "list-comments explicit Repository still rejects another source Repository" {
+    var fake: bbr.http.FakeHttpClient = .{ .body = adjacent_page };
+    var output = adjacentOutput();
+    defer output.deinit();
+    output.git.remote_result = error.UnexpectedRemoteRead;
+    try std.testing.expectError(error.NoAdjacentPullRequest, runList(output.init(), testClient(&fake), output.lookup(), &.{"--repository=fork"}, true));
+    try std.testing.expectEqualStrings("feature/example", output.context.branch.?);
+    try std.testing.expect(std.mem.indexOf(u8, fake.lastUrl().?, "/test-workspace/fork/pullrequests?") != null);
+}
+
+test "delete-comment keeps named PullRequest required" {
+    var fake: bbr.http.FakeHttpClient = .{};
+    var output: TestOutput = .{};
+    defer output.deinit();
+    try std.testing.expectError(error.MissingRequired, runDelete(output.init(), testClient(&fake), &.{"--comment-id=9"}, true));
+    try std.testing.expectEqual(@as(usize, 0), fake.call_count);
+}
+
+test "get update resolve and reopen Comment use AdjacentPullRequest" {
+    const get_responses = [_]bbr.http.Canned{ .{ .body = adjacent_page }, .{ .body = test_owned_comment } };
+    const update_responses = [_]bbr.http.Canned{
+        .{ .body = adjacent_page }, .{ .body = test_account }, .{ .body = test_owned_comment }, .{ .status = 204 },
+    };
+    const resolve_responses = [_]bbr.http.Canned{ .{ .body = adjacent_page }, .{ .status = 204 } };
+    const cases = [_]struct {
+        handler: *const fn (std.process.Init, bbr.bitbucket.Client, adjacent.Lookup, []const []const u8, bool) anyerror!void,
+        args: []const []const u8 = &.{"--comment-id=9"},
+        responses: []const bbr.http.Canned,
+        method: bbr.http.client.Method,
+        suffix: []const u8 = "/comments/9",
+    }{
+        .{ .handler = runGet, .responses = &get_responses, .method = .GET },
+        .{ .handler = runUpdate, .args = &.{ "--comment-id=9", "--body=Changed" }, .responses = &update_responses, .method = .PUT },
+        .{ .handler = runResolve, .responses = &resolve_responses, .method = .POST, .suffix = "/comments/9/resolve" },
+        .{ .handler = runReopen, .responses = &resolve_responses, .method = .DELETE, .suffix = "/comments/9/resolve" },
+    };
+    for (cases) |case| {
+        var fake: bbr.http.FakeHttpClient = .{ .responses = case.responses };
+        var output = adjacentOutput();
+        defer output.deinit();
+        try case.handler(output.init(), testClient(&fake), output.lookup(), case.args, true);
+        try std.testing.expectEqual(case.responses.len, fake.call_count);
+        try std.testing.expectEqual(case.method, fake.last_method.?);
+        try std.testing.expect(std.mem.startsWith(u8, fake.lastUrl().?, "https://api.bitbucket.org/2.0/repositories/test-workspace/sample/pullrequests/42/"));
+        try std.testing.expect(std.mem.endsWith(u8, fake.lastUrl().?, case.suffix));
     }
 }
