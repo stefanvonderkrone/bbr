@@ -47,7 +47,8 @@ class ConvertDropsTest(unittest.TestCase):
             path = root / "src/example.zig"
             path.write_text(old)
             for args in (["init", "-q"], ["add", "."],
-                         ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture"]):
+                         ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                          "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fixture"]):
                 subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, timeout=5)
             if renamed:
                 path = path.rename(root / "src/renamed.zig")

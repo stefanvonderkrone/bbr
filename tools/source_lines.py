@@ -88,5 +88,5 @@ def block_end(source, start, opening="(", closing=")"):
 
 def test_blocks(source):
     """Yield the spans of test blocks in literal-free source, also inside structs."""
-    for match in re.finditer(r'\btest\s*(?:(?:""|[A-Za-z_]\w*)\s*)?\{', source):
+    for match in re.finditer(r'\btest\b(?:\s*""|\s+[A-Za-z_]\w*)?\s*\{', source):
         yield match.start(), block_end(source, match.end() - 1, "{", "}")

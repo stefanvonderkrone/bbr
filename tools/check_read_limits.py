@@ -43,10 +43,14 @@ def inclusive(expression):
 
 
 def named_limit(source, position, name):
-    """Resolve a local declaration in the enclosing function before the read."""
-    owner = next((fn for fn in reversed(list(function_bodies(source))) if fn[1] < position < fn[2]), None)
+    """Resolve the declaration that the read sees: a local `const`, else a container-level one.
+
+    A parameter shadows a container-level `const` and has no proven increment.
+    """
+    functions = list(function_bodies(source))
+    owner = next((fn for fn in reversed(functions) if fn[1] < position < fn[2]), None)
     if owner is None:
-        return ""
+        return container_limit(source, functions, name)
     scopes = [{}]
     before = source[owner[1] + 1:position]
     pattern = r"[{}]|\bconst\s+(\w+)\s*(?::[^=;{}]+)?=\s*"
@@ -57,8 +61,21 @@ def named_limit(source, position, name):
             scopes.pop()
         else:
             scopes[-1][token[1]] = before[token.end():].split(";", 1)[0]
+    local = next((scope[name] for scope in reversed(scopes) if name in scope), None)
+    if local is not None:
+        return local
     # A parameter has no proven increment. An unresolved name also fails.
-    return next((scope[name] for scope in reversed(scopes) if name in scope), "")
+    if re.search(rf"\b{re.escape(name)}\s*:", owner[4]):
+        return ""
+    return container_limit(source, functions, name)
+
+
+def container_limit(source, functions, name):
+    """The value of a `const` outside every function body, or "" when none exists."""
+    for declaration in re.finditer(rf"\bconst\s+{re.escape(name)}\s*(?::[^=;{{}}]+)?=\s*([^;]+);", source):
+        if not any(start < declaration.start() < end for _, start, end, *_ in functions):
+            return declaration[1]
+    return ""
 
 
 def violations(root):

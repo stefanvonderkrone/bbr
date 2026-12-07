@@ -75,6 +75,18 @@ class ReadLimitsTest(unittest.TestCase):
                 result = self.check(f"r.allocRemaining(a, .limited({value}));")
                 self.assertEqual(result.returncode, 1, result.stderr)
 
+    def test_a_container_limit_resolves_unless_a_parameter_shadows_it(self):
+        container = "const read_limit = max_bytes + 1;\n"
+        for body, code in (
+            ("fn read() void { r.allocRemaining(a, .limited(read_limit)); }", 0),
+            ("fn read(read_limit: usize) void { r.allocRemaining(a, .limited(read_limit)); }", 1),
+        ):
+            with self.subTest(body=body):
+                result = self.check(container + body)
+                self.assertEqual(result.returncode, code, result.stderr)
+        result = self.check("const read_limit = max_bytes;\nfn read() void { r.allocRemaining(a, .limited(read_limit)); }")
+        self.assertEqual(result.returncode, 1, result.stderr)
+
     def test_comment_does_not_supply_the_extra_byte(self):
         result = self.check("r.allocRemaining(a, .limited(n)); // + 1")
         self.assertEqual(result.returncode, 1)

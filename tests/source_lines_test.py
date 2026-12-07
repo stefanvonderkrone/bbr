@@ -64,6 +64,12 @@ class ZigCodeWithoutLiteralsTest(unittest.TestCase):
             with self.subTest(declaration=declaration):
                 self.assertEqual(list(test_blocks(declaration)), [(0, len(declaration))])
 
+    def test_a_name_that_starts_with_test_is_not_a_test_block(self):
+        for source in ("fn f() testResult { g(); }", "const testing_x = T{};", 'test"" { g(); }'):
+            with self.subTest(source=source):
+                spans = list(test_blocks(source))
+                self.assertEqual(bool(spans), source.startswith('test""'))
+
     def test_literals_are_emptied_and_code_stays(self):
         for line, code in (
             ('const help = "stdout().writer(";', 'const help = "";'),

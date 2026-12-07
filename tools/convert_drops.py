@@ -289,7 +289,7 @@ def find_sites(path, text):
         digest = hashlib.sha1(context.encode()).hexdigest()[:12]
         ordinals[digest] += 1
         sites.append(
-            Site(path, f"{path}:catch:{ordinal}", line, match.start(), end, handler, group_of(handler), problem,
+            Site(path, f"{path}:catch:{ordinal}:{digest}", line, match.start(), end, handler, group_of(handler), problem,
                  legacy_key=f"{path}:{digest}:{ordinals[digest]}")
         )
     return sites
