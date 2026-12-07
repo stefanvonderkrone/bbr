@@ -24,8 +24,18 @@ SCRATCH_PATH = re.compile(r"(?:^|/)\.scratch(?:/|$)")
 
 def python_paths(path):
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    # Review exclusion globs describe skipped paths, not dependency inputs.
+    exclusions = {
+        id(item)
+        for node in ast.walk(tree) if isinstance(node, ast.Dict)
+        for key, value in zip(node.keys, node.values)
+        if isinstance(key, ast.Constant) and key.value == "exclude"
+        for item in ast.walk(value)
+        if isinstance(item, ast.Constant) and isinstance(item.value, str)
+        and any(char in item.value for char in "*?[")
+    }
     for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in exclusions:
             yield node.lineno, node.value
 
 

@@ -10,6 +10,18 @@ import check_scratch_paths as checker
 
 
 class ScratchPathsTest(unittest.TestCase):
+    def test_exclusion_glob_passes_but_tracker_read_still_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "build.zig").write_text("")
+            (root / "tests").mkdir()
+            path = root / "tests/example_test.py"
+            tracker = "." + "scratch"
+            path.write_text(f'rules = {{"exclude": ["{tracker}/**"]}}\n')
+            self.assertEqual(list(checker.violations(root)), [])
+            path.write_text(path.read_text() + f'(ROOT / "{tracker}/tracker.json").read_text()\n')
+            self.assertEqual(len(list(checker.violations(root))), 1)
+
     def test_tracker_script_read_fails_but_tracked_script_passes(self):
         for folder, count in (("." + "scratch", 1), ("tools", 0)):
             with self.subTest(folder=folder), tempfile.TemporaryDirectory() as temporary:
