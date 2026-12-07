@@ -5,10 +5,15 @@ import tempfile
 import unittest
 
 CHECKER = Path(__file__).resolve().parents[1] / "tools/check_read_limits.py"
+sys.path.insert(0, str(CHECKER.parent))
+from zig_facts import run
 
 
 class ReadLimitsTest(unittest.TestCase):
     def check(self, source):
+        if run(["-"], source)[0]["parse_errors"]:
+            source = "fn fixture() void {" + source + "\n}"
+            self.assertEqual(run(["-"], source)[0]["parse_errors"], 0, source)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "src").mkdir()

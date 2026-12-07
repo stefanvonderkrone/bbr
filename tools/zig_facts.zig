@@ -43,6 +43,7 @@ const Node = struct {
     variable: ?Variable = null,
     field: ?Field = null,
     container: ?[]const u8 = null,
+    boundary_owner: bool = false,
     test_name: ?[]const u8 = null,
     name_kind: ?[]const u8 = null,
     lhs: ?Index = null,
@@ -62,6 +63,7 @@ const Facts = struct {
     path: []const u8,
     source: []const u8,
     parse_errors: usize,
+    parse_error_line: ?usize = null,
     nodes: []Node,
     tokens: []const Token,
     groups: []const Group,
@@ -207,7 +209,12 @@ const Parser = struct {
                 };
             }
             var container_buffer: [2]Index = undefined;
-            if (tree.fullContainerDecl(&container_buffer, id)) |_| n.container = "an anonymous container";
+            if (tree.fullContainerDecl(&container_buffer, id)) |container| {
+                n.container = "an anonymous container";
+                n.boundary_owner = container.layout_token == null and container.ast.arg == .none and
+                    (tree.tokenTag(container.ast.main_token) == .keyword_struct or
+                        (tree.tokenTag(container.ast.main_token) == .keyword_union and container.ast.enum_token != null));
+            }
             var call_buffer: [1]Index = undefined;
             if (tree.fullCall(&call_buffer, id)) |call| {
                 var parts: std.ArrayList([]const u8) = .empty;
@@ -274,7 +281,10 @@ const Parser = struct {
         for (nodes.items) |n| if (n.variable) |v| {
             if (v.init) |expr| {
                 const target = &nodes.items[@intFromEnum(expr) - 1];
-                if (target.container != null) target.container = v.name;
+                if (target.container != null) {
+                    target.container = v.name;
+                    target.boundary_owner = target.boundary_owner and v.constant and tree.fullVarDecl(n.id).?.ast.type_node == .none;
+                }
             }
         };
         const keep = try p.a.alloc(bool, nodes.items.len);
@@ -316,40 +326,7 @@ const Parser = struct {
                 }
             }
         }
-        var scopes: std.ArrayList(usize) = .empty;
-        for (nodes.items, 0..) |n, i| {
-            if (n.container != null or n.function != null or n.name_kind != null or std.mem.startsWith(u8, n.tag, "block"))
-                try scopes.append(p.a, i);
-        }
-        for (nodes.items, keep) |*n, selected| {
-            if (!selected) continue;
-            var block_size: usize = std.math.maxInt(usize);
-            var fn_size: usize = std.math.maxInt(usize);
-            var container_size: usize = std.math.maxInt(usize);
-            for (scopes.items) |i| {
-                const scope = nodes.items[i];
-                if (scope.id == n.id or scope.span.start > n.span.start or scope.span.end < n.span.end) continue;
-                const size = scope.span.end - scope.span.start;
-                if (scope.name_kind != null) n.in_test = true;
-                if (scope.function) |f| {
-                    if (f.body != null and size < fn_size) {
-                        n.owner_fn = f.name;
-                        fn_size = size;
-                    }
-                }
-                if (scope.container) |name| {
-                    if (size < container_size) {
-                        n.owner_container = name;
-                        container_size = size;
-                    }
-                }
-                if (std.mem.startsWith(u8, scope.tag, "block") and size < block_size) {
-                    n.block = scope.span;
-                    block_size = size;
-                }
-            }
-            if (n.variable != null) n.container_level = container_size < block_size or n.block == null;
-        }
+        try assignOwners(p.a, nodes.items);
         var tokens: std.ArrayList(Token) = .empty;
         var groups: std.ArrayList(Group) = .empty;
         var stack: std.ArrayList(usize) = .empty;
@@ -387,6 +364,56 @@ const Parser = struct {
     }
 };
 
+fn assignOwners(a: std.mem.Allocator, nodes: []Node) !void {
+    const Frame = struct {
+        span: Span = undefined,
+        owner_fn: ?[]const u8 = null,
+        owner_container: ?[]const u8 = null,
+        block: ?Span = null,
+        container: ?Span = null,
+        in_test: bool = false,
+    };
+    const order = try a.alloc(usize, nodes.len);
+    for (order, 0..) |*index, i| index.* = i;
+    std.mem.sort(usize, order, nodes, struct {
+        fn less(items: []Node, left: usize, right: usize) bool {
+            const l = items[left].span;
+            const r = items[right].span;
+            return if (l.start == r.start) l.end > r.end else l.start < r.start;
+        }
+    }.less);
+    var stack: std.ArrayList(Frame) = .empty;
+    for (order) |index| {
+        const n = &nodes[index];
+        while (stack.items.len > 0) {
+            const parent = stack.items[stack.items.len - 1].span;
+            if (parent.start <= n.span.start and n.span.end <= parent.end) break;
+            _ = stack.pop();
+        }
+        var frame: Frame = if (stack.items.len > 0) stack.items[stack.items.len - 1] else .{};
+        n.owner_fn = frame.owner_fn;
+        n.owner_container = frame.owner_container;
+        n.block = frame.block;
+        n.in_test = frame.in_test;
+        if (n.variable != null) {
+            n.container_level = frame.block == null or
+                (frame.container != null and frame.container.?.start > frame.block.?.start);
+        }
+        const block = std.mem.startsWith(u8, n.tag, "block");
+        const function = if (n.function) |f| f.body != null else false;
+        if (n.container == null and !function and n.name_kind == null and !block) continue;
+        frame.span = n.span;
+        if (n.container) |name| {
+            frame.owner_container = name;
+            frame.container = n.span;
+        }
+        if (function) frame.owner_fn = n.function.?.name;
+        if (n.name_kind != null) frame.in_test = true;
+        if (block) frame.block = n.span;
+        try stack.append(a, frame);
+    }
+}
+
 fn emit(a: std.mem.Allocator, writer: *std.Io.Writer, path: []const u8, bytes: []const u8) !void {
     const source = try a.dupeZ(u8, bytes);
     var lines: std.ArrayList(usize) = .empty;
@@ -396,8 +423,23 @@ fn emit(a: std.mem.Allocator, writer: *std.Io.Writer, path: []const u8, bytes: [
     };
     const mode: Ast.Mode = if (std.mem.endsWith(u8, path, ".zon")) .zon else .zig;
     const p: Parser = .{ .a = a, .tree = try Ast.parse(a, source, mode), .lines = lines.items };
-    const facts = try p.collect(path);
+    const facts = if (p.tree.errors.len > 0 and !std.mem.eql(u8, path, "-")) Facts{
+        .path = path,
+        .source = source,
+        .parse_errors = p.tree.errors.len,
+        .parse_error_line = p.line(p.tree.tokenStart(p.tree.errors[0].token)),
+        .nodes = &.{},
+        .tokens = &.{},
+        .groups = &.{},
+    } else try p.collect(path);
     try std.json.Stringify.value(facts, .{ .emit_null_optional_fields = false }, writer);
+}
+
+fn emitFile(gpa: std.mem.Allocator, io: std.Io, writer: *std.Io.Writer, path: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try emit(a, writer, path, try std.Io.Dir.cwd().readFileAlloc(io, path, a, .unlimited));
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -415,25 +457,25 @@ pub fn main(init: std.process.Init) !void {
             first = false;
             var input_buffer: [4096]u8 = undefined;
             var input = std.Io.File.stdin().reader(io, &input_buffer);
-            try emit(a, writer, "-", try input.interface.allocRemaining(a, .unlimited));
+            var arena = std.heap.ArenaAllocator.init(init.gpa);
+            defer arena.deinit();
+            try emit(arena.allocator(), writer, "-", try input.interface.allocRemaining(arena.allocator(), .unlimited));
         } else if (std.mem.endsWith(u8, path, ".zig") or std.mem.endsWith(u8, path, ".zon")) {
             if (!first) try writer.writeByte(',');
             first = false;
-            try emit(a, writer, path, try std.Io.Dir.cwd().readFileAlloc(io, path, a, .unlimited));
+            try emitFile(init.gpa, io, writer, path);
         } else {
             var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
             defer dir.close(io);
-            var walker = try dir.walk(a);
+            var walker = try dir.walk(init.gpa);
             defer walker.deinit();
             while (try walker.next(io)) |entry| {
                 if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig")) continue;
                 if (!first) try writer.writeByte(',');
                 first = false;
-                const name = try std.fs.path.join(a, &.{ path, entry.path });
-                // Release each file's AST and JSON storage before the next file.
-                var arena = std.heap.ArenaAllocator.init(a);
-                defer arena.deinit();
-                try emit(arena.allocator(), writer, name, try entry.dir.readFileAlloc(io, entry.basename, arena.allocator(), .unlimited));
+                const name = try std.fs.path.join(init.gpa, &.{ path, entry.path });
+                defer init.gpa.free(name);
+                try emitFile(init.gpa, io, writer, name);
             }
         }
     }

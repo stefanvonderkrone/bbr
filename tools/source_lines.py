@@ -42,6 +42,7 @@ def _code(facts, *, literals, comments=False):
             edits.append((start, end, ""))
         elif not literals and tag in ("string_literal", "char_literal", "multiline_string_literal_line"):
             replacement = {"string_literal": '""', "char_literal": "''", "multiline_string_literal_line": "\\\\"}[tag]
+            replacement += "\n" * raw[start:end].count("\n")
             edits.append((start, end, replacement))
     edits.sort()
     pieces, previous = [], 0

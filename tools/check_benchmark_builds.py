@@ -54,7 +54,7 @@ def violations(root):
             continue
         number = text.count("\n", 0, call.start()) + 1
         name = executable_name(text, call.end())
-        if name in ('"bbr"', '"grammar-cli-integration"') or (
+        if name in ('"bbr"', '"grammar-cli-integration"', '"zig_facts"') or (
             name == "name" and helper and helper.start() <= call.start() < helper.end()
         ):
             continue

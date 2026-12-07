@@ -10,6 +10,7 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from source_lines import group_end, zig_code, zig_code_without_literals, zig_files  # noqa: E402
 from zig_facts import for_source
+from zig_fixture import fragment_sources
 
 
 def test_spans(source):
@@ -53,8 +54,9 @@ class ZigCodeWithoutLiteralsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "fixture.zig").write_text('call("https://a"); // "reason" { }\n', encoding="utf-8")
-            self.assertEqual(list(zig_files(root, ("fixture.zig",), literals=False, comments=True)),
-                             [(Path("fixture.zig"), ['call(""); // "reason" { }'])])
+            with fragment_sources(root):
+                self.assertEqual(list(zig_files(root, ("fixture.zig",), literals=False, comments=True)),
+                                 [(Path("fixture.zig"), ['call(""); // "reason" { }'])])
 
     def test_balanced_call_stops_before_the_next_call(self):
         self.assertEqual(group_end("f(g(), .{}) next()", 1), 11)

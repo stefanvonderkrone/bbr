@@ -20,11 +20,15 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const version = resolveVersion(b);
     const test_step = b.step("test", "Run tests");
-    const facts = addBenchmark(b, test_step, "zig_facts", b.createModule(.{
-        .root_source_file = b.path("tools/zig_facts.zig"),
-        .target = b.graph.host,
-        .optimize = .ReleaseFast,
-    }));
+    const facts = b.addExecutable(.{
+        .name = "zig_facts",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/zig_facts.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    test_step.dependOn(&facts.step);
     const install_facts = b.addInstallArtifact(facts, .{});
     b.step("zig-facts", "Install the host Zig syntax facts tool").dependOn(&install_facts.step);
 
@@ -509,18 +513,20 @@ const test_script_suffixes = [_]struct { []const u8, TestScript }{
 /// Files in tests/ that tests use and that run in no step of their own.
 const test_support_files = [_][]const u8{
     "cli_env.py",
+    "zig_fixture.py",
     "validate_release.sh",
     "grammar_cli_integration.zig",
     "user_grammar_fixture.zig",
 };
 
-/// Runs each tests/ script by the suffix of its name, so a new test needs no registration.
-/// The `test` step fails on a file that fits no suffix and is not a support file.
+/// Builds the host parser before Python reads its executable path.
 fn useZigFacts(b: *std.Build, run: *std.Build.Step.Run, install: *std.Build.Step.InstallArtifact) void {
     run.setEnvironmentVariable("BBR_ZIG_FACTS", b.getInstallPath(.bin, "zig_facts"));
     run.step.dependOn(&install.step);
 }
 
+/// Runs each tests/ script by the suffix of its name, so a new test needs no registration.
+/// The `test` step fails on a file that fits no suffix and is not a support file.
 fn addTestScripts(b: *std.Build, exe: *std.Build.Step.Compile, facts: *std.Build.Step.InstallArtifact, test_step: *std.Build.Step, cli_test_step: *std.Build.Step) void {
     const io = b.graph.io;
     var dir = b.build_root.handle.openDir(io, "tests", .{ .iterate = true }) catch |err|

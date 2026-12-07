@@ -37,7 +37,7 @@ Before editing, read each reference that matches the work:
    Require exit code zero for the full scope on any host.
 3. For behavior or build changes, run `zig build` and `zig build test --summary all`.
 4. State the native target tested. Cross-compilation proves compilation, not native runtime behavior.
-5. For a new test file, run `python3 tools/check_test_reach.py .` to check its explicit test import chain.
+5. For a new test file, run `zig build zig-facts`, then `python3 tools/check_test_reach.py .` to check its explicit test import chain.
 
 ## Keep the references current
 

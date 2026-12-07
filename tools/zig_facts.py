@@ -4,7 +4,7 @@ from bisect import bisect_right
 import json
 import os
 from pathlib import Path
-from subprocess import run as run_process
+from subprocess import TimeoutExpired, run as run_process
 
 
 def executable():
@@ -15,9 +15,13 @@ def executable():
 
 
 def run(paths, source=None):
-    result = run_process([executable(), *map(str, paths)], input=source, encoding="utf-8", capture_output=True)
+    fix = "Run `zig build zig-facts` to rebuild the host tool, then rerun the check."
+    try:
+        result = run_process([executable(), *map(str, paths)], input=source, encoding="utf-8", capture_output=True, timeout=120)
+    except TimeoutExpired:
+        raise SystemExit(f"Zig facts tool timed out after 120 seconds. {fix}") from None
     if result.returncode:
-        raise RuntimeError(f"Zig facts tool failed: {result.stderr}")
+        raise SystemExit(f"Zig facts tool failed: {result.stderr}\n{fix}")
     return json.loads(result.stdout)
 
 
@@ -111,7 +115,9 @@ def files(root, sources):
     paths = []
     for source in sources:
         path = root / source
-        paths.extend(sorted(path.rglob("*.zig")) if path.is_dir() else [path] if path.exists() else [])
+        if not path.exists():
+            raise SystemExit(f"Zig source path is missing: {path}. Restore the path or fix the check's source list.")
+        paths.extend(sorted(path.rglob("*.zig")) if path.is_dir() else [path])
     stale = []
     for path in paths:
         stat = path.stat()
@@ -124,7 +130,7 @@ def files(root, sources):
             stat = path.stat()
             facts = Facts(data)
             if data["parse_errors"]:
-                facts = with_fragment(facts)
+                raise SystemExit(f"{path}:{data['parse_error_line']}: Zig parse failed. Fix the source syntax and rerun the check.")
             _files[path.resolve()] = ((stat.st_mtime_ns, stat.st_size), facts)
             _texts[facts.source] = facts
     for path in paths:

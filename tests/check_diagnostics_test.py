@@ -6,6 +6,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import check_diagnostics as checker
+from zig_fixture import fragment_sources
 
 
 class DiagnosticsCheckTest(unittest.TestCase):
@@ -64,7 +65,8 @@ class DiagnosticsCheckTest(unittest.TestCase):
                 if counts is not None:
                     (root / "tools").mkdir(exist_ok=True)
                     (root / name).write_text(counts)
-            return list(checker.violations(root))
+            with fragment_sources(root):
+                return list(checker.violations(root))
 
     def test_card_destination_enum_argument_in_a_catch_needs_a_record(self):
         text = """
@@ -372,7 +374,8 @@ fn failCardDestination(self: *P, published: *Published, failure: ActionError) vo
             root = Path(temporary)
             (root / "src/bitbucket").mkdir(parents=True)
             (root / checker.CLIENT).write_text(text)
-            return list(checker.violations(root))
+            with fragment_sources(root):
+                return list(checker.violations(root))
 
     def test_a_client_error_return_without_a_note_is_rejected(self):
         # The account UUID check and the author check of client.zig before issue 09.
@@ -500,7 +503,8 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             source.parent.mkdir(parents=True)
             source.write_text(text)
             (root / "tools").mkdir()
-            return list(checker.violations(root))
+            with fragment_sources(root):
+                return list(checker.violations(root))
 
     def test_old_accepted_disclosure_without_a_record_is_rejected(self):
         found = self.check(presentation(RECORDING, ACCEPTED_DISCLOSURE))

@@ -12,6 +12,7 @@ sys.path.insert(0, str(TOOLS))
 spec = importlib.util.spec_from_file_location("check_benchmark_metrics", TOOLS / "check_benchmark_metrics.py")
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
+from zig_fixture import fragment_sources
 
 
 class BenchmarkMetricsTest(unittest.TestCase):
@@ -19,6 +20,7 @@ class BenchmarkMetricsTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        self.enterContext(fragment_sources(self.root))
         (self.root / "src/benchmark").mkdir(parents=True)
         (self.root / "src/benchmark_buffer_search.zig").write_text("", encoding="utf-8")
         self.source = self.root / "src/benchmark/p1_actions.zig"

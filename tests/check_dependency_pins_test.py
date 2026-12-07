@@ -11,7 +11,7 @@ class DependencyPinsTest(unittest.TestCase):
     def check(self, text):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "build.zig.zon").write_text(text, encoding="utf-8")
+            (root / "build.zig.zon").write_text(".{" + text + "}", encoding="utf-8")
             return subprocess.run([sys.executable, str(CHECKER), str(root)], capture_output=True, text=True, timeout=5)
 
     def test_floating_short_and_malformed_refs_fail(self):
