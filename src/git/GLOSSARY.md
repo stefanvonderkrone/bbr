@@ -47,5 +47,5 @@ A review identified by a ReviewRepository, BaseRef, and SourceRef. It remains th
 _Avoid_: local session, commit-pair review, offline PR.
 
 **AdjacentPullRequest**:
-The open Bitbucket PullRequest whose source branch matches the WorkingCopy's current branch, in the Bitbucket Repository identified by its Remote — the primary startup entry to remote review. Zero matches → the no-PR chooser; more than one → a pre-filtered Picker.
+The open Bitbucket PullRequest whose source branch matches the WorkingCopy's current branch, in the Bitbucket Repository identified by its Remote — the primary startup entry to remote review. Zero matches → the no-PR chooser; more than one → a pre-filtered Picker. The `bbr api` Comment verbs can also take the Repository from `--repository`. They also need a matching source Repository. They fail on zero or several matches.
 _Avoid_: linked PR, matching PR, my PR.
