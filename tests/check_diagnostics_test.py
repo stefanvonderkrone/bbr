@@ -6,9 +6,27 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import check_diagnostics as checker
+from zig_fixture import fragment_sources
 
 
 class DiagnosticsCheckTest(unittest.TestCase):
+    def test_outer_block_prongs_need_no_trailing_comma(self):
+        source = (
+            "io.sleep(delay) catch |err| switch (err) {\n"
+            "error.Other => {}\n"
+            "error.Canceled => { return error.Canceled; }\n};"
+        )
+        self.assertEqual(list(checker.unnamed_cancellation_catches(enumerate(source.splitlines(), 1))), [])
+
+    def test_only_outer_switch_can_name_cancellation(self):
+        nested = (
+            "io.sleep(delay) catch |err| switch (err) {\n"
+            "else => switch (other) { error.Canceled => {}, else => {}, },\n};"
+        )
+        self.assertEqual(list(checker.unnamed_cancellation_catches(enumerate(nested.splitlines(), 1))), [1])
+        direct = nested.replace("else => switch", "error.Canceled => {}, else => switch", 1)
+        self.assertEqual(list(checker.unnamed_cancellation_catches(enumerate(direct.splitlines(), 1))), [])
+
     def test_cli_fail_then_try_stderr_is_rejected(self):
         text = "\n".join((
             "pub fn runSetVerdict(init: Init, bb: Client) !void {",
@@ -47,7 +65,31 @@ class DiagnosticsCheckTest(unittest.TestCase):
                 if counts is not None:
                     (root / "tools").mkdir(exist_ok=True)
                     (root / name).write_text(counts)
-            return list(checker.violations(root))
+            with fragment_sources(root):
+                return list(checker.violations(root))
+
+    def test_card_destination_enum_argument_in_a_catch_needs_a_record(self):
+        text = """
+fn retry(self: *P) void {
+    self.queueCardDestination() catch |err| switch (err) {
+        error.OutOfMemory => self.failCardDestination(published, .out_of_memory),
+    };
+}
+fn failCardDestination(self: *P, published: *Published, failure: ActionError) void {
+    published.pending_card_destination = null;
+    self.showError(failure);
+}
+"""
+        found = self.check("src/tui/presentation.zig", text)
+        self.assertTrue(any("shows out_of_memory without a record" in message for message in found))
+        for recorded in (
+            text.replace("error.OutOfMemory => self.failCardDestination(published, .out_of_memory),",
+                         "error.OutOfMemory => { self.reportFailure(.completion, .admission, err, @src()); "
+                         "self.failCardDestination(published, .out_of_memory); },"),
+        ):
+            with self.subTest(recorded=recorded):
+                self.assertFalse(any("shows out_of_memory without a record" in message
+                                     for message in self.check("src/tui/presentation.zig", recorded)))
 
     def test_a_with_diagnostics_wrapper_is_rejected(self):
         # The pair that let writeTrustQuestion drop its Handle after a merge.
@@ -234,6 +276,7 @@ class DiagnosticsCheckTest(unittest.TestCase):
                 "const pair = start() catch |launch_error| {",
                 "    _ = req.diagnostic.failure(.launch, .{ .zig = launch_error }, @src());",
                 "    const old = old_future.await(io) catch |err| switch (err) {",
+                "        error.Canceled => return error.Canceled,",
                 "        error.OutOfMemory => return error.OutOfMemory,",
                 "    };",
                 "    return .{ .old = old };",
@@ -331,7 +374,8 @@ class DiagnosticsCheckTest(unittest.TestCase):
             root = Path(temporary)
             (root / "src/bitbucket").mkdir(parents=True)
             (root / checker.CLIENT).write_text(text)
-            return list(checker.violations(root))
+            with fragment_sources(root):
+                return list(checker.violations(root))
 
     def test_a_client_error_return_without_a_note_is_rejected(self):
         # The account UUID check and the author check of client.zig before issue 09.
@@ -459,7 +503,8 @@ class OutOfMemoryMessageTest(unittest.TestCase):
             source.parent.mkdir(parents=True)
             source.write_text(text)
             (root / "tools").mkdir()
-            return list(checker.violations(root))
+            with fragment_sources(root):
+                return list(checker.violations(root))
 
     def test_old_accepted_disclosure_without_a_record_is_rejected(self):
         found = self.check(presentation(RECORDING, ACCEPTED_DISCLOSURE))

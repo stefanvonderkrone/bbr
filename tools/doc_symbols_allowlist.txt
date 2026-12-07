@@ -1,0 +1,44 @@
+# Document-scoped non-code names in the retained CLI references.
+skills/bbr/SKILL.md | Resolve | Domain action, not a code identifier.
+skills/bbr/SKILL.md | whoami | CLI verb, stored as a string.
+skills/bbr/SKILL.md | Jorg | Example account search text.
+skills/bbr/SKILL.md | Jörg | Example account search text.
+skills/bbr/SKILL.md | Mueller | Example account search text.
+skills/bbr/SKILL.md | Müller | Example account search text.
+skills/bbr/VERBS.md | REPO | Command syntax placeholder.
+skills/bbr/VERBS.md | UUID | Command syntax placeholder.
+skills/bbr/VERBS.md | whoami | CLI verb, stored as a string.
+.agents/skills/zig/SKILL.md | std_dir | Zig environment output field, not a bbr source name.
+.agents/skills/zig/SKILL.md | global_cache_dir | Zig environment output field, not a bbr source name.
+.agents/skills/zig/build-performance.md | minimum_zig_version | Zig package manifest field, not a bbr source name.
+.agents/skills/zig/stdlib.md | O_NONBLOCK | POSIX open flag, not a bbr source name.
+.agents/skills/verify-bbr/SKILL.md | PATH | Environment variable.
+.agents/skills/verify-bbr/SKILL.md | HOME | Environment variable.
+.agents/skills/verify-bbr/SKILL.md | LANG | Environment variable.
+.agents/skills/verify-bbr/SKILL.md | TERM | Environment variable.
+.agents/skills/verify-bbr/SKILL.md | XDG_STATE_HOME | Environment variable.
+.agents/skills/verify-bbr/SKILL.md | VERIFY_OLD | Fixture environment variable.
+.agents/skills/verify-bbr/SKILL.md | VERIFY_NEW | Fixture environment variable.
+.agents/skills/verify-bbr/SKILL.md | VERIFY_NOTES | Fixture environment variable.
+.agents/skills/verify-bbr/SKILL.md | BBR_VERIFY_RUN | Control helper environment variable.
+.agents/skills/verify-bbr/SKILL.md | F | Keyboard input.
+.agents/skills/verify-bbr/SKILL.md | C | Keyboard input.
+.agents/skills/verify-bbr/SKILL.md | I | Keyboard input.
+.agents/skills/verify-bbr/SKILL.md | Escape | Keyboard input.
+.agents/skills/verify-bbr/SKILL.md | doctor | Python control helper command.
+.agents/skills/verify-bbr/SKILL.md | restart | Python control helper command.
+.agents/skills/verify-bbr/features/README.md | VERIFY_NEW | Fixture environment variable.
+.agents/skills/verify-bbr/features/README.md | Gotchas | Required document heading.
+.agents/skills/verify-bbr/features/drafts.md | C | Keyboard input.
+.agents/skills/verify-bbr/features/drafts.md | I | Keyboard input.
+.agents/skills/verify-bbr/features/drafts.md | F | Keyboard input.
+.agents/skills/verify-bbr/features/drafts.md | VERIFY_NEW | Fixture environment variable.
+.agents/skills/verify-bbr/features/drafts.md | VERIFY_DISCARD_DRAFT | Fixture environment variable.
+.agents/skills/verify-bbr/features/help.md | X | Keyboard input in a help fixture.
+.agents/skills/verify-bbr/features/local-diff.md | F | Keyboard input.
+.agents/skills/verify-bbr/features/local-diff.md | VERIFY_OLD | Fixture environment variable.
+.agents/skills/verify-bbr/features/local-diff.md | VERIFY_NEW | Fixture environment variable.
+.agents/skills/verify-bbr/features/search.md | N | Keyboard input.
+.agents/skills/verify-bbr/features/search.md | Escape | Keyboard input.
+.agents/skills/verify-bbr/features/search.md | VERIFY_NOTES | Fixture environment variable.
+.agents/skills/verify-bbr/SKILL.md | BBR_ALLOW_LIVE_MUTATION | Live check environment variable.
