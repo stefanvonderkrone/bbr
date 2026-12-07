@@ -7,10 +7,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from zig_facts import executable, files, for_source
 from source_lines import function_bodies, production, zig_code_without_literals
+from source_lines import zig_files
+import check_diagnostics
+import zig_facts
 
 
 class ZigFactsTest(unittest.TestCase):
@@ -52,6 +56,35 @@ class ZigFactsTest(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("zig build zig-facts", result.stderr)
+
+    def test_function_types_and_attributes_keep_their_parameter_spans(self):
+        source = "extern fn f(a: usize) callconv(.c) void;\nconst C = *const fn (nav: Nav) void;"
+        facts = for_source(source)
+        functions = facts.select("function")
+        self.assertEqual(len(functions), 2)
+        self.assertEqual(functions[0]["function"]["params"][0]["text"], "usize")
+        params = functions[0]["function"]["parameters"]
+        self.assertEqual(source[params["start"]:params["end"]], "a: usize")
+        self.assertIsNone(functions[1]["function"]["name"])
+        self.assertIsNone(functions[1]["function"]["body"])
+
+    def test_shared_diagnostic_views_use_one_parser_process(self):
+        source = (
+            "fn f() void {\n"
+            "work() catch |err| switch (err) { error.Bad => {}, else => {} };\n"
+            "work() catch |err| { diagnostic.record(err); return err; };\n"
+            "io.sleep(x) catch |err| switch (err) { error.Bad => {}, error.Canceled => {} };\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "f.zig").write_text(source)
+            with patch.object(zig_facts, "run", wraps=zig_facts.run) as run:
+                _, lines = next(zig_files(root, ("f.zig",), literals=False))
+                self.assertEqual(len(list(check_diagnostics.cause_drops(production(lines)))), 1)
+                self.assertEqual(len(list(check_diagnostics.recorded_returns(production(lines)))), 1)
+                self.assertEqual(list(check_diagnostics.unnamed_cancellation_catches(production(lines))), [])
+                self.assertEqual(run.call_count, 1)
 
 
 if __name__ == "__main__":

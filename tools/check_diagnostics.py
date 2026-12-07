@@ -18,7 +18,7 @@ from typing import Callable, NamedTuple
 import count_baseline
 from source_lines import zig_files
 from source_lines import production, function_bodies, register_joined, group_end
-from zig_facts import for_source
+from zig_facts import for_source, remap, slice_source
 
 
 SQLITE_RESULT = re.compile(r"\bc\.sqlite3_(?:exec|prepare_v2|step|reset|finalize|bind_\w+)\s*\(")
@@ -51,23 +51,15 @@ def unnoted_client_returns(lines):
     for returned in RETURN.finditer(text):
         start = returned.end()
         end = handler_end(text, start)
-        expression = text[start:end]
+        expression = slice_source(text, start, end)
         noted_arguments = set()
-        for call in re.finditer(r"\bnoted\s*\(", expression):
-            depth = 0
-            for index in range(call.end(), len(expression)):
-                char = expression[index]
-                if char in OPENS:
-                    depth += 1
-                elif char in CLOSES:
-                    if depth == 0:
-                        break
-                    depth -= 1
-                elif char == "," and depth == 0:
-                    argument = re.match(r"\s*(error\s*\.\s*\w+)\s*(?=,)", expression[index + 1:])
-                    if argument:
-                        noted_arguments.add(index + 1 + argument.start(1))
-                    break
+        facts = for_source(expression)
+        for node in facts.select("call"):
+            call = node["call"]
+            if call["chain"][-1] == "noted" and len(call["args"]) >= 2:
+                argument = facts.ref(call["args"][1])
+                if CLIENT_ERROR.fullmatch(facts.text(argument)):
+                    noted_arguments.add(argument["span"]["start"])
         for found in CLIENT_ERROR.finditer(expression):
             if re.match(r"(?:\s*,\s*error\s*\.\s*\w+)*\s*,?\s*=>", expression[found.end():]):
                 continue
@@ -102,20 +94,20 @@ def joined(lines):
 
 def handler_end(text, start):
     """The index after the handler that begins at `start`."""
-    depth = 0
     index = start
-    block = text[start:].lstrip().startswith("{")
+    first = start + len(text[start:]) - len(text[start:].lstrip())
+    groups = for_source(text).groups
     while index < len(text):
         char = text[index]
         if char in OPENS:
-            depth += 1
+            end = groups.get(index, len(text))
+            if index == first and char == "{":
+                return end
+            index = end
+            continue
         elif char in CLOSES:
-            if depth == 0:
-                return index
-            depth -= 1
-            if depth == 0 and block:
-                return index + 1
-        elif char in ";," and depth == 0:
+            return index
+        elif char in ";,":
             return index
         index += 1
     return index
@@ -123,30 +115,22 @@ def handler_end(text, start):
 
 def switch_spans(handler, name):
     """The `(start, end)` of the body of each `switch (name) { ... }` in `handler`."""
-    pattern = re.compile(r"\bswitch\s*\(\s*" + re.escape(name) + r"\s*\)\s*\{")
-    for match in pattern.finditer(handler):
-        depth = 1
-        index = match.end()
-        while index < len(handler) and depth:
-            depth += handler[index] in OPENS
-            depth -= handler[index] in CLOSES
-            index += 1
-        if depth == 0:
-            yield match.end(), index - 1
+    facts = for_source(handler)
+    for node in facts.select("switch_expr"):
+        switch = node["switch_expr"]
+        if facts.text(facts.ref(switch["operand"])).strip() == name:
+            slice_source(handler, switch["body"]["start"] + 1, switch["body"]["end"] - 1)
+            yield switch["body"]["start"] + 1, switch["body"]["end"] - 1
 
 
 def prongs(body):
-    depth = 0
-    start = 0
-    for index, char in enumerate(body):
-        if char in OPENS:
-            depth += 1
-        elif char in CLOSES:
-            depth -= 1
-        elif char == "," and depth == 0:
-            yield body[start:index]
-            start = index + 1
-    yield body[start:]
+    facts = for_source(body)
+    outer = []
+    for node in sorted(facts.select("prong"), key=lambda node: node["span"]["start"]):
+        span = node["span"]
+        if not any(start <= span["start"] < end for start, end in outer):
+            outer.append((span["start"], span["end"]))
+            yield slice_source(body, span["start"], span["end"])
 
 
 def cause_drops(lines):
@@ -178,7 +162,7 @@ def cause_drops(lines):
         yield line_of(match.start()), "uncaptured"
     for match in CATCH_CAPTURE.finditer(text):
         name = match[1]
-        handler = text[match.end() : handler_end(text, match.end())]
+        handler = slice_source(text, match.end(), handler_end(text, match.end()))
         if re.search(r"\b_\s*=\s*" + re.escape(name) + r"\s*;", handler):
             yield line_of(match.start()), "discarded"
         else:
@@ -223,14 +207,17 @@ def recorded_returns(lines):
                 RECORD.pattern + r"|\b(?:" + "|".join(map(re.escape, helpers))
                 + r")\s*\([^;{}]*\b" + re.escape(match[1]) + r"\b[^;{}]*\)"
             )
-        handler = text[match.end() : handler_end(text, match.end())]
+        handler = slice_source(text, match.end(), handler_end(text, match.end()))
         own = ""
         index = 0
+        edits = []
         for nested in NESTED_CATCH.finditer(handler):
             if nested.start() >= index:
                 own += handler[index : nested.start()]
                 index = handler_end(handler, nested.end())
+                edits.append((nested.start(), index, ""))
         own += handler[index:]
+        remap(for_source(handler), own, edits)
         if match[0].startswith("errdefer"):
             if record.search(own):
                 yield line_of(match.start())
@@ -242,24 +229,26 @@ def recorded_returns(lines):
         shared = own
         for start, end in reversed(spans):
             shared = shared[:start] + " " * (end - start) + shared[end:]
-        units = [shared[:start] + prong + shared[end:] for start, end in spans for prong in prongs(own[start:end])] or [shared]
-        if any(returns_error(unit[found.end():]) for unit in units for found in record.finditer(unit)):
+        remap(for_source(own), shared, [(start, end, " " * (end - start)) for start, end in spans])
+        units = []
+        for start, end in spans:
+            body = slice_source(own, start, end)
+            for prong in prongs(body):
+                unit = shared[:start] + prong + shared[end:]
+                at = own.find(prong, start, end)
+                unit_edits = [(a, b, " " * (b - a)) for a, b in spans if (a, b) != (start, end)]
+                unit_edits.extend(((start, at, ""), (at + len(prong), end, "")))
+                remap(for_source(own), unit, sorted(unit_edits))
+                units.append(unit)
+        if not units:
+            units = [shared]
+        if any(returns_error(slice_source(unit, found.end())) for unit in units for found in record.finditer(unit)):
             yield line_of(match.start())
 
 
 def recording_helpers(text):
-    helpers = {}
-    for declaration in re.finditer(r"\bfn\s+(\w+)\s*\(", text):
-        end = declaration.end()
-        depth = 1
-        while end < len(text) and depth:
-            depth += text[end] in OPENS
-            depth -= text[end] in CLOSES
-            end += 1
-        signature = re.match(r"\s*void\s*\{", text[end:])
-        if signature:
-            start = end + signature.end() - 1
-            helpers[declaration[1]] = text[start:handler_end(text, start)]
+    helpers = {name: text[start:end] for name, start, end, returned, _ in function_bodies(text)
+               if returned.strip() == "void"}
     record = RECORD
     pending = dict(helpers)
     while pending:
@@ -326,30 +315,6 @@ def statement_start(text, position, floor):
     return max(index + 1, arrow + 2 if arrow >= 0 else floor)
 
 
-def prong_head(body):
-    """The pattern list of the last prong in `body`, a `switch` body up to a point in that prong.
-
-    The list starts after the value of the prong before it. A block value can
-    end without a `,`.
-    """
-    depth = 0
-    arrows = []
-    for index, char in enumerate(body):
-        depth += char in OPENS
-        depth -= char in CLOSES
-        if depth == 0 and body.startswith("=>", index):
-            arrows.append(index)
-    if not arrows:
-        return ""
-    if len(arrows) == 1:
-        return body[: arrows[0]]
-    value = body[arrows[-2] + 2 : arrows[-1]]
-    stripped = value.lstrip()
-    if stripped.startswith("{"):
-        return stripped[group_end(stripped, 0) :]
-    return ",".join(list(prongs(value))[1:])
-
-
 def prong_pattern(text, match):
     """Whether the `.out_of_memory` of `match` is a name in a prong pattern list, such as `.out_of_memory => {`.
 
@@ -367,23 +332,18 @@ def out_of_memory_prong_switch(text, position, floor):
 
     The prong is the expression after its `=>`, or the block there.
     """
-    depth = 0
-    for index in range(position - 1, floor, -1):
-        char = text[index]
-        if char in CLOSES:
-            depth += 1
-        elif char in OPENS:
-            if depth:
-                depth -= 1
-                continue
-            if char == "{" and re.search(r"=>\s*$", text[floor:index]):
-                continue
-            head = re.search(r"\bswitch\s*\([^{};]*\)\s*$", text[floor:index])
-            if char != "{" or head is None:
+    facts = for_source(text)
+    switches = [node for node in facts.select("switch_expr")
+                if floor < node["span"]["start"] < position < node["span"]["end"]]
+    for node in sorted(switches, key=lambda node: node["span"]["start"], reverse=True):
+        switch = node["switch_expr"]
+        for index in switch["prongs"]:
+            prong = facts.ref(index)["prong"]
+            body = facts.ref(prong["body"])["span"]
+            if body["start"] <= position < body["end"]:
+                if any("".join(facts.text(facts.ref(item)).split()) == "error.OutOfMemory" for item in prong["items"]):
+                    return node["span"]["start"], node["span"]["end"]
                 return None
-            if not re.search(r"\berror\s*\.\s*OutOfMemory\b", prong_head(text[index + 1 : position])):
-                return None
-            return floor + head.start(), group_end(text, index)
     return None
 
 

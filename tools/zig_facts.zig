@@ -5,11 +5,29 @@ const Span = struct { start: usize, end: usize, line: usize, end_line: usize };
 const Token = struct { tag: []const u8, span: Span };
 const Group = struct { start: usize, end: usize };
 const Param = struct { name: ?[]const u8, span: Span, type: Span, text: []const u8 };
-const Function = struct { name: ?[]const u8, proto: Span, parameters: Span, params: []const Param, returns: ?Span, return_text: ?[]const u8, body: ?Span };
-const Call = struct { callee: []const u8, chain: []const []const u8, args: []const Index };
+const Function = struct {
+    name: ?[]const u8,
+    proto: Span,
+    parameters: Span,
+    params: []const Param,
+    returns: ?Span,
+    return_text: ?[]const u8,
+    body: ?Span,
+
+    pub fn jsonStringify(value: Function, s: *std.json.Stringify) !void {
+        try s.beginObject();
+        inline for (@typeInfo(Function).@"struct".fields) |field| {
+            try s.objectField(field.name);
+            try s.write(@field(value, field.name));
+        }
+        try s.endObject();
+    }
+};
+const Argument = struct { node: Index, span: Span, text: []const u8 };
+const Call = struct { callee: []const u8, chain: []const []const u8, args: []const Index, arguments: []const Argument };
 const Variable = struct { name: []const u8, constant: bool, init: ?Index, init_text: ?[]const u8 };
 const Field = struct { name: []const u8, type: ?Index, type_text: ?[]const u8, callback: bool };
-const Switch = struct { operand: Index, prongs: []const Index };
+const Switch = struct { operand: Index, prongs: []const Index, body: Span };
 const Prong = struct { items: []const Index, body: Index, payload: ?[]const u8 };
 const Conditional = struct { condition: Index, then: Index, otherwise: ?Index };
 const Node = struct {
@@ -21,6 +39,7 @@ const Node = struct {
     call: ?Call = null,
     builtin: ?[]const u8 = null,
     args: ?[]const Index = null,
+    arguments: ?[]const Argument = null,
     variable: ?Variable = null,
     field: ?Field = null,
     container: ?[]const u8 = null,
@@ -105,9 +124,22 @@ const Parser = struct {
         return false;
     }
 
+    fn arguments(p: Parser, args: []const Index) ![]const Argument {
+        const result = try p.a.alloc(Argument, args.len);
+        for (result, args) |*arg, node| arg.* = .{ .node = node, .span = p.nodeSpan(node), .text = p.text(node) };
+        return result;
+    }
+
     fn collect(p: Parser, path: []const u8) !Facts {
         const tree = &p.tree;
         var nodes: std.ArrayList(Node) = .empty;
+        const definition_protos = try p.a.alloc(bool, tree.nodes.len);
+        @memset(definition_protos, false);
+        for (1..tree.nodes.len) |i| {
+            const node: Index = @enumFromInt(i);
+            if (tree.nodeTag(node) == .fn_decl)
+                definition_protos[@intFromEnum(tree.nodeData(node).node_and_node[0])] = true;
+        }
         for (1..tree.nodes.len) |i| {
             const id: Index = @enumFromInt(i);
             const tag = tree.nodeTag(id);
@@ -119,15 +151,18 @@ const Parser = struct {
             if (!structural) n.text = p.text(id);
             var fn_buffer: [1]Index = undefined;
             if (tree.fullFnProto(&fn_buffer, id)) |proto| {
-                if (tag == .fn_decl or proto.name_token != null) {
+                if (!definition_protos[i]) {
                     var params: std.ArrayList(Param) = .empty;
                     var it = proto.iterate(tree);
+                    var close = proto.lparen + 1;
                     while (it.next()) |param| {
                         const t = if (param.type_expr) |expr| p.nodeSpan(expr) else p.tokenSpan(param.anytype_ellipsis3.?);
                         const first = param.comptime_noalias orelse param.name_token;
                         const s = p.span(if (first) |f| tree.tokenStart(f) else t.start, t.end);
                         try params.append(p.a, .{ .name = p.tokenText(param.name_token), .span = s, .type = t, .text = tree.source[t.start..t.end] });
+                        close = (if (param.type_expr) |expr| tree.lastToken(expr) else param.anytype_ellipsis3.?) + 1;
                     }
+                    if (tree.tokenTag(close) == .comma) close += 1;
                     const ret = proto.ast.return_type.unwrap();
                     var return_span: ?Span = if (ret) |r| p.nodeSpan(r) else null;
                     if (ret) |r| {
@@ -136,9 +171,6 @@ const Parser = struct {
                             return_span.?.start = tree.tokenStart(token - 1);
                     }
                     const proto_span = p.nodeSpan(proto.ast.proto_node);
-                    var close = proto.lparen;
-                    if (ret) |r| close = tree.firstToken(r) - 1;
-                    while (close > proto.lparen and tree.tokenTag(close) != .r_paren) close -= 1;
                     n.function = .{
                         .name = p.tokenText(proto.name_token),
                         .proto = proto_span,
@@ -180,7 +212,7 @@ const Parser = struct {
             if (tree.fullCall(&call_buffer, id)) |call| {
                 var parts: std.ArrayList([]const u8) = .empty;
                 try p.chain(call.ast.fn_expr, &parts);
-                n.call = .{ .callee = p.text(call.ast.fn_expr), .chain = try parts.toOwnedSlice(p.a), .args = try p.a.dupe(Index, call.ast.params) };
+                n.call = .{ .callee = p.text(call.ast.fn_expr), .chain = try parts.toOwnedSlice(p.a), .args = try p.a.dupe(Index, call.ast.params), .arguments = try p.arguments(call.ast.params) };
             }
             switch (tag) {
                 .builtin_call_two, .builtin_call_two_comma => {
@@ -225,7 +257,12 @@ const Parser = struct {
                 .grouped_expression => n.lhs = data.node_and_token[0],
                 else => {},
             }
-            if (tree.fullSwitch(id)) |sw| n.switch_expr = .{ .operand = sw.ast.condition, .prongs = sw.ast.cases };
+            if (n.args) |args| n.arguments = try p.arguments(args);
+            if (tree.fullSwitch(id)) |sw| n.switch_expr = .{
+                .operand = sw.ast.condition,
+                .prongs = sw.ast.cases,
+                .body = p.span(tree.tokenStart(tree.lastToken(sw.ast.condition) + 2), p.tokenSpan(tree.lastToken(id)).end),
+            };
             if (tree.fullSwitchCase(id)) |prong| n.prong = .{ .items = prong.ast.values, .body = prong.ast.target_expr, .payload = p.tokenText(prong.payload_token) };
             if (tree.fullIf(id)) |cond| n.conditional = .{ .condition = cond.ast.cond_expr, .then = cond.ast.then_expr, .otherwise = cond.ast.else_expr.unwrap() };
             if (n.function != null or n.variable != null or n.field != null or n.container != null or

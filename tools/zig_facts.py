@@ -22,11 +22,13 @@ def run(paths, source=None):
 
 
 class Facts:
-    def __init__(self, data, source=None, offset=None):
+    def __init__(self, data, source=None, offset=None, accept=None, raw_cache=None):
         self.data = data
         self.source = data["source"] if source is None else source
         self._cache = {}
-        self._raw_by_id = None
+        self._raw_cache = {} if raw_cache is None else raw_cache
+        self._group_source = None
+        self.accept = accept or (lambda node: True)
         if offset is None:
             ends, extras = [], [0]
             byte = 0
@@ -52,9 +54,11 @@ class Facts:
     def select(self, key=None, *, tag=None):
         cache_key = (key, tag)
         if cache_key not in self._cache:
-            selected = (node for node in self.data["nodes"] if
-                        not node.get("reference_only") and
-                        (key is None or key in node) and (tag is None or node["tag"] == tag))
+            if cache_key not in self._raw_cache:
+                self._raw_cache[cache_key] = [node for node in self.data["nodes"] if
+                                             not node.get("reference_only") and
+                                             (key is None or key in node) and (tag is None or node["tag"] == tag)]
+            selected = (node for node in self._raw_cache[cache_key] if self.accept(node))
             self._cache[cache_key] = [self.mapped(node) for node in selected]
         return self._cache[cache_key]
 
@@ -78,7 +82,11 @@ class Facts:
     @property
     def groups(self):
         if "groups" not in self._cache:
-            self._cache["groups"] = {self.offset(g["start"]): self.offset(g["end"]) for g in self.data["groups"]}
+            if self._group_source is None:
+                self._cache["groups"] = {self.offset(g["start"]): self.offset(g["end"]) for g in self.data["groups"]}
+            else:
+                parent, offset = self._group_source
+                self._cache["groups"] = {offset(start): offset(end) for start, end in parent.groups.items()}
         return self._cache["groups"]
 
     @property
@@ -90,9 +98,9 @@ class Facts:
         return self.source[span["start"]:span["end"]]
 
     def ref(self, index):
-        if self._raw_by_id is None:
-            self._raw_by_id = {node["id"]: node for node in self.data["nodes"]}
-        return self.mapped(self._raw_by_id[index])
+        if "by_id" not in self._raw_cache:
+            self._raw_cache["by_id"] = {node["id"]: node for node in self.data["nodes"]}
+        return self.mapped(self._raw_cache["by_id"][index])
 
 
 _files = {}
@@ -132,7 +140,7 @@ def _shift(value, amount, id_offset=0):
     for key, item in value.items():
         if key in ("start", "end"):
             result[key] = max(0, item + amount)
-        elif key in ("id", "lhs", "rhs", "init", "type", "operand", "body", "condition", "then", "otherwise") and isinstance(item, int):
+        elif key in ("id", "node", "lhs", "rhs", "init", "type", "operand", "body", "condition", "then", "otherwise") and isinstance(item, int):
             result[key] = item + id_offset
         elif key in ("args", "prongs", "items") and isinstance(item, list):
             result[key] = [ref + id_offset for ref in item]
@@ -188,6 +196,9 @@ def for_source(source):
 
 def remap(facts, source, edits):
     """Register a masked view with the original AST and adjusted byte offsets."""
+    if not edits:
+        _texts[source] = facts
+        return facts
     starts = [start for start, _, _ in edits]
     deltas = [0]
     for start, end, replacement in edits:
@@ -200,6 +211,23 @@ def remap(facts, source, edits):
             return start + deltas[i - 1] + min(pos - start, len(replacement))
         return pos + deltas[i]
 
-    view = Facts(facts.data, source, lambda pos: offset(facts.offset(pos)))
+    view = Facts(facts.data, source, lambda pos: offset(facts.offset(pos)), facts.accept, facts._raw_cache)
+    view._group_source = (facts, offset)
     _texts[source] = view
     return view
+
+
+def slice_source(source, start, end=None):
+    facts = for_source(source)
+    if end is None:
+        end = len(source)
+    text = source[start:end]
+    view = Facts(
+        facts.data, text, lambda pos: facts.offset(pos) - start,
+        lambda node: facts.accept(node) and start <= facts.offset(node["span"]["start"])
+        and facts.offset(node["span"]["end"]) <= end,
+        facts._raw_cache,
+    )
+    view._cache["groups"] = {a - start: b - start for a, b in facts.groups.items() if start <= a < b <= end}
+    _texts[text] = view
+    return text
