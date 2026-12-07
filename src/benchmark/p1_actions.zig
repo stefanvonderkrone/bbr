@@ -59,6 +59,7 @@ pub fn wholeFile(allocator: std.mem.Allocator, scratch_allocator: std.mem.Alloca
         .whole_file = true,
         .blobs = context.blobs,
         .scratch_allocator = scratch_allocator,
+        .cell_metrics = tui.terminal_cell_metrics,
     });
 }
 

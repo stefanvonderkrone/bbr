@@ -14,13 +14,7 @@ suggestions that stay **pending locally** until you submit them as a batch.
 | Document | What it is |
 |---|---|
 | [`docs/design.html`](docs/design.html) | The design document — architecture, seams, diff/rendering, pending review, concurrency, memory, milestones. **Start here.** |
-| [`GLOSSARY-MAP.md`](GLOSSARY-MAP.md) | Bounded contexts and how they relate. |
-| `src/*/GLOSSARY.md` | Per-context domain vocabulary. |
-| [`docs/code-navigation.md`](docs/code-navigation.md) | Code entry points, implementation seams, and links to context-specific implementation notes. |
 | [`docs/adr/`](docs/adr/) | Architecture Decision Records for the hard-to-reverse choices. |
-| [`ZIG.md`](ZIG.md) | Zig 0.16.0 feature/API notes this project depends on. |
-| [`docs/m16-operations.md`](docs/m16-operations.md) | Mutation, Submission repair, External Edit, and opt-in checks. |
-| [`docs/m19-operations.md`](docs/m19-operations.md) | Required CI, source identity, Credential and HTTP policy, Candidate Session acquisition, and Reviewer Verdict Actions. |
 | [`FEATURES.md`](FEATURES.md) | Feature set by area, tagged with delivering milestone. |
 | [`TODO.md`](TODO.md) | Near-term actionable work, per milestone. |
 
@@ -73,14 +67,22 @@ zig build run -- --version       # print the reproducible source identity
 zig build test                   # unit tests — hermetic, no network/disk (seams are faked)
 zig build check -- <repo> <id>   # live smoke check against real Bitbucket (needs creds)
 BBR_ALLOW_PTY_SMOKE=1 zig build check-external-edit
+BBR_ALLOW_LIVE_ACQUISITION_GATE=1 zig build check-acquisition
 BBR_ALLOW_LIVE_MUTATION=1 zig build check-mutation -- <repo> <id>
 BBR_ALLOW_LIVE_MUTATION=1 zig build check-verdict -- <repo> <id>
 zig build run -- local [base-ref] [source-ref]  # committed local review (no creds)
 ```
 
 `zig build test` is hermetic and CI-safe. The four required native CI jobs receive no Bitbucket
-Credential. The `check*` commands are explicit local opt-ins and are never part of `test`; see
-[`docs/m19-operations.md`](docs/m19-operations.md) for their gates and scope.
+Credential. The `check*` commands are explicit local opt-ins and are never part of `test`.
+The remote checks use a stored Profile, `--profile <name>`, `BBR_PROFILE`, or the Credential
+environment variables. The `BBR_ALLOW_*` variable of a command is its gate. Run a destructive check
+only on a disposable PullRequest. `check-verdict` refuses a PullRequest that the Authenticated
+Account opened. Before running `check-verdict`, record the initial Reviewer Verdict.
+The check changes the verdict and tries to restore the initial verdict, also after a failure.
+Cleanup is best effort. It can fail, for example, if the SourceCommit moves.
+After a failed check, inspect the current Reviewer Verdict.
+If cleanup fails, restore the recorded verdict by hand.
 
 Remote-review credentials are managed with `bbr auth login` / `bbr auth status` /
 `bbr auth logout` and stored in `$XDG_DATA_HOME/bbr/auth.toml` (fallback
@@ -261,7 +263,8 @@ Each process owns separate files. Disabling logging stops writes but keeps exist
 Logs have no automatic size limit or cleanup. Remove old diagnostic files when you no longer need them.
 Records contain error names, source locations, native codes, and available numeric correlation IDs.
 They exclude Credentials, request and response bodies, authored content, Repository names, Ref names, and user paths.
-See [Diagnostic logging](docs/diagnostic-logging.md) for the record format, coverage, and limits.
+[`src/diagnostic.zig`](src/diagnostic.zig) defines the records.
+[`src/diagnostics.zig`](src/diagnostics.zig) writes them.
 
 `system` is the default Theme and uses the terminal foreground, background, and ANSI palette.
 Fixed Themes are `dark`, `light`, all four `catppuccin-*` flavors, `gruvbox-light`,

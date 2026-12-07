@@ -1,5 +1,5 @@
-//! Typed Bitbucket domain values and the API error taxonomy. See
-//! `src/bitbucket/GLOSSARY.md` for the ubiquitous language.
+//! Typed Bitbucket domain values and the API error taxonomy.
+//! The types use the Bitbucket Cloud API names.
 
 /// A pull request, reduced to what M0 renders. All slices are owned by the
 /// allocator passed to the adapter call that produced it.

@@ -6,15 +6,15 @@ Presentation Frame where it was taken. State that outlives a Frame stores a
 `frame.NavigationAnchor`, which holds the rows by identity, and resolves it
 against the Frame that reads it. Only the containers in `FRAME_OWNERS` hold a
 `Nav` beside the rows of its own Frame. Test blocks and `*_test.zig` files
-are not production state. A field whose type spans lines is not checked.
+are not production state.
 """
 
 from pathlib import Path
 import re
 import sys
 
-from check_diagnostics import production
 from source_lines import zig_files
+from source_lines import line_facts
 
 SOURCES = (Path("src"),)
 FRAME_OWNERS = {
@@ -25,10 +25,7 @@ FRAME_OWNERS = {
     # A value snapshot of one Frame: `navigation` beside `buffer` and `frame`.
     (Path("src/tui/presentation.zig"), "ReviewProjection"),
 }
-FIELD = re.compile(r"^\s*(?:pub\s+)?([A-Za-z_]\w*)\s*:\s*([^=]+?)\s*(?:=.*|,\s*)$")
 NAV = re.compile(r"\bNav\b")
-CONTAINER = re.compile(r"\b(?:struct|union|opaque)(?:\((?:[^()]|\([^()]*\))*\))?\s*$")
-NAME = re.compile(r"\bconst\s+([A-Za-z_]\w*)\s*=\s*(?:extern\s+|packed\s+)?(?:struct|union)\b")
 FIX = (
     "A Nav holds row numbers of one Frame. Store a frame.NavigationAnchor "
     "(NavigationAnchor.capture) and resolve it against the Frame that reads it."
@@ -39,21 +36,32 @@ def violations(root):
     for relative, lines in zig_files(root, SOURCES, literals=False):
         if relative.name.endswith("_test.zig"):
             continue
-        stack = [f"the file struct of {relative.name}"]
-        for number, line in production(lines):
-            field = FIELD.match(line)
-            if field and stack and stack[-1] is not None and stack[-1] != "(" and NAV.search(field.group(2)):
-                container = stack[-1]
+        facts = line_facts(lines)
+        reported = []
+        functions = facts.select("function")
+        for node in sorted(facts.select("field"), key=lambda n: n["span"]["start"]):
+            field = node["field"]
+            if node["in_test"] or field["callback"] or "type" not in field:
+                continue
+            if any(start <= node["span"]["start"] < end for start, end in reported):
+                continue
+            ty = facts.ref(field["type"])
+            text = facts.text(ty)
+            # A multiline container reports its fields. An inline stored type reports once at its owner.
+            if "container" in ty and "\n" in text:
+                continue
+            start = ty["span"]["start"]
+            characters = list(text)
+            for function in functions:
+                span = function["span"]
+                if start <= span["start"] and span["end"] <= ty["span"]["end"]:
+                    characters[span["start"] - start:span["end"] - start] = " " * (span["end"] - span["start"])
+            text = "".join(characters)
+            if NAV.search(text):
+                container = node.get("owner_container", f"the file struct of {relative.name}")
                 if (relative, container) not in FRAME_OWNERS:
-                    yield f"{relative}:{number}: the field `{field.group(1)}` of `{container}` holds a `Nav`. {FIX}"
-            name = NAME.search(line)
-            for index, char in enumerate(line):
-                if char in "([":
-                    stack.append("(")
-                elif char == "{":
-                    stack.append((name.group(1) if name else "an anonymous container") if CONTAINER.search(line[:index]) else None)
-                elif char in ")]}" and stack:
-                    stack.pop()
+                    yield f"{relative}:{node['span']['line']}: the field `{field['name']}` of `{container}` holds a `Nav`. {FIX}"
+                reported.append((node["span"]["start"], node["span"]["end"]))
 
 
 def main():
