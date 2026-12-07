@@ -183,6 +183,21 @@ class ConvertDropsTest(unittest.TestCase):
                 self.assertEqual(converter.main(), 0)
                 converge.assert_not_called()
 
+    def test_key_migration_leaves_no_orphan_old_key(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "src").mkdir()
+            source = "fn f() void { x() catch {}; }\n"
+            (root / "src/example.zig").write_text(source)
+            site = converter.find_sites("src/example.zig", source)[0]
+            state = {site.catch_key: {"state": "reverted", "reason": "newer"},
+                     site.legacy_key: {"state": "reverted", "reason": "older"}}
+            with patch.object(converter, "ROOT", root), \
+                    patch.object(converter, "load_state", return_value=state), \
+                    patch.object(sys, "argv", ["convert_drops.py", "--list"]):
+                self.assertEqual(converter.main(), 0)
+            self.assertEqual(state, {site.key: {"state": "reverted", "reason": "newer"}})
+
     def test_format_and_final_analysis_timeouts_restore_source(self):
         for stage in ("format", "analysis"):
             with self.subTest(stage=stage), tempfile.TemporaryDirectory() as temporary:

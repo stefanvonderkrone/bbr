@@ -580,9 +580,11 @@ def main():
     for path in check_diagnostics.counts(ROOT, check_diagnostics.cause_drops):
         sites += find_sites(path, (ROOT / path).read_text(encoding="utf-8"))
     for site in sites:
+        # Move the first old record, and drop the other old key so no orphan stays in the state file.
         for old_key in (site.catch_key, site.legacy_key):
-            if site.key not in state and old_key in state:
-                state[site.key] = state.pop(old_key)
+            if old_key in state:
+                record = state.pop(old_key)
+                state.setdefault(site.key, record)
     if args.list:
         for site in sites:
             note = site.problem or (state.get(site.key) or {}).get("reason") or ""

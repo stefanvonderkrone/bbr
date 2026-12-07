@@ -34,7 +34,7 @@ import re
 import sys
 
 from source_lines import zig_files
-from source_lines import line_facts, production, production_code
+from source_lines import line_facts, production_code
 
 SOURCES = (Path("src/tui/presentation.zig"),)
 # A member access: an expression, then `.`, then the field name.
@@ -126,12 +126,6 @@ def presentation_span(lines):
     return None
 
 
-def outside_tests(lines):
-    """Each line number outside the top-level test blocks."""
-    for number, _ in production(lines):
-        yield number
-
-
 def literal_origin_violations(relative, lines, span):
     start, end = span
     text = "\n".join(lines[start : end + 1])
@@ -207,13 +201,13 @@ def violations(root):
             for place in matches(lines, helpers, pattern, everywhere, span):
                 written.add(place)
                 found.append((str(relative), place[0], f"{relative}:{place[0]}: {message}"))
-        production = set(outside_tests(lines))
+        # production_code masks the test spans, so the reads need no line filter.
         read_lines = production_code(lines)
         body = set(range(span[0] + 1, span[1] + 2))
         for field, helpers, pattern, message in ACCESSES:
             exempt = re.compile(PROJECTION_READ + pattern.pattern)
-            places = set(matches(read_lines, helpers, pattern, production & body, span))
-            places |= set(matches(read_lines, helpers, exempt, production - body, span))
+            places = set(matches(read_lines, helpers, pattern, body, span))
+            places |= set(matches(read_lines, helpers, exempt, everywhere - body, span))
             for place in sorted(places - written):
                 found.append((str(relative), place[0], f"{relative}:{place[0]}: {message}"))
     return [message for _, _, message in sorted(found)]

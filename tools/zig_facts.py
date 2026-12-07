@@ -237,8 +237,18 @@ def remap(facts, source, edits, *, removed=()):
             return start + deltas[i - 1] + min(pos - start, len(replacement))
         return pos + deltas[i]
 
+    # Merge the removed spans once, so a containment test is one binary search.
+    merged = []
+    for a, b in sorted(removed):
+        if merged and a < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    merged_starts = [a for a, _ in merged]
+
     def kept(start, end):
-        return not any(a <= start and end <= b for a, b in removed)
+        i = bisect_right(merged_starts, start)
+        return not (i and end <= merged[i - 1][1])
 
     view = Facts(
         facts.data, source, lambda pos: offset(facts.offset(pos)),
