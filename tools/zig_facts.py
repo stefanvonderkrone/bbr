@@ -53,6 +53,7 @@ class Facts:
         cache_key = (key, tag)
         if cache_key not in self._cache:
             selected = (node for node in self.data["nodes"] if
+                        not node.get("reference_only") and
                         (key is None or key in node) and (tag is None or node["tag"] == tag))
             self._cache[cache_key] = [self.mapped(node) for node in selected]
         return self._cache[cache_key]
@@ -171,6 +172,7 @@ def with_fragment(facts):
     for node in wrapped:
         shifted = _shift(node, -len(prefix), offset)
         if shifted["id"] not in referenced and node["span"]["start"] >= len(prefix):
+            shifted["reference_only"] = True
             data["nodes"].append(shifted)
     return Facts(data)
 

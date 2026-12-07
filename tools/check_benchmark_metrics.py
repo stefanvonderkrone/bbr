@@ -10,26 +10,33 @@ import re
 import sys
 
 from source_lines import zig_files
-from source_lines import block_end
+from source_lines import line_facts
 
 SOURCES = ("src/benchmark", "src/benchmark_buffer_search.zig")
 BYTES_METRICS = re.compile(r"(?:\bCellMetrics|(?<![\w)\]]))\.bytes\b(?!\s*(?:\(|=(?![=>])))")
-BUFFER_BUILD = re.compile(r"\b(?:\w+\.)?(?:buffer|buffer_mod|Buffer)\s*\.\s*(build|buildWithComments)\s*\(")
 
 
 def violations(root):
     for relative, lines in zig_files(root, SOURCES, literals=False):
-        source = "\n".join(lines)
-        for match in BUFFER_BUILD.finditer(source):
-            call = source[match.end():block_end(source, match.end() - 1)]
-            if match[1] == "build" or not re.search(r"\.cell_metrics\s*=", call):
-                number = source.count("\n", 0, match.start()) + 1
+        facts = line_facts(lines)
+        calls = facts.select("call")
+        for node in calls:
+            chain = node["call"]["chain"]
+            if len(chain) < 2 or chain[-2] not in ("buffer", "buffer_mod", "Buffer") or chain[-1] not in ("build", "buildWithComments"):
+                continue
+            arguments = " ".join(facts.text(facts.ref(arg)) for arg in node["call"]["args"])
+            if chain[-1] == "build" or not re.search(r"\.cell_metrics\s*=", arguments):
+                number = node["span"]["line"]
                 yield (
                     f"{relative}:{number}: Buffer build omits cell_metrics. "
                     "Use buildWithComments with .cell_metrics = tui.terminal_cell_metrics in its options. Byte metrics miss the app's grapheme cost."
                 )
-        for match in re.finditer(r"\bvaxis\s*\.\s*gwidth\s*(?:\.\s*gwidth\s*)?\(", source):
-            number = source.count("\n", 0, match.start()) + 1
+        for node in calls:
+            chain = node["call"]["chain"]
+            if chain[-2:] != ["vaxis", "gwidth"] and chain[-3:] != ["vaxis", "gwidth", "gwidth"]:
+                continue
+            position = node["span"]["start"] + node["call"]["callee"].rfind("vaxis")
+            number = facts.source.count("\n", 0, position) + 1
             yield (
                 f"{relative}:{number}: benchmark copies the terminal width adapter. "
                 "Use tui.terminal_cell_metrics instead of vaxis.gwidth so the benchmark shares the app's measurement."
