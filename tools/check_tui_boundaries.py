@@ -59,7 +59,10 @@ def container_body(text, name):
 
 def violations(root):
     # This is a direct-import check, not a walk through the import graph.
-    for path, lines in zig_files(root, (PRESENTATION,), literals=True):
+    sources = list(zig_files(root, ("src/tui",), literals=True))
+    for path, lines in sources:
+        if path.as_posix() != PRESENTATION:
+            continue
         facts = line_facts(lines)
         for node in facts.select("builtin"):
             if node["builtin"] != "@import" or node["in_test"] or len(node["args"]) != 1:

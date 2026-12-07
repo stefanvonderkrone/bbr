@@ -394,7 +394,8 @@ fn emit(a: std.mem.Allocator, writer: *std.Io.Writer, path: []const u8, bytes: [
     for (source, 0..) |c, i| if (c == '\n') {
         try lines.append(a, i + 1);
     };
-    const p: Parser = .{ .a = a, .tree = try Ast.parse(a, source, .zig), .lines = lines.items };
+    const mode: Ast.Mode = if (std.mem.endsWith(u8, path, ".zon")) .zon else .zig;
+    const p: Parser = .{ .a = a, .tree = try Ast.parse(a, source, mode), .lines = lines.items };
     const facts = try p.collect(path);
     try std.json.Stringify.value(facts, .{ .emit_null_optional_fields = false }, writer);
 }

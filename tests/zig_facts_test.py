@@ -14,6 +14,7 @@ from zig_facts import executable, files, for_source
 from source_lines import function_bodies, production, zig_code_without_literals
 from source_lines import zig_files
 import check_diagnostics
+import check_tui_boundaries
 import zig_facts
 
 
@@ -84,6 +85,18 @@ class ZigFactsTest(unittest.TestCase):
                 self.assertEqual(len(list(check_diagnostics.cause_drops(production(lines)))), 1)
                 self.assertEqual(len(list(check_diagnostics.recorded_returns(production(lines)))), 1)
                 self.assertEqual(list(check_diagnostics.unnamed_cancellation_catches(production(lines))), [])
+                self.assertEqual(run.call_count, 1)
+
+    def test_tui_import_and_call_views_share_one_tree_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src/tui").mkdir(parents=True)
+            (root / "src/tui/presentation.zig").write_text('const keys = @import("keys.zig");')
+            (root / "src/tui/frame.zig").write_text("fn f() void {}")
+            with patch.object(zig_facts, "run", wraps=zig_facts.run) as run, \
+                    patch.dict(check_tui_boundaries.PROJECTIONS, {}, clear=True), \
+                    patch.dict(check_tui_boundaries.HOLDS, {}, clear=True):
+                self.assertEqual(list(check_tui_boundaries.violations(root)), [])
                 self.assertEqual(run.call_count, 1)
 
 

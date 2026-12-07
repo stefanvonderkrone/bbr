@@ -122,6 +122,13 @@ class ReadLimitsTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1, result.stderr)
 
+    def test_nested_function_parameter_shadows_an_outer_local(self):
+        result = self.check(
+            "fn outer() void { const limit = n + 1;\n"
+            "const Reader = struct { fn read(limit: usize) void { r.allocRemaining(a, .limited(limit)); } };\n}"
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

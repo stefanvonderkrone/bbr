@@ -48,11 +48,14 @@ def named_limit(facts, position, name):
     local = [node for node in declarations if not node["container_level"]
              and node["span"]["start"] < position
              and node.get("block", {}).get("start", position) < position < node.get("block", {}).get("end", position)]
+    if owner and any(param.get("name") == name for param in owner["function"]["params"]):
+        body = owner["function"]["body"]
+        local = [node for node in local if body["start"] < node["span"]["start"] < body["end"]]
+        if not local:
+            return None
     if local:
         declaration = max(local, key=lambda n: (n["block"]["start"], n["span"]["start"]))
     else:
-        if owner and any(param.get("name") == name for param in owner["function"]["params"]):
-            return None
         visible = []
         containers = facts.select("container")
         for node in declarations:
