@@ -25,7 +25,7 @@ class FactsReviewTest(unittest.TestCase):
         lines = source_lines.zig_code_without_literals(source)
         self.assertEqual(lines[2], ";")
         self.assertEqual(lines[3], "fn f() void {}")
-        self.assertEqual([n for n, _ in source_lines.production(lines)], [1, 2, 3, 4, 8])
+        self.assertEqual([n for n, line in source_lines.production(lines) if line.strip()], [1, 2, 3, 4, 8])
         token = next(t for t in zig_facts.for_source(source).tokens if t["tag"] == "multiline_string_literal_line")
         self.assertFalse(source[token["span"]["start"]:token["span"]["end"]].endswith("\n"))
         # Also support a tokenizer whose literal token includes the line ending.

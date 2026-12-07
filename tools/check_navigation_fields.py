@@ -38,6 +38,7 @@ def violations(root):
             continue
         facts = line_facts(lines)
         reported = []
+        functions = facts.select("function")
         for node in sorted(facts.select("field"), key=lambda n: n["span"]["start"]):
             field = node["field"]
             if node["in_test"] or field["callback"] or "type" not in field:
@@ -49,6 +50,13 @@ def violations(root):
             # A multiline container reports its fields. An inline stored type reports once at its owner.
             if "container" in ty and "\n" in text:
                 continue
+            start = ty["span"]["start"]
+            characters = list(text)
+            for function in functions:
+                span = function["span"]
+                if start <= span["start"] and span["end"] <= ty["span"]["end"]:
+                    characters[span["start"] - start:span["end"] - start] = " " * (span["end"] - span["start"])
+            text = "".join(characters)
             if NAV.search(text):
                 container = node.get("owner_container", f"the file struct of {relative.name}")
                 if (relative, container) not in FRAME_OWNERS:

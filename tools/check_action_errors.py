@@ -34,7 +34,7 @@ import re
 import sys
 
 from source_lines import zig_files
-from source_lines import line_facts, production
+from source_lines import line_facts, production, production_code
 
 SOURCES = (Path("src/tui/presentation.zig"),)
 # A member access: an expression, then `.`, then the field name.
@@ -179,15 +179,20 @@ def violations(root):
         if span is None:
             found.append((str(relative), 1, f"{relative}:1: {MISSING_MESSAGE}"))
             continue
-        for index in range(span[0], span[1] + 1):
+        for node in line_facts(lines).select("call"):
+            call = node["call"]
+            if node["in_test"] or call["chain"][-1] != "withErrorOrigin":
+                continue
+            index = call["members"][-1]["line"] - 1
+            if not span[0] <= index <= span[1]:
+                continue
             code, _, comment = lines[index].partition("//")
-            if re.search(r"(?<!fn )\bwithErrorOrigin\s*\(", code):
-                previous = lines[index - 1].lstrip() if index else ""
-                if not comment.strip() and not (previous.startswith("//") and previous.lstrip("/").strip()):
-                    found.append((str(relative), index + 1,
-                        f"{relative}:{index + 1}: withErrorOrigin has no reason comment. "
-                        "Add a comment on this line or directly above it. Name why this work belongs to another path "
-                        "and which completion must clear its error."))
+            previous = lines[index - 1].lstrip() if index else ""
+            if not comment.strip() and not (previous.startswith("//") and previous.lstrip("/").strip()):
+                found.append((str(relative), index + 1,
+                    f"{relative}:{index + 1}: withErrorOrigin has no reason comment. "
+                    "Add a comment on this line or directly above it. Name why this work belongs to another path "
+                    "and which completion must clear its error."))
     for relative, lines in zig_files(root, SOURCES, literals=False):
         span = presentation_span(lines)
         if span is None:
@@ -203,11 +208,12 @@ def violations(root):
                 written.add(place)
                 found.append((str(relative), place[0], f"{relative}:{place[0]}: {message}"))
         production = set(outside_tests(lines))
+        read_lines = production_code(lines)
         body = set(range(span[0] + 1, span[1] + 2))
         for field, helpers, pattern, message in ACCESSES:
             exempt = re.compile(PROJECTION_READ + pattern.pattern)
-            places = set(matches(lines, helpers, pattern, production & body, span))
-            places |= set(matches(lines, helpers, exempt, production - body, span))
+            places = set(matches(read_lines, helpers, pattern, production & body, span))
+            places |= set(matches(read_lines, helpers, exempt, production - body, span))
             for place in sorted(places - written):
                 found.append((str(relative), place[0], f"{relative}:{place[0]}: {message}"))
     return [message for _, _, message in sorted(found)]

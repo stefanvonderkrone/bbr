@@ -30,7 +30,7 @@ class ZigFactsTest(unittest.TestCase):
 
     def test_production_uses_test_declarations_not_return_type_names(self):
         source = 'fn f() testResult { work(); }\ntest smoke { ignored(); }\nfn g() void {}'
-        self.assertEqual([n for n, _ in production(zig_code_without_literals(source))], [1, 3])
+        self.assertEqual([n for n, line in production(zig_code_without_literals(source)) if line.strip()], [1, 3])
 
     def test_spans_are_bytes_and_lines_in_json(self):
         source = '// é\nfn f() void { use("é"); }'
@@ -63,7 +63,7 @@ class ZigFactsTest(unittest.TestCase):
         facts = for_source(source)
         functions = facts.select("function")
         self.assertEqual(len(functions), 2)
-        self.assertEqual(functions[0]["function"]["params"][0]["text"], "usize")
+        self.assertEqual(facts.text(functions[0]["function"]["params"][0]["type"]), "usize")
         params = functions[0]["function"]["parameters"]
         self.assertEqual(source[params["start"]:params["end"]], "a: usize")
         self.assertIsNone(functions[1]["function"]["name"])

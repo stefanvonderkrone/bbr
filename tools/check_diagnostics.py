@@ -18,7 +18,7 @@ from typing import Callable, NamedTuple
 import count_baseline
 from source_lines import zig_files
 from source_lines import production, function_bodies, register_joined, group_end
-from zig_facts import for_source, remap, slice_source
+from zig_facts import Source, for_source, remap, slice_source
 
 
 SQLITE_RESULT = re.compile(r"\bc\.sqlite3_(?:exec|prepare_v2|step|reset|finalize|bind_\w+)\s*\(")
@@ -88,7 +88,7 @@ def joined(lines):
     for number, line in lines:
         numbers.append((len(text), number))
         text += line + "\n"
-    register_joined(lines, text)
+    text = register_joined(lines, text)
     return text, lambda offset: max(number for start, number in numbers if start <= offset)
 
 
@@ -119,7 +119,6 @@ def switch_spans(handler, name):
     for node in sorted(facts.select("switch_expr"), key=lambda node: node["span"]["start"]):
         switch = node["switch_expr"]
         if facts.text(facts.ref(switch["operand"])).strip() == name:
-            slice_source(handler, switch["body"]["start"] + 1, switch["body"]["end"] - 1)
             yield switch["body"]["start"] + 1, switch["body"]["end"] - 1
 
 
@@ -217,7 +216,7 @@ def recorded_returns(lines):
                 index = handler_end(handler, nested.end())
                 edits.append((nested.start(), index, ""))
         own += handler[index:]
-        remap(for_source(handler), own, edits)
+        own = Source(remap(for_source(handler), own, edits))
         if match[0].startswith("errdefer"):
             if record.search(own):
                 yield line_of(match.start())
@@ -229,7 +228,7 @@ def recorded_returns(lines):
         shared = own
         for start, end in reversed(spans):
             shared = shared[:start] + " " * (end - start) + shared[end:]
-        remap(for_source(own), shared, [(start, end, " " * (end - start)) for start, end in spans])
+        shared = Source(remap(for_source(own), shared, [(start, end, " " * (end - start)) for start, end in spans]))
         units = []
         for start, end in spans:
             body = slice_source(own, start, end)
@@ -238,8 +237,7 @@ def recorded_returns(lines):
                 at = own.find(prong, start, end)
                 unit_edits = [(a, b, " " * (b - a)) for a, b in spans if (a, b) != (start, end)]
                 unit_edits.extend(((start, at, ""), (at + len(prong), end, "")))
-                remap(for_source(own), unit, sorted(unit_edits))
-                units.append(unit)
+                units.append(Source(remap(for_source(own), unit, sorted(unit_edits))))
         if not units:
             units = [shared]
         if any(returns_error(slice_source(unit, found.end())) for unit in units for found in record.finditer(unit)):
@@ -341,7 +339,9 @@ def out_of_memory_prong_switch(text, position, floor):
             prong = facts.ref(index)["prong"]
             body = facts.ref(prong["body"])["span"]
             if body["start"] <= position < body["end"]:
-                if any("".join(facts.text(facts.ref(item)).split()) == "error.OutOfMemory" for item in prong["items"]):
+                if (not on_branch(text, position, body["start"])
+                        and covers(text, position, body["end"] - 1, False)
+                        and any("".join(facts.text(facts.ref(item)).split()) == "error.OutOfMemory" for item in prong["items"])):
                     return node["span"]["start"], node["span"]["end"]
                 return None
     return None
@@ -527,20 +527,18 @@ def unnamed_cancellation_catches(lines):
     for node in facts.select(tag="catch"):
         if node["in_test"]:
             continue
-        lhs = facts.ref(node["lhs"])
-        while lhs["tag"] == "grouped_expression":
-            lhs = facts.ref(lhs["lhs"])
+        lhs = facts.unwrap(facts.ref(node["lhs"]))
         call = lhs.get("call")
         if not call or call["chain"][-1] not in ("sleep", "await"):
             continue
-        if len(call["chain"]) < 2 and not call["callee"].startswith("."):
+        if len(call["chain"]) < 2 and not facts.text(call["callee"]).startswith("."):
             continue
-        switch = facts.ref(node["rhs"]).get("switch_expr")
+        switch = facts.unwrap(facts.ref(node["rhs"])).get("switch_expr")
         if switch and node.get("payload") == facts.text(facts.ref(switch["operand"])).strip():
             items = (facts.ref(item) for prong in switch["prongs"] for item in facts.ref(prong)["prong"]["items"])
             if any("".join(facts.text(item).split()) == "error.Canceled" for item in items):
                 continue
-        position = lhs["span"]["start"] + call["callee"].rfind(".")
+        position = call["accesses"][-1]["start"]
         yield line_of(position)
 
 

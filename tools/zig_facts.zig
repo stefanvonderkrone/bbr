@@ -4,14 +4,13 @@ const Index = Ast.Node.Index;
 const Span = struct { start: usize, end: usize, line: usize, end_line: usize };
 const Token = struct { tag: []const u8, span: Span };
 const Group = struct { start: usize, end: usize };
-const Param = struct { name: ?[]const u8, span: Span, type: Span, text: []const u8 };
+const Param = struct { name: ?[]const u8, span: Span, type: Span };
 const Function = struct {
     name: ?[]const u8,
     proto: Span,
     parameters: Span,
     params: []const Param,
     returns: ?Span,
-    return_text: ?[]const u8,
     body: ?Span,
 
     pub fn jsonStringify(value: Function, s: *std.json.Stringify) !void {
@@ -23,10 +22,10 @@ const Function = struct {
         try s.endObject();
     }
 };
-const Argument = struct { node: Index, span: Span, text: []const u8 };
-const Call = struct { callee: []const u8, chain: []const []const u8, args: []const Index, arguments: []const Argument };
-const Variable = struct { name: []const u8, constant: bool, init: ?Index, init_text: ?[]const u8 };
-const Field = struct { name: []const u8, type: ?Index, type_text: ?[]const u8, callback: bool };
+const Argument = struct { node: Index, span: Span };
+const Call = struct { callee: Span, chain: []const []const u8, members: []const Span, accesses: []const Span, args: []const Index, arguments: []const Argument };
+const Variable = struct { name: []const u8, constant: bool, init: ?Index };
+const Field = struct { name: []const u8, type: ?Index, callback: bool };
 const Switch = struct { operand: Index, prongs: []const Index, body: Span };
 const Prong = struct { items: []const Index, body: Index, payload: ?[]const u8 };
 const Conditional = struct { condition: Index, then: Index, otherwise: ?Index };
@@ -34,7 +33,6 @@ const Node = struct {
     id: Index,
     tag: []const u8,
     span: Span,
-    text: ?[]const u8 = null,
     function: ?Function = null,
     call: ?Call = null,
     builtin: ?[]const u8 = null,
@@ -73,6 +71,7 @@ const Parser = struct {
     a: std.mem.Allocator,
     tree: Ast,
     lines: []usize,
+    spans: []?Span,
 
     fn span(p: Parser, start: usize, end: usize) Span {
         return .{ .start = start, .end = end, .line = p.line(start), .end_line = p.line(end) };
@@ -94,31 +93,69 @@ const Parser = struct {
     }
 
     fn nodeSpan(p: Parser, node: Index) Span {
-        return p.span(p.tree.tokenStart(p.tree.firstToken(node)), p.tokenSpan(p.tree.lastToken(node)).end);
-    }
-
-    fn text(p: Parser, node: Index) []const u8 {
-        const s = p.nodeSpan(node);
-        return p.tree.source[s.start..s.end];
+        const index = @intFromEnum(node);
+        if (p.spans[index]) |s| return s;
+        const s = switch (p.tree.nodeTag(node)) {
+            .@"catch",
+            .add,
+            .sub,
+            .mul,
+            .div,
+            .mod,
+            .equal_equal,
+            .bang_equal,
+            .less_than,
+            .greater_than,
+            .less_or_equal,
+            .greater_or_equal,
+            .bit_or,
+            .bit_and,
+            .bit_xor,
+            .shl,
+            .shr,
+            .bool_and,
+            .bool_or,
+            .@"orelse",
+            .assign,
+            => blk: {
+                const pair = p.tree.nodeData(node).node_and_node;
+                break :blk p.span(p.nodeSpan(pair[0]).start, p.nodeSpan(pair[1]).end);
+            },
+            .field_access => blk: {
+                const pair = p.tree.nodeData(node).node_and_token;
+                break :blk p.span(p.nodeSpan(pair[0]).start, p.tokenSpan(pair[1]).end);
+            },
+            else => p.span(p.tree.tokenStart(p.tree.firstToken(node)), p.tokenSpan(p.tree.lastToken(node)).end),
+        };
+        p.spans[index] = s;
+        return s;
     }
 
     fn tokenText(p: Parser, token: ?Ast.TokenIndex) ?[]const u8 {
         return if (token) |t| p.tree.tokenSlice(t) else null;
     }
 
-    fn chain(p: Parser, node: Index, result: *std.ArrayList([]const u8)) !void {
+    fn chain(p: Parser, node: Index, result: *std.ArrayList([]const u8), members: *std.ArrayList(Span), accesses: *std.ArrayList(Span)) !void {
         switch (p.tree.nodeTag(node)) {
             .field_access => {
                 const data = p.tree.nodeData(node).node_and_token;
-                try p.chain(data[0], result);
+                try p.chain(data[0], result, members, accesses);
                 try result.append(p.a, p.tree.tokenSlice(data[1]));
+                try members.append(p.a, p.tokenSpan(data[1]));
+                try accesses.append(p.a, p.span(p.tree.tokenStart(p.tree.nodeMainToken(node)), p.tokenSpan(data[1]).end));
             },
-            .identifier, .enum_literal => try result.append(p.a, p.tree.tokenSlice(p.tree.nodeMainToken(node))),
-            else => try result.append(p.a, p.text(node)),
+            else => {
+                const s = p.nodeSpan(node);
+                const named = p.tree.nodeTag(node) == .identifier or p.tree.nodeTag(node) == .enum_literal;
+                try result.append(p.a, if (named) p.tree.tokenSlice(p.tree.nodeMainToken(node)) else "<expression>");
+                try members.append(p.a, if (named) p.tokenSpan(p.tree.nodeMainToken(node)) else s);
+                try accesses.append(p.a, s);
+            },
         }
     }
 
     fn callback(p: Parser, node: Index) bool {
+        if (p.tree.nodeTag(node) == .grouped_expression) return p.callback(p.tree.nodeData(node).node_and_token[0]);
         var buffer: [1]Index = undefined;
         if (p.tree.fullFnProto(&buffer, node) != null) return true;
         if (p.tree.fullPtrType(node)) |ptr| return p.callback(ptr.ast.child_type);
@@ -128,7 +165,7 @@ const Parser = struct {
 
     fn arguments(p: Parser, args: []const Index) ![]const Argument {
         const result = try p.a.alloc(Argument, args.len);
-        for (result, args) |*arg, node| arg.* = .{ .node = node, .span = p.nodeSpan(node), .text = p.text(node) };
+        for (result, args) |*arg, node| arg.* = .{ .node = node, .span = p.nodeSpan(node) };
         return result;
     }
 
@@ -148,9 +185,6 @@ const Parser = struct {
             const data = tree.nodeData(id);
             const main_token = tree.nodeMainToken(id);
             var n: Node = .{ .id = id, .tag = @tagName(tag), .span = p.nodeSpan(id) };
-            const structural = std.mem.startsWith(u8, n.tag, "block") or
-                std.mem.startsWith(u8, n.tag, "container_decl") or tag == .fn_decl;
-            if (!structural) n.text = p.text(id);
             var fn_buffer: [1]Index = undefined;
             if (tree.fullFnProto(&fn_buffer, id)) |proto| {
                 if (!definition_protos[i]) {
@@ -161,7 +195,7 @@ const Parser = struct {
                         const t = if (param.type_expr) |expr| p.nodeSpan(expr) else p.tokenSpan(param.anytype_ellipsis3.?);
                         const first = param.comptime_noalias orelse param.name_token;
                         const s = p.span(if (first) |f| tree.tokenStart(f) else t.start, t.end);
-                        try params.append(p.a, .{ .name = p.tokenText(param.name_token), .span = s, .type = t, .text = tree.source[t.start..t.end] });
+                        try params.append(p.a, .{ .name = p.tokenText(param.name_token), .span = s, .type = t });
                         close = (if (param.type_expr) |expr| tree.lastToken(expr) else param.anytype_ellipsis3.?) + 1;
                     }
                     if (tree.tokenTag(close) == .comma) close += 1;
@@ -179,7 +213,6 @@ const Parser = struct {
                         .parameters = p.span(p.tokenSpan(proto.lparen).end, tree.tokenStart(close)),
                         .params = try params.toOwnedSlice(p.a),
                         .returns = return_span,
-                        .return_text = if (return_span) |s| tree.source[s.start..s.end] else null,
                         .body = if (tag == .fn_decl) p.nodeSpan(data.node_and_node[1]) else null,
                     };
                 }
@@ -196,7 +229,6 @@ const Parser = struct {
                     .name = tree.tokenSlice(decl.ast.mut_token + 1),
                     .constant = tree.tokenTag(decl.ast.mut_token) == .keyword_const,
                     .init = init,
-                    .init_text = if (init) |expr| p.text(expr) else null,
                 };
             }
             if (tree.fullContainerField(id)) |field| {
@@ -204,7 +236,6 @@ const Parser = struct {
                 n.field = .{
                     .name = tree.tokenSlice(field.ast.main_token),
                     .type = ty,
-                    .type_text = if (ty) |t| p.text(t) else null,
                     .callback = if (ty) |t| p.callback(t) else false,
                 };
             }
@@ -218,8 +249,17 @@ const Parser = struct {
             var call_buffer: [1]Index = undefined;
             if (tree.fullCall(&call_buffer, id)) |call| {
                 var parts: std.ArrayList([]const u8) = .empty;
-                try p.chain(call.ast.fn_expr, &parts);
-                n.call = .{ .callee = p.text(call.ast.fn_expr), .chain = try parts.toOwnedSlice(p.a), .args = try p.a.dupe(Index, call.ast.params), .arguments = try p.arguments(call.ast.params) };
+                var members: std.ArrayList(Span) = .empty;
+                var accesses: std.ArrayList(Span) = .empty;
+                try p.chain(call.ast.fn_expr, &parts, &members, &accesses);
+                n.call = .{
+                    .callee = p.nodeSpan(call.ast.fn_expr),
+                    .chain = try parts.toOwnedSlice(p.a),
+                    .members = try members.toOwnedSlice(p.a),
+                    .accesses = try accesses.toOwnedSlice(p.a),
+                    .args = try p.a.dupe(Index, call.ast.params),
+                    .arguments = try p.arguments(call.ast.params),
+                };
             }
             switch (tag) {
                 .builtin_call_two, .builtin_call_two_comma => {
@@ -272,9 +312,6 @@ const Parser = struct {
             };
             if (tree.fullSwitchCase(id)) |prong| n.prong = .{ .items = prong.ast.values, .body = prong.ast.target_expr, .payload = p.tokenText(prong.payload_token) };
             if (tree.fullIf(id)) |cond| n.conditional = .{ .condition = cond.ast.cond_expr, .then = cond.ast.then_expr, .otherwise = cond.ast.else_expr.unwrap() };
-            if (n.function != null or n.variable != null or n.field != null or n.container != null or
-                n.name_kind != null or n.prong != null or n.switch_expr != null or tag == .@"catch")
-                n.text = null;
             try nodes.append(p.a, n);
         }
         // Declarations name their container expression, not its nested containers.
@@ -288,42 +325,39 @@ const Parser = struct {
             }
         };
         const keep = try p.a.alloc(bool, nodes.items.len);
-        for (nodes.items, keep) |n, *selected| selected.* = n.function != null or n.name_kind != null or
-            n.variable != null or n.field != null or n.call != null or n.builtin != null or
-            n.container != null or n.switch_expr != null or n.prong != null or n.conditional != null or
-            std.mem.eql(u8, n.tag, "catch") or std.mem.eql(u8, n.tag, "assign");
-        var changed = true;
-        while (changed) {
-            changed = false;
-            for (nodes.items, keep) |n, selected| {
-                if (!selected) continue;
-                var refs: std.ArrayList(Index) = .empty;
-                if (n.lhs) |r| try refs.append(p.a, r);
-                if (n.rhs) |r| try refs.append(p.a, r);
-                if (n.call) |c| try refs.appendSlice(p.a, c.args);
-                if (n.args) |args| try refs.appendSlice(p.a, args);
-                if (n.variable) |v| if (v.init) |r| {
-                    try refs.append(p.a, r);
-                };
-                if (n.field) |f| if (f.type) |r| {
-                    try refs.append(p.a, r);
-                };
-                if (n.switch_expr) |sw| try refs.append(p.a, sw.operand);
-                if (n.prong) |pr| {
-                    try refs.appendSlice(p.a, pr.items);
-                    try refs.append(p.a, pr.body);
-                }
-                if (n.conditional) |c| {
-                    try refs.appendSlice(p.a, &.{ c.condition, c.then });
-                    if (c.otherwise) |r| try refs.append(p.a, r);
-                }
-                for (refs.items) |r| {
-                    const i = @intFromEnum(r) - 1;
-                    if (!keep[i]) {
-                        keep[i] = true;
-                        changed = true;
-                    }
-                }
+        @memset(keep, false);
+        var pending: std.ArrayList(Index) = .empty;
+        for (nodes.items) |n| {
+            if (n.function != null or n.name_kind != null or n.variable != null or n.field != null or
+                n.call != null or n.builtin != null or n.container != null or n.switch_expr != null or
+                n.prong != null or n.conditional != null or std.mem.eql(u8, n.tag, "catch") or std.mem.eql(u8, n.tag, "assign"))
+                try retain(p.a, keep, &pending, n.id);
+        }
+        while (pending.pop()) |id| {
+            const n = nodes.items[@intFromEnum(id) - 1];
+            if (n.lhs) |r| try retain(p.a, keep, &pending, r);
+            if (n.rhs) |r| try retain(p.a, keep, &pending, r);
+            if (n.call) |c| for (c.args) |r| {
+                try retain(p.a, keep, &pending, r);
+            };
+            if (n.args) |args| for (args) |r| {
+                try retain(p.a, keep, &pending, r);
+            };
+            if (n.variable) |v| if (v.init) |r| {
+                try retain(p.a, keep, &pending, r);
+            };
+            if (n.field) |f| if (f.type) |r| {
+                try retain(p.a, keep, &pending, r);
+            };
+            if (n.switch_expr) |sw| try retain(p.a, keep, &pending, sw.operand);
+            if (n.prong) |pr| {
+                for (pr.items) |r| try retain(p.a, keep, &pending, r);
+                try retain(p.a, keep, &pending, pr.body);
+            }
+            if (n.conditional) |c| {
+                try retain(p.a, keep, &pending, c.condition);
+                try retain(p.a, keep, &pending, c.then);
+                if (c.otherwise) |r| try retain(p.a, keep, &pending, r);
             }
         }
         try assignOwners(p.a, nodes.items);
@@ -363,6 +397,13 @@ const Parser = struct {
         return .{ .path = path, .source = tree.source, .parse_errors = tree.errors.len, .nodes = try selected_nodes.toOwnedSlice(p.a), .tokens = try tokens.toOwnedSlice(p.a), .groups = try groups.toOwnedSlice(p.a) };
     }
 };
+
+fn retain(a: std.mem.Allocator, keep: []bool, pending: *std.ArrayList(Index), id: Index) !void {
+    const index = @intFromEnum(id) - 1;
+    if (keep[index]) return;
+    keep[index] = true;
+    try pending.append(a, id);
+}
 
 fn assignOwners(a: std.mem.Allocator, nodes: []Node) !void {
     const Frame = struct {
@@ -422,7 +463,10 @@ fn emit(a: std.mem.Allocator, writer: *std.Io.Writer, path: []const u8, bytes: [
         try lines.append(a, i + 1);
     };
     const mode: Ast.Mode = if (std.mem.endsWith(u8, path, ".zon")) .zon else .zig;
-    const p: Parser = .{ .a = a, .tree = try Ast.parse(a, source, mode), .lines = lines.items };
+    const tree = try Ast.parse(a, source, mode);
+    const spans = try a.alloc(?Span, tree.nodes.len);
+    @memset(spans, null);
+    const p: Parser = .{ .a = a, .tree = tree, .lines = lines.items, .spans = spans };
     const facts = if (p.tree.errors.len > 0 and !std.mem.eql(u8, path, "-")) Facts{
         .path = path,
         .source = source,

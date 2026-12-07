@@ -35,7 +35,7 @@ def violations(root):
             chain = node["call"]["chain"]
             if chain[-2:] != ["vaxis", "gwidth"] and chain[-3:] != ["vaxis", "gwidth", "gwidth"]:
                 continue
-            position = node["span"]["start"] + node["call"]["callee"].rfind("vaxis")
+            position = node["call"]["members"][-2 if chain[-2:] == ["vaxis", "gwidth"] else -3]["start"]
             number = facts.source.count("\n", 0, position) + 1
             yield (
                 f"{relative}:{number}: benchmark copies the terminal width adapter. "

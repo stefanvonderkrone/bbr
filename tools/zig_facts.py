@@ -25,10 +25,25 @@ def run(paths, source=None):
     return json.loads(result.stdout)
 
 
+class Source(str):
+    """A text view that owns its facts instead of sharing a source-cache key."""
+
+    def __new__(cls, facts):
+        value = super().__new__(cls, facts.source)
+        value.facts = facts
+        return value
+
+    def __getitem__(self, key):
+        if isinstance(key, slice) and key.step in (None, 1):
+            start, end, _ = key.indices(len(self))
+            return slice_source(self, start, end)
+        return super().__getitem__(key)
+
+
 class Facts:
     def __init__(self, data, source=None, offset=None, accept=None, raw_cache=None):
         self.data = data
-        self.source = data["source"] if source is None else source
+        self.source = str(data["source"] if source is None else source)
         self._cache = {}
         self._raw_cache = {} if raw_cache is None else raw_cache
         self._group_source = None
@@ -81,7 +96,7 @@ class Facts:
 
     @property
     def tokens(self):
-        return self.mapped(self.data["tokens"])
+        return self.mapped([token for token in self.data["tokens"] if self.accept(token)])
 
     @property
     def groups(self):
@@ -89,8 +104,8 @@ class Facts:
             if self._group_source is None:
                 self._cache["groups"] = {self.offset(g["start"]): self.offset(g["end"]) for g in self.data["groups"]}
             else:
-                parent, offset = self._group_source
-                self._cache["groups"] = {offset(start): offset(end) for start, end in parent.groups.items()}
+                parent, offset, kept = self._group_source
+                self._cache["groups"] = {offset(start): offset(end) for start, end in parent.groups.items() if kept(start, end)}
         return self._cache["groups"]
 
     @property
@@ -98,13 +113,18 @@ class Facts:
         return {node["id"]: node for node in self.nodes}
 
     def text(self, node):
-        span = node["span"]
+        span = node.get("span", node)
         return self.source[span["start"]:span["end"]]
 
     def ref(self, index):
         if "by_id" not in self._raw_cache:
             self._raw_cache["by_id"] = {node["id"]: node for node in self.data["nodes"]}
         return self.mapped(self._raw_cache["by_id"][index])
+
+    def unwrap(self, node):
+        while node is not None and node["tag"] == "grouped_expression":
+            node = self.ref(node["lhs"])
+        return node
 
 
 _files = {}
@@ -119,19 +139,20 @@ def files(root, sources):
             raise SystemExit(f"Zig source path is missing: {path}. Restore the path or fix the check's source list.")
         paths.extend(sorted(path.rglob("*.zig")) if path.is_dir() else [path])
     stale = []
+    stamps = {}
     for path in paths:
         stat = path.stat()
         key = (stat.st_mtime_ns, stat.st_size)
         if path.resolve() not in _files or _files[path.resolve()][0] != key:
             stale.append(path)
+            stamps[path.resolve()] = key
     if stale:
         for data in run(stale):
             path = Path(data["path"])
-            stat = path.stat()
             facts = Facts(data)
             if data["parse_errors"]:
                 raise SystemExit(f"{path}:{data['parse_error_line']}: Zig parse failed. Fix the source syntax and rerun the check.")
-            _files[path.resolve()] = ((stat.st_mtime_ns, stat.st_size), facts)
+            _files[path.resolve()] = (stamps[path.resolve()], facts)
             _texts[facts.source] = facts
     for path in paths:
         yield path.relative_to(root), _files[path.resolve()][1]
@@ -192,18 +213,17 @@ def with_fragment(facts):
 
 
 def for_source(source):
-    if source not in _texts and source + "\n" in _texts:
-        return _texts[source + "\n"]
+    if isinstance(source, Source):
+        return source.facts
     if source not in _texts:
         facts = Facts(run(["-"], source)[0])
         _texts[source] = with_fragment(facts) if facts.data["parse_errors"] else facts
     return _texts[source]
 
 
-def remap(facts, source, edits):
+def remap(facts, source, edits, *, removed=()):
     """Register a masked view with the original AST and adjusted byte offsets."""
-    if not edits:
-        _texts[source] = facts
+    if not edits and not removed and source == facts.source:
         return facts
     starts = [start for start, _, _ in edits]
     deltas = [0]
@@ -217,9 +237,15 @@ def remap(facts, source, edits):
             return start + deltas[i - 1] + min(pos - start, len(replacement))
         return pos + deltas[i]
 
-    view = Facts(facts.data, source, lambda pos: offset(facts.offset(pos)), facts.accept, facts._raw_cache)
-    view._group_source = (facts, offset)
-    _texts[source] = view
+    def kept(start, end):
+        return not any(a <= start and end <= b for a, b in removed)
+
+    view = Facts(
+        facts.data, source, lambda pos: offset(facts.offset(pos)),
+        lambda node: facts.accept(node) and kept(facts.offset(node["span"]["start"]), facts.offset(node["span"]["end"])),
+        facts._raw_cache,
+    )
+    view._group_source = (facts, offset, kept)
     return view
 
 
@@ -227,13 +253,12 @@ def slice_source(source, start, end=None):
     facts = for_source(source)
     if end is None:
         end = len(source)
-    text = source[start:end]
+    text = str.__getitem__(source, slice(start, end))
     view = Facts(
         facts.data, text, lambda pos: facts.offset(pos) - start,
         lambda node: facts.accept(node) and start <= facts.offset(node["span"]["start"])
         and facts.offset(node["span"]["end"]) <= end,
         facts._raw_cache,
     )
-    view._cache["groups"] = {a - start: b - start for a, b in facts.groups.items() if start <= a < b <= end}
-    _texts[text] = view
-    return text
+    view._group_source = (facts, lambda pos: pos - start, lambda a, b: start <= a < b <= end)
+    return Source(view)

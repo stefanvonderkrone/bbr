@@ -15,9 +15,10 @@ from source_lines import zig_files, line_facts
 def inclusive(facts, expression):
     """The root must add one, or use the maxInt overflow guard."""
     def text(node):
-        return "".join(facts.text(node).split())
+        return "".join(facts.text(facts.unwrap(node)).split())
 
     def plus_one(node, operand=None):
+        node = facts.unwrap(node)
         if node["tag"] != "add":
             return False
         left, right = text(facts.ref(node["lhs"])), text(facts.ref(node["rhs"]))
@@ -26,15 +27,16 @@ def inclusive(facts, expression):
 
     if expression is None:
         return False
+    expression = facts.unwrap(expression)
     if plus_one(expression):
         return True
     branch = expression.get("conditional")
     if not branch or "otherwise" not in branch:
         return False
-    condition = facts.ref(branch["condition"])
+    condition = facts.unwrap(facts.ref(branch["condition"]))
     if condition["tag"] != "equal_equal":
         return False
-    operands = facts.ref(condition["lhs"]), facts.ref(condition["rhs"])
+    operands = facts.unwrap(facts.ref(condition["lhs"])), facts.unwrap(facts.ref(condition["rhs"]))
     for operand, maximum in (operands, operands[::-1]):
         call = maximum.get("call", {})
         if (operand["tag"] in ("identifier", "field_access")
@@ -78,6 +80,17 @@ def named_limit(facts, position, name):
     return facts.ref(variable["init"]) if variable["constant"] and "init" in variable else None
 
 
+def resolve(facts, expression):
+    seen = set()
+    expression = facts.unwrap(expression)
+    while expression is not None and expression["tag"] == "identifier":
+        if expression["id"] in seen:
+            return None
+        seen.add(expression["id"])
+        expression = facts.unwrap(named_limit(facts, expression["span"]["start"], facts.text(expression)))
+    return expression
+
+
 def violations(root):
     for path, lines in zig_files(root, ("src",), literals=False):
         facts = line_facts(lines)
@@ -86,23 +99,29 @@ def violations(root):
             call = node["call"]
             if node["in_test"] or call["chain"][-1] not in ("readFileAlloc", "allocRemaining"):
                 continue
-            if len(call["chain"]) < 2 and not call["callee"].startswith("."):
+            if len(call["chain"]) < 2 and not facts.text(call["callee"]).startswith("."):
                 continue
             source = facts.text(node)
             if re.search(r"\b(?:testing|std\s*\.\s*testing)\s*\.\s*(?:io|allocator)\b", source):
                 continue
-            for limit in calls:
-                limited = limit["call"]
-                if limited["chain"][-1] != "limited" or not limited["args"]:
-                    continue
-                if not node["span"]["start"] < limit["span"]["start"] < limit["span"]["end"] < node["span"]["end"]:
-                    continue
-                expression = facts.ref(limited["args"][0])
-                if expression["tag"] == "identifier":
-                    expression = named_limit(facts, node["span"]["start"], facts.text(expression))
+            if not call["args"]:
+                continue
+            argument = facts.unwrap(facts.ref(call["args"][-1]))
+            indirect = argument["tag"] == "identifier"
+            original_name = facts.text(argument)
+            argument = resolve(facts, argument)
+            bounded = [limit for limit in calls if argument is not None
+                       and limit["call"]["chain"][-1] == "limited" and limit["call"]["args"]
+                       and argument["span"]["start"] <= limit["span"]["start"]
+                       and limit["span"]["end"] <= argument["span"]["end"]]
+            number = call["accesses"][-1]["line"]
+            if indirect and not bounded and (argument is None or argument["tag"] != "enum_literal"):
+                yield (f"{path}:{number}: bounded read has unresolved limit indirection `{original_name}`. "
+                       "Resolve it to a const .limited(max_bytes + 1) before this call.")
+                continue
+            for limit in bounded:
+                expression = resolve(facts, facts.ref(limit["call"]["args"][0]))
                 if not inclusive(facts, expression):
-                    position = node["span"]["start"] + call["callee"].rfind(".")
-                    number = facts.source.count("\n", 0, position) + 1
                     yield (
                         f"{path}:{number}: bounded read has no inclusive byte limit. "
                         "Pass .limited(max_bytes + 1). A named limit must add 1 before this call. "

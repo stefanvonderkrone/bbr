@@ -52,7 +52,7 @@ def functions(text):
 
 def container_body(text, name):
     for node in sorted(for_source(text).select("container"), key=lambda node: node["span"]["start"]):
-        if node["container"] == name and node.get("boundary_owner"):
+        if node["container"] == name and node.get("boundary_owner") and not node["in_test"]:
             return node["span"]["start"], node["span"]["end"]
     return -1, -1
 
@@ -90,7 +90,7 @@ def violations(root):
                 counts = seen[name]
                 counts[key] = counts.get(key, 0) + 1
                 if key not in allowed or counts[key] > 1:
-                    position = node["span"]["start"] + (call["callee"].rfind(chain[0]) if len(chain) == 1 else call["callee"].rfind(".", 0, call["callee"].rfind(chain[0])))
+                    position = call["members"][-1]["start"] if len(chain) == 1 else call["accesses"][-2]["start"]
                     yield (f"{path}:{line_of(position)}: {owner} adds an unreviewed {name.lower()} call. "
                            f"{fix} Add an entry with its reason to {name} in tools/check_tui_boundaries.py only after review.")
 
