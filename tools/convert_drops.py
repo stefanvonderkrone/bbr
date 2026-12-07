@@ -51,7 +51,7 @@ BUILD_COPY = ROOT / ".convert_drops_build.zig"
 sys.path.insert(0, str(ROOT / "tools"))
 
 import check_diagnostics  # noqa: E402
-from source_lines import zig_code_without_literals  # noqa: E402
+from zig_facts import for_source  # noqa: E402
 
 GROUPS = ("oom-block", "return-error", "unreachable", "fallback", "empty")
 OOM_WORDS = re.compile(r"\.out_of_memory\b|OutOfMemory|out of memory|\bOOM\b", re.IGNORECASE)
@@ -256,6 +256,7 @@ class Site:
     names: list = field(default_factory=list)
     reason: str | None = None
     legacy_key: str | None = None
+    catch_key: str | None = None
 
     def text(self, original):
         if self.state == "pending":
@@ -270,12 +271,12 @@ class Site:
 
 def find_sites(path, text):
     masked = mask(text)
-    production = {number for number, _ in check_diagnostics.production(zig_code_without_literals(text))}
+    tests = [node["span"] for node in for_source(text).tests]
     sites = []
     candidates = []
     edits = []
     ordinals = collections.Counter()
-    for match in re.finditer(r"\bcatch\b", masked):
+    for ordinal, match in enumerate(re.finditer(r"\bcatch\b", masked), 1):
         drop = check_diagnostics.CAUSE_DROP.match(masked, match.start())
         wrapped = re.match(
             r"\s*\|err\|\s*switch\s*\(\s*err\s*\)\s*\{\s*"
@@ -285,7 +286,7 @@ def find_sites(path, text):
         if not drop and not wrapped:
             continue
         line = masked.count("\n", 0, match.start()) + 1
-        if line not in production:
+        if any(span["start"] <= match.start() < span["end"] for span in tests):
             continue
         begin, end, problem = handler_span(masked, match.end() + (wrapped.end() if wrapped else 0))
         handler = text[begin:end]
@@ -297,12 +298,12 @@ def find_sites(path, text):
             end += closing.end()
         if problem is None and chained(masked, match.start()):
             problem = "chained catch"
-        candidates.append((match, line, end, handler, problem, wrapped))
+        candidates.append((match, line, end, handler, problem, wrapped, ordinal))
     # Hash unwrapped contexts, including converted catches on the same line.
     context_text = text
     for start, end, replacement in sorted(edits, reverse=True):
         context_text = context_text[:start] + replacement + context_text[end:]
-    for match, line, end, handler, problem, wrapped in candidates:
+    for match, line, end, handler, problem, wrapped, ordinal in candidates:
         context_start = match.start() + sum(len(value) - (b - a) for a, b, value in edits if b <= match.start())
         context_end = end + sum(len(value) - (b - a) for a, b, value in edits if b <= end)
         first = context_text.rfind("\n", 0, context_start) + 1
@@ -313,9 +314,13 @@ def find_sites(path, text):
         ordinals[digest] += 1
         if wrapped:
             continue
+        raw_first = text.rfind("\n", 0, match.start()) + 1
+        raw_last = text.find("\n", end)
+        raw_context = " ".join(text[raw_first:raw_last if raw_last >= 0 else len(text)].split())
+        raw_digest = hashlib.sha1(raw_context.encode()).hexdigest()[:12]
         sites.append(
             Site(path, f"{path}:site:{digest}:{ordinals[digest]}", line, match.start(), end, handler, group_of(handler), problem,
-                 legacy_key=f"{path}:{digest}:{ordinals[digest]}")
+                 legacy_key=f"{path}:{digest}:{ordinals[digest]}", catch_key=f"{path}:catch:{ordinal}:{raw_digest}")
         )
     return sites
 
@@ -575,9 +580,9 @@ def main():
     for path in check_diagnostics.counts(ROOT, check_diagnostics.cause_drops):
         sites += find_sites(path, (ROOT / path).read_text(encoding="utf-8"))
     for site in sites:
-        # Keep prior reverted outcomes when importing the old text-based keys.
-        if site.key not in state and (state.get(site.legacy_key) or {}).get("state") == "reverted":
-            state[site.key] = state.pop(site.legacy_key)
+        for old_key in (site.catch_key, site.legacy_key):
+            if site.key not in state and old_key in state:
+                state[site.key] = state.pop(old_key)
     if args.list:
         for site in sites:
             note = site.problem or (state.get(site.key) or {}).get("reason") or ""

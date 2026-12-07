@@ -1,4 +1,5 @@
 from pathlib import Path
+import hashlib
 import os
 import shutil
 import subprocess
@@ -14,6 +15,28 @@ from zig_facts import executable
 
 
 class ConvertDropsTest(unittest.TestCase):
+    def test_4825056201_catch_format_outcomes_survive_migration(self):
+        source = "fn f() void {\nknown() catch |err| return err;\nwork() catch {};\n}\n"
+        path = "src/example.zig"
+        digest = hashlib.sha1(b"work() catch {};").hexdigest()[:12]
+        old_key = f"{path}:catch:2:{digest}"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / path).write_text(source)
+            with patch.object(converter, "ROOT", root), \
+                    patch.object(converter, "STATE", root / "state.json"), \
+                    patch.object(converter, "load_state", return_value={old_key: {"state": "reverted"}}), \
+                    patch.object(converter, "analyze", return_value=(0, "")), \
+                    patch.object(converter, "write_state"), \
+                    patch.object(sys, "argv", ["convert_drops.py", "--group", "empty"]), \
+                    patch.object(converter, "converge") as converge:
+                self.assertEqual(converter.main(), 0)
+                converge.assert_not_called()
+                with patch.object(sys, "argv", ["convert_drops.py", "--group", "empty", "--retry"]):
+                    self.assertEqual(converter.main(), 0)
+                    converge.assert_called_once()
+
     def test_formatted_converted_prongs_still_count_as_twins(self):
         source = "fn f() void {\nwork() catch {};\nwork() catch {};\n}\n"
         before = converter.find_sites("src/example.zig", source)
