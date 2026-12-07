@@ -34,6 +34,7 @@ const Node = struct {
     conditional: ?Conditional = null,
     owner_fn: ?[]const u8 = null,
     owner_container: ?[]const u8 = null,
+    container_level: ?bool = null,
     block: ?Span = null,
     in_test: bool = false,
 };
@@ -310,6 +311,7 @@ const Parser = struct {
                     block_size = size;
                 }
             }
+            if (n.variable != null) n.container_level = container_size < block_size or n.block == null;
         }
         var tokens: std.ArrayList(Token) = .empty;
         var groups: std.ArrayList(Group) = .empty;

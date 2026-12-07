@@ -109,6 +109,19 @@ class ReadLimitsTest(unittest.TestCase):
     def test_identifier_named_test_is_not_production(self):
         self.assertEqual(self.check("test smoke { r.allocRemaining(a, .limited(n)); }").returncode, 0)
 
+    def test_multiline_const_initializer_keeps_its_root_operator(self):
+        for expression, code in (("n\n + 1", 0), ("n\n orelse m + 1", 1)):
+            result = self.check("fn read() void {\nconst limit =\n" + expression +
+                                ";\nr.allocRemaining(a, .limited(limit));\n}")
+            self.assertEqual(result.returncode, code, result.stderr)
+
+    def test_container_limits_do_not_leak_between_sibling_containers(self):
+        result = self.check(
+            "const A = struct { const limit = n + 1; };\n"
+            "const B = struct { const limit = n; fn read() void { r.allocRemaining(a, .limited(limit)); } };"
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
