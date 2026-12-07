@@ -27,6 +27,10 @@ def zig_code_without_literals(text):
 
 
 def _code(facts, *, literals, comments=False):
+    if "\r\n" in facts.source:
+        edits = [(index, index + 1, "") for index, char in enumerate(facts.source)
+                 if char == "\r" and facts.source[index:index + 2] == "\r\n"]
+        facts = remap(facts, facts.source.replace("\r\n", "\n"), edits)
     edits = []
     raw = facts.source
     for token in facts.tokens:

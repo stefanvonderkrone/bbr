@@ -99,6 +99,14 @@ class ZigFactsTest(unittest.TestCase):
                 self.assertEqual(list(check_tui_boundaries.violations(root)), [])
                 self.assertEqual(run.call_count, 1)
 
+    def test_crlf_views_keep_ast_offsets_and_original_line_numbers(self):
+        source = "// é\r\nfn f() void {\r\n task.await(io) catch {};\r\n}\r\n"
+        lines = zig_code_without_literals(source)
+        text, _ = check_diagnostics.joined(production(lines))
+        function = next(function_bodies(text))
+        self.assertEqual(text[function[1]:function[2]], "{\n task.await(io) catch {};\n}")
+        self.assertEqual(list(check_diagnostics.unnamed_cancellation_catches(production(lines))), [3])
+
 
 if __name__ == "__main__":
     unittest.main()
