@@ -29,11 +29,12 @@ Run from the repository root:
     convert_drops.py --site PATH:LINE    convert one drop
     convert_drops.py --verify REV        fail unless each change since REV only wraps a handler
 
-The state file records each outcome by a key of path, site text, and ordinal,
+The state file records each outcome by path and ordinal among all catch keywords,
 so a rerun skips a reverted site unless --retry is given.
 """
 
 import argparse
+from bisect import bisect_left
 import collections
 import hashlib
 import json
@@ -254,6 +255,7 @@ class Site:
     state: str = "original"
     names: list = field(default_factory=list)
     reason: str | None = None
+    legacy_key: str | None = None
 
     def text(self, original):
         if self.state == "pending":
@@ -271,7 +273,9 @@ def find_sites(path, text):
     production = {number for number, _ in check_diagnostics.production(zig_code_without_literals(text))}
     sites = []
     ordinals = collections.Counter()
-    for match in check_diagnostics.CAUSE_DROP.finditer(masked):
+    for ordinal, match in enumerate(re.finditer(r"\bcatch\b", masked), 1):
+        if not check_diagnostics.CAUSE_DROP.match(masked, match.start()):
+            continue
         line = masked.count("\n", 0, match.start()) + 1
         if line not in production:
             continue
@@ -285,7 +289,8 @@ def find_sites(path, text):
         digest = hashlib.sha1(context.encode()).hexdigest()[:12]
         ordinals[digest] += 1
         sites.append(
-            Site(path, f"{path}:{digest}:{ordinals[digest]}", line, match.start(), end, handler, group_of(handler), problem)
+            Site(path, f"{path}:catch:{ordinal}", line, match.start(), end, handler, group_of(handler), problem,
+                 legacy_key=f"{path}:{digest}:{ordinals[digest]}")
         )
     return sites
 
@@ -463,43 +468,58 @@ def verify(revision):
     """Fail unless each Zig change since `revision` only wraps an old handler in a checked switch.
 
     The token stream of each file may gain `|err| switch (err) { error.A, ... =>`
-    right after a `catch`, and `}` or `, }` after the handler. Any other token
-    change fails.
+    right after a `catch`, and `}` or `, }` at the original handler boundary.
+    The handler parser rejects complex expressions that it cannot bound.
+    Any other token change fails.
     """
-    changed = subprocess.run(["git", "diff", "--name-only", "--diff-filter=M", revision, "--", "src"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60)
-    added = subprocess.run(["git", "diff", "--name-only", "--diff-filter=AD", revision, "--", "src"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60)
+    changed = subprocess.run(["git", "diff", "--no-renames", "--name-only", "--diff-filter=M", revision, "--", "src"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60)
+    added = subprocess.run(["git", "diff", "--no-renames", "--name-only", "--diff-filter=AD", revision, "--", "src"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60)
     failures = 0
     for path in added.stdout.split():
         failures += 1
-        print(f"{path}: added or deleted since {revision}. A conversion only wraps handlers in existing files.", file=sys.stderr)
+        print(f"{path}: added or deleted since {revision}. Keep each file at its original path. A conversion only wraps handlers in existing files.", file=sys.stderr)
     for path in changed.stdout.split():
-        old = TOKEN.findall(subprocess.run(["git", "show", f"{revision}:{path}"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60).stdout)
+        original = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60).stdout
+        old_matches = list(TOKEN.finditer(original))
+        old = [match[0] for match in old_matches]
+        offsets = [match.start() for match in old_matches]
+        masked = mask(original)
         new = TOKEN.findall((ROOT / path).read_text(encoding="utf-8"))
         i = j = opened = closed = 0
+        boundaries = []
         while i < len(old) or j < len(new):
+            if boundaries and i == boundaries[-1]:
+                width = 2 if new[j:j + 2] == [",", "}"] else 1 if new[j:j + 1] == ["}"] else 0
+                if width:
+                    j += width
+                    closed += 1
+                    boundaries.pop()
+                    continue
+                failures += 1
+                print(f"{path}: switch does not close at the original handler boundary. Close it immediately after the old handler.", file=sys.stderr)
+                break
             if i < len(old) and j < len(new) and old[i] == new[j]:
                 i += 1
                 j += 1
                 continue
             ahead = " ".join(new[j : j + 64]) + " "
             opening = OPENING.match(ahead)
-            if opening and old[i - 1] == "catch":
+            if opening and i > 0 and old[i - 1] == "catch":
+                _, end, problem = handler_span(masked, old_matches[i - 1].end())
+                if problem:
+                    failures += 1
+                    print(f"{path}: cannot verify handler boundary: {problem}. Leave this handler unchanged and review it by hand.", file=sys.stderr)
+                    break
+                boundaries.append(bisect_left(offsets, end))
                 j += opening[0].count(" ")
                 opened += 1
-            elif new[j : j + 2] == [",", "}"] or (new[j : j + 2] == ["}", ","] and old[i - 1] == ","):
-                # After a matched `,`, an inserted `} ,` is the same change as `, }` before it.
-                j += 2
-                closed += 1
-            elif new[j : j + 1] == ["}"]:
-                j += 1
-                closed += 1
             else:
                 failures += 1
-                print(f"{path}: token {i} {' '.join(old[i - 8 : i + 8])!r} became {' '.join(new[j - 8 : j + 8])!r}", file=sys.stderr)
+                print(f"{path}: token {i} {' '.join(old[i - 8 : i + 8])!r} became {' '.join(new[j - 8 : j + 8])!r}. Keep the old handler tokens and close the switch at the original handler boundary.", file=sys.stderr)
                 break
         if opened != closed:
             failures += 1
-            print(f"{path}: {opened} switches opened, {closed} closed", file=sys.stderr)
+            print(f"{path}: {opened} switches opened, {closed} closed. Close each switch at the original handler boundary.", file=sys.stderr)
         print(f"{path}: {opened} handlers wrapped")
     return 1 if failures else 0
 
@@ -529,6 +549,10 @@ def main():
     sites = []
     for path in check_diagnostics.counts(ROOT, check_diagnostics.cause_drops):
         sites += find_sites(path, (ROOT / path).read_text(encoding="utf-8"))
+    for site in sites:
+        # Keep prior reverted outcomes when importing the old text-based keys.
+        if site.key not in state and (state.get(site.legacy_key) or {}).get("state") == "reverted":
+            state[site.key] = state.pop(site.legacy_key)
     if args.list:
         for site in sites:
             note = site.problem or (state.get(site.key) or {}).get("reason") or ""
@@ -562,24 +586,19 @@ def main():
     try:
         converge(files, selected, args.max_names, lambda message: print(message, file=sys.stderr))
         files.render()
+        changed = [path for path, items in files.sites.items() if any(site.state == "resolved" for site in items)]
+        if changed:
+            subprocess.run(["zig", "fmt", *changed], cwd=ROOT, check=True, timeout=300)
+        code, output = analyze()
+        if code != 0:
+            print(output[-4000:], file=sys.stderr)
+            raise SystemExit("analysis fails after the conversion. The converted files are restored")
     except BaseException:
         files.restore()
         raise
-    changed = [path for path, items in files.sites.items() if any(site.state == "resolved" for site in items)]
-    if changed:
-        subprocess.run(["zig", "fmt", *changed], cwd=ROOT, check=True, timeout=300)
-    code, output = analyze()
-    if code != 0:
-        print(output[-4000:], file=sys.stderr)
-        files.restore()
-        raise SystemExit("analysis fails after the conversion. The converted files are restored")
 
     for site in selected:
-        key = site.key
-        # A converted site leaves the drop list, so a later twin with the same text gets its key.
-        if site.state == "resolved" and (state.get(key) or {}).get("state") == "resolved":
-            key = f"{key}@{site.line}"
-        state[key] = {
+        state[site.key] = {
             "path": site.path,
             "line": site.line,
             "group": site.group,
