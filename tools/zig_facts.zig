@@ -91,7 +91,7 @@ const Parser = struct {
                 try p.chain(data[0], result);
                 try result.append(p.a, p.tree.tokenSlice(data[1]));
             },
-            .identifier, .enum_literal => try result.append(p.a, p.text(node)),
+            .identifier, .enum_literal => try result.append(p.a, p.tree.tokenSlice(p.tree.nodeMainToken(node))),
             else => try result.append(p.a, p.text(node)),
         }
     }

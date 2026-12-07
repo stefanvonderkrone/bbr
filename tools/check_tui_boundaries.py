@@ -10,8 +10,10 @@ from pathlib import Path
 import re
 import sys
 
-from check_diagnostics import function_bodies, handler_end, joined, production
+from check_diagnostics import function_bodies, joined, production
 from source_lines import zig_files
+from source_lines import line_facts
+from zig_facts import for_source
 
 PRESENTATION = "src/tui/presentation.zig"
 PROJECTIONS = {
@@ -29,9 +31,9 @@ HOLDS = {
     (PRESENTATION, "testCacheSession"): "a test fixture holds an inactive File to exercise cache eviction",
 }
 CALLS = (
-    (re.compile(r"\bprojectRanges\s*\("), PROJECTIONS, "PROJECTIONS",
+    (("projectRanges",), PROJECTIONS, "PROJECTIONS",
      "Use the existing range projection boundary. A frequent path must not add a full projection."),
-    (re.compile(r"\.\s*enrichment\s*\.\s*hold\s*\("), HOLDS, "HOLDS",
+    (("enrichment", "hold"), HOLDS, "HOLDS",
      "A scan hold must use needsScanHold, directly or through reviewSearchHolds or enriched.hold. "
      "A Preview hold protects only the shown File."),
 )
@@ -49,36 +51,42 @@ def functions(text):
 
 
 def container_body(text, name):
-    match = re.search(r"\bconst\s+" + name + r"\s*=\s*(?:struct|union\(enum\))\s*\{", text)
-    if match:
-        start = match.end() - 1
-        return start, handler_end(text, start)
+    for node in for_source(text).select("container"):
+        if node["container"] == name:
+            return node["span"]["start"], node["span"]["end"]
     return -1, -1
 
 
 def violations(root):
     # This is a direct-import check, not a walk through the import graph.
     for path, lines in zig_files(root, (PRESENTATION,), literals=True):
-        text, line_of = joined(production(lines))
-        for match in re.finditer(r'@import\s*\(\s*"(?:vaxis|(?:[^"]*/)?theme\.zig)"\s*\)', text):
-            yield f"{path}:{line_of(match.start())}: Presentation imports terminal paint code. Remove this import. Pass ThemeId, not Theme or vaxis, to Presentation so state stays independent of terminal paint."
+        facts = line_facts(lines)
+        for node in facts.select("builtin"):
+            if node["builtin"] != "@import" or node["in_test"] or len(node["args"]) != 1:
+                continue
+            imported = facts.text(facts.ref(node["args"][0])).strip('"')
+            if imported == "vaxis" or imported.split("/")[-1] == "theme.zig":
+                yield f"{path}:{node['span']['line']}: Presentation imports terminal paint code. Remove this import. Pass ThemeId, not Theme or vaxis, to Presentation so state stays independent of terminal paint."
 
     seen = {name: {} for _, _, name, _ in CALLS}
     for path, lines in zig_files(root, ("src/tui",), literals=False):
         if path.name.endswith("_test.zig"):
             continue
         text, line_of = joined(production(lines))
+        facts = for_source(text)
         spans = list(functions(text))
-        for pattern, allowed, name, fix in CALLS:
-            for match in pattern.finditer(text):
-                if re.search(r"\bfn\s+$", text[:match.start()]):
+        for chain, allowed, name, fix in CALLS:
+            for node in facts.select("call"):
+                call = node["call"]
+                if node["in_test"] or tuple(call["chain"][-len(chain):]) != chain:
                     continue
-                owner = next((fn for fn, start, _, end in reversed(spans) if start <= match.start() < end), None)
+                owner = node.get("owner_fn")
                 key = (path.as_posix(), owner)
                 counts = seen[name]
                 counts[key] = counts.get(key, 0) + 1
                 if key not in allowed or counts[key] > 1:
-                    yield (f"{path}:{line_of(match.start())}: {owner} adds an unreviewed {name.lower()} call. "
+                    position = node["span"]["start"] + (call["callee"].rfind(chain[0]) if len(chain) == 1 else call["callee"].rfind(".", 0, call["callee"].rfind(chain[0])))
+                    yield (f"{path}:{line_of(position)}: {owner} adds an unreviewed {name.lower()} call. "
                            f"{fix} Add an entry with its reason to {name} in tools/check_tui_boundaries.py only after review.")
 
         line_owner = container_body(text, "LineOwner") if path.name == "frame.zig" else (-1, -1)
