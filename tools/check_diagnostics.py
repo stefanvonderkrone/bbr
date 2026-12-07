@@ -116,7 +116,7 @@ def handler_end(text, start):
 def switch_spans(handler, name):
     """The `(start, end)` of the body of each `switch (name) { ... }` in `handler`."""
     facts = for_source(handler)
-    for node in facts.select("switch_expr"):
+    for node in sorted(facts.select("switch_expr"), key=lambda node: node["span"]["start"]):
         switch = node["switch_expr"]
         if facts.text(facts.ref(switch["operand"])).strip() == name:
             slice_source(handler, switch["body"]["start"] + 1, switch["body"]["end"] - 1)
@@ -528,6 +528,8 @@ def unnamed_cancellation_catches(lines):
         if node["in_test"]:
             continue
         lhs = facts.ref(node["lhs"])
+        while lhs["tag"] == "grouped_expression":
+            lhs = facts.ref(lhs["lhs"])
         call = lhs.get("call")
         if not call or call["chain"][-1] not in ("sleep", "await"):
             continue

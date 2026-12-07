@@ -53,7 +53,7 @@ def violations(root):
                 container = node.get("owner_container", f"the file struct of {relative.name}")
                 if (relative, container) not in FRAME_OWNERS:
                     yield f"{relative}:{node['span']['line']}: the field `{field['name']}` of `{container}` holds a `Nav`. {FIX}"
-                    reported.append((node["span"]["start"], node["span"]["end"]))
+                reported.append((node["span"]["start"], node["span"]["end"]))
 
 
 def main():

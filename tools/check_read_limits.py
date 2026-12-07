@@ -18,8 +18,11 @@ def inclusive(facts, expression):
         return "".join(facts.text(node).split())
 
     def plus_one(node, operand=None):
-        return (node["tag"] == "add" and text(facts.ref(node["rhs"])) == "1"
-                and (operand is None or text(facts.ref(node["lhs"])) == operand))
+        if node["tag"] != "add":
+            return False
+        left, right = text(facts.ref(node["lhs"])), text(facts.ref(node["rhs"]))
+        return ((right == "1" and (operand is None or left == operand))
+                or (left == "1" and (operand is None or right == operand)))
 
     if expression is None:
         return False
@@ -31,13 +34,16 @@ def inclusive(facts, expression):
     condition = facts.ref(branch["condition"])
     if condition["tag"] != "equal_equal":
         return False
-    operand, maximum = facts.ref(condition["lhs"]), facts.ref(condition["rhs"])
-    call = maximum.get("call", {})
-    return (operand["tag"] in ("identifier", "field_access")
-            and call.get("chain") == ["std", "math", "maxInt"]
-            and len(call["args"]) == 1 and text(facts.ref(call["args"][0])) == "usize"
-            and text(facts.ref(branch["then"])) == text(operand)
-            and plus_one(facts.ref(branch["otherwise"]), text(operand)))
+    operands = facts.ref(condition["lhs"]), facts.ref(condition["rhs"])
+    for operand, maximum in (operands, operands[::-1]):
+        call = maximum.get("call", {})
+        if (operand["tag"] in ("identifier", "field_access")
+                and call.get("chain") == ["std", "math", "maxInt"]
+                and len(call["args"]) == 1 and text(facts.ref(call["args"][0])) == "usize"
+                and text(facts.ref(branch["then"])) == text(operand)
+                and plus_one(facts.ref(branch["otherwise"]), text(operand))):
+            return True
+    return False
 
 
 def named_limit(facts, position, name):

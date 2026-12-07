@@ -51,8 +51,8 @@ def functions(text):
 
 
 def container_body(text, name):
-    for node in for_source(text).select("container"):
-        if node["container"] == name:
+    for node in sorted(for_source(text).select("container"), key=lambda node: node["span"]["start"]):
+        if node["container"] == name and node.get("boundary_owner"):
             return node["span"]["start"], node["span"]["end"]
     return -1, -1
 
@@ -82,6 +82,8 @@ def violations(root):
             for node in facts.select("call"):
                 call = node["call"]
                 if node["in_test"] or tuple(call["chain"][-len(chain):]) != chain:
+                    continue
+                if len(chain) > 1 and len(call["chain"]) <= len(chain):
                     continue
                 owner = node.get("owner_fn")
                 key = (path.as_posix(), owner)

@@ -142,23 +142,29 @@ def literal_origin_violations(relative, lines, span):
     return found
 
 
-def outside_helpers(lines, helpers, span):
+def outside_helpers(lines, helpers):
     """Each line number outside the bodies of the helper functions.
 
-    A helper is a method of Presentation, so a function of the same name in
-    another struct is not one.
+    Only direct methods of a file-level container count here. The caller
+    restricts the exemption to the Presentation span when it checks that file.
     """
     excluded = set()
-    for node in line_facts(lines).functions:
+    facts = line_facts(lines)
+    containers = facts.select("container")
+    for node in facts.functions:
         fn = node["function"]
-        if node.get("owner_container") == "Presentation" and helpers.match(f"fn {fn['name']}("):
+        owners = [container for container in containers if container["span"]["start"] <= node["span"]["start"]
+                  and node["span"]["end"] <= container["span"]["end"]]
+        if (len(owners) == 1 and not node.get("owner_fn") and not node.get("block")
+                and not node["in_test"] and helpers.match(f"fn {fn['name']}(")):
             excluded.update(range(node["span"]["line"], fn["body"]["end_line"] + 1))
     yield from (number for number in range(1, len(lines) + 1) if number not in excluded)
 
 
 def matches(lines, helpers, pattern, numbers, span):
     """The line and the column of each match in the text of `numbers` outside the helpers, joined across lines."""
-    kept = set(outside_helpers(lines, helpers, span)) & numbers
+    outside = set(outside_helpers(lines, helpers))
+    kept = {number for number in numbers if number in outside or not span[0] < number <= span[1] + 1}
     text = "\n".join(line if number in kept else "" for number, line in enumerate(lines, 1))
     for match in pattern.finditer(text):
         start = match.start("name")
@@ -171,6 +177,7 @@ def violations(root):
         # Test blocks and their free helpers do not override a production event.
         span = presentation_span(lines) if relative.name == "presentation.zig" else (0, len(lines) - 1)
         if span is None:
+            found.append((str(relative), 1, f"{relative}:1: {MISSING_MESSAGE}"))
             continue
         for index in range(span[0], span[1] + 1):
             code, _, comment = lines[index].partition("//")
@@ -184,7 +191,9 @@ def violations(root):
     for relative, lines in zig_files(root, SOURCES, literals=False):
         span = presentation_span(lines)
         if span is None:
-            found.append((str(relative), 1, f"{relative}:1: {MISSING_MESSAGE}"))
+            missing = (str(relative), 1, f"{relative}:1: {MISSING_MESSAGE}")
+            if missing not in found:
+                found.append(missing)
             continue
         found.extend(literal_origin_violations(relative, lines, span))
         everywhere = set(range(1, len(lines) + 1))
