@@ -72,13 +72,8 @@ def register_joined(lines, text):
     remap(facts, text, edits)
 
 
-def block_end(source, start, opening="(", closing=")"):
+def group_end(source, start):
     return for_source(source).groups.get(start, len(source))
-
-
-def test_blocks(source):
-    for node in for_source(source).tests:
-        yield node["span"]["start"], node["span"]["end"]
 
 
 def function_bodies(text):

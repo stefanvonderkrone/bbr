@@ -17,7 +17,7 @@ from typing import Callable, NamedTuple
 
 import count_baseline
 from source_lines import zig_files
-from source_lines import production, function_bodies, register_joined, block_end as group_end
+from source_lines import production, function_bodies, register_joined, group_end
 from zig_facts import for_source
 
 

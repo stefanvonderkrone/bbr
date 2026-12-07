@@ -5,40 +5,34 @@ An unreferenced test can compile in its file but never run in the test gate.
 """
 
 from pathlib import Path
-import re
 import sys
 
 from source_lines import zig_files
-from source_lines import test_blocks
+from source_lines import line_facts
 
 ROOTS = ("src/root.zig", "src/main.zig")
-IMPORT = re.compile(r'_\s*=\s*@import\s*\(\s*"([^"]+\.zig)"\s*\)')
 
 
 def violations(root):
-    raw = dict(zig_files(root, ("src",), literals=True))
-    masked = dict(zig_files(root, ("src",), literals=False))
     graph = {}
     has_tests = set()
-    for path, lines in masked.items():
-        source = "\n".join(lines)
-        spans = list(test_blocks(source))
-        if spans:
+    for path, lines in zig_files(root, ("src",), literals=True):
+        facts = line_facts(lines)
+        if facts.tests:
             has_tests.add(path)
-        # Literal masking changes columns, but keeps line numbers.
-        original = "\n".join(raw[path])
-        import_lines = {
-            source.count("\n", 0, match.start())
-            for match in re.finditer(r'_\s*=\s*@import\s*\(\s*""\s*\)', source)
-        }
-        selected = set()
-        for start, end in spans:
-            selected.update(range(source.count("\n", 0, start), source.count("\n", 0, end) + 1))
         imports = []
-        for match in IMPORT.finditer(original):
-            number = original.count("\n", 0, match.start())
-            if number in selected and number in import_lines:
-                imports.append((root / path.parent / match[1]).resolve().relative_to(root.resolve()))
+        for node in facts.select(tag="assign"):
+            if not node["in_test"] or facts.text(facts.ref(node["lhs"])).strip() != "_":
+                continue
+            rhs = facts.ref(node["rhs"])
+            if rhs.get("builtin") != "@import" or len(rhs["args"]) != 1:
+                continue
+            argument = facts.ref(rhs["args"][0])
+            if argument["tag"] != "string_literal":
+                continue
+            imported = facts.text(argument)[1:-1]
+            if imported.endswith(".zig"):
+                imports.append((root / path.parent / imported).resolve().relative_to(root.resolve()))
         graph[path] = imports
     reached = set()
     pending = [Path(name) for name in ROOTS]

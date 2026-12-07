@@ -8,7 +8,12 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from source_lines import block_end, test_blocks, zig_code, zig_code_without_literals, zig_files  # noqa: E402
+from source_lines import group_end, zig_code, zig_code_without_literals, zig_files  # noqa: E402
+from zig_facts import for_source
+
+
+def test_spans(source):
+    return [(node["span"]["start"], node["span"]["end"]) for node in for_source(source).tests]
 
 
 class ZigCodeTest(unittest.TestCase):
@@ -52,22 +57,22 @@ class ZigCodeWithoutLiteralsTest(unittest.TestCase):
                              [(Path("fixture.zig"), ['call(""); // "reason" { }'])])
 
     def test_balanced_call_stops_before_the_next_call(self):
-        self.assertEqual(block_end("f(g(), .{}) next()", 1), 11)
+        self.assertEqual(group_end("f(g(), .{}) next()", 1), 11)
 
     def test_test_blocks_cover_multiline_and_nested_declarations(self):
         source = 'const S = struct {\ntest\n""\n{ f(.{}); }\n};\ntest { g(); }'
-        spans = list(test_blocks(source))
+        spans = test_spans(source)
         self.assertEqual([source[start:end] for start, end in spans], ['test\n""\n{ f(.{}); }', 'test { g(); }'])
 
     def test_all_test_name_forms_have_complete_spans(self):
         for declaration in ('test {}', 'test "" {}', "test smoke {}"):
             with self.subTest(declaration=declaration):
-                self.assertEqual(list(test_blocks(declaration)), [(0, len(declaration))])
+                self.assertEqual(test_spans(declaration), [(0, len(declaration))])
 
     def test_a_name_that_starts_with_test_is_not_a_test_block(self):
         for source in ("fn f() testResult { g(); }", "const testing_x = T{};", 'test"" { g(); }'):
             with self.subTest(source=source):
-                spans = list(test_blocks(source))
+                spans = test_spans(source)
                 self.assertEqual(bool(spans), source.startswith('test""'))
 
     def test_literals_are_emptied_and_code_stays(self):
