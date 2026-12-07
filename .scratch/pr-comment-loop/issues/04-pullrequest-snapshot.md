@@ -97,3 +97,7 @@ Commits on the branch `pullrequest-snapshot`:
 - `0b015e90` api: share the Thread places and the Comment block of list-comments
 - `ed5fe9c4` api: add get-pull-request-snapshot
 - `1a125d10` api: record an incomplete snapshot once and name REPO in the recipe
+
+## Comments
+
+On 2026-12-07 the user decided to keep the current behavior after a failed details read. The snapshot then marks the Threads as incomplete. The verb skips the Comment reads, because the ScopeState of a Comment needs the SourceCommit.
