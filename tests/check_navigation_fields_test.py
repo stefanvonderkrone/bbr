@@ -89,6 +89,27 @@ class NavigationFieldsTest(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn(":6: the field `saved`", found[0])
 
+    def test_a_final_split_parameter_does_not_absorb_later_fields(self):
+        found = self.check(
+            "// zig fmt: off\nfn draw(\n nav:\n Nav\n) void { _ = nav; }\n"
+            "// zig fmt: on\nconst Kept = struct {\n saved: Nav,\n};\n"
+        )
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(":8: the field `saved`", found[0])
+
+    def test_callbacks_do_not_exempt_enclosing_stored_types(self):
+        for field in (
+            "saved: struct { nav: Nav, callback: *const fn () void, },",
+            "saved: Pair(Nav, *const fn () void),",
+        ):
+            with self.subTest(field=field):
+                found = self.check("const Kept = struct {\n" + field + "\n};\n")
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("the field `saved`", found[0])
+        self.assertEqual(self.check(
+            "const Kept = struct {\n callback: ?*const fn (Nav) Nav,\n};\n"
+        ), [])
+
     def test_tagged_packed_file_and_multiline_default_fields_are_rejected(self):
         found = self.check(
             "kept: Nav,\n"

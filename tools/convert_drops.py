@@ -29,8 +29,8 @@ Run from the repository root:
     convert_drops.py --site PATH:LINE    convert one drop
     convert_drops.py --verify REV        fail unless each change since REV only wraps a handler
 
-The state file records each outcome by path and ordinal among all catch keywords,
-so a rerun skips a reverted site unless --retry is given.
+The state file records each outcome by path, line-context digest, and ordinal
+among matching contexts, so a rerun skips a reverted site unless --retry is given.
 """
 
 import argparse
@@ -272,24 +272,49 @@ def find_sites(path, text):
     masked = mask(text)
     production = {number for number, _ in check_diagnostics.production(zig_code_without_literals(text))}
     sites = []
+    candidates = []
+    edits = []
     ordinals = collections.Counter()
-    for ordinal, match in enumerate(re.finditer(r"\bcatch\b", masked), 1):
-        if not check_diagnostics.CAUSE_DROP.match(masked, match.start()):
+    for match in re.finditer(r"\bcatch\b", masked):
+        drop = check_diagnostics.CAUSE_DROP.match(masked, match.start())
+        wrapped = re.match(
+            r"\s*\|err\|\s*switch\s*\(\s*err\s*\)\s*\{\s*"
+            r"error\s*\.\s*\w+(?:\s*,\s*error\s*\.\s*\w+)*\s*,?\s*=>\s*",
+            masked[match.end():],
+        )
+        if not drop and not wrapped:
             continue
         line = masked.count("\n", 0, match.start()) + 1
         if line not in production:
             continue
-        begin, end, problem = handler_span(masked, match.end())
+        begin, end, problem = handler_span(masked, match.end() + (wrapped.end() if wrapped else 0))
+        handler = text[begin:end]
+        if wrapped:
+            closing = re.match(r"\s*,?\s*\}", masked[end:])
+            if not closing or problem:
+                continue
+            edits.extend(((match.end(), begin, " "), (end, end + closing.end(), "")))
+            end += closing.end()
         if problem is None and chained(masked, match.start()):
             problem = "chained catch"
-        handler = text[begin:end]
-        first = text.rfind("\n", 0, match.start()) + 1
-        last = text.find("\n", end)
-        context = " ".join(text[first : last if last >= 0 else len(text)].split())
+        candidates.append((match, line, end, handler, problem, wrapped))
+    # Hash unwrapped contexts, including converted catches on the same line.
+    context_text = text
+    for start, end, replacement in sorted(edits, reverse=True):
+        context_text = context_text[:start] + replacement + context_text[end:]
+    for match, line, end, handler, problem, wrapped in candidates:
+        context_start = match.start() + sum(len(value) - (b - a) for a, b, value in edits if b <= match.start())
+        context_end = end + sum(len(value) - (b - a) for a, b, value in edits if b <= end)
+        first = context_text.rfind("\n", 0, context_start) + 1
+        last = context_text.find("\n", context_end)
+        context = " ".join(context_text[first:last if last >= 0 else len(context_text)].split())
         digest = hashlib.sha1(context.encode()).hexdigest()[:12]
+        # Count converted twins too, so converting one cannot renumber a later reverted site.
         ordinals[digest] += 1
+        if wrapped:
+            continue
         sites.append(
-            Site(path, f"{path}:catch:{ordinal}:{digest}", line, match.start(), end, handler, group_of(handler), problem,
+            Site(path, f"{path}:site:{digest}:{ordinals[digest]}", line, match.start(), end, handler, group_of(handler), problem,
                  legacy_key=f"{path}:{digest}:{ordinals[digest]}")
         )
     return sites

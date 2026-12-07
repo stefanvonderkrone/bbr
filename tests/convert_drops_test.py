@@ -12,6 +12,65 @@ import convert_drops as converter
 
 
 class ConvertDropsTest(unittest.TestCase):
+    def test_formatted_converted_prongs_still_count_as_twins(self):
+        source = "fn f() void {\nwork() catch {};\nwork() catch {};\n}\n"
+        before = converter.find_sites("src/example.zig", source)
+        converted = source.replace(
+            "catch {}", "catch |err| switch (err) {\nerror.A,\nerror.B,\n=> {},\n}", 1,
+        )
+        after = converter.find_sites("src/example.zig", converted)
+        self.assertEqual(len(after), 1)
+        self.assertEqual(after[0].key, before[1].key)
+
+    def test_converting_an_earlier_twin_on_the_same_line_keeps_the_key(self):
+        source = "fn f() void {\nwork() catch {}; work() catch {};\n}\n"
+        before = converter.find_sites("src/example.zig", source)
+        before[0].state, before[0].names = "resolved", ["Bad"]
+        converted = source[:before[0].catch_at] + before[0].text(source) + source[before[0].end:]
+        after = converter.find_sites("src/example.zig", converted)
+        self.assertEqual(len(after), 1)
+        self.assertEqual(after[0].key, before[1].key)
+
+    def test_legacy_reverted_twin_survives_an_earlier_conversion(self):
+        source = "fn f() void {\nwork() catch {};\nwork() catch {};\n}\n"
+        before = converter.find_sites("src/example.zig", source)
+        self.assertNotEqual(before[0].key, before[1].key)
+        before[0].state, before[0].names = "resolved", ["Bad"]
+        converted = source[:before[0].catch_at] + before[0].text(source) + source[before[0].end:]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "src").mkdir()
+            (root / "src/example.zig").write_text(converted)
+            with patch.object(converter, "ROOT", root), \
+                    patch.object(converter, "STATE", root / "state.json"), \
+                    patch.object(converter, "analyze", return_value=(0, "")), \
+                    patch.object(converter, "load_state", return_value={before[1].legacy_key: {"state": "reverted"}}), \
+                    patch.object(sys, "argv", ["convert_drops.py", "--group", "empty"]), \
+                    patch.object(converter, "converge") as converge:
+                self.assertEqual(converter.main(), 0)
+                converge.assert_not_called()
+
+    def test_earlier_captured_catches_do_not_retry_reverted_sites(self):
+        source = "fn f() void {\nwork() catch {};\n}\n"
+        for addition in (
+            "other() catch |err| return err;\n",
+            "}\nfn g() void {\nother() catch |err| return err;\n",
+        ):
+            with self.subTest(addition=addition), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "src").mkdir()
+                path = root / "src/example.zig"
+                before = converter.find_sites("src/example.zig", source)[0]
+                path.write_text(source.replace("work()", addition + "work()"))
+                after = converter.find_sites("src/example.zig", path.read_text())[0]
+                self.assertEqual(after.key, before.key)
+                with patch.object(converter, "ROOT", root), \
+                        patch.object(converter, "load_state", return_value={before.key: {"state": "reverted"}}), \
+                        patch.object(sys, "argv", ["convert_drops.py", "--group", "empty"]), \
+                        patch.object(converter, "converge") as converge:
+                    self.assertEqual(converter.main(), 0)
+                    converge.assert_not_called()
+
     def test_reverted_twin_keeps_its_key_and_requires_retry(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

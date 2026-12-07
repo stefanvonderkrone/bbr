@@ -619,8 +619,14 @@ def unnamed_cancellation_catches(lines):
         if switch:
             start = end + switch.end() - 1
             body = text[start + 1:handler_end(text, start) - 1]
-            if any(re.search(r"\berror\s*\.\s*Canceled\b", prong.partition("=>")[0])
-                   for prong in prongs(body)):
+            depth = 0
+            heads = []
+            for index, char in enumerate(body):
+                depth += char in OPENS
+                depth -= char in CLOSES
+                if depth == 0 and body.startswith("=>", index):
+                    heads.append(prong_head(body[:index + 2]))
+            if any(re.search(r"\berror\s*\.\s*Canceled\b", head) for head in heads):
                 continue
         yield line_of(call.start())
 

@@ -42,6 +42,20 @@ def inclusive(expression):
     return not re.search(r"\b(?:if|else|orelse|catch|and|or)\b|[<>=|^&;]", top)
 
 
+def initializer(source, start):
+    """Read through grouped expressions to the declaration's terminating semicolon."""
+    index = start
+    while index < len(source):
+        if source[index] == ";":
+            break
+        if source[index] in "([{":
+            opening = source[index]
+            index = block_end(source, index, opening, {"(": ")", "[": "]", "{": "}"}[opening])
+        else:
+            index += 1
+    return source[start:index]
+
+
 def named_limit(source, position, name):
     """Resolve the declaration that the read sees: a local `const`, else a container-level one.
 
@@ -60,7 +74,7 @@ def named_limit(source, position, name):
         elif token[0] == "}":
             scopes.pop()
         else:
-            scopes[-1][token[1]] = before[token.end():].split(";", 1)[0]
+            scopes[-1][token[1]] = initializer(before, token.end())
     local = next((scope[name] for scope in reversed(scopes) if name in scope), None)
     if local is not None:
         return local
@@ -72,9 +86,9 @@ def named_limit(source, position, name):
 
 def container_limit(source, functions, name):
     """The value of a `const` outside every function body, or "" when none exists."""
-    for declaration in re.finditer(rf"\bconst\s+{re.escape(name)}\s*(?::[^=;{{}}]+)?=\s*([^;]+);", source):
+    for declaration in re.finditer(rf"\bconst\s+{re.escape(name)}\s*(?::[^=;{{}}]+)?=\s*", source):
         if not any(start < declaration.start() < end for _, start, end, *_ in functions):
-            return declaration[1]
+            return initializer(source, declaration.end())
     return ""
 
 

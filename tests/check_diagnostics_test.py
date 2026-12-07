@@ -9,6 +9,14 @@ import check_diagnostics as checker
 
 
 class DiagnosticsCheckTest(unittest.TestCase):
+    def test_outer_block_prongs_need_no_trailing_comma(self):
+        source = (
+            "io.sleep(delay) catch |err| switch (err) {\n"
+            "error.Other => {}\n"
+            "error.Canceled => { return error.Canceled; }\n};"
+        )
+        self.assertEqual(list(checker.unnamed_cancellation_catches(enumerate(source.splitlines(), 1))), [])
+
     def test_only_outer_switch_can_name_cancellation(self):
         nested = (
             "io.sleep(delay) catch |err| switch (err) {\n"

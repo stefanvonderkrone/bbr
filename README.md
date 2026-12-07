@@ -78,9 +78,11 @@ Credential. The `check*` commands are explicit local opt-ins and are never part 
 The remote checks use a stored Profile, `--profile <name>`, `BBR_PROFILE`, or the Credential
 environment variables. The `BBR_ALLOW_*` variable of a command is its gate. Run a destructive check
 only on a disposable PullRequest. `check-verdict` refuses a PullRequest that the Authenticated
-Account opened. It changes the Reviewer Verdict and tries to restore the initial verdict, also after a failure.
+Account opened. Before running `check-verdict`, record the initial Reviewer Verdict.
+The check changes the verdict and tries to restore the initial verdict, also after a failure.
 Cleanup is best effort. It can fail, for example, if the SourceCommit moves.
-If cleanup fails, the changed Reviewer Verdict stays. The user must restore the initial verdict by hand.
+After a failed check, inspect the current Reviewer Verdict.
+If cleanup fails, restore the recorded verdict by hand.
 
 Remote-review credentials are managed with `bbr auth login` / `bbr auth status` /
 `bbr auth logout` and stored in `$XDG_DATA_HOME/bbr/auth.toml` (fallback

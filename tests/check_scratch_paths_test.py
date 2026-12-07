@@ -10,6 +10,19 @@ import check_scratch_paths as checker
 
 
 class ScratchPathsTest(unittest.TestCase):
+    def test_exclusion_calls_and_comprehensions_are_not_literal_patterns(self):
+        tracker = "." + "scratch"
+        for value in (
+            f'[p.read_text() for p in Path().glob("{tracker}/*.txt")]',
+            f'list(Path().glob("{tracker}/*.txt"))',
+        ):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "build.zig").write_text("")
+                (root / "tests").mkdir()
+                (root / "tests/example_test.py").write_text(f'rules = {{"exclude": {value}}}\n')
+                self.assertEqual(len(list(checker.violations(root))), 1)
+
     def test_exclusion_glob_passes_but_tracker_read_still_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

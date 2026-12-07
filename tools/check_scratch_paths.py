@@ -30,7 +30,7 @@ def python_paths(path):
         for node in ast.walk(tree) if isinstance(node, ast.Dict)
         for key, value in zip(node.keys, node.values)
         if isinstance(key, ast.Constant) and key.value == "exclude"
-        for item in ast.walk(value)
+        for item in (value.elts if isinstance(value, (ast.List, ast.Tuple, ast.Set)) else [value])
         if isinstance(item, ast.Constant) and isinstance(item.value, str)
         and any(char in item.value for char in "*?[")
     }

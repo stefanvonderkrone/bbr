@@ -75,6 +75,21 @@ class ReadLimitsTest(unittest.TestCase):
                 result = self.check(f"r.allocRemaining(a, .limited({value}));")
                 self.assertEqual(result.returncode, 1, result.stderr)
 
+    def test_a_block_initializer_must_include_every_branch(self):
+        initializer = (
+            "const limit = blk: {\n"
+            " if (flag) break :blk max_bytes + 1;\n"
+            " break :blk max_bytes;\n};\n"
+        )
+        for source in (
+            "fn read() void {\n" + initializer + "r.allocRemaining(a, .limited(limit));\n}",
+            initializer + "fn read() void { r.allocRemaining(a, .limited(limit)); }",
+        ):
+            with self.subTest(source=source):
+                result = self.check(source)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Pass .limited(max_bytes + 1)", result.stderr)
+
     def test_a_container_limit_resolves_unless_a_parameter_shadows_it(self):
         container = "const read_limit = max_bytes + 1;\n"
         for body, code in (
