@@ -2736,7 +2736,10 @@ const PrSummaryJson = struct {
     title: []const u8,
     state: []const u8,
     author: ?struct { display_name: ?[]const u8 = null } = null,
-    source: struct { branch: struct { name: []const u8 } },
+    source: struct {
+        branch: struct { name: []const u8 },
+        repository: ?struct { full_name: []const u8 = "" } = null,
+    },
     destination: struct {
         branch: struct { name: []const u8 },
         repository: ?struct { full_name: []const u8 = "" } = null,
@@ -2753,6 +2756,7 @@ fn dupeSummary(allocator: Allocator, pj: PrSummaryJson) !PullRequestSummary {
         .state = pj.state,
         .author_display_name = if (pj.author) |a| (a.display_name orelse "") else "",
         .source_branch = pj.source.branch.name,
+        .source_repository = if (pj.source.repository) |repository| repository.full_name else "",
         .destination_branch = pj.destination.branch.name,
         .draft = pj.draft,
         .destination_repository = if (pj.destination.repository) |repository| repository.full_name else "",
@@ -2766,6 +2770,7 @@ fn cloneSummary(allocator: Allocator, s: PullRequestSummary) !PullRequestSummary
     copy.state = try allocator.dupe(u8, s.state);
     copy.author_display_name = try allocator.dupe(u8, s.author_display_name);
     copy.source_branch = try allocator.dupe(u8, s.source_branch);
+    copy.source_repository = try allocator.dupe(u8, s.source_repository);
     copy.destination_branch = try allocator.dupe(u8, s.destination_branch);
     copy.destination_repository = try allocator.dupe(u8, s.destination_repository);
     return copy;
@@ -2776,6 +2781,7 @@ fn deinitSummary(allocator: Allocator, s: PullRequestSummary) void {
     allocator.free(s.state);
     allocator.free(s.author_display_name);
     allocator.free(s.source_branch);
+    allocator.free(s.source_repository);
     allocator.free(s.destination_branch);
     allocator.free(s.destination_repository);
 }
@@ -3405,7 +3411,7 @@ test "API lifecycle PullRequest mutations return optional detail fields without 
 
 test "API lifecycle commit lookup requests summary fields instead of the short default response" {
     const a = testing.allocator;
-    const fields = "values.id,values.title,values.state,values.author.display_name,values.source.branch.name,values.destination.branch.name,values.destination.repository.full_name,values.draft,next,page,pagelen,size";
+    const fields = "values.id,values.title,values.state,values.author.display_name,values.source.branch.name,values.source.repository.full_name,values.destination.branch.name,values.destination.repository.full_name,values.draft,next,page,pagelen,size";
     const endpoint = base_url ++ "/repositories/check24/myrepo/commit/abc123/pullrequests";
     const next = endpoint ++ "?fields=" ++ fields ++ "&pagelen=1&page=2";
     const short = "{\"repo_indexed\":true,\"type\":\"paginated_pullrequests\",\"page\":1,\"pagelen\":1,\"values\":[{\"draft\":false,\"id\":2389,\"links\":{\"self\":{\"href\":\"" ++ base_url ++ "/repositories/check24/myrepo/pullrequests/2389\"}},\"queued\":false,\"title\":\"Change\",\"type\":\"pullrequest\"}]}";
@@ -4092,6 +4098,28 @@ test "listPullRequests parses summaries" {
     try testing.expectEqualStrings("feature/diff", prs[0].source_branch);
     try testing.expectEqualStrings("main", prs[0].destination_branch);
     try testing.expectEqualStrings("feature/nav", prs[1].source_branch);
+}
+
+test "listPullRequests decodes the source Repository and defaults an absent Repository to empty" {
+    const a = testing.allocator;
+    var fake: FakeHttpClient = .{ .body =
+        \\{"values":[
+        \\  {"id":1,"title":"Change","state":"OPEN",
+        \\   "source":{"branch":{"name":"feature"},"repository":{"full_name":"test-workspace/fork"}},
+        \\   "destination":{"branch":{"name":"main"},"repository":{"full_name":"demo/sample"}}},
+        \\  {"id":2,"title":"Change","state":"OPEN",
+        \\   "source":{"branch":{"name":"feature"}},
+        \\   "destination":{"branch":{"name":"main"}}}
+        \\]}
+    };
+    const bb = Client.init(fake.httpClient(), .{ .workspace = "test-workspace", .username = "demo", .token = "sample" });
+    const prs = try bb.listPullRequests(a, "sample", .{});
+    defer deinitSummaries(a, prs);
+
+    try testing.expectEqual(@as(usize, 2), prs.len);
+    try testing.expectEqualStrings("test-workspace/fork", prs[0].source_repository);
+    try testing.expectEqualStrings("demo/sample", prs[0].destination_repository);
+    try testing.expectEqualStrings("", prs[1].source_repository);
 }
 
 test "listPullRequests builds a filtered, percent-encoded URL" {
@@ -6665,7 +6693,7 @@ test "review followups commits prefer linked display name and retain raw-only au
 test "partial responses request exactly the decoded PullRequest and Repository fields" {
     try testing.expectEqualStrings(
         "values.id,values.title,values.state,values.author.display_name,values.source.branch.name," ++
-            "values.destination.branch.name,values.destination.repository.full_name,values.draft,next,page,pagelen,size",
+            "values.source.repository.full_name,values.destination.branch.name,values.destination.repository.full_name,values.draft,next,page,pagelen,size",
         partialFields(PrListPage),
     );
     try testing.expectEqualStrings("values.slug,values.full_name,values.name,values.uuid,values.is_private,next,page,pagelen,size", partialFields(RepositoryPage));
