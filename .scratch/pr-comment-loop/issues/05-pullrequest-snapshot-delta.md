@@ -64,13 +64,14 @@ Triaged on 2026-12-06 as `ready-for-agent`. The scope is clear after ticket 04, 
 - The verb reads the saved file before a request. It parses the format version first, then it parses the file into the existing `Snapshot` type.
 - A missing file fails with the file error. A format version other than 1 fails with `UnknownSnapshotFormat`. A file that does not parse fails with `InvalidSnapshot`.
 - A saved Workspace that differs from the selected Workspace fails with `WorkspaceMismatch`. `adjacent.Context` now records where the other Workspace came from: `remote` or `saved_snapshot`. `writeError` prints a message for each source.
-- The pure function `compare` builds one `PullRequestDelta` for each PullRequest. Each part is `compared` or `not_compared`. A `not_compared` part holds the error name of each incomplete side.
+- The pure function `compare` builds one `PullRequestDelta` for each PullRequest. Each part is `compared`, `not_compared`, or `not_compared_current`. A `not_compared` part has an incomplete new side. It holds the error name of each incomplete side.
 - Comments are matched by id across all Threads. A new root lists only the Replies that are not in the saved file. A deleted Comment gives no ScopeState change and no Thread state change.
 - The details part also gives a changed PullRequest state. The text report prints it as `state OPEN -> MERGED`.
 - A participant without an entry counts as `no_verdict`. So a new commenter gives no Verdict change.
 - With `--since`, the report prints first. Then `--out` saves the new snapshot. So a reader that stops early leaves the `--since` file in place.
-- An incomplete new snapshot does not replace the `--since` file. The verb then prints a warning. The verb compares the stats of both files, so a hard link or a symlink counts as the same file.
-- A part that is incomplete only in the saved file exits with status 0. The footer then starts with `incomplete:`.
+- An incomplete new snapshot does not replace the `--since` file. The verb then prints a warning. The verb compares the inodes of both files, so a hard link or a symlink counts as the same file.
+- A part that is incomplete only in the saved file is `not_compared_current`. The report shows the whole current part once, so the agent misses no feedback. The text report marks it as `not compared: threads (saved ServerError), current content:`.
+- That case exits with status 0. The footer then starts with `incomplete:` and counts the part as not compared.
 
 Checks:
 
@@ -85,6 +86,10 @@ On 2026-12-08 the review of the PullRequest found two defects. Both are fixed wi
 - A saved Reply without its root was reported as new again when the root appeared later.
 - A hard link to the `--since` file was not detected, so an incomplete snapshot replaced the saved file.
 
-`std.Io.File.Stat` in Zig 0.16 has no device id. So the verb also compares the size and the times of both files. A false match needs two files on two file systems with the same inode, size, and times. A false match only keeps the old file and prints a warning.
+`std.Io.File.Stat` in Zig 0.16 has no device id. So the verb compares only the inodes of both files. Two files on two file systems can have the same inode. That false match only keeps the old file and prints a warning, which is safe. The size and the times must not decide, because a write or a `chmod` between the two stats changes them. Then the verb would replace the saved file.
 
 On 2026-12-08 the user decided that the report also shows a changed PullRequest state. Examples are OPEN to MERGED and OPEN to DECLINED. The change comes from the details part. The text and the JSON report both show it.
+
+On 2026-12-08 the user decided how the report shows a part that is incomplete only in the saved file. The user chose option b. The report shows the whole current part once and marks it as "not compared, current content". The exit status stays 0. A part that is incomplete in the new snapshot keeps its report.
+
+The research note [What the Bitbucket Cloud PullRequest activity API returns](../research/bitbucket-pullrequest-activity.md) compares the activity API with the snapshot. The activity API cannot replace the snapshot. It has no edit entry, no resolve entry, no Task entry, and no unapprove entry. So `--since` keeps the saved snapshot as its source of truth. The user chose option b over an activity log.
