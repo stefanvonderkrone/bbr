@@ -1,7 +1,6 @@
 # Report the changes since a saved PullRequest snapshot
 
-Status: claimed
-Claimed by: worktree pullrequest-snapshot-delta
+Status: resolved
 Blocked by: 02, 04
 
 ## Problem
@@ -34,18 +33,18 @@ These rules apply:
 
 ## Acceptance criteria
 
-- [ ] A test with `FakeHttpClient` and a saved snapshot checks each kind of change in the list above, for each PullRequest.
-- [ ] A test checks that a PullRequest with no changes gives one line.
-- [ ] A test checks that an incomplete part on either side is named as not compared, and not shown as unchanged.
-- [ ] A test checks that `--since` with no pairs reads the pairs from the saved snapshot.
-- [ ] A test checks that `--since PATH --out PATH` reports against the old file and then writes the new snapshot.
-- [ ] A test checks that an incomplete new snapshot does not replace the file that `--since` names.
-- [ ] A test checks that a missing file and an unknown format version each fail before a request.
-- [ ] A test checks that a snapshot whose Workspace differs from the selected Workspace fails with `WorkspaceMismatch` before a request.
-- [ ] A test checks the report with `--json`.
-- [ ] The tests are in the `src/api/` file of the snapshot verb.
-- [ ] The help and `skills/bbr/VERBS.md` describe `--since`.
-- [ ] `zig build test` passes.
+- [x] A test with `FakeHttpClient` and a saved snapshot checks each kind of change in the list above, for each PullRequest.
+- [x] A test checks that a PullRequest with no changes gives one line.
+- [x] A test checks that an incomplete part on either side is named as not compared, and not shown as unchanged.
+- [x] A test checks that `--since` with no pairs reads the pairs from the saved snapshot.
+- [x] A test checks that `--since PATH --out PATH` reports against the old file and then writes the new snapshot.
+- [x] A test checks that an incomplete new snapshot does not replace the file that `--since` names.
+- [x] A test checks that a missing file and an unknown format version each fail before a request.
+- [x] A test checks that a snapshot whose Workspace differs from the selected Workspace fails with `WorkspaceMismatch` before a request.
+- [x] A test checks the report with `--json`.
+- [x] The tests are in the `src/api/` file of the snapshot verb.
+- [x] The help and `skills/bbr/VERBS.md` describe `--since`.
+- [x] `zig build test` passes.
 
 ## Triage
 
@@ -56,3 +55,23 @@ Triaged on 2026-12-06 as `ready-for-agent`. The scope is clear after ticket 04, 
 - The flag is `--since`. Ticket 04 names the verb `get-pull-request-snapshot`.
 - `--since` and `--out` in one call let an agent check and save in one command. The same `PATH` can be the input and the output, because the verb reads the old file first.
 - Changes: the ticket now adds the rules for the pairs. It also adds rules for a new PullRequest, for `--out`, and for the format version. Each test criterion now states its check. An incomplete new snapshot no longer overwrites the saved file. Deleted Tasks and Task content changes are now in the report. The ticket now uses the glossary terms Thread, Reply, ScopeState, and SourceCommit.
+
+## Completion
+
+`get-pull-request-snapshot` in `src/api/snapshots.zig` takes `--since PATH`. Its row in `src/api/cli.zig` now uses the `adjacent` handler, so the verb can set the Workspace error context.
+
+- The verb reads the saved file before a request. It parses the format version first, then it parses the file into the existing `Snapshot` type.
+- A missing file fails with the file error. A format version other than 1 fails with `UnknownSnapshotFormat`. A file that does not parse fails with `InvalidSnapshot`.
+- A saved Workspace that differs from the selected Workspace fails with `WorkspaceMismatch`. `adjacent.Context` now records where the other Workspace came from: `remote` or `saved_snapshot`. `writeError` prints a message for each source.
+- The pure function `compare` builds one `PullRequestDelta` for each PullRequest. Each part is `compared` or `not_compared`. A `not_compared` part holds the error name of each incomplete side.
+- Comments are matched by id across all Threads. A deleted Comment gives no ScopeState change and no Thread state change.
+- A participant without an entry counts as `no_verdict`. So a new commenter gives no Verdict change.
+- With `--since`, the report prints first. Then `--out` saves the new snapshot. So a reader that stops early leaves the `--since` file in place.
+- An incomplete new snapshot does not replace the `--since` file. The verb then prints a warning. The verb compares the real paths of both files.
+- A part that is incomplete only in the saved file exits with status 0. The footer then starts with `incomplete:`.
+
+Checks:
+
+- `zig build test` passes with exit 0.
+- `zig fmt --check src build.zig tests` passes.
+- `python3 tools/check_agent_docs.py` passes.
