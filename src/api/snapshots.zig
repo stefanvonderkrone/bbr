@@ -221,7 +221,7 @@ fn compareThreads(a: std.mem.Allocator, saved: []const Thread, new: []const Thre
         const new_root = old_comments.get(thread.root.id) == null;
         var replies: std.ArrayList(bbr.review.Comment) = .empty;
         for (thread.replies) |reply| {
-            if (new_root or old_comments.get(reply.id) == null) try replies.append(a, reply);
+            if (old_comments.get(reply.id) == null) try replies.append(a, reply);
         }
         if (new_root or replies.items.len != 0)
             try added.append(a, .{ .root = thread.root, .new_root = new_root, .state = thread.state, .replies = replies.items });
@@ -446,7 +446,7 @@ pub fn run(init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent.Lo
             try out.printLine(init, "{s}", .{try std.json.Stringify.valueAlloc(a, changes, .{ .emit_null_optional_fields = false })});
         } else try printDelta(init, a, changes);
         if (p.out_path) |path| {
-            if (incomplete != 0 and try sameFile(init.io, a, p.since_path.?, path)) {
+            if (incomplete != 0 and try sameFile(init.io, p.since_path.?, path)) {
                 try out.printWarning(init.io, "get-pull-request-snapshot", "the snapshot is incomplete, so --out did not replace the --since file", .{});
             } else try out.writeFile(init.io, encoded, path);
         }
@@ -475,13 +475,17 @@ fn parseSaved(comptime T: type, a: std.mem.Allocator, bytes: []const u8, options
     };
 }
 
-fn sameFile(io: std.Io, a: std.mem.Allocator, since: []const u8, path: []const u8) !bool {
-    const saved_path = try std.Io.Dir.cwd().realPathFileAlloc(io, since, a);
-    const out_path = std.Io.Dir.cwd().realPathFileAlloc(io, path, a) catch |err| switch (err) {
+/// Two paths name one file when their stats match. A hard link or a symlink then counts as the same file.
+/// `std.Io.File.Stat` has no device id, so the times and the size also must match. A rare false match only keeps the old file.
+fn sameFile(io: std.Io, since: []const u8, path: []const u8) !bool {
+    const cwd = std.Io.Dir.cwd();
+    const saved = try cwd.statFile(io, since, .{});
+    const target = cwd.statFile(io, path, .{}) catch |err| switch (err) {
         error.FileNotFound => return false,
         else => return err,
     };
-    return std.mem.eql(u8, saved_path, out_path);
+    return saved.inode == target.inode and saved.size == target.size and
+        saved.mtime.nanoseconds == target.mtime.nanoseconds and saved.ctime.nanoseconds == target.ctime.nanoseconds;
 }
 
 /// Each failed part already has its record, so the summary goes out as `error.Reported` with its own message.
@@ -606,7 +610,7 @@ const TestOutput = struct {
         table.dirOpenFile = dirOpenFile;
         table.fileReadPositional = fileReadPositional;
         table.fileStat = fileStat;
-        table.dirRealPathFile = dirRealPathFile;
+        table.dirStatFile = dirStatFile;
         break :blk table;
     };
 
@@ -677,8 +681,8 @@ const TestOutput = struct {
         return real.vtable.fileStat(real.userdata, file);
     }
 
-    fn dirRealPathFile(_: ?*anyopaque, dir: std.Io.Dir, path: []const u8, buffer: []u8) std.Io.Dir.RealPathFileError!usize {
-        return real.vtable.dirRealPathFile(real.userdata, dir, path, buffer);
+    fn dirStatFile(_: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.StatFileOptions) std.Io.Dir.StatFileError!std.Io.File.Stat {
+        return real.vtable.dirStatFile(real.userdata, dir, path, options);
     }
 };
 
@@ -1368,17 +1372,20 @@ test "get-pull-request-snapshot --since keeps the --since file when stdout fails
     try std.testing.expectEqualStrings(before, after);
 }
 
-test "get-pull-request-snapshot --since never compares incomplete parts and preserves the same saved path" {
+test "get-pull-request-snapshot --since never compares incomplete parts and preserves the same saved file under another path" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const path = try tmpPath(tmp, "snapshot.json");
     defer std.testing.allocator.free(path);
+    const link_path = try tmpPath(tmp, "link.json");
+    defer std.testing.allocator.free(link_path);
     const different_path = try tmpPath(tmp, "incomplete.json");
     defer std.testing.allocator.free(different_path);
     try saveTestSnapshot(path);
+    try tmp.dir.hardLink("snapshot.json", tmp.dir, "link.json", std.testing.io, .{});
     const original = try tmp.dir.readFileAlloc(std.testing.io, "snapshot.json", std.testing.allocator, .limited(1 << 20));
     defer std.testing.allocator.free(original);
-    for ([_][]const u8{ path, different_path }) |out_path| {
+    for ([_][]const u8{ path, link_path, different_path }) |out_path| {
         const responses = [_]bbr.http.Canned{
             .{ .body = other_pull_request }, .{ .status = 500 }, .{ .body = empty_page },
         };
@@ -1389,7 +1396,7 @@ test "get-pull-request-snapshot --since never compares incomplete parts and pres
         const after = try tmp.dir.readFileAlloc(std.testing.io, "snapshot.json", std.testing.allocator, .limited(1 << 20));
         defer std.testing.allocator.free(after);
         try std.testing.expectEqualStrings(original, after);
-        if (std.mem.eql(u8, path, out_path)) {
+        if (!std.mem.eql(u8, different_path, out_path)) {
             try std.testing.expect(std.mem.indexOf(u8, output.stderrBytes(), "the snapshot is incomplete, so --out did not replace the --since file") != null);
         }
     }
@@ -1523,4 +1530,28 @@ test "get-pull-request-snapshot comparison keys Comments across Threads, treats 
     try std.testing.expectEqual(@as(usize, 0), feedback.edited.len);
     try std.testing.expectEqual(@as(usize, 1), feedback.thread_states.len);
     try std.testing.expectEqual(@as(u64, 1), feedback.thread_states[0].root_id);
+}
+
+test "get-pull-request-snapshot comparison reports a new root once and keeps its saved Reply out of the new Replies" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const root: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "root" };
+    const reply: bbr.review.Comment = .{ .id = 2, .parent_id = 1, .author = "Bo", .body = "reply" };
+    const new_reply: bbr.review.Comment = .{ .id = 3, .parent_id = 1, .author = "Cy", .body = "later reply" };
+    const details: Part(Details) = .{ .complete = .{ .state = "OPEN", .source_commit = "source", .destination_commit = "base", .reviewer_verdicts = &.{} } };
+    const saved: PullRequestSnapshot = .{
+        .repository = "sample",
+        .id = 42,
+        .details = details,
+        .threads = .{ .complete = &.{.{ .root = reply, .state = .unknown, .replies = &.{} }} },
+        .tasks = .{ .complete = &.{} },
+    };
+    var new = saved;
+    new.threads = .{ .complete = &.{.{ .root = root, .state = .unresolved, .replies = &.{ reply, new_reply } }} };
+    const added = (try compare(arena.allocator(), saved, new)).threads.compared.new;
+    try std.testing.expectEqual(@as(usize, 1), added.len);
+    try std.testing.expect(added[0].new_root);
+    try std.testing.expectEqual(@as(u64, 1), added[0].root.id);
+    try std.testing.expectEqualSlices(u64, &.{3}, ids(added[0].replies)[0..1]);
+    try std.testing.expectEqual(@as(usize, 1), added[0].replies.len);
 }
