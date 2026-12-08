@@ -43,7 +43,8 @@ pub const help =
     \\A PullRequest absent from the file shows all its content as new.
     \\An incomplete part on either side is not compared. The report names each error.
     \\When only the saved part is incomplete, the report shows the whole current part once.
-    \\It marks that part as "not compared, current content". The exit status stays 0.
+    \\The text marks it as "not compared: NAME (saved ERROR), current content:".
+    \\The JSON key of that part is not_compared_current. The exit status stays 0.
     \\--json with --since prints the changes. --out still saves the new snapshot.
     \\--since and --out can name the same file.
     \\An incomplete new snapshot does not replace that file.
