@@ -37,6 +37,7 @@ pub const help =
     \\Without --since, at least one --pull-request is required.
     \\The report lists new Threads and Replies, edited and deleted Comments, and Thread and ScopeState changes.
     \\It also lists new, deleted, and changed Tasks, changed Reviewer Verdicts, and changed SourceCommits.
+    \\It also lists a changed PullRequest state, such as OPEN to MERGED.
     \\An account that is not a participant counts as no_verdict.
     \\The report prints before --out saves the new snapshot.
     \\A PullRequest absent from the file shows all its content as new.
@@ -112,10 +113,12 @@ pub fn Comparison(comptime T: type) type {
 }
 pub const NotCompared = struct { saved: ?[]const u8 = null, new: ?[]const u8 = null };
 pub const DetailsDelta = struct {
-    source_commit: ?SourceCommitChange = null,
+    state: ?TextChange = null,
+    source_commit: ?TextChange = null,
     reviewer_verdicts: []const VerdictChange,
 };
-pub const SourceCommitChange = struct { old: ?[]const u8 = null, new: []const u8 };
+/// `old` is null when the saved snapshot has no entry for the PullRequest.
+pub const TextChange = struct { old: ?[]const u8 = null, new: []const u8 };
 pub const VerdictChange = struct { account_uuid: []const u8, old: ReviewerVerdict, new: ReviewerVerdict };
 pub const ThreadsDelta = struct {
     new: []const NewComments,
@@ -185,11 +188,18 @@ fn compareDetails(a: std.mem.Allocator, saved: ?Details, new: Details) !DetailsD
         if (entry.verdict != .no_verdict and verdictOf(new.reviewer_verdicts, entry.account_uuid) == null)
             try verdicts.append(a, .{ .account_uuid = entry.account_uuid, .old = entry.verdict, .new = .no_verdict });
     }
-    const source_changed = if (saved) |old| !std.mem.eql(u8, old.source_commit, new.source_commit) else true;
     return .{
-        .source_commit = if (source_changed) .{ .old = if (saved) |old| old.source_commit else null, .new = new.source_commit } else null,
+        .state = textChange(if (saved) |old| old.state else null, new.state),
+        .source_commit = textChange(if (saved) |old| old.source_commit else null, new.source_commit),
         .reviewer_verdicts = verdicts.items,
     };
+}
+
+fn textChange(old: ?[]const u8, new: []const u8) ?TextChange {
+    if (old) |value| {
+        if (std.mem.eql(u8, value, new)) return null;
+    }
+    return .{ .old = old, .new = new };
 }
 
 const CommentIndex = std.AutoHashMap(u64, bbr.review.Comment);
@@ -279,7 +289,7 @@ fn compareTasks(a: std.mem.Allocator, saved: []const Task, new: []const Task) !T
 fn hasChanges(pr: PullRequestDelta) bool {
     if (pr.details == .compared) {
         const details = pr.details.compared;
-        if (details.source_commit != null or details.reviewer_verdicts.len != 0) return true;
+        if (details.state != null or details.source_commit != null or details.reviewer_verdicts.len != 0) return true;
     }
     if (pr.threads == .compared) {
         const list = pr.threads.compared;
@@ -309,6 +319,7 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
         try out.printLine(init, "{s}/{d}{s}", .{ pr.repository, pr.id, if (pr.saved) @as([]const u8, "") else ": not in the saved snapshot" });
         if (pr.details == .compared) {
             const details = pr.details.compared;
+            if (details.state) |state| try out.printLine(init, "state {s} -> {s}", .{ state.old orelse "none", state.new });
             if (details.source_commit) |source| try out.printLine(init, "source {s} -> {s}", .{ source.old orelse "none", source.new });
             for (details.reviewer_verdicts) |verdict| try out.printLine(init, "verdict {s} {s} -> {s}", .{ verdict.account_uuid, @tagName(verdict.old), @tagName(verdict.new) });
         }
@@ -1331,6 +1342,27 @@ test "get-pull-request-snapshot --since validates the saved file before any requ
     }
 }
 
+test "get-pull-request-snapshot --since reports a changed PullRequest state in text and JSON" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmpPath(tmp, "snapshot.json");
+    defer std.testing.allocator.free(path);
+    try saveTestSnapshot(path);
+    const merged = try std.mem.replaceOwned(u8, std.testing.allocator, other_pull_request, "\"OPEN\"", "\"MERGED\"");
+    defer std.testing.allocator.free(merged);
+    for ([_]bool{ false, true }) |json| {
+        const responses = [_]bbr.http.Canned{ .{ .body = merged }, .{ .body = other_comments }, .{ .body = empty_page } };
+        var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+        var output: TestOutput = .{};
+        try run(output.init(), testClient(&fake), output.lookup(), &.{ "--since", path, "--pull-request=other/7" }, json);
+        if (!json) {
+            try std.testing.expectEqualStrings("other/7\nstate OPEN -> MERGED\nok: 1 pull request(s), 1 with changes\n", output.bytes());
+            continue;
+        }
+        try std.testing.expect(std.mem.indexOf(u8, output.bytes(), "\"state\":{\"old\":\"OPEN\",\"new\":\"MERGED\"}") != null);
+    }
+}
+
 test "get-pull-request-snapshot --since and --out on the same path compare old content before replacing it" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1438,7 +1470,7 @@ test "get-pull-request-snapshot --since JSON marks an absent PullRequest and all
     fake = .{ .responses = &responses };
     output.len = 0;
     try run(output.init(), testClient(&fake), output.lookup(), &.{ "--since", path, "--pull-request=sample/42" }, false);
-    try std.testing.expect(std.mem.startsWith(u8, output.bytes(), "sample/42: not in the saved snapshot\nsource none -> abc123\n"));
+    try std.testing.expect(std.mem.startsWith(u8, output.bytes(), "sample/42: not in the saved snapshot\nstate none -> OPEN\nsource none -> abc123\n"));
 }
 
 test "get-pull-request-snapshot --since names every incomplete side without comparing its content" {
