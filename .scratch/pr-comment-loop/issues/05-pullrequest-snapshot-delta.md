@@ -19,6 +19,7 @@ Add `--since PATH` to `get-pull-request-snapshot`, the snapshot verb of ticket 0
 - new Tasks, deleted Tasks, and Tasks whose state or content changed
 - changed Reviewer Verdicts
 - a changed SourceCommit
+- a changed PullRequest state, such as OPEN to MERGED or DECLINED
 
 When a PullRequest has no changes, the report says so in one line. When the saved snapshot or the new snapshot is incomplete, the report names the parts that it cannot compare.
 
@@ -65,6 +66,7 @@ Triaged on 2026-12-06 as `ready-for-agent`. The scope is clear after ticket 04, 
 - A saved Workspace that differs from the selected Workspace fails with `WorkspaceMismatch`. `adjacent.Context` now records where the other Workspace came from: `remote` or `saved_snapshot`. `writeError` prints a message for each source.
 - The pure function `compare` builds one `PullRequestDelta` for each PullRequest. Each part is `compared` or `not_compared`. A `not_compared` part holds the error name of each incomplete side.
 - Comments are matched by id across all Threads. A new root lists only the Replies that are not in the saved file. A deleted Comment gives no ScopeState change and no Thread state change.
+- The details part also gives a changed PullRequest state. The text report prints it as `state OPEN -> MERGED`.
 - A participant without an entry counts as `no_verdict`. So a new commenter gives no Verdict change.
 - With `--since`, the report prints first. Then `--out` saves the new snapshot. So a reader that stops early leaves the `--since` file in place.
 - An incomplete new snapshot does not replace the `--since` file. The verb then prints a warning. The verb compares the stats of both files, so a hard link or a symlink counts as the same file.
@@ -84,3 +86,5 @@ On 2026-12-08 the review of the PullRequest found two defects. Both are fixed wi
 - A hard link to the `--since` file was not detected, so an incomplete snapshot replaced the saved file.
 
 `std.Io.File.Stat` in Zig 0.16 has no device id. So the verb also compares the size and the times of both files. A false match needs two files on two file systems with the same inode, size, and times. A false match only keeps the old file and prints a warning.
+
+On 2026-12-08 the user decided that the report also shows a changed PullRequest state. Examples are OPEN to MERGED and OPEN to DECLINED. The change comes from the details part. The text and the JSON report both show it.
