@@ -16,7 +16,7 @@ Each claim has one of these evidence marks:
 - **documented**: the text of the REST reference, the intro pages, or the support pages says it.
 - **spec**: the OpenAPI file says it.
 - **community**: a Jira BCLOUD issue, a community thread, or a third-party client shows it. This evidence is secondary.
-- **documented by absence**: no documented source mentions it. A live probe must confirm it.
+- **documented by absence**: no documented source mentions it. A live probe can confirm it, except for the points that a probe cannot settle.
 
 ## Sources
 
@@ -45,7 +45,7 @@ Each claim has one of these evidence marks:
 | Approval | yes | `approval.date`, `approval.user` | documented |
 | Removed approval | no | The earlier `approval` entry disappears. No unapprove entry. | community (BCLOUD-24018) |
 | Request changes | yes | `changes_requested.date`, `changes_requested.user` | documented (text says "request changes"). Key name is community. |
-| Removed request changes | undocumented | none known | Live probe needed |
+| Removed request changes | undocumented | none known | documented by absence. Live probe needed. |
 | Task created, resolved, deleted | no | Only the internal endpoint has Tasks. | documented (REST reference) and community (BCLOUD-23906) |
 | Time filter (`q`, `since`) | no | none | community (BCLOUD-21067, Won't Fix) |
 
@@ -67,9 +67,9 @@ Both endpoints need the OAuth scope `pullrequest` or the token scope `read:pullr
 
 ### Entry envelope
 
-Each element of `values` has one event key and a `pull_request` object.
+Each element of `values` has an event key and a `pull_request` object. One entry can hold more than one event key.
 The `pull_request` object has `type`, `id`, `links`, and `title`. **documented**, REST reference examples.
-The repository endpoint returns entries for all PullRequests of the repository. The `pull_request.id` tells them apart. **documented**, legacy 2.0 doc.
+The repository endpoint returns entries for all PullRequests of the repository. The `pull_request.id` tells them apart. **community**, legacy 2.0 doc.
 No example shows an entry id. So a client cannot point to one entry. **documented** by absence.
 
 Third-party clients model four keys: `comment`, `update`, `approval`, and `changes_requested`. **community**:
@@ -158,7 +158,7 @@ An unapprove removes the earlier `approval` entry. Bitbucket records no unapprov
 No source says what a removed request changes does to the list. A live probe must settle it.
 Webhooks have `pullrequest:unapproved` and `pullrequest:changes_request_removed`. **documented**, Webhook payloads. The activity API does not mirror them.
 
-So the activity API cannot report a removed Reviewer Verdict.
+So the activity API cannot report a removed approval. It is unknown for a removed request for changes.
 The PullRequest `participants[].state` field is the current Reviewer Verdict. Its values are `approved`, `changes_requested`, or null. **spec**, `participant` schema.
 
 ### 8. Tasks
