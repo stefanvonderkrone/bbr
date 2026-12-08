@@ -2,7 +2,7 @@
 
 Each recipe and example passes only flags that its verb takes. Run `bbr api VERB --help` for a flag that none of them shows.
 
-A PullRequest is always `--pull-request-id`, a Comment `--comment-id`, and a Task `--task-id`. No verb takes --id.
+A PullRequest is `--pull-request-id`, a Comment `--comment-id`, and a Task `--task-id`. No verb takes --id. Only `get-pull-request-snapshot` names a PullRequest with `--pull-request REPO/ID`.
 
 ## Recipes
 
@@ -13,6 +13,8 @@ Replace `REPO`, `42`, and `7` with real values. Replace `UUID` with the `uuid` o
 bbr api list-comments --json
 # Find the id of the PullRequest of the current Branch, for a verb that needs --pull-request-id
 bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)" --state OPEN --json
+# Read the Threads, Tasks, and Reviewer Verdicts of several PullRequests in one command
+bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/7
 # Read every Comment on a PullRequest
 bbr api list-comments --repository REPO --pull-request-id 42 --json
 # Read only the unresolved Threads, with each Comment body
@@ -55,6 +57,7 @@ bbr api update-pull-request --repository REPO --pull-request-id 42 --description
 - `list-pull-requests` — list PullRequests in a Repository. Example: `bbr api list-pull-requests --repository sample --state OPEN --pagelen 10 --page 2 --no-follow`
 - `list-workspace-pull-requests`. List PullRequests across the Workspace by author UUID, or in the named Repositories by author or reviewer UUID. Example: `bbr api list-workspace-pull-requests --reviewer '{reviewer}' --repository sample --repository other --state OPEN --state MERGED --limit 20`
 - `get-pull-request` — get one PullRequest. Example: `bbr api get-pull-request --repository sample --pull-request-id 42`
+- `get-pull-request-snapshot`. Read the state, the SourceCommit, the Reviewer Verdicts, the Threads, and the Tasks of one or more PullRequests. Repeat `--pull-request REPO/ID` for each PullRequest. `--json` keeps each Comment body byte for byte. `--out PATH` saves the JSON snapshot. A failed request marks its part as incomplete, and the command then fails. Example: `bbr api get-pull-request-snapshot --pull-request sample/42 --pull-request other/7 --json`
 - `list-default-reviewers`. List the Default Reviewers that the Bitbucket web UI adds to a new PullRequest. `--effective` adds the Default Reviewers of the Project. Example: `bbr api list-default-reviewers --repository sample --effective`
 - `create-pull-request`. Create a Ready PullRequest or a Draft PullRequest. Example: `bbr api create-pull-request --repository sample --title 'Example change' --source-branch feature/example --draft true`
 - `update-pull-request`. Update supplied fields on an open PullRequest. Example: `bbr api update-pull-request --repository sample --pull-request-id 42 --draft false`
