@@ -19,6 +19,7 @@ pub const help =
     \\  threads: each Thread with its root Comment, then its Replies, from all pages
     \\  tasks: each Task with its id, state, and content, from all pages
     \\The text output prints each Comment as list-comments prints it.
+    \\It prints each Task as a header line, then every content line with a two-space indent.
     \\A Reply shows the resolved state of its Thread root.
     \\--json prints the complete snapshot. It keeps each Comment body byte for byte.
     \\In the JSON, each part is an object with one key: complete or incomplete.
@@ -384,7 +385,7 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
             .not_compared => |failure| try printNotCompared(init, "tasks", failure),
             .not_compared_current => |current| {
                 try printCurrentHeader(init, "tasks", current.saved);
-                for (current.current) |task| try printTaskBlock(init, "task", task);
+                try printTasks(init, current.current);
             },
         }
     }
@@ -431,7 +432,7 @@ fn printThreads(init: std.process.Init, a: std.mem.Allocator, list: []const Thre
 }
 
 fn printTasks(init: std.process.Init, list: []const Task) !void {
-    for (list) |task| try out.printLine(init, "task #{d} [{s}] {s}", .{ task.id, @tagName(task.state), out.firstLine(task.content) });
+    for (list) |task| try printTaskBlock(init, "task", task);
 }
 
 const Target = struct { repository: []const u8, id: u64 };
@@ -1136,8 +1137,8 @@ test "get-pull-request-snapshot text output uses the list-comments Comment block
             "#5  [review current] deleted\n" ++
             "#6 Bo [reply #5]\n  under a deleted root\n" ++
             "#7 Bo [g.zig current]\n  file note\n" ++
-            "task #31 [unresolved] Add a test.\n" ++
-            "task #32 [resolved] Rename it.\n" ++
+            "task #31 [unresolved]\n  Add a test.\n  With detail.\n" ++
+            "task #32 [resolved]\n  Rename it.\n" ++
             "\n" ++
             "other/7 [OPEN] source def456\n" ++
             "#9 Cy [review current]\n  review note\n" ++
@@ -1222,8 +1223,8 @@ test "get-pull-request-snapshot marks a failed page fetch incomplete, prints and
                 "verdict {other} changes_requested\n" ++
                 "verdict {watcher} no_verdict\n" ++
                 "incomplete: threads (ServerError)\n" ++
-                "task #31 [unresolved] Add a test.\n" ++
-                "task #32 [resolved] Rename it.\n" ++
+                "task #31 [unresolved]\n  Add a test.\n  With detail.\n" ++
+                "task #32 [resolved]\n  Rename it.\n" ++
                 "\n" ++
                 "other/7\n" ++
                 "incomplete: details (NotFound)\n" ++
