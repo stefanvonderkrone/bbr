@@ -64,10 +64,10 @@ Triaged on 2026-12-06 as `ready-for-agent`. The scope is clear after ticket 04, 
 - A missing file fails with the file error. A format version other than 1 fails with `UnknownSnapshotFormat`. A file that does not parse fails with `InvalidSnapshot`.
 - A saved Workspace that differs from the selected Workspace fails with `WorkspaceMismatch`. `adjacent.Context` now records where the other Workspace came from: `remote` or `saved_snapshot`. `writeError` prints a message for each source.
 - The pure function `compare` builds one `PullRequestDelta` for each PullRequest. Each part is `compared` or `not_compared`. A `not_compared` part holds the error name of each incomplete side.
-- Comments are matched by id across all Threads. A deleted Comment gives no ScopeState change and no Thread state change.
+- Comments are matched by id across all Threads. A new root lists only the Replies that are not in the saved file. A deleted Comment gives no ScopeState change and no Thread state change.
 - A participant without an entry counts as `no_verdict`. So a new commenter gives no Verdict change.
 - With `--since`, the report prints first. Then `--out` saves the new snapshot. So a reader that stops early leaves the `--since` file in place.
-- An incomplete new snapshot does not replace the `--since` file. The verb then prints a warning. The verb compares the real paths of both files.
+- An incomplete new snapshot does not replace the `--since` file. The verb then prints a warning. The verb compares the stats of both files, so a hard link or a symlink counts as the same file.
 - A part that is incomplete only in the saved file exits with status 0. The footer then starts with `incomplete:`.
 
 Checks:
@@ -75,3 +75,12 @@ Checks:
 - `zig build test` passes with exit 0.
 - `zig fmt --check src build.zig tests` passes.
 - `python3 tools/check_agent_docs.py` passes.
+
+## Comments
+
+On 2026-12-08 the review of the PullRequest found two defects. Both are fixed with tests.
+
+- A saved Reply without its root was reported as new again when the root appeared later.
+- A hard link to the `--since` file was not detected, so an incomplete snapshot replaced the saved file.
+
+`std.Io.File.Stat` in Zig 0.16 has no device id. So the verb also compares the size and the times of both files. A false match needs two files on two file systems with the same inode, size, and times. A false match only keeps the old file and prints a warning.
