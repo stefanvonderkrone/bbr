@@ -53,7 +53,7 @@ pub const verbs = [_]Verb{
     .{ .name = "list-pull-requests", .summary = "list pull requests in a repository", .help = pullrequests.list_help, .example = "bbr api list-pull-requests --repository sample --state OPEN --pagelen 10 --page 2 --no-follow", .value_flags = &.{ "repository", "state", "source-branch", "pagelen", "page", "query", "sort", "concurrency", "limit" }, .switch_flags = &.{"no-follow"}, .handler = .{ .bitbucket = pullrequests.runList } },
     .{ .name = "list-workspace-pull-requests", .summary = "list Workspace pull requests by author or reviewer", .help = pullrequests.workspace_list_help, .example = "bbr api list-workspace-pull-requests --reviewer '{reviewer}' --repository sample --repository other --state OPEN --state MERGED --limit 20", .value_flags = &.{ "author", "reviewer", "repository", "state", "query", "concurrency", "limit" }, .handler = .{ .bitbucket = pullrequests.runListWorkspace } },
     .{ .name = "get-pull-request", .summary = "get one pull request", .help = pullrequests.get_help, .example = "bbr api get-pull-request --repository sample --pull-request-id 42", .value_flags = &.{ "repository", "pull-request-id" }, .handler = .{ .bitbucket = pullrequests.runGet } },
-    .{ .name = "get-pull-request-snapshot", .summary = "read Threads, Tasks, and Verdicts of PullRequests", .help = snapshots.help, .example = "bbr api get-pull-request-snapshot --pull-request sample/42 --pull-request other/7 --json", .value_flags = &.{ "pull-request", "out" }, .handler = .{ .bitbucket = snapshots.run } },
+    .{ .name = "get-pull-request-snapshot", .summary = "read Threads, Tasks, and Verdicts of PullRequests", .help = snapshots.help, .example = "bbr api get-pull-request-snapshot --pull-request sample/42 --pull-request other/7 --json", .value_flags = &.{ "pull-request", "out", "since" }, .handler = .{ .adjacent = snapshots.run } },
     .{ .name = "list-default-reviewers", .summary = "list a repository's default reviewers", .help = repositories.default_reviewers_help, .example = "bbr api list-default-reviewers --repository sample --effective", .value_flags = &.{ "repository", "pagelen", "page", "concurrency", "limit" }, .switch_flags = &.{ "effective", "no-follow" }, .handler = .{ .bitbucket = repositories.runListDefaultReviewers } },
     .{ .name = "create-pull-request", .summary = "create a ready or draft pull request", .help = pullrequests.create_help, .example = "bbr api create-pull-request --repository sample --title 'Example change' --source-branch feature/example --draft true", .value_flags = &.{ "repository", "title", "source-branch", "source-repository", "destination-branch", "description", "description-file", "reviewer", "draft", "close-source-branch" }, .switch_flags = &.{ "clear-reviewers", "default-reviewers", "effective" }, .handler = .{ .bitbucket = pullrequests.runCreate } },
     .{ .name = "update-pull-request", .summary = "update an open pull request", .help = pullrequests.update_help, .example = "bbr api update-pull-request --repository sample --pull-request-id 42 --draft false", .value_flags = &.{ "repository", "pull-request-id", "title", "source-branch", "destination-branch", "description", "description-file", "reviewer", "draft", "close-source-branch" }, .switch_flags = &.{ "clear-reviewers", "default-reviewers", "effective" }, .handler = .{ .bitbucket = pullrequests.runUpdate } },
@@ -270,13 +270,21 @@ fn writeError(writer: *std.Io.Writer, verb: ?Verb, err: anyerror, detail: ?*cons
             ": {s}. No Bitbucket Remote names the Repository. Use --repository and --pull-request-id to select a PullRequest.\n",
             .{@errorName(err)},
         ),
-        error.WorkspaceMismatch => try writer.print(
-            ": Remote Workspace '{s}' differs from selected Workspace '{s}'. Use --workspace to select the Remote Workspace, or use --repository and --pull-request-id.\n",
-            .{
-                if (context) |c| c.remote_workspace orelse "unknown" else "unknown",
-                if (context) |c| c.selected_workspace orelse "unknown" else "unknown",
-            },
-        ),
+        error.WorkspaceMismatch => {
+            const source: adjacent.WorkspaceSource = if (context) |c| c.found_in else .remote;
+            try writer.print(
+                ": {s} Workspace '{s}' differs from selected Workspace '{s}'. {s}\n",
+                .{
+                    if (source == .saved_snapshot) "Saved snapshot" else "Remote",
+                    if (context) |c| c.found_workspace orelse "unknown" else "unknown",
+                    if (context) |c| c.selected_workspace orelse "unknown" else "unknown",
+                    if (source == .saved_snapshot)
+                        "Use --workspace to select the saved snapshot Workspace, or name another --since file."
+                    else
+                        "Use --workspace to select the Remote Workspace, or use --repository and --pull-request-id.",
+                },
+            );
+        },
         error.PullRequestAuthorCannotSetReviewerVerdict => try writer.writeAll(": You are the Author of this PullRequest. bbr does not set a Reviewer Verdict on it.\n"),
         error.MissingUsername, error.MissingToken, error.MissingWorkspace => try writer.print(
             ": MissingCredential ({s})\nRun `bbr auth login` or set BITBUCKET_USERNAME, BITBUCKET_TOKEN, and --workspace or BITBUCKET_WORKSPACE.\n",
@@ -1099,7 +1107,7 @@ test "AdjacentPullRequest errors name the branch or Workspace and show explicit 
     var context: adjacent.Context = .{ .allocator = a };
     defer context.deinit();
     context.branch = try a.dupe(u8, "feature/example");
-    context.remote_workspace = try a.dupe(u8, "remote-team");
+    context.found_workspace = try a.dupe(u8, "remote-team");
     context.selected_workspace = try a.dupe(u8, "selected-team");
     const cases = [_]struct { err: anyerror, message: []const u8 }{
         .{
@@ -1133,6 +1141,14 @@ test "AdjacentPullRequest errors name the branch or Workspace and show explicit 
         try writeError(&writer, findVerb("list-comments"), case.err, null, &context);
         try std.testing.expectEqualStrings(case.message, writer.buffered());
     }
+    try context.setWorkspaceMismatch(.saved_snapshot, "saved-team", "selected-team");
+    var buffer: [1024]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writeError(&writer, findVerb("get-pull-request-snapshot"), error.WorkspaceMismatch, null, &context);
+    try std.testing.expectEqualStrings(
+        "bbr api get-pull-request-snapshot: Saved snapshot Workspace 'saved-team' differs from selected Workspace 'selected-team'. Use --workspace to select the saved snapshot Workspace, or name another --since file.\n",
+        writer.buffered(),
+    );
 }
 
 test "Bitbucket rejection messages survive response cleanup and stay on stderr" {
