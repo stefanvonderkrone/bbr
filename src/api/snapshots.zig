@@ -42,6 +42,8 @@ pub const help =
     \\The report prints before --out saves the new snapshot.
     \\A PullRequest absent from the file shows all its content as new.
     \\An incomplete part on either side is not compared. The report names each error.
+    \\When only the saved part is incomplete, the report shows the whole current part once.
+    \\It marks that part as "not compared, current content". The exit status stays 0.
     \\--json with --since prints the changes. --out still saves the new snapshot.
     \\--since and --out can name the same file.
     \\An incomplete new snapshot does not replace that file.
@@ -104,14 +106,24 @@ pub const PullRequestDelta = struct {
     repository: []const u8,
     id: u64,
     saved: bool,
-    details: Comparison(DetailsDelta),
-    threads: Comparison(ThreadsDelta),
-    tasks: Comparison(TasksDelta),
+    details: Comparison(DetailsDelta, Details),
+    threads: Comparison(ThreadsDelta, []const Thread),
+    tasks: Comparison(TasksDelta, []const Task),
+
+    fn notComparedParts(self: PullRequestDelta) usize {
+        return @as(usize, @intFromBool(self.details != .compared)) + @intFromBool(self.threads != .compared) + @intFromBool(self.tasks != .compared);
+    }
 };
-pub fn Comparison(comptime T: type) type {
-    return union(enum) { compared: T, not_compared: NotCompared };
+pub fn Comparison(comptime Change: type, comptime Content: type) type {
+    return union(enum) {
+        compared: Change,
+        /// Only the saved part is incomplete. The report shows the whole current part once, so no feedback is lost.
+        not_compared_current: struct { saved: []const u8, current: Content },
+        not_compared: NotCompared,
+    };
 }
-pub const NotCompared = struct { saved: ?[]const u8 = null, new: ?[]const u8 = null };
+/// The new part is incomplete. `saved` names the error of the saved part when it is incomplete too.
+pub const NotCompared = struct { saved: ?[]const u8 = null, new: []const u8 };
 pub const DetailsDelta = struct {
     state: ?TextChange = null,
     source_commit: ?TextChange = null,
@@ -146,26 +158,23 @@ fn compare(a: std.mem.Allocator, saved: ?PullRequestSnapshot, new: PullRequestSn
         .repository = new.repository,
         .id = new.id,
         .saved = saved != null,
-        .details = if (notCompared(Details, old.details, new.details)) |failure|
-            .{ .not_compared = failure }
-        else
+        .details = notCompared(DetailsDelta, Details, old.details, new.details) orelse
             .{ .compared = try compareDetails(a, if (saved != null) old.details.complete else null, new.details.complete) },
-        .threads = if (notCompared([]const Thread, old.threads, new.threads)) |failure|
-            .{ .not_compared = failure }
-        else
+        .threads = notCompared(ThreadsDelta, []const Thread, old.threads, new.threads) orelse
             .{ .compared = try compareThreads(a, old.threads.complete, new.threads.complete) },
-        .tasks = if (notCompared([]const Task, old.tasks, new.tasks)) |failure|
-            .{ .not_compared = failure }
-        else
+        .tasks = notCompared(TasksDelta, []const Task, old.tasks, new.tasks) orelse
             .{ .compared = try compareTasks(a, old.tasks.complete, new.tasks.complete) },
     };
 }
 
-fn notCompared(comptime T: type, saved: Part(T), new: Part(T)) ?NotCompared {
-    if (saved == .complete and new == .complete) return null;
-    return .{
-        .saved = if (saved == .incomplete) saved.incomplete.@"error" else null,
-        .new = if (new == .incomplete) new.incomplete.@"error" else null,
+fn notCompared(comptime Change: type, comptime Content: type, saved: Part(Content), new: Part(Content)) ?Comparison(Change, Content) {
+    const saved_error: ?[]const u8 = switch (saved) {
+        .complete => null,
+        .incomplete => |failure| failure.@"error",
+    };
+    return switch (new) {
+        .incomplete => |failure| .{ .not_compared = .{ .saved = saved_error, .new = failure.@"error" } },
+        .complete => |current| if (saved_error) |name| .{ .not_compared_current = .{ .saved = name, .current = current } } else null,
     };
 }
 
@@ -307,8 +316,7 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
     var incomplete: usize = 0;
     for (delta.pull_requests, 0..) |pr, index| {
         if (index != 0) try out.printLine(init, "", .{});
-        const count: usize = @as(usize, @intFromBool(pr.details == .not_compared)) +
-            @as(usize, @intFromBool(pr.threads == .not_compared)) + @as(usize, @intFromBool(pr.tasks == .not_compared));
+        const count = pr.notComparedParts();
         incomplete += count;
         const changes = hasChanges(pr);
         if (changes) changed += 1;
@@ -347,9 +355,30 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
                 task.new.id, @tagName(task.old.state), out.firstLine(task.old.content), @tagName(task.new.state), out.firstLine(task.new.content),
             });
         }
-        if (pr.details == .not_compared) try printNotCompared(init, "details", pr.details.not_compared);
-        if (pr.threads == .not_compared) try printNotCompared(init, "threads", pr.threads.not_compared);
-        if (pr.tasks == .not_compared) try printNotCompared(init, "tasks", pr.tasks.not_compared);
+        switch (pr.details) {
+            .compared => {},
+            .not_compared => |failure| try printNotCompared(init, "details", failure),
+            .not_compared_current => |current| {
+                try printCurrentHeader(init, "details", current.saved);
+                try printDetails(init, current.current);
+            },
+        }
+        switch (pr.threads) {
+            .compared => {},
+            .not_compared => |failure| try printNotCompared(init, "threads", failure),
+            .not_compared_current => |current| {
+                try printCurrentHeader(init, "threads", current.saved);
+                try printThreads(init, a, current.current);
+            },
+        }
+        switch (pr.tasks) {
+            .compared => {},
+            .not_compared => |failure| try printNotCompared(init, "tasks", failure),
+            .not_compared_current => |current| {
+                try printCurrentHeader(init, "tasks", current.saved);
+                try printTasks(init, current.current);
+            },
+        }
     }
     if (incomplete == 0) {
         try out.printLine(init, "ok: {d} pull request(s), {d} with changes", .{ delta.pull_requests.len, changed });
@@ -367,10 +396,29 @@ fn printEditBody(init: std.process.Init, raw: []const u8, prefix: []const u8) !v
 
 fn printNotCompared(init: std.process.Init, name: []const u8, failure: NotCompared) !void {
     if (failure.saved) |saved| {
-        if (failure.new) |new| {
-            try out.printLine(init, "not compared: {s} (saved {s}, new {s})", .{ name, saved, new });
-        } else try out.printLine(init, "not compared: {s} (saved {s})", .{ name, saved });
-    } else try out.printLine(init, "not compared: {s} (new {s})", .{ name, failure.new.? });
+        try out.printLine(init, "not compared: {s} (saved {s}, new {s})", .{ name, saved, failure.new });
+    } else try out.printLine(init, "not compared: {s} (new {s})", .{ name, failure.new });
+}
+
+fn printCurrentHeader(init: std.process.Init, name: []const u8, saved: []const u8) !void {
+    try out.printLine(init, "not compared: {s} (saved {s}), current content:", .{ name, saved });
+}
+
+fn printDetails(init: std.process.Init, details: Details) !void {
+    try out.printLine(init, "state {s}", .{details.state});
+    try out.printLine(init, "source {s}", .{details.source_commit});
+    for (details.reviewer_verdicts) |entry| try out.printLine(init, "verdict {s} {s}", .{ entry.account_uuid, @tagName(entry.verdict) });
+}
+
+fn printThreads(init: std.process.Init, a: std.mem.Allocator, list: []const Thread) !void {
+    for (list) |thread| {
+        try comments.printCommentBlock(init, a, thread.root, thread.state);
+        for (thread.replies) |reply| try comments.printCommentBlock(init, a, reply, thread.state);
+    }
+}
+
+fn printTasks(init: std.process.Init, list: []const Task) !void {
+    for (list) |task| try out.printLine(init, "task #{d} [{s}] {s}", .{ task.id, @tagName(task.state), out.firstLine(task.content) });
 }
 
 const Target = struct { repository: []const u8, id: u64 };
@@ -581,14 +629,11 @@ fn printText(init: std.process.Init, a: std.mem.Allocator, snapshot: Snapshot, i
             },
         }
         switch (pr.threads) {
-            .complete => |list| for (list) |thread| {
-                try comments.printCommentBlock(init, a, thread.root, thread.state);
-                for (thread.replies) |reply| try comments.printCommentBlock(init, a, reply, thread.state);
-            },
+            .complete => |list| try printThreads(init, a, list),
             .incomplete => |failure| try out.printLine(init, "incomplete: threads ({s})", .{failure.@"error"}),
         }
         switch (pr.tasks) {
-            .complete => |list| for (list) |task| try out.printLine(init, "task #{d} [{s}] {s}", .{ task.id, @tagName(task.state), out.firstLine(task.content) }),
+            .complete => |list| try printTasks(init, list),
             .incomplete => |failure| try out.printLine(init, "incomplete: tasks ({s})", .{failure.@"error"}),
         }
     }
@@ -1443,7 +1488,19 @@ test "get-pull-request-snapshot --since never compares incomplete parts and pres
     var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
     var output: TestOutput = .{};
     try run(output.init(), testClient(&fake), output.lookup(), &.{ "--since", different_path }, false);
-    try std.testing.expectEqualStrings("other/7\nnot compared: threads (saved ServerError)\nincomplete: 1 pull request(s), 0 with changes, 1 part(s) not compared\n", output.bytes());
+    try std.testing.expectEqualStrings(
+        "other/7\nnot compared: threads (saved ServerError), current content:\n#9 Cy [review current]\n  review note\nincomplete: 1 pull request(s), 0 with changes, 1 part(s) not compared\n",
+        output.bytes(),
+    );
+    fake = .{ .responses = &responses };
+    output = .{};
+    try run(output.init(), testClient(&fake), output.lookup(), &.{ "--since", different_path }, true);
+    const parsed_delta = try std.json.parseFromSlice(Delta, std.testing.allocator, output.bytes(), .{ .allocate = .alloc_always });
+    defer parsed_delta.deinit();
+    const current = parsed_delta.value.pull_requests[0].threads.not_compared_current;
+    try std.testing.expectEqualStrings("ServerError", current.saved);
+    try std.testing.expectEqual(@as(u64, 9), current.current[0].root.id);
+    try std.testing.expectEqualStrings("review note", current.current[0].root.body);
 }
 
 test "get-pull-request-snapshot --since JSON marks an absent PullRequest and all its content as new" {
@@ -1487,22 +1544,40 @@ test "get-pull-request-snapshot --since names every incomplete side without comp
     incomplete.details = .{ .incomplete = .{ .@"error" = "DetailsError" } };
     incomplete.threads = .{ .incomplete = .{ .@"error" = "ThreadsError" } };
     incomplete.tasks = .{ .incomplete = .{ .@"error" = "TasksError" } };
-    for ([_]bool{ false, true }) |saved_incomplete| {
-        const change = try compare(arena.allocator(), if (saved_incomplete) incomplete else complete, if (saved_incomplete) complete else incomplete);
-        try std.testing.expect(!hasChanges(change));
-        try std.testing.expectEqualStrings("DetailsError", (if (saved_incomplete) change.details.not_compared.saved else change.details.not_compared.new).?);
-        try std.testing.expectEqualStrings("ThreadsError", (if (saved_incomplete) change.threads.not_compared.saved else change.threads.not_compared.new).?);
-        try std.testing.expectEqualStrings("TasksError", (if (saved_incomplete) change.tasks.not_compared.saved else change.tasks.not_compared.new).?);
-    }
-    const change = try compare(arena.allocator(), incomplete, incomplete);
+    const new_side = try compare(arena.allocator(), complete, incomplete);
+    try std.testing.expect(!hasChanges(new_side));
+    try std.testing.expectEqualStrings("DetailsError", new_side.details.not_compared.new);
+    try std.testing.expectEqualStrings("ThreadsError", new_side.threads.not_compared.new);
+    try std.testing.expectEqualStrings("TasksError", new_side.tasks.not_compared.new);
+    try std.testing.expect(new_side.threads.not_compared.saved == null);
+
+    const saved_side = try compare(arena.allocator(), incomplete, complete);
+    try std.testing.expect(!hasChanges(saved_side));
+    try std.testing.expectEqualStrings("DetailsError", saved_side.details.not_compared_current.saved);
+    try std.testing.expectEqualStrings("source", saved_side.details.not_compared_current.current.source_commit);
+    try std.testing.expectEqualStrings("ThreadsError", saved_side.threads.not_compared_current.saved);
+    try std.testing.expectEqual(@as(u64, 1), saved_side.threads.not_compared_current.current[0].root.id);
+    try std.testing.expectEqualStrings("TasksError", saved_side.tasks.not_compared_current.saved);
+    try std.testing.expectEqual(@as(u64, 1), saved_side.tasks.not_compared_current.current[0].id);
+
+    const both = try compare(arena.allocator(), incomplete, incomplete);
     var output: TestOutput = .{};
-    try printDelta(output.init(), arena.allocator(), .{ .workspace = "test-workspace", .pull_requests = &.{change} });
+    try printDelta(output.init(), arena.allocator(), .{ .workspace = "test-workspace", .pull_requests = &.{ both, saved_side } });
     try std.testing.expectEqualStrings(
         "sample/42\n" ++
             "not compared: details (saved DetailsError, new DetailsError)\n" ++
             "not compared: threads (saved ThreadsError, new ThreadsError)\n" ++
             "not compared: tasks (saved TasksError, new TasksError)\n" ++
-            "incomplete: 1 pull request(s), 0 with changes, 3 part(s) not compared\n",
+            "\n" ++
+            "sample/42\n" ++
+            "not compared: details (saved DetailsError), current content:\n" ++
+            "state OPEN\n" ++
+            "source source\n" ++
+            "not compared: threads (saved ThreadsError), current content:\n" ++
+            "#1 Ada [review current]\n  root\n" ++
+            "not compared: tasks (saved TasksError), current content:\n" ++
+            "task #1 [unresolved] task\n" ++
+            "incomplete: 2 pull request(s), 0 with changes, 6 part(s) not compared\n",
         output.bytes(),
     );
 }
