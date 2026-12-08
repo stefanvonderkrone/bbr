@@ -1,15 +1,18 @@
 const std = @import("std");
 const bbr = @import("bbr");
 
+pub const WorkspaceSource = enum { remote, saved_snapshot };
+
 pub const Context = struct {
     allocator: std.mem.Allocator,
     branch: ?[]u8 = null,
-    remote_workspace: ?[]u8 = null,
+    found_workspace: ?[]u8 = null,
+    found_in: WorkspaceSource = .remote,
     selected_workspace: ?[]u8 = null,
 
     pub fn deinit(self: *Context) void {
         if (self.branch) |value| self.allocator.free(value);
-        if (self.remote_workspace) |value| self.allocator.free(value);
+        if (self.found_workspace) |value| self.allocator.free(value);
         if (self.selected_workspace) |value| self.allocator.free(value);
         self.* = .{ .allocator = self.allocator };
     }
@@ -20,13 +23,14 @@ pub const Context = struct {
         self.branch = owned;
     }
 
-    pub fn setWorkspaces(self: *Context, remote: []const u8, selected: []const u8) !void {
-        const remote_owned = try self.allocator.dupe(u8, remote);
-        errdefer self.allocator.free(remote_owned);
+    pub fn setWorkspaceMismatch(self: *Context, source: WorkspaceSource, found: []const u8, selected: []const u8) !void {
+        const found_owned = try self.allocator.dupe(u8, found);
+        errdefer self.allocator.free(found_owned);
         const selected_owned = try self.allocator.dupe(u8, selected);
-        if (self.remote_workspace) |old| self.allocator.free(old);
+        if (self.found_workspace) |old| self.allocator.free(old);
         if (self.selected_workspace) |old| self.allocator.free(old);
-        self.remote_workspace = remote_owned;
+        self.found_workspace = found_owned;
+        self.found_in = source;
         self.selected_workspace = selected_owned;
     }
 };
@@ -45,7 +49,7 @@ pub fn find(allocator: std.mem.Allocator, bb: bbr.bitbucket.Client, lookup: Look
     const location = try bbr.startup.locate(allocator, lookup.git, repository);
     if (location.remote_workspace) |workspace| {
         if (!std.ascii.eqlIgnoreCase(workspace, bb.cred.workspace)) {
-            try lookup.context.setWorkspaces(workspace, bb.cred.workspace);
+            try lookup.context.setWorkspaceMismatch(.remote, workspace, bb.cred.workspace);
             return error.WorkspaceMismatch;
         }
     }

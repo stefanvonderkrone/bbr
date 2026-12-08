@@ -1135,7 +1135,7 @@ test "list-comments rejects Remote Workspace mismatch before HTTP" {
     defer output.deinit();
     output.git.remote_result = .{ .workspace = "fork", .repo_slug = "sample" };
     try std.testing.expectError(error.WorkspaceMismatch, runList(output.init(), testClient(&fake), output.lookup(), &.{}, true));
-    try std.testing.expectEqualStrings("fork", output.context.remote_workspace.?);
+    try std.testing.expectEqualStrings("fork", output.context.found_workspace.?);
     try std.testing.expectEqualStrings("test-workspace", output.context.selected_workspace.?);
     try std.testing.expectEqual(@as(usize, 0), fake.call_count);
 }
@@ -1180,7 +1180,7 @@ test "list-comments explicit Repository reads Branch without Remote or Workspace
     output.git.remote_result = .{ .workspace = "fork", .repo_slug = "other" };
     try runList(output.init(), testClient(&fake), output.lookup(), &.{ "--repository=sample", "--no-head" }, true);
     try std.testing.expectEqual(@as(usize, 2), fake.call_count);
-    try std.testing.expect(output.context.remote_workspace == null);
+    try std.testing.expect(output.context.found_workspace == null);
 }
 
 test "list-comments explicit Repository still rejects another source Repository" {
