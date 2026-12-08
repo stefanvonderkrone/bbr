@@ -360,55 +360,6 @@ fn printNotCompared(init: std.process.Init, name: []const u8, failure: NotCompar
     } else try out.printLine(init, "not compared: {s} (new {s})", .{ name, failure.new.? });
 }
 
-test "get-pull-request-snapshot comparison keys Comments across Threads and preserves Verdict change order" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const root: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "root" };
-    const reply: bbr.review.Comment = .{ .id = 2, .parent_id = 1, .author = "Bo", .body = "reply" };
-    const tombstone: bbr.review.Comment = .{ .id = 3, .author = "", .body = "", .deleted = true };
-    const saved: PullRequestSnapshot = .{
-        .repository = "sample",
-        .id = 42,
-        .details = .{ .complete = .{
-            .state = "OPEN",
-            .source_commit = "source",
-            .destination_commit = "base",
-            .reviewer_verdicts = &.{
-                .{ .account_uuid = "{removed}", .verdict = .approved },
-                .{ .account_uuid = "{kept}", .verdict = .no_verdict },
-            },
-        } },
-        .threads = .{ .complete = &.{
-            .{ .root = root, .state = .unresolved, .replies = &.{reply} },
-            .{ .root = tombstone, .state = .unresolved, .replies = &.{} },
-        } },
-        .tasks = .{ .complete = &.{} },
-    };
-    var new = saved;
-    new.details.complete.reviewer_verdicts = &.{
-        .{ .account_uuid = "{added}", .verdict = .changes_requested },
-        .{ .account_uuid = "{kept}", .verdict = .approved },
-    };
-    new.threads = .{ .complete = &.{
-        .{ .root = reply, .state = .unknown, .replies = &.{} },
-        .{ .root = root, .state = .resolved, .replies = &.{} },
-    } };
-    const delta = try compare(arena.allocator(), saved, new);
-    const verdicts = delta.details.compared.reviewer_verdicts;
-    try std.testing.expectEqual(@as(usize, 3), verdicts.len);
-    try std.testing.expectEqualStrings("{added}", verdicts[0].account_uuid);
-    try std.testing.expectEqual(@as(?ReviewerVerdict, null), verdicts[0].old);
-    try std.testing.expectEqualStrings("{kept}", verdicts[1].account_uuid);
-    try std.testing.expectEqualStrings("{removed}", verdicts[2].account_uuid);
-    try std.testing.expectEqual(@as(?ReviewerVerdict, null), verdicts[2].new);
-    const feedback = delta.threads.compared;
-    try std.testing.expectEqual(@as(usize, 0), feedback.new.len);
-    try std.testing.expectEqual(@as(usize, 0), feedback.deleted.len);
-    try std.testing.expectEqual(@as(usize, 0), feedback.edited.len);
-    try std.testing.expectEqual(@as(usize, 1), feedback.thread_states.len);
-    try std.testing.expectEqual(@as(u64, 1), feedback.thread_states[0].root_id);
-}
-
 const Target = struct { repository: []const u8, id: u64 };
 
 const Args = struct {
@@ -509,16 +460,16 @@ const max_snapshot_bytes = 64 * 1024 * 1024;
 
 fn loadSaved(io: std.Io, a: std.mem.Allocator, path: []const u8) !Snapshot {
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_snapshot_bytes + 1));
-    const header = std.json.parseFromSlice(struct { format_version: u32 }, a, bytes, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        error.SyntaxError, error.UnexpectedEndOfInput, error.BufferUnderrun, error.ValueTooLong, error.UnexpectedToken, error.InvalidNumber, error.Overflow, error.InvalidEnumTag, error.DuplicateField, error.UnknownField, error.MissingField, error.LengthMismatch, error.InvalidCharacter => return error.InvalidSnapshot,
+    const header = try parseSaved(struct { format_version: u32 }, a, bytes, .{ .ignore_unknown_fields = true });
+    if (header.format_version != format_version) return error.UnknownSnapshotFormat;
+    return parseSaved(Snapshot, a, bytes, .{ .allocate = .alloc_always });
+}
+
+fn parseSaved(comptime T: type, a: std.mem.Allocator, bytes: []const u8, options: std.json.ParseOptions) error{ OutOfMemory, InvalidSnapshot }!T {
+    return std.json.parseFromSliceLeaky(T, a, bytes, options) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.SyntaxError, error.UnexpectedEndOfInput, error.BufferUnderrun, error.ValueTooLong, error.UnexpectedToken, error.InvalidNumber, error.Overflow, error.InvalidEnumTag, error.DuplicateField, error.UnknownField, error.MissingField, error.LengthMismatch, error.InvalidCharacter => error.InvalidSnapshot,
     };
-    if (header.value.format_version != format_version) return error.UnknownSnapshotFormat;
-    const parsed = std.json.parseFromSlice(Snapshot, a, bytes, .{ .allocate = .alloc_always }) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        error.SyntaxError, error.UnexpectedEndOfInput, error.BufferUnderrun, error.ValueTooLong, error.UnexpectedToken, error.InvalidNumber, error.Overflow, error.InvalidEnumTag, error.DuplicateField, error.UnknownField, error.MissingField, error.LengthMismatch, error.InvalidCharacter => return error.InvalidSnapshot,
-    };
-    return parsed.value;
 }
 
 fn sameFile(io: std.Io, a: std.mem.Allocator, since: []const u8, path: []const u8) !bool {
@@ -1491,4 +1442,53 @@ test "get-pull-request-snapshot --since names every incomplete side without comp
             "incomplete: 1 pull request(s), 0 with changes, 3 part(s) not compared\n",
         output.bytes(),
     );
+}
+
+test "get-pull-request-snapshot comparison keys Comments across Threads and preserves Verdict change order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const root: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "root" };
+    const reply: bbr.review.Comment = .{ .id = 2, .parent_id = 1, .author = "Bo", .body = "reply" };
+    const tombstone: bbr.review.Comment = .{ .id = 3, .author = "", .body = "", .deleted = true };
+    const saved: PullRequestSnapshot = .{
+        .repository = "sample",
+        .id = 42,
+        .details = .{ .complete = .{
+            .state = "OPEN",
+            .source_commit = "source",
+            .destination_commit = "base",
+            .reviewer_verdicts = &.{
+                .{ .account_uuid = "{removed}", .verdict = .approved },
+                .{ .account_uuid = "{kept}", .verdict = .no_verdict },
+            },
+        } },
+        .threads = .{ .complete = &.{
+            .{ .root = root, .state = .unresolved, .replies = &.{reply} },
+            .{ .root = tombstone, .state = .unresolved, .replies = &.{} },
+        } },
+        .tasks = .{ .complete = &.{} },
+    };
+    var new = saved;
+    new.details.complete.reviewer_verdicts = &.{
+        .{ .account_uuid = "{added}", .verdict = .changes_requested },
+        .{ .account_uuid = "{kept}", .verdict = .approved },
+    };
+    new.threads = .{ .complete = &.{
+        .{ .root = reply, .state = .unknown, .replies = &.{} },
+        .{ .root = root, .state = .resolved, .replies = &.{} },
+    } };
+    const delta = try compare(arena.allocator(), saved, new);
+    const verdicts = delta.details.compared.reviewer_verdicts;
+    try std.testing.expectEqual(@as(usize, 3), verdicts.len);
+    try std.testing.expectEqualStrings("{added}", verdicts[0].account_uuid);
+    try std.testing.expectEqual(@as(?ReviewerVerdict, null), verdicts[0].old);
+    try std.testing.expectEqualStrings("{kept}", verdicts[1].account_uuid);
+    try std.testing.expectEqualStrings("{removed}", verdicts[2].account_uuid);
+    try std.testing.expectEqual(@as(?ReviewerVerdict, null), verdicts[2].new);
+    const feedback = delta.threads.compared;
+    try std.testing.expectEqual(@as(usize, 0), feedback.new.len);
+    try std.testing.expectEqual(@as(usize, 0), feedback.deleted.len);
+    try std.testing.expectEqual(@as(usize, 0), feedback.edited.len);
+    try std.testing.expectEqual(@as(usize, 1), feedback.thread_states.len);
+    try std.testing.expectEqual(@as(u64, 1), feedback.thread_states[0].root_id);
 }
