@@ -11,11 +11,12 @@ The note covers two endpoints:
 - `GET /2.0/repositories/{workspace}/{repo_slug}/pullrequests/activity`
 
 I did not call a live Bitbucket endpoint. I did not use credentials.
-Each claim has one of three evidence marks:
+Each claim has one of these evidence marks:
 
 - **documented**: the text of the REST reference, the intro pages, or the support pages says it.
 - **spec**: the OpenAPI file says it.
 - **community**: a Jira BCLOUD issue, a community thread, or a third-party client shows it. This evidence is secondary.
+- **documented by absence**: no documented source mentions it. A live probe must confirm it.
 
 ## Sources
 
@@ -102,7 +103,7 @@ The activity API gives no old text. The only edit signal is `comment.updated_on`
 It is unknown if the activity entry holds the current text or the text at creation time. A live probe must settle it.
 
 Webhooks have `pullrequest:comment_updated`. **documented**, Webhook payloads.
-So Bitbucket knows about edits. The activity API does not show them as separate entries.
+So Bitbucket knows about edits. No source documents an edit entry in the activity API.
 
 ### 3. Deleted Comment
 
@@ -120,7 +121,7 @@ The spec `pullrequest_comment` schema has `resolution` with `type`, `user`, and 
 The REST reference documents `POST` and `DELETE` on `.../comments/{comment_id}/resolve`. **documented**
 Webhooks have `pullrequest:comment_resolved` and `pullrequest:comment_reopened`. **documented**, Webhook payloads.
 It is unknown if the activity `comment` object carries `resolution`. A live probe must settle it.
-A reopen removes the resolution. So a reopen is visible only as a missing `resolution`, and only on the current state.
+A reopen removes the resolution. If the activity Comment carries `resolution`, a reopen shows only as a missing `resolution` on the current state.
 
 ### 5. PullRequest state change
 
@@ -190,7 +191,7 @@ Timestamps per entry kind:
 | `approval` | `date` | documented |
 | `changes_requested` | `date` | community |
 
-The activity API ignores `q` and `sort`. BCLOUD-21067 asks for a time filter and is closed as Won't Fix. **community**, https://jira.atlassian.com/browse/BCLOUD-21067
+No source documents a `q` or `sort` parameter for the activity API. BCLOUD-21067 asks for a time filter and is closed as Won't Fix. **community**, https://jira.atlassian.com/browse/BCLOUD-21067
 The spec lists no `q`, `sort`, or `since` parameter for the endpoints. **spec**
 So a client must read pages until it passes its last check time. That rule works only if the order is newest first.
 
