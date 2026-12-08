@@ -1,6 +1,7 @@
 # Show the full Task content in the text output of list-tasks
 
-Status: ready-for-agent
+Status: claimed
+Claimed by: worktree list-tasks-full-content
 Blocked by: none
 
 ## Problem
