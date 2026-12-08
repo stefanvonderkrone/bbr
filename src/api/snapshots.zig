@@ -534,8 +534,9 @@ fn parseSaved(comptime T: type, a: std.mem.Allocator, bytes: []const u8, options
     };
 }
 
-/// Two paths name one file when their stats match. A hard link or a symlink then counts as the same file.
-/// `std.Io.File.Stat` has no device id, so the times and the size also must match. A rare false match only keeps the old file.
+/// Two paths name one file when their inodes match, so a hard link or a symlink counts as the same file.
+/// `std.Io.File.Stat` has no device id. A match across two file systems only keeps the old file, which is safe.
+/// The size and the times can change between the two stats, so they must not decide.
 fn sameFile(io: std.Io, since: []const u8, path: []const u8) !bool {
     const cwd = std.Io.Dir.cwd();
     const saved = try cwd.statFile(io, since, .{});
@@ -543,8 +544,7 @@ fn sameFile(io: std.Io, since: []const u8, path: []const u8) !bool {
         error.FileNotFound => return false,
         else => return err,
     };
-    return saved.inode == target.inode and saved.size == target.size and
-        saved.mtime.nanoseconds == target.mtime.nanoseconds and saved.ctime.nanoseconds == target.ctime.nanoseconds;
+    return saved.inode == target.inode;
 }
 
 /// Each failed part already has its record, so the summary goes out as `error.Reported` with its own message.
@@ -652,6 +652,9 @@ const TestOutput = struct {
     stderr_len: usize = 0,
     git: bbr.git.FakeGitClient = .{},
     context: adjacent.Context = .{ .allocator = std.testing.allocator },
+    /// Each later `dirStatFile` call adds this many nanoseconds to the ctime, like a chmod between two stats.
+    ctime_step: i96 = 0,
+    stat_calls: i96 = 0,
 
     fn lookup(self: *TestOutput) adjacent.Lookup {
         return .{ .git = self.git.gitClient(), .context = &self.context };
@@ -737,8 +740,12 @@ const TestOutput = struct {
         return real.vtable.fileStat(real.userdata, file);
     }
 
-    fn dirStatFile(_: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.StatFileOptions) std.Io.Dir.StatFileError!std.Io.File.Stat {
-        return real.vtable.dirStatFile(real.userdata, dir, path, options);
+    fn dirStatFile(userdata: ?*anyopaque, dir: std.Io.Dir, path: []const u8, options: std.Io.Dir.StatFileOptions) std.Io.Dir.StatFileError!std.Io.File.Stat {
+        const self: *TestOutput = @ptrCast(@alignCast(userdata.?));
+        var stat = try real.vtable.dirStatFile(real.userdata, dir, path, options);
+        stat.ctime.nanoseconds += self.stat_calls * self.ctime_step;
+        self.stat_calls += 1;
+        return stat;
     }
 };
 
@@ -1501,6 +1508,24 @@ test "get-pull-request-snapshot --since never compares incomplete parts and pres
     try std.testing.expectEqualStrings("ServerError", current.saved);
     try std.testing.expectEqual(@as(u64, 9), current.current[0].root.id);
     try std.testing.expectEqualStrings("review note", current.current[0].root.body);
+}
+
+test "get-pull-request-snapshot --since keeps the --since file when its ctime changes between the two stats" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmpPath(tmp, "snapshot.json");
+    defer std.testing.allocator.free(path);
+    try saveTestSnapshot(path);
+    const original = try tmp.dir.readFileAlloc(std.testing.io, "snapshot.json", std.testing.allocator, .limited(1 << 20));
+    defer std.testing.allocator.free(original);
+    const responses = [_]bbr.http.Canned{ .{ .body = other_pull_request }, .{ .status = 500 }, .{ .body = empty_page } };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var output: TestOutput = .{ .ctime_step = 1 };
+    try std.testing.expectError(error.Reported, run(output.init(), testClient(&fake), output.lookup(), &.{ "--since", path, "--out", path, "--pull-request=other/7" }, false));
+    try std.testing.expectEqual(@as(i96, 2), output.stat_calls);
+    const after = try tmp.dir.readFileAlloc(std.testing.io, "snapshot.json", std.testing.allocator, .limited(1 << 20));
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(original, after);
 }
 
 test "get-pull-request-snapshot --since JSON marks an absent PullRequest and all its content as new" {
