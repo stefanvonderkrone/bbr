@@ -13,6 +13,18 @@ pub fn firstLine(text: []const u8) []const u8 {
     return text;
 }
 
+/// Join nonempty CR/LF-delimited lines with one space.
+pub fn joinLines(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var joined: std.ArrayList(u8) = .empty;
+    errdefer joined.deinit(a);
+    var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+    while (lines.next()) |line| {
+        if (joined.items.len > 0) try joined.append(a, ' ');
+        try joined.appendSlice(a, line);
+    }
+    return joined.toOwnedSlice(a);
+}
+
 /// Print a value as JSON to stdout. `init.io` drives the writer.
 pub fn printJson(init: std.process.Init, value: anytype) !void {
     try printJsonFile(init, value, "", null);

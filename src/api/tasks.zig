@@ -10,6 +10,8 @@ const ws = @import("workspaces.zig");
 pub const list_help =
     \\usage: bbr api list-tasks --repository SLUG --pull-request-id N [--state-filter RESOLVED|UNRESOLVED] [--pagelen N] [--page N] [--query Q] [--sort S] [--no-follow] [--limit N] [--json]
     \\
+    \\Text output prints one line per Task. It joins the content lines with one space. --json keeps the raw content.
+    \\
 ++ ws.pagelenHelp(bbr.bitbucket.max_pagelen.tasks);
 
 pub const get_help =
@@ -116,7 +118,7 @@ pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const [
         try out.printJson(init, all);
     } else {
         for (all) |t| {
-            try out.printLine(init, "#{d} [{s}] {s}", .{ t.id, @tagName(t.state), out.firstLine(t.content) });
+            try out.printLine(init, "#{d} [{s}] {s}", .{ t.id, @tagName(t.state), try out.joinLines(arena.allocator(), t.content) });
         }
         try out.printLine(init, "ok: {d} task(s)", .{all.len});
     }
