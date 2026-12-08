@@ -45,6 +45,7 @@ pub const help =
     \\When only the saved part is incomplete, the report shows the whole current part once.
     \\The text marks it as "not compared: NAME (saved ERROR), current content:".
     \\The JSON key of that part is not_compared_current. The exit status stays 0.
+    \\The report prints every line of each Comment body and each Task.
     \\--json with --since prints the changes. --out still saves the new snapshot.
     \\--since and --out can name the same file.
     \\An incomplete new snapshot does not replace that file.
@@ -341,8 +342,8 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
             }
             for (list.edited) |edit| {
                 try out.printLine(init, "edited #{d}", .{edit.id});
-                try printEditBody(init, edit.old_body, "-");
-                try printEditBody(init, edit.new_body, "+");
+                try printBody(init, edit.old_body, "  - ");
+                try printBody(init, edit.new_body, "  + ");
             }
             for (list.thread_states) |state| try out.printLine(init, "thread #{d} {s} -> {s}", .{ state.root_id, @tagName(state.old), @tagName(state.new) });
             for (list.deleted) |comment| try out.printLine(init, "deleted #{d} {s}", .{ comment.id, comment.author });
@@ -350,11 +351,17 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
         }
         if (pr.tasks == .compared) {
             const list = pr.tasks.compared;
-            for (list.new) |task| try out.printLine(init, "new task #{d} [{s}] {s}", .{ task.id, @tagName(task.state), out.firstLine(task.content) });
-            for (list.deleted) |task| try out.printLine(init, "deleted task #{d} [{s}] {s}", .{ task.id, @tagName(task.state), out.firstLine(task.content) });
-            for (list.changed) |task| try out.printLine(init, "changed task #{d} [{s}] {s} -> [{s}] {s}", .{
-                task.new.id, @tagName(task.old.state), out.firstLine(task.old.content), @tagName(task.new.state), out.firstLine(task.new.content),
-            });
+            for (list.new) |task| try printTaskBlock(init, "new task", task);
+            for (list.deleted) |task| try printTaskBlock(init, "deleted task", task);
+            for (list.changed) |task| {
+                try out.printLine(init, "changed task #{d} [{s}] -> [{s}]", .{ task.new.id, @tagName(task.old.state), @tagName(task.new.state) });
+                if (std.mem.eql(u8, task.old.content, task.new.content)) {
+                    try printBody(init, task.new.content, "  ");
+                } else {
+                    try printBody(init, task.old.content, "  - ");
+                    try printBody(init, task.new.content, "  + ");
+                }
+            }
         }
         switch (pr.details) {
             .compared => {},
@@ -377,7 +384,7 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
             .not_compared => |failure| try printNotCompared(init, "tasks", failure),
             .not_compared_current => |current| {
                 try printCurrentHeader(init, "tasks", current.saved);
-                try printTasks(init, current.current);
+                for (current.current) |task| try printTaskBlock(init, "task", task);
             },
         }
     }
@@ -388,11 +395,16 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
     }
 }
 
-fn printEditBody(init: std.process.Init, raw: []const u8, prefix: []const u8) !void {
+fn printBody(init: std.process.Init, raw: []const u8, prefix: []const u8) !void {
     const body = std.mem.trimEnd(u8, raw, "\r\n");
     if (body.len == 0) return;
     var lines = std.mem.splitScalar(u8, body, '\n');
-    while (lines.next()) |line| try out.printLine(init, "  {s} {s}", .{ prefix, std.mem.trimEnd(u8, line, "\r") });
+    while (lines.next()) |line| try out.printLine(init, "{s}{s}", .{ prefix, std.mem.trimEnd(u8, line, "\r") });
+}
+
+fn printTaskBlock(init: std.process.Init, label: []const u8, task: Task) !void {
+    try out.printLine(init, "{s} #{d} [{s}]", .{ label, task.id, @tagName(task.state) });
+    try printBody(init, task.content, "  ");
 }
 
 fn printNotCompared(init: std.process.Init, name: []const u8, failure: NotCompared) !void {
@@ -904,10 +916,10 @@ test "get-pull-request-snapshot --since reports every feedback change for each o
         "deleted #5 Eli\n" ++
         "deleted #7 Gil\n" ++
         "scope #6 current -> outdated\n" ++
-        "new task #34 [unresolved] Add task.\n" ++
-        "deleted task #31 [unresolved] Remove task.\n" ++
-        "changed task #32 [unresolved] Finish task. -> [resolved] Finish task.\n" ++
-        "changed task #33 [unresolved] Old task. -> [unresolved] New task.\n";
+        "new task #34 [unresolved]\n  Add task.\n" ++
+        "deleted task #31 [unresolved]\n  Remove task.\n" ++
+        "changed task #32 [unresolved] -> [resolved]\n  Finish task.\n" ++
+        "changed task #33 [unresolved] -> [unresolved]\n  - Old task.\n  - Old detail.\n  + New task.\n  + New detail.\n";
     try std.testing.expectEqualStrings(
         "sample/42\nsource abc123 -> next123\n" ++
             delta_feedback_text ++
@@ -1602,8 +1614,55 @@ test "get-pull-request-snapshot --since names every incomplete side without comp
             "not compared: threads (saved ThreadsError), current content:\n" ++
             "#1 Ada [review current]\n  root\n" ++
             "not compared: tasks (saved TasksError), current content:\n" ++
-            "task #1 [unresolved] task\n" ++
+            "task #1 [unresolved]\n  task\n" ++
             "incomplete: 2 pull request(s), 0 with changes, 6 part(s) not compared\n",
+        output.bytes(),
+    );
+}
+
+test "get-pull-request-snapshot --since prints every line of each Task in the report" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const details: Part(Details) = .{ .complete = .{ .state = "OPEN", .source_commit = "source", .destination_commit = "base", .reviewer_verdicts = &.{} } };
+    const saved: PullRequestSnapshot = .{
+        .repository = "sample",
+        .id = 42,
+        .details = details,
+        .threads = .{ .complete = &.{} },
+        .tasks = .{ .complete = &.{
+            .{ .id = 1, .content = "Remove it.\nOld reason.", .state = .unresolved },
+            .{ .id = 2, .content = "Add tests.\nCover errors.", .state = .unresolved },
+            .{ .id = 3, .content = "Rename it.\nUse the glossary.", .state = .unresolved },
+        } },
+    };
+    var new = saved;
+    new.tasks = .{ .complete = &.{
+        .{ .id = 2, .content = "Add tests.\nCover cancellation.", .state = .unresolved },
+        .{ .id = 3, .content = "Rename it.\nUse the glossary.", .state = .resolved },
+        .{ .id = 4, .content = "Log it.\r\nWith the id.\n", .state = .unresolved },
+    } };
+    var current = saved;
+    current.repository = "other";
+    current.tasks = .{ .incomplete = .{ .@"error" = "ServerError" } };
+    var current_new = new;
+    current_new.repository = "other";
+    const changes = try compare(arena.allocator(), saved, new);
+    const fallback = try compare(arena.allocator(), current, current_new);
+    var output: TestOutput = .{};
+    try printDelta(output.init(), arena.allocator(), .{ .workspace = "test-workspace", .pull_requests = &.{ changes, fallback } });
+    try std.testing.expectEqualStrings(
+        "sample/42\n" ++
+            "new task #4 [unresolved]\n  Log it.\n  With the id.\n" ++
+            "deleted task #1 [unresolved]\n  Remove it.\n  Old reason.\n" ++
+            "changed task #2 [unresolved] -> [unresolved]\n  - Add tests.\n  - Cover errors.\n  + Add tests.\n  + Cover cancellation.\n" ++
+            "changed task #3 [unresolved] -> [resolved]\n  Rename it.\n  Use the glossary.\n" ++
+            "\n" ++
+            "other/42\n" ++
+            "not compared: tasks (saved ServerError), current content:\n" ++
+            "task #2 [unresolved]\n  Add tests.\n  Cover cancellation.\n" ++
+            "task #3 [resolved]\n  Rename it.\n  Use the glossary.\n" ++
+            "task #4 [unresolved]\n  Log it.\n  With the id.\n" ++
+            "incomplete: 2 pull request(s), 1 with changes, 1 part(s) not compared\n",
         output.bytes(),
     );
 }
