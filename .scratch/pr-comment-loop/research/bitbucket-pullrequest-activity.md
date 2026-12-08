@@ -208,7 +208,7 @@ The `fields` parameter works on this endpoint. **community**, BCLOUD-21336 worka
 | Empty `inline` data unless `fields` asks for it | community, https://jira.atlassian.com/browse/BCLOUD-21336 |
 | No `q` filter | community, https://jira.atlassian.com/browse/BCLOUD-21067 |
 | `page` parameter breaks pagination | community, https://jira.atlassian.com/browse/BCLOUD-20376 |
-| `update.changes` has wrong values on the repository endpoint | community, thread 3251595 in the Sources of section 5 |
+| `update.changes` has wrong values on the repository endpoint | community, see the community thread link in section 5 |
 | No Task entries in v20 | documented, REST reference |
 | No response schema in the spec | spec |
 
@@ -264,9 +264,9 @@ It can replace or support these parts:
 
 It cannot replace these parts:
 
-- **Edited Comments.** The API has no edit entry and no old text. Only the saved raw body gives the old text.
+- **Edited Comments.** No source documents an edit entry, and the API gives no old text. A probe must confirm the entry. Only the saved raw body gives the old text.
 - **Deleted Comments.** No delete entry is documented. A probe must show if `deleted: true` stays visible.
-- **Resolved or reopened Threads.** No entry is documented. A reopen leaves no trace. Only the saved resolved state can show it.
+- **Resolved or reopened Threads.** No entry is documented. A reopen shows only as a missing `resolution`, if the activity Comment carries it. A probe must confirm. Only the saved resolved state is sure.
 - **ScopeState changes.** The activity API has no outdated or orphaned event.
 - **Removed Reviewer Verdicts.** Unapprove deletes the earlier entry. A removed request has no known entry. Only the saved `participants[].state` can show it.
 - **Tasks.** The v20 endpoint has no Tasks. The internal endpoint is undocumented. Only the saved Task list can show a deleted Task or a changed Task.
