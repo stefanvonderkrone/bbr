@@ -1,6 +1,7 @@
 # Report the changes since a saved PullRequest snapshot
 
-Status: ready-for-agent
+Status: claimed
+Claimed by: worktree pullrequest-snapshot-delta
 Blocked by: 02, 04
 
 ## Problem
