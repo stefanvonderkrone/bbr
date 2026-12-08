@@ -37,6 +37,8 @@ pub const help =
     \\Without --since, at least one --pull-request is required.
     \\The report lists new Threads and Replies, edited and deleted Comments, and Thread and ScopeState changes.
     \\It also lists new, deleted, and changed Tasks, changed Reviewer Verdicts, and changed SourceCommits.
+    \\An account that is not a participant counts as no_verdict.
+    \\The report prints before --out saves the new snapshot.
     \\A PullRequest absent from the file shows all its content as new.
     \\An incomplete part on either side is not compared. The report names each error.
     \\--json with --since prints the changes. --out still saves the new snapshot.
@@ -114,7 +116,7 @@ pub const DetailsDelta = struct {
     reviewer_verdicts: []const VerdictChange,
 };
 pub const SourceCommitChange = struct { old: ?[]const u8 = null, new: []const u8 };
-pub const VerdictChange = struct { account_uuid: []const u8, old: ?ReviewerVerdict = null, new: ?ReviewerVerdict = null };
+pub const VerdictChange = struct { account_uuid: []const u8, old: ReviewerVerdict, new: ReviewerVerdict };
 pub const ThreadsDelta = struct {
     new: []const NewComments,
     edited: []const Edit,
@@ -164,6 +166,7 @@ fn notCompared(comptime T: type, saved: Part(T), new: Part(T)) ?NotCompared {
     };
 }
 
+/// Bitbucket lists each commenter as a participant with no verdict, so an absent entry equals `no_verdict`.
 fn verdictOf(list: []const bbr.bitbucket.types.ReviewerVerdictEntry, uuid: []const u8) ?ReviewerVerdict {
     for (list) |entry| {
         if (std.mem.eql(u8, entry.account_uuid, uuid)) return entry.verdict;
@@ -175,12 +178,12 @@ fn compareDetails(a: std.mem.Allocator, saved: ?Details, new: Details) !DetailsD
     const old_verdicts = if (saved) |old| old.reviewer_verdicts else &.{};
     var verdicts: std.ArrayList(VerdictChange) = .empty;
     for (new.reviewer_verdicts) |entry| {
-        const old = verdictOf(old_verdicts, entry.account_uuid);
+        const old = verdictOf(old_verdicts, entry.account_uuid) orelse .no_verdict;
         if (old != entry.verdict) try verdicts.append(a, .{ .account_uuid = entry.account_uuid, .old = old, .new = entry.verdict });
     }
     for (old_verdicts) |entry| {
-        if (verdictOf(new.reviewer_verdicts, entry.account_uuid) == null)
-            try verdicts.append(a, .{ .account_uuid = entry.account_uuid, .old = entry.verdict, .new = null });
+        if (entry.verdict != .no_verdict and verdictOf(new.reviewer_verdicts, entry.account_uuid) == null)
+            try verdicts.append(a, .{ .account_uuid = entry.account_uuid, .old = entry.verdict, .new = .no_verdict });
     }
     const source_changed = if (saved) |old| !std.mem.eql(u8, old.source_commit, new.source_commit) else true;
     return .{
@@ -223,7 +226,7 @@ fn compareThreads(a: std.mem.Allocator, saved: []const Thread, new: []const Thre
         if (new_root or replies.items.len != 0)
             try added.append(a, .{ .root = thread.root, .new_root = new_root, .state = thread.state, .replies = replies.items });
         if (old_states.get(thread.root.id)) |state| {
-            if (state != thread.state) try states.append(a, .{ .root_id = thread.root.id, .old = state, .new = thread.state });
+            if (!thread.root.deleted and state != thread.state) try states.append(a, .{ .root_id = thread.root.id, .old = state, .new = thread.state });
         }
         try compareComment(a, old_comments, thread.root, &edited, &scopes);
         for (thread.replies) |reply| try compareComment(a, old_comments, reply, &edited, &scopes);
@@ -236,8 +239,9 @@ fn compareThreads(a: std.mem.Allocator, saved: []const Thread, new: []const Thre
 }
 
 fn compareComment(a: std.mem.Allocator, saved: CommentIndex, new: bbr.review.Comment, edited: *std.ArrayList(Edit), scopes: *std.ArrayList(ScopeStateChange)) !void {
+    if (new.deleted) return;
     const old = saved.get(new.id) orelse return;
-    if (!new.deleted and !std.mem.eql(u8, old.body, new.body))
+    if (!std.mem.eql(u8, old.body, new.body))
         try edited.append(a, .{ .id = new.id, .old_body = old.body, .new_body = new.body });
     if (old.state != new.state) try scopes.append(a, .{ .id = new.id, .old = old.state, .new = new.state });
 }
@@ -306,9 +310,7 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
         if (pr.details == .compared) {
             const details = pr.details.compared;
             if (details.source_commit) |source| try out.printLine(init, "source {s} -> {s}", .{ source.old orelse "none", source.new });
-            for (details.reviewer_verdicts) |verdict| try out.printLine(init, "verdict {s} {s} -> {s}", .{
-                verdict.account_uuid, if (verdict.old) |old| @tagName(old) else "none", if (verdict.new) |new| @tagName(new) else "none",
-            });
+            for (details.reviewer_verdicts) |verdict| try out.printLine(init, "verdict {s} {s} -> {s}", .{ verdict.account_uuid, @tagName(verdict.old), @tagName(verdict.new) });
         }
         if (pr.threads == .compared) {
             const list = pr.threads.compared;
@@ -438,20 +440,21 @@ pub fn run(init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent.Lo
         }
         delta = .{ .workspace = bb.cred.workspace, .pull_requests = changes };
     }
-    if (p.out_path) |path| {
-        const skip = if (p.since_path) |since| incomplete != 0 and try sameFile(init.io, a, since, path) else false;
-        if (skip) {
-            try out.printWarning(init.io, "get-pull-request-snapshot", "the snapshot is incomplete, so --out did not replace the --since file", .{});
-        } else try out.writeFile(init.io, encoded, path);
-    }
     if (delta) |changes| {
+        // The report goes out first. A reader that stops early then leaves the --since file in place for the next run.
         if (json) {
             try out.printLine(init, "{s}", .{try std.json.Stringify.valueAlloc(a, changes, .{ .emit_null_optional_fields = false })});
         } else try printDelta(init, a, changes);
-    } else if (json) {
-        try out.printLine(init, "{s}", .{encoded});
+        if (p.out_path) |path| {
+            if (incomplete != 0 and try sameFile(init.io, a, p.since_path.?, path)) {
+                try out.printWarning(init.io, "get-pull-request-snapshot", "the snapshot is incomplete, so --out did not replace the --since file", .{});
+            } else try out.writeFile(init.io, encoded, path);
+        }
     } else {
-        try printText(init, a, snapshot, incomplete);
+        if (p.out_path) |path| try out.writeFile(init.io, encoded, path);
+        if (json) {
+            try out.printLine(init, "{s}", .{encoded});
+        } else try printText(init, a, snapshot, incomplete);
     }
     if (incomplete != 0) return bbr.cli_failure.fail(init.io, bb.diagnostic, .execute, .{ .zig = error.IncompleteSnapshot }, @src(), writeIncomplete, .{incomplete});
 }
@@ -863,8 +866,8 @@ test "get-pull-request-snapshot --since reports every feedback change for each o
         try std.testing.expectEqual(@as(usize, 1), details.reviewer_verdicts.len);
         const verdict = details.reviewer_verdicts[0];
         try std.testing.expectEqualStrings("{reviewer}", verdict.account_uuid);
-        try std.testing.expectEqual(ReviewerVerdict.no_verdict, verdict.old.?);
-        try std.testing.expectEqual(ReviewerVerdict.approved, verdict.new.?);
+        try std.testing.expectEqual(ReviewerVerdict.no_verdict, verdict.old);
+        try std.testing.expectEqual(ReviewerVerdict.approved, verdict.new);
 
         const feedback = pr.threads.compared;
         try std.testing.expectEqual(@as(usize, 2), feedback.new.len);
@@ -1344,6 +1347,27 @@ test "get-pull-request-snapshot --since and --out on the same path compare old c
     try std.testing.expectEqualStrings("new-source", parsed.value.pull_requests[0].details.complete.source_commit);
 }
 
+test "get-pull-request-snapshot --since keeps the --since file when stdout fails before --out" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmpPath(tmp, "snapshot.json");
+    defer std.testing.allocator.free(path);
+    try saveTestSnapshot(path);
+    const before = try tmp.dir.readFileAlloc(std.testing.io, "snapshot.json", std.testing.allocator, .limited(1 << 20));
+    defer std.testing.allocator.free(before);
+    const long_body = "x" ** 20000;
+    const page = "{\"values\":[{\"id\":50,\"user\":{\"display_name\":\"Cy\"},\"content\":{\"raw\":\"" ++ long_body ++ "\"}}]}";
+    const responses = [_]bbr.http.Canned{
+        .{ .body = testPullRequest("7", "new-source", "[]") }, .{ .body = page }, .{ .body = empty_page },
+    };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var output: TestOutput = .{};
+    if (run(output.init(), testClient(&fake), output.lookup(), &.{ "--since", path, "--out", path, "--pull-request=other/7" }, false)) |_| return error.TestExpectedError else |_| {}
+    const after = try tmp.dir.readFileAlloc(std.testing.io, "snapshot.json", std.testing.allocator, .limited(1 << 20));
+    defer std.testing.allocator.free(after);
+    try std.testing.expectEqualStrings(before, after);
+}
+
 test "get-pull-request-snapshot --since never compares incomplete parts and preserves the same saved path" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1401,7 +1425,7 @@ test "get-pull-request-snapshot --since JSON marks an absent PullRequest and all
     try std.testing.expect(!change.saved);
     try std.testing.expectEqualStrings("abc123", change.details.compared.source_commit.?.new);
     try std.testing.expect(change.details.compared.source_commit.?.old == null);
-    try std.testing.expectEqual(@as(usize, 3), change.details.compared.reviewer_verdicts.len);
+    try std.testing.expectEqual(@as(usize, 2), change.details.compared.reviewer_verdicts.len);
     try std.testing.expect(change.threads.compared.new[0].new_root);
     try std.testing.expectEqual(@as(usize, 2), change.tasks.compared.new.len);
     fake = .{ .responses = &responses };
@@ -1444,12 +1468,13 @@ test "get-pull-request-snapshot --since names every incomplete side without comp
     );
 }
 
-test "get-pull-request-snapshot comparison keys Comments across Threads and preserves Verdict change order" {
+test "get-pull-request-snapshot comparison keys Comments across Threads, treats an absent Verdict as no_verdict, and ignores the state of a deleted Comment" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const root: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "root" };
     const reply: bbr.review.Comment = .{ .id = 2, .parent_id = 1, .author = "Bo", .body = "reply" };
     const tombstone: bbr.review.Comment = .{ .id = 3, .author = "", .body = "", .deleted = true };
+    const outdated: bbr.review.Comment = .{ .id = 4, .author = "Cy", .body = "old finding", .resolved = true, .state = .outdated };
     const saved: PullRequestSnapshot = .{
         .repository = "sample",
         .id = 42,
@@ -1460,11 +1485,13 @@ test "get-pull-request-snapshot comparison keys Comments across Threads and pres
             .reviewer_verdicts = &.{
                 .{ .account_uuid = "{removed}", .verdict = .approved },
                 .{ .account_uuid = "{kept}", .verdict = .no_verdict },
+                .{ .account_uuid = "{left}", .verdict = .no_verdict },
             },
         } },
         .threads = .{ .complete = &.{
             .{ .root = root, .state = .unresolved, .replies = &.{reply} },
             .{ .root = tombstone, .state = .unresolved, .replies = &.{} },
+            .{ .root = outdated, .state = .resolved, .replies = &.{} },
         } },
         .tasks = .{ .complete = &.{} },
     };
@@ -1472,22 +1499,27 @@ test "get-pull-request-snapshot comparison keys Comments across Threads and pres
     new.details.complete.reviewer_verdicts = &.{
         .{ .account_uuid = "{added}", .verdict = .changes_requested },
         .{ .account_uuid = "{kept}", .verdict = .approved },
+        .{ .account_uuid = "{commenter}", .verdict = .no_verdict },
     };
     new.threads = .{ .complete = &.{
         .{ .root = reply, .state = .unknown, .replies = &.{} },
         .{ .root = root, .state = .resolved, .replies = &.{} },
+        .{ .root = .{ .id = 4, .author = "", .body = "", .deleted = true }, .state = .unresolved, .replies = &.{} },
     } };
     const delta = try compare(arena.allocator(), saved, new);
     const verdicts = delta.details.compared.reviewer_verdicts;
     try std.testing.expectEqual(@as(usize, 3), verdicts.len);
     try std.testing.expectEqualStrings("{added}", verdicts[0].account_uuid);
-    try std.testing.expectEqual(@as(?ReviewerVerdict, null), verdicts[0].old);
+    try std.testing.expectEqual(ReviewerVerdict.no_verdict, verdicts[0].old);
     try std.testing.expectEqualStrings("{kept}", verdicts[1].account_uuid);
     try std.testing.expectEqualStrings("{removed}", verdicts[2].account_uuid);
-    try std.testing.expectEqual(@as(?ReviewerVerdict, null), verdicts[2].new);
+    try std.testing.expectEqual(ReviewerVerdict.approved, verdicts[2].old);
+    try std.testing.expectEqual(ReviewerVerdict.no_verdict, verdicts[2].new);
     const feedback = delta.threads.compared;
     try std.testing.expectEqual(@as(usize, 0), feedback.new.len);
-    try std.testing.expectEqual(@as(usize, 0), feedback.deleted.len);
+    try std.testing.expectEqual(@as(usize, 1), feedback.deleted.len);
+    try std.testing.expectEqual(@as(u64, 4), feedback.deleted[0].id);
+    try std.testing.expectEqual(@as(usize, 0), feedback.scope_states.len);
     try std.testing.expectEqual(@as(usize, 0), feedback.edited.len);
     try std.testing.expectEqual(@as(usize, 1), feedback.thread_states.len);
     try std.testing.expectEqual(@as(u64, 1), feedback.thread_states[0].root_id);
