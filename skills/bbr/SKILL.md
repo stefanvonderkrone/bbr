@@ -15,7 +15,7 @@ On `MissingCredential`, stop and run `bbr auth login`. Never paste tokens into C
 
 ## 2. Pick verb
 
-For PullRequest Comments, Tasks, or snapshots, copy a command from the PullRequest Comment loop below and go to step 4. Otherwise read [VERBS.md](./VERBS.md) and pick one verb from the matching group. Done when you name one verb.
+For PullRequest Comments, Tasks, or snapshots, copy a command from the PullRequest Comment loop below. Then go to step 4. Otherwise read [VERBS.md](./VERBS.md) and pick one verb from the matching group. Done when you name one verb.
 
 Groups: Workspaces, Repositories, Branches, PullRequests, Files, Comments, Tasks, Identity.
 
@@ -37,7 +37,7 @@ Reads run free. Writes need approval unless the user ordered the write. The writ
 
 ## PullRequest Comment loop
 
-Without `--pull-request-id`, the Comment verbs use the AdjacentPullRequest, the one open PullRequest of the current Branch. For another PullRequest, add `--repository REPO --pull-request-id 42`. Replace `REPO`, `42`, and `43` with real values, and `7` with a Comment id from the list. Resolve takes a Thread root, which has no `reply #N` in its header.
+Without `--pull-request-id`, the Comment verbs use the AdjacentPullRequest, the one open PullRequest of the current Branch. For another PullRequest, or when the lookup fails, add `--repository REPO --pull-request-id 42`. Replace `REPO`, `42`, and `43` with real values. Replace `7` with a Comment id from the list. Resolve takes a Thread root, which has no `reply #N` in its header. `--state-filter` cannot combine with `--query`, `--limit`, `--page`, or `--no-follow`.
 
 ```sh
 # Read the unresolved Threads, with each Comment body
@@ -46,13 +46,14 @@ bbr api list-comments --state-filter UNRESOLVED
 bbr api create-comment --parent-id 7 --body-file reply.md
 # Resolve the Thread of root Comment 7 (write)
 bbr api resolve-comment --comment-id 7
-# Find the id of the PullRequest of the current Branch, for list-tasks and snapshots
+# Find the id of the PullRequest of the current Branch, for list-tasks and snapshots. Pick the row of your Repository.
 bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)"
-# Read the unresolved Tasks with their full content
+# Read the unresolved Tasks, one line each. Add --json for the raw line breaks.
 bbr api list-tasks --repository REPO --pull-request-id 42 --state-filter UNRESOLVED
-# Read the Threads, Tasks, and Reviewer Verdicts of several PullRequests, and save the snapshot
+# Read the Threads, Tasks, and Reviewer Verdicts of several PullRequests. Save the first snapshot.
+# Run it once. It also saves an incomplete snapshot. Use --since for the next runs.
 bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/43 --out snapshot.json
-# Report the changes since the saved snapshot, then save the new snapshot
+# Report the changes since the saved snapshot, then save the new snapshot if it is complete
 bbr api get-pull-request-snapshot --since snapshot.json --out snapshot.json
 ```
 

@@ -575,23 +575,16 @@ test "every command in the bbr skill parses through its CLI handler" {
     try std.testing.expect(lookup_count > 0);
 }
 
-test "skills/bbr/VERBS.md recipes repeat every PullRequest Comment loop command of skills/bbr/SKILL.md" {
+test "skills/bbr/VERBS.md recipes repeat the PullRequest Comment loop block of skills/bbr/SKILL.md" {
     const skill = @embedFile("bbr_skill_md");
-    const start = std.mem.indexOf(u8, skill, "\n## PullRequest Comment loop\n") orelse return error.TestUnexpectedResult;
-    const end = std.mem.indexOfPos(u8, skill, start + 1, "\n## ") orelse skill.len;
-    var failed = false;
-    var count: usize = 0;
-    var loop_lines = std.mem.splitScalar(u8, skill[start..end], '\n');
-    loop: while (loop_lines.next()) |command| {
-        if (!std.mem.startsWith(u8, command, "bbr api ")) continue;
-        count += 1;
-        var recipes = std.mem.splitScalar(u8, @embedFile("bbr_verbs_md"), '\n');
-        while (recipes.next()) |recipe| if (std.mem.eql(u8, recipe, command)) continue :loop;
-        std.debug.print("skills/bbr/VERBS.md has no recipe line `{s}` of the PullRequest Comment loop in skills/bbr/SKILL.md\n", .{command});
-        failed = true;
-    }
-    try std.testing.expect(!failed);
-    try std.testing.expect(count > 0);
+    const section = std.mem.indexOf(u8, skill, "\n## PullRequest Comment loop\n") orelse return error.TestUnexpectedResult;
+    const start = (std.mem.indexOfPos(u8, skill, section, "\n```sh\n") orelse return error.TestUnexpectedResult) + "\n```sh\n".len;
+    const end = std.mem.indexOfPos(u8, skill, start, "```\n") orelse return error.TestUnexpectedResult;
+    const block = skill[start..end];
+    try std.testing.expect(std.mem.indexOf(u8, block, "bbr api ") != null);
+    if (std.mem.indexOf(u8, @embedFile("bbr_verbs_md"), block) != null) return;
+    std.debug.print("skills/bbr/VERBS.md must repeat the command block of the PullRequest Comment loop in skills/bbr/SKILL.md line for line, comments included\n", .{});
+    return error.TestUnexpectedResult;
 }
 
 test "copied commands remove shell quote delimiters before option parsing" {
