@@ -16,12 +16,14 @@ bbr api list-comments --state-filter UNRESOLVED
 bbr api create-comment --parent-id 7 --body-file reply.md
 # Resolve the Thread of root Comment 7 (write)
 bbr api resolve-comment --comment-id 7
-# Find the id of the PullRequest of the current Branch, for list-tasks and snapshots. Pick the row of your Repository.
-bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)"
+# Find the id of the PullRequest of the current Branch, for list-tasks and snapshots.
+# Pick the item whose source_repository is your Repository.
+bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)" --json
 # Read the unresolved Tasks, one line each. Add --json for the raw line breaks.
 bbr api list-tasks --repository REPO --pull-request-id 42 --state-filter UNRESOLVED
 # Read the Threads, Tasks, and Reviewer Verdicts of several PullRequests. Save the first snapshot.
 # Run it once. It also saves an incomplete snapshot. Use --since for the next runs.
+# After a failure, run the --since command. It shows each incomplete part in full.
 bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/43 --out snapshot.json
 # Report the changes since the saved snapshot, then save the new snapshot if it is complete
 bbr api get-pull-request-snapshot --since snapshot.json --out snapshot.json

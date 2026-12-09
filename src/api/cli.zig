@@ -578,8 +578,10 @@ test "every command in the bbr skill parses through its CLI handler" {
 test "skills/bbr/VERBS.md recipes repeat the PullRequest Comment loop block of skills/bbr/SKILL.md" {
     const skill = @embedFile("bbr_skill_md");
     const section = std.mem.indexOf(u8, skill, "\n## PullRequest Comment loop\n") orelse return error.TestUnexpectedResult;
-    const start = (std.mem.indexOfPos(u8, skill, section, "\n```sh\n") orelse return error.TestUnexpectedResult) + "\n```sh\n".len;
-    const end = std.mem.indexOfPos(u8, skill, start, "```\n") orelse return error.TestUnexpectedResult;
+    const section_end = std.mem.indexOfPos(u8, skill, section + 1, "\n## ") orelse skill.len;
+    const fence = std.mem.indexOf(u8, skill[section..section_end], "\n```sh\n") orelse return error.TestUnexpectedResult;
+    const start = section + fence + "\n```sh\n".len;
+    const end = std.mem.indexOfPos(u8, skill[0..section_end], start, "```\n") orelse return error.TestUnexpectedResult;
     const block = skill[start..end];
     try std.testing.expect(std.mem.indexOf(u8, block, "bbr api ") != null);
     if (std.mem.indexOf(u8, @embedFile("bbr_verbs_md"), block) != null) return;
