@@ -6,32 +6,26 @@ A PullRequest is `--pull-request-id`, a Comment `--comment-id`, and a Task `--ta
 
 ## Recipes
 
-Replace `REPO`, `42`, and `7` with real values. Replace `UUID` with the `uuid` of `bbr api whoami --json`, which includes its braces. A write recipe still needs the approval of the mutation guard in SKILL.md.
+Replace `REPO`, `42`, `43`, and `7` with real values. Replace `UUID` with the `uuid` of `bbr api whoami --json`, which includes its braces. A write recipe still needs the approval of the mutation guard in SKILL.md.
 
 ```sh
-# Read the Comments of the PullRequest of the current Branch
-bbr api list-comments --json
-# Find the id of the PullRequest of the current Branch, for a verb that needs --pull-request-id
-bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)" --state OPEN --json
-# Read the Threads, Tasks, and Reviewer Verdicts of several PullRequests in one command
-bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/7
-# Report changes since a saved snapshot, then save the new snapshot
+# The PullRequest Comment loop of SKILL.md
+bbr api list-comments --state-filter UNRESOLVED
+bbr api create-comment --parent-id 7 --body-file reply.md
+bbr api resolve-comment --comment-id 7
+bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)"
+bbr api list-tasks --repository REPO --pull-request-id 42 --state-filter UNRESOLVED
+bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/43 --out snapshot.json
 bbr api get-pull-request-snapshot --since snapshot.json --out snapshot.json
-# Read every Comment on a PullRequest
-bbr api list-comments --repository REPO --pull-request-id 42 --json
-# Read only the unresolved Threads, with each Comment body
-bbr api list-comments --repository REPO --pull-request-id 42 --state-filter UNRESOLVED
 # Read only the Comments of other accounts, such as review findings
-bbr api list-comments --repository REPO --pull-request-id 42 --query 'user.uuid != "UUID"' --json
+bbr api list-comments --query 'user.uuid != "UUID"' --json
 # Bitbucket rejects resolution and parent in --query. Use --state-filter for resolution.
 # Read the parent_id field of the JSON for parentage.
 # Wrap each inline.path term in parentheses, such as 'user.uuid != "UUID" AND (inline.path != null)'.
 # Find the Thread root of a thread-state-unknown Reply, such as [reply #7]
-bbr api get-comment --repository REPO --pull-request-id 42 --comment-id 7
+bbr api get-comment --comment-id 7
 # Repeat with each parent id until the Comment has no parent. That is the root.
 # Or list again without --limit, --page, --no-follow, and --query.
-# Reply to Comment 7 (write)
-bbr api create-comment --repository REPO --pull-request-id 42 --parent-id 7 --body-file reply.md
 # Replace the PullRequest description (write)
 bbr api update-pull-request --repository REPO --pull-request-id 42 --description-file body.md
 ```
@@ -59,7 +53,7 @@ bbr api update-pull-request --repository REPO --pull-request-id 42 --description
 - `list-pull-requests` — list PullRequests in a Repository. Example: `bbr api list-pull-requests --repository sample --state OPEN --pagelen 10 --page 2 --no-follow`
 - `list-workspace-pull-requests`. List PullRequests across the Workspace by author UUID, or in the named Repositories by author or reviewer UUID. Example: `bbr api list-workspace-pull-requests --reviewer '{reviewer}' --repository sample --repository other --state OPEN --state MERGED --limit 20`
 - `get-pull-request` — get one PullRequest. Example: `bbr api get-pull-request --repository sample --pull-request-id 42`
-- `get-pull-request-snapshot`. Read the state, the SourceCommit, the Reviewer Verdicts, the Threads, and the Tasks of one or more PullRequests. Repeat `--pull-request REPO/ID` for each PullRequest. `--json` keeps each Comment body byte for byte. `--out PATH` saves the JSON snapshot. `--since PATH` reports changes since a saved snapshot. Without `--pull-request`, it reads the PullRequests from that snapshot. With `--since PATH --out PATH`, it reports changes before it saves the new snapshot. A failed request marks its part as incomplete, and the command then fails. An incomplete new snapshot does not replace the file that `--since` names. When only the saved part is incomplete, the report shows the whole current part once. The text marks it as `not compared: NAME (saved ERROR), current content:`, and the JSON key is `not_compared_current`. Example: `bbr api get-pull-request-snapshot --pull-request sample/42 --pull-request other/7 --json`
+- `get-pull-request-snapshot`. Read the state, the SourceCommit, the Reviewer Verdicts, the Threads, and the Tasks of one or more PullRequests. Repeat `--pull-request REPO/ID` for each PullRequest. `--out PATH` saves the JSON snapshot. `--since PATH` reports the changes since a saved snapshot, and without `--pull-request` it reads the PullRequests from that snapshot. A failed request fails the command, and an incomplete snapshot does not replace the saved file. Example: `bbr api get-pull-request-snapshot --pull-request sample/42 --pull-request other/7 --json`
 - `list-default-reviewers`. List the Default Reviewers that the Bitbucket web UI adds to a new PullRequest. `--effective` adds the Default Reviewers of the Project. Example: `bbr api list-default-reviewers --repository sample --effective`
 - `create-pull-request`. Create a Ready PullRequest or a Draft PullRequest. Example: `bbr api create-pull-request --repository sample --title 'Example change' --source-branch feature/example --draft true`
 - `update-pull-request`. Update supplied fields on an open PullRequest. Example: `bbr api update-pull-request --repository sample --pull-request-id 42 --draft false`
@@ -76,13 +70,7 @@ bbr api update-pull-request --repository REPO --pull-request-id 42 --description
 
 ## Comments
 
-Six Comment verbs use the AdjacentPullRequest when `--pull-request-id` is absent.
-The lookup must find exactly one open PullRequest.
-Its source Branch must match the current Branch.
-Its source Repository must match the selected Repository in the selected Workspace.
-The Repository comes from `--repository`, or from the Remote when the flag is absent.
-An explicit `--pull-request-id` needs `--repository` and skips this lookup.
-`delete-comment`, Task verbs, and `get-pull-request` still require `--repository` and `--pull-request-id`.
+Six Comment verbs use the AdjacentPullRequest when `--pull-request-id` is absent. It is the one open PullRequest whose source Branch is the current Branch. The Repository comes from `--repository` or the Remote. An explicit `--pull-request-id` needs `--repository`. `delete-comment`, the Task verbs, and `get-pull-request` require both flags.
 
 - `list-comments`. List Comments on a PullRequest, with the AdjacentPullRequest as the default. Example: `bbr api list-comments --no-head --limit 10`
 - `get-comment`. Get one Comment, with the AdjacentPullRequest as the default. Example: `bbr api get-comment --comment-id 7`

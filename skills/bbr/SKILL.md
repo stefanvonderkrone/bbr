@@ -7,16 +7,6 @@ description: Bitbucket Cloud work through bbr api. Use for account ID or UUID lo
 
 `bbr api` talks to Bitbucket Cloud REST (`api.bitbucket.org/2.0`) without the TUI. Use this skill for any Bitbucket work in another project. It assumes login already works.
 
-## Install
-
-Copy this folder to your agent skill dir, then restart the agent:
-
-```sh
-cp -r skills/bbr ~/.claude/skills/bbr
-# or: cp -r skills/bbr .agents/skills/bbr
-ls ~/.claude/skills/bbr/SKILL.md
-```
-
 ## 1. Select scope
 
 Use the Profile default Workspace. Add `--workspace SLUG` only for cross-Workspace work. Done when you name the Workspace source (default or flag).
@@ -25,7 +15,7 @@ On `MissingCredential`, stop and run `bbr auth login`. Never paste tokens into C
 
 ## 2. Pick verb
 
-Read [VERBS.md](./VERBS.md) and pick one verb from the matching group. Done when you name one verb.
+For PullRequest Comments, Tasks, or snapshots, copy a command from the PullRequest Comment loop below and go to step 4. Otherwise read [VERBS.md](./VERBS.md) and pick one verb from the matching group. Done when you name one verb.
 
 Groups: Workspaces, Repositories, Branches, PullRequests, Files, Comments, Tasks, Identity.
 
@@ -44,6 +34,27 @@ Add `--json` for scripts. Default prints human lines. `get-diff`, `get-compare-d
 Reads run free. Writes need approval unless the user ordered the write. The write commands are `create-branch`, `create-pull-request`, `update-pull-request`, `decline-pull-request`, `create-comment`, `update-comment`, `delete-comment`, `resolve-comment`, `reopen-comment`, `create-task`, `update-task`, `delete-task`, `resolve-task`, `reopen-task`, and `set-verdict`. Done when approval exists or the user ordered it.
 
 `Resolve` closes without editing prose. `reopen` reverses it. bbr refuses to set a Reviewer Verdict for the PullRequest Author. `set-verdict` needs `--expected-source-commit`. Use `--body-file`, `--content-file`, or `--description-file` for long text. Use `whoami` for the Authenticated Account's UUID. For another account named by the user, follow the member lookup steps below.
+
+## PullRequest Comment loop
+
+Without `--pull-request-id`, the Comment verbs use the AdjacentPullRequest, the one open PullRequest of the current Branch. For another PullRequest, add `--repository REPO --pull-request-id 42`. Replace `REPO`, `42`, and `43` with real values, and `7` with a Comment id from the list. Resolve takes a Thread root, which has no `reply #N` in its header.
+
+```sh
+# Read the unresolved Threads, with each Comment body
+bbr api list-comments --state-filter UNRESOLVED
+# Reply to Comment 7 (write)
+bbr api create-comment --parent-id 7 --body-file reply.md
+# Resolve the Thread of root Comment 7 (write)
+bbr api resolve-comment --comment-id 7
+# Find the id of the PullRequest of the current Branch, for list-tasks and snapshots
+bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)"
+# Read the unresolved Tasks with their full content
+bbr api list-tasks --repository REPO --pull-request-id 42 --state-filter UNRESOLVED
+# Read the Threads, Tasks, and Reviewer Verdicts of several PullRequests, and save the snapshot
+bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/43 --out snapshot.json
+# Report the changes since the saved snapshot, then save the new snapshot
+bbr api get-pull-request-snapshot --since snapshot.json --out snapshot.json
+```
 
 ## Resolve an account ID or UUID
 

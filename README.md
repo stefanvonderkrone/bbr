@@ -166,6 +166,14 @@ The `bbr` skill uses a single result directly when the name or nickname has only
 It asks you to select a member for multiple results or to confirm a single result with larger differences.
 Use the selected UUID in `--reviewer UUID` or `--uuid UUID`.
 
+To install the `bbr` skill, copy its folder to your agent skill directory, then restart the agent:
+
+```sh
+cp -r skills/bbr ~/.claude/skills/bbr
+# or: cp -r skills/bbr .agents/skills/bbr
+ls ~/.claude/skills/bbr/SKILL.md
+```
+
 Create a Branch and a Draft PullRequest, then mark the PullRequest ready:
 
 ```sh

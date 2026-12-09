@@ -6,6 +6,7 @@ skills/bbr/SKILL.md | Jörg | Example account search text.
 skills/bbr/SKILL.md | Mueller | Example account search text.
 skills/bbr/SKILL.md | Müller | Example account search text.
 skills/bbr/VERBS.md | REPO | Command syntax placeholder.
+skills/bbr/SKILL.md | REPO | Command syntax placeholder.
 skills/bbr/VERBS.md | UUID | Command syntax placeholder.
 skills/bbr/VERBS.md | whoami | CLI verb, stored as a string.
 .agents/skills/zig/SKILL.md | std_dir | Zig environment output field, not a bbr source name.
