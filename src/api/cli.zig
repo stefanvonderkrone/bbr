@@ -2095,6 +2095,83 @@ test "list-workspace-pull-requests prints the named Repositories once in the giv
     }
 }
 
+test "list-tasks text output joins Task content lines with one space" {
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var output: TestOutput = .{};
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[
+        \\{"id":1,"content":{"raw":"a\nb"},"state":"UNRESOLVED"},
+        \\{"id":2,"content":{"raw":"a\r\nb"},"state":"UNRESOLVED"},
+        \\{"id":3,"content":{"raw":"a\rb"},"state":"UNRESOLVED"},
+        \\{"id":4,"content":{"raw":"a\n\n\nb"},"state":"UNRESOLVED"},
+        \\{"id":5,"content":{"raw":"\nx\n"},"state":"UNRESOLVED"},
+        \\{"id":6,"content":{"raw":"a  b\nc"},"state":"UNRESOLVED"},
+        \\{"id":7,"content":{"raw":"single line"},"state":"UNRESOLVED"}
+        \\]}
+    };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
+    try tasks.runList(output.init(&env, &arena), bb, &.{ "--repository=sample", "--pull-request-id=42" }, false);
+    try std.testing.expectEqualStrings(
+        "#1 [unresolved] a b\n" ++
+            "#2 [unresolved] a b\n" ++
+            "#3 [unresolved] a b\n" ++
+            "#4 [unresolved] a b\n" ++
+            "#5 [unresolved] x\n" ++
+            "#6 [unresolved] a  b c\n" ++
+            "#7 [unresolved] single line\n" ++
+            "ok: 7 task(s)\n",
+        output.stdoutBytes(),
+    );
+}
+
+test "list-tasks text output shows control bytes as escapes" {
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var output: TestOutput = .{};
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[
+        \\{"id":1,"content":{"raw":"normal\n\u001b[2Jhidden"},"state":"UNRESOLVED"},
+        \\{"id":2,"content":{"raw":"tab\there\u0000nul\u007fdel\u0007bell"},"state":"UNRESOLVED"},
+        \\{"id":3,"content":{"raw":"caf\u00e9 \\x1b"},"state":"UNRESOLVED"},
+        \\{"id":4,"content":{"raw":"x\u009b2Jy\u0080a\u0085#9 [resolved] fake"},"state":"UNRESOLVED"},
+        \\{"id":5,"content":{"raw":"nbsp\u00a0euro\u20ac"},"state":"UNRESOLVED"}
+        \\]}
+    };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
+    try tasks.runList(output.init(&env, &arena), bb, &.{ "--repository=sample", "--pull-request-id=42" }, false);
+    try std.testing.expectEqualStrings(
+        "#1 [unresolved] normal \\x1b[2Jhidden\n" ++
+            "#2 [unresolved] tab\\x09here\\x00nul\\x7fdel\\x07bell\n" ++
+            "#3 [unresolved] caf\u{e9} \\x1b\n" ++
+            "#4 [unresolved] x\\u009b2Jy\\u0080a\\u0085#9 [resolved] fake\n" ++
+            "#5 [unresolved] nbsp\u{a0}euro\u{20ac}\n" ++
+            "ok: 5 task(s)\n",
+        output.stdoutBytes(),
+    );
+}
+
+test "list-tasks JSON output keeps raw Task content line breaks" {
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var output: TestOutput = .{};
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[{"id":1,"content":{"raw":"a\nb"},"state":"UNRESOLVED"}]}
+    };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
+    try tasks.runList(output.init(&env, &arena), bb, &.{ "--repository=sample", "--pull-request-id=42" }, true);
+    try std.testing.expect(std.mem.indexOf(u8, output.stdoutBytes(), "\"content\":\"a\\nb\"") != null);
+}
+
 const TestLookup = struct {
     git: bbr.git.FakeGitClient = .{},
     context: adjacent.Context = .{ .allocator = std.testing.allocator },

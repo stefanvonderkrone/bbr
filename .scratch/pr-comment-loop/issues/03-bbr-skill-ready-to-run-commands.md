@@ -1,7 +1,7 @@
 # Add ready-to-run PullRequest Comment loop commands to the bbr skill
 
 Status: ready-for-agent
-Blocked by: 01, 02, 04, 05
+Blocked by: 01, 02, 04, 05, 06
 
 ## Problem
 
