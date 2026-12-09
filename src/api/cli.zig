@@ -2128,6 +2128,31 @@ test "list-tasks text output joins Task content lines with one space" {
     );
 }
 
+test "list-tasks text output shows control bytes as escapes" {
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var output: TestOutput = .{};
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[
+        \\{"id":1,"content":{"raw":"normal\n\u001b[2Jhidden"},"state":"UNRESOLVED"},
+        \\{"id":2,"content":{"raw":"tab\there\u0000nul\u007fdel\u0007bell"},"state":"UNRESOLVED"},
+        \\{"id":3,"content":{"raw":"caf\u00e9 \\x1b"},"state":"UNRESOLVED"}
+        \\]}
+    };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
+    try tasks.runList(output.init(&env, &arena), bb, &.{ "--repository=sample", "--pull-request-id=42" }, false);
+    try std.testing.expectEqualStrings(
+        "#1 [unresolved] normal \\x1b[2Jhidden\n" ++
+            "#2 [unresolved] tab\\x09here\\x00nul\\x7fdel\\x07bell\n" ++
+            "#3 [unresolved] caf\u{e9} \\x1b\n" ++
+            "ok: 3 task(s)\n",
+        output.stdoutBytes(),
+    );
+}
+
 test "list-tasks JSON output keeps raw Task content line breaks" {
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);

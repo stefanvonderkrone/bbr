@@ -13,14 +13,19 @@ pub fn firstLine(text: []const u8) []const u8 {
     return text;
 }
 
-/// Join nonempty CR/LF-delimited lines with one space.
+/// Join nonempty CR/LF-delimited lines with one space, and show every other
+/// C0 control byte and DEL as `\xNN`, so the text cannot drive the terminal.
 pub fn joinLines(a: std.mem.Allocator, text: []const u8) ![]const u8 {
     var joined: std.ArrayList(u8) = .empty;
     errdefer joined.deinit(a);
     var lines = std.mem.tokenizeAny(u8, text, "\r\n");
     while (lines.next()) |line| {
         if (joined.items.len > 0) try joined.append(a, ' ');
-        try joined.appendSlice(a, line);
+        for (line) |byte| {
+            if (byte < 0x20 or byte == 0x7f) {
+                try joined.print(a, "\\x{x:0>2}", .{byte});
+            } else try joined.append(a, byte);
+        }
     }
     return joined.toOwnedSlice(a);
 }
