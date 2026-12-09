@@ -7,7 +7,7 @@ Blocked by: none
 
 Many text outputs of `bbr api` print text from Bitbucket without a change. A Task, a Comment body, or a PullRequest title can contain a control byte, such as ESC. The terminal then runs it as a control sequence. For example, `\x1b[2J` clears the screen. So a reviewer can hide text from the agent or the human who reads the output.
 
-Ticket 06 fixed this for the text output of `list-tasks`. `joinLines` in `src/api/output.zig` shows each C0 control byte and DEL as `\xNN`. `src/api` has no shared filter for the other text outputs.
+Ticket 06 fixed this for the text output of `list-tasks`. `joinLines` in `src/api/output.zig` shows each C0 control byte and DEL as `\xNN`. It shows each C1 control as `\u00NN`. `src/api` has no shared filter for the other text outputs.
 
 These paths print raw text from Bitbucket to stdout:
 
@@ -15,10 +15,13 @@ These paths print raw text from Bitbucket to stdout:
 - `update-task`: `runUpdate` in `src/api/tasks.zig` prints the Task content after the header.
 - `list-comments`: `printCommentBlock` in `src/api/comments.zig` prints the author and each body line.
 - `get-comment`: `runGet` in `src/api/comments.zig` prints the author, the path, and the body.
-- `get-pull-request-snapshot`: `printBody` and `printTaskBlock` in `src/api/snapshots.zig` print each Task line. The snapshot also prints Comments through `printCommentBlock`.
+- `get-pull-request-snapshot`: `printBody` and `printTaskBlock` in `src/api/snapshots.zig` print each Task line. The snapshot also prints Comments through `printCommentBlock`. The `--since` report prints the author of each deleted Comment.
 - `list-pull-requests`, `list-workspace-pull-requests`, and `list-commit-pull-requests`: `printSummaries` and `runListWorkspace` in `src/api/pullrequests.zig` print the title and the branch names.
 - `get-pull-request`, `create-pull-request`, `update-pull-request`, and `decline-pull-request`: `printPullRequest` in `src/api/pullrequests.zig` prints the title, the description, the author, the branches, and the Reviewer names.
-- `get-branch`: `printBranch` in `src/api/branches.zig` prints the commit message and the author.
+- `get-branch`: `printBranch` in `src/api/branches.zig` prints the name, the URL, the commit message, the author, and the merge strategies.
+- `list-branches`: `src/api/branches.zig` prints each branch name.
+- `list-repositories` and `get-repository`: `src/api/repositories.zig` prints the slug, the full name, and the name.
+- `get-workspace`: `runGet` in `src/api/workspaces.zig` prints the slug and the name.
 - `list-commits`: `run` in `src/api/commits.zig` prints the first line of the author and the message.
 - `get-user`, `list-workspace-members`, `search-workspace-members`, and `list-default-reviewers` print display names and nicknames.
 
@@ -28,16 +31,15 @@ One path prints a Bitbucket message to stderr:
 
 ## Proposal
 
-- Add one shared filter to `src/api/output.zig`. It shows each C0 control byte and DEL as `\xNN`, as `joinLines` does.
+- Add one shared filter to `src/api/output.zig`. It shows each C0 control byte and DEL as `\xNN`, and each C1 control as `\u00NN`, as `joinLines` does.
 - A block output keeps its line breaks. So the filter must keep LF in a block and escape it in a one-line field. Decide how a TAB in a block shows.
 - Use the filter in each path of the list above. `joinLines` then uses it too.
 - Keep the `--json` output unchanged. JSON already escapes control bytes.
-- Keep the raw file bytes of `get-file` and the diff verbs unchanged. Their output is the file content.
+- Keep the raw bytes of `get-blob`, `get-diff`, and `get-compare-diff` unchanged. Their output is the file content.
 
 ## Open questions
 
-- Should the filter also escape the C1 bytes 0x80 to 0x9F when they are not part of valid UTF-8? Some terminals read 0x9B as a control sequence start.
-- Should a value that is valid UTF-8 but contains U+0080 to U+009F also show as an escape?
+- `joinLines` assumes valid UTF-8, because `std.json` rejects invalid UTF-8. Does each path in the list read its text through `std.json`? A path that reads raw bytes needs a check for a lone byte from 0x80 to 0x9F.
 - Should a type such as a `TerminalText` wrapper make a raw write fail to compile? Then a new verb cannot skip the filter.
 
 ## Acceptance criteria
