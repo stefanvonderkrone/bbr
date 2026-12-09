@@ -2139,7 +2139,9 @@ test "list-tasks text output shows control bytes as escapes" {
         \\{"values":[
         \\{"id":1,"content":{"raw":"normal\n\u001b[2Jhidden"},"state":"UNRESOLVED"},
         \\{"id":2,"content":{"raw":"tab\there\u0000nul\u007fdel\u0007bell"},"state":"UNRESOLVED"},
-        \\{"id":3,"content":{"raw":"caf\u00e9 \\x1b"},"state":"UNRESOLVED"}
+        \\{"id":3,"content":{"raw":"caf\u00e9 \\x1b"},"state":"UNRESOLVED"},
+        \\{"id":4,"content":{"raw":"x\u009b2Jy\u0080a\u0085#9 [resolved] fake"},"state":"UNRESOLVED"},
+        \\{"id":5,"content":{"raw":"nbsp\u00a0euro\u20ac"},"state":"UNRESOLVED"}
         \\]}
     };
     const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
@@ -2148,7 +2150,9 @@ test "list-tasks text output shows control bytes as escapes" {
         "#1 [unresolved] normal \\x1b[2Jhidden\n" ++
             "#2 [unresolved] tab\\x09here\\x00nul\\x7fdel\\x07bell\n" ++
             "#3 [unresolved] caf\u{e9} \\x1b\n" ++
-            "ok: 3 task(s)\n",
+            "#4 [unresolved] x\\u009b2Jy\\u0080a\\u0085#9 [resolved] fake\n" ++
+            "#5 [unresolved] nbsp\u{a0}euro\u{20ac}\n" ++
+            "ok: 5 task(s)\n",
         output.stdoutBytes(),
     );
 }

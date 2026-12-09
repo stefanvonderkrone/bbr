@@ -10,7 +10,7 @@ const ws = @import("workspaces.zig");
 pub const list_help =
     \\usage: bbr api list-tasks --repository SLUG --pull-request-id N [--state-filter RESOLVED|UNRESOLVED] [--pagelen N] [--page N] [--query Q] [--sort S] [--no-follow] [--limit N] [--json]
     \\
-    \\Text output prints one line per Task. It joins the content lines with one space. It shows each other control byte as \xNN, such as \x1b. --json keeps the raw content.
+    \\Text output prints one line per Task. It joins the content lines with one space. It shows each other control byte as \xNN, such as \x1b. It shows a C1 control as \u00NN, such as \u009b. --json keeps the raw content.
     \\
 ++ ws.pagelenHelp(bbr.bitbucket.max_pagelen.tasks);
 
