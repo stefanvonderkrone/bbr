@@ -168,12 +168,21 @@ Use the selected UUID in `--reviewer UUID` or `--uuid UUID`.
 
 #### Install the bbr skill
 
-To install the `bbr` skill, copy its folder to your agent skill directory, then restart the agent:
+Run one group from the repository root, then restart the agent. Each group replaces an earlier copy.
 
 ```sh
-cp -r skills/bbr ~/.claude/skills/bbr
-# or: cp -r skills/bbr .agents/skills/bbr
+# Claude Code, for every project
+mkdir -p ~/.claude/skills
+rm -rf ~/.claude/skills/bbr
+cp -R skills/bbr ~/.claude/skills/bbr
 ls ~/.claude/skills/bbr/SKILL.md
+
+# Another agent, for one project. Set PROJECT to its path.
+PROJECT=/path/to/project
+mkdir -p "$PROJECT/.agents/skills"
+rm -rf "$PROJECT/.agents/skills/bbr"
+cp -R skills/bbr "$PROJECT/.agents/skills/bbr"
+ls "$PROJECT/.agents/skills/bbr/SKILL.md"
 ```
 
 #### Branches and PullRequests
