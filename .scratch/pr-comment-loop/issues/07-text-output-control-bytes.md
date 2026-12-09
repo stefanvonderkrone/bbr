@@ -9,7 +9,7 @@ Many text outputs of `bbr api` print text from Bitbucket without a change. A Tas
 
 Ticket 06 fixed this for the text output of `list-tasks`. `joinLines` in `src/api/output.zig` shows each C0 control byte and DEL as `\xNN`. It shows each C1 control as `\u00NN`. `src/api` has no shared filter for the other text outputs.
 
-These paths print raw text from Bitbucket to stdout:
+On 2026-12-09 a search for `printLine` in `src/api` found these paths. Triage must search again, because a new verb can add a path. These paths print raw text from Bitbucket to stdout:
 
 - `get-task`: `runGet` in `src/api/tasks.zig` prints the Task content below `content:`.
 - `update-task`: `runUpdate` in `src/api/tasks.zig` prints the Task content after the header.
@@ -22,6 +22,8 @@ These paths print raw text from Bitbucket to stdout:
 - `list-branches`: `src/api/branches.zig` prints each branch name.
 - `list-repositories` and `get-repository`: `src/api/repositories.zig` prints the slug, the full name, and the name.
 - `get-workspace`: `runGet` in `src/api/workspaces.zig` prints the slug and the name.
+- `list-workspaces`: `runList` in `src/api/workspaces.zig` prints each slug.
+- `check-blob`: `src/api/files.zig` prints the checked path.
 - `list-commits`: `run` in `src/api/commits.zig` prints the first line of the author and the message.
 - `get-user`, `list-workspace-members`, `search-workspace-members`, and `list-default-reviewers` print display names and nicknames.
 
