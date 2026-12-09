@@ -23,7 +23,7 @@ bbr api list-pull-requests --repository REPO --source-branch "$(git branch --sho
 bbr api list-tasks --repository REPO --pull-request-id 42 --state-filter UNRESOLVED
 # Read the Threads, Tasks, and Reviewer Verdicts of several PullRequests. Save the first snapshot.
 # Run it once. It also saves an incomplete snapshot. Use --since for the next runs.
-# After a failure, run the --since command. It shows each incomplete part in full.
+# After IncompleteSnapshot, run the --since command. It shows each part with an incomplete saved copy in full.
 bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/43 --out snapshot.json
 # Report the changes since the saved snapshot, then save the new snapshot if it is complete
 bbr api get-pull-request-snapshot --since snapshot.json --out snapshot.json
@@ -81,7 +81,7 @@ bbr api update-pull-request --repository REPO --pull-request-id 42 --description
 
 ## Comments
 
-Six Comment verbs use the AdjacentPullRequest when `--pull-request-id` is absent. It is the one open PullRequest whose source Branch is the current Branch. The Repository comes from `--repository` or the Remote. Its source Repository must match the selected Repository and Workspace. When no PullRequest or several match, add `--repository` and `--pull-request-id`. An explicit `--pull-request-id` needs `--repository`. `delete-comment`, the Task verbs, and `get-pull-request` require both flags.
+Six Comment verbs use the AdjacentPullRequest when `--pull-request-id` is absent. It is the one open PullRequest whose source Branch is the current Branch. The Repository comes from `--repository` or the Remote. Its source Repository must match the selected Repository and Workspace. When the lookup fails, add `--repository` and `--pull-request-id`. An explicit `--pull-request-id` needs `--repository`. `delete-comment`, the Task verbs, and `get-pull-request` require both flags.
 
 - `list-comments`. List Comments on a PullRequest, with the AdjacentPullRequest as the default. Example: `bbr api list-comments --no-head --limit 10`
 - `get-comment`. Get one Comment, with the AdjacentPullRequest as the default. Example: `bbr api get-comment --comment-id 7`

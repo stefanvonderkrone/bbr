@@ -15,7 +15,7 @@ On `MissingCredential`, stop and run `bbr auth login`. Never paste tokens into C
 
 ## 2. Pick verb
 
-To list, reply to, or resolve Comments, copy a command from the PullRequest Comment loop below. To list Tasks or read snapshots, do the same. Then go to step 4, and to step 5 for a write. For any other verb, read [VERBS.md](./VERBS.md) and pick one verb from the matching group. Done when you name one verb.
+To list, reply to, or resolve Comments, copy a command from the PullRequest Comment loop below. To list Tasks or read snapshots, do the same. For a write, do step 5 first. Then do step 4. For any other verb, read [VERBS.md](./VERBS.md) and pick one verb from the matching group. Done when you name one verb.
 
 Groups: Workspaces, Repositories, Branches, PullRequests, Files, Comments, Tasks, Identity.
 
@@ -53,7 +53,7 @@ bbr api list-pull-requests --repository REPO --source-branch "$(git branch --sho
 bbr api list-tasks --repository REPO --pull-request-id 42 --state-filter UNRESOLVED
 # Read the Threads, Tasks, and Reviewer Verdicts of several PullRequests. Save the first snapshot.
 # Run it once. It also saves an incomplete snapshot. Use --since for the next runs.
-# After a failure, run the --since command. It shows each incomplete part in full.
+# After IncompleteSnapshot, run the --since command. It shows each part with an incomplete saved copy in full.
 bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/43 --out snapshot.json
 # Report the changes since the saved snapshot, then save the new snapshot if it is complete
 bbr api get-pull-request-snapshot --since snapshot.json --out snapshot.json
