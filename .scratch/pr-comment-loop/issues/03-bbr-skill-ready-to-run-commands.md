@@ -65,11 +65,11 @@ Size in characters:
 
 | File | Before | After |
 | --- | --- | --- |
-| `skills/bbr/SKILL.md` | 9,928 | 11,809 |
-| `skills/bbr/VERBS.md` | 10,282 | 10,357 |
-| Both | 20,210 | 22,166 |
+| `skills/bbr/SKILL.md` | 9,928 | 11,846 |
+| `skills/bbr/VERBS.md` | 10,282 | 10,394 |
+| Both | 20,210 | 22,240 |
 
-The total grows by 1,956 characters. But a Comment loop session now loads only `SKILL.md`, which is 11,809 characters instead of 20,210.
+The total grows by 2,030 characters. But a Comment loop session now loads only `SKILL.md`, which is 11,846 characters instead of 20,210.
 
 Checks:
 

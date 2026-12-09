@@ -17,7 +17,8 @@ bbr api create-comment --parent-id 7 --body-file reply.md
 # Resolve the Thread of root Comment 7 (write)
 bbr api resolve-comment --comment-id 7
 # Find the id of the PullRequest of the current Branch, for list-tasks and snapshots.
-# Pick the item whose source_repository is your Repository. Ask the user when several items match.
+# REPO is the destination Repository. Pick the item whose source_repository holds your Branch.
+# Ask the user when several items match.
 bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)" --json
 # Read the unresolved Tasks, one line each. Add --json for the raw line breaks.
 bbr api list-tasks --repository REPO --pull-request-id 42 --state-filter UNRESOLVED
