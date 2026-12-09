@@ -28,6 +28,7 @@ A live probe on 2026-12-08 showed that Bitbucket keeps a newline in the Task `co
 - [x] A test checks that `--json` keeps the raw content with its newlines.
 - [x] The multiline test fails on `main`.
 - [x] The `list-tasks` help describes the text output.
+- [x] A test checks that the text output shows each other C0 control byte and DEL as `\xNN`. The test fails without the escape.
 - [x] `zig build test` passes.
 
 ## Triage
@@ -45,6 +46,7 @@ Triaged on 2026-12-08 as `ready-for-agent`. The user decided the output format. 
 Tests in `src/api/cli.zig`:
 
 - `list-tasks text output joins Task content lines with one space`
+- `list-tasks text output shows control bytes as escapes`
 - `list-tasks JSON output keeps raw Task content line breaks`
 
 The tests use the stdout capture of `src/api/cli.zig`. So `src/api/tasks.zig` needs no fourth copy of it. With `firstLine` in `runList`, the text test fails. It expects `a b` and gets `a` on the first Task.
@@ -63,3 +65,14 @@ On 2026-12-08 the agent checked the other text outputs that show a Task:
 - `update-task` prints the raw content after the header. A multiline Task then continues on the next lines without an indent. It hides no text, so this ticket does not change it. The user confirmed this on 2026-12-09. The full text shows what Bitbucket stored after a write.
 - `get-pull-request-snapshot` prints every Task line as an indented block.
 - The TUI does not show Tasks.
+
+On 2026-12-09 the review of the PullRequest found a defect. `joinLines` copied every line to stdout. So an ESC on a later line reached the terminal, as in `normal\n\x1b[2Jhidden`. `firstLine` dropped that line. But on `main` an ESC on the first line also reached the terminal.
+
+- Now `joinLines` shows each C0 control byte and DEL as `\x` and two lowercase hex digits. Examples are `\x1b`, `\x09`, and `\x7f`. CR and LF still become spaces.
+- A TAB is a C0 control byte too. So it shows as `\x09`.
+- The escape shows the byte value. U+FFFD would hide which byte it was.
+- A backslash is not escaped. So a literal `\x1b` in the content looks the same as an escaped ESC. `--json` shows the difference. Normal text with a backslash, such as a Windows path, stays readable.
+- Bytes from 0x80 up do not change. So UTF-8 text stays readable.
+- `--json` does not change.
+- The test `list-tasks text output shows control bytes as escapes` fails without the escape. It expects `\x1b` and gets the ESC byte.
+- Ticket 07 covers the other text outputs that print raw content.
