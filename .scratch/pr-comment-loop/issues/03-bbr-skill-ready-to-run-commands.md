@@ -47,8 +47,8 @@ Triaged on 2026-12-06 as `ready-for-agent`. The skill change is clear when ticke
 - `create-comment --parent-id 7 --body-file reply.md` replies. The comment line marks it as a write.
 - `resolve-comment --comment-id 7` resolves a Thread. The comment line marks it as a write.
 - `list-pull-requests --repository REPO --source-branch ...` finds the PullRequest id for the next two commands.
-- `list-tasks --repository REPO --pull-request-id 42 --state-filter UNRESOLVED` reads the full Task content.
-- `get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/43 --out snapshot.json` reads and saves a snapshot.
+- `list-tasks --repository REPO --pull-request-id 42 --state-filter UNRESOLVED` reads each Task on one line. The comment names `--json` for the raw line breaks.
+- `get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/43 --out snapshot.json` reads and saves the first snapshot. The comment says to run it once, because it also saves an incomplete snapshot.
 - `get-pull-request-snapshot --since snapshot.json --out snapshot.json` reports the changes and saves the new snapshot.
 
 The Comment commands use the AdjacentPullRequest default. The Task and snapshot commands need the PullRequest id. So the section keeps the `list-pull-requests` lookup.
@@ -59,17 +59,17 @@ The recipes in `skills/bbr/VERBS.md` start with the same seven commands. The old
 
 The install steps moved from `SKILL.md` to `README.md`, because only a person runs them.
 
-The new test `skills/bbr/VERBS.md recipes repeat every PullRequest Comment loop command of skills/bbr/SKILL.md` in `src/api/cli.zig` keeps the two files in step. With a changed `resolve-comment` recipe, the test fails and names the missing line.
+The new test `skills/bbr/VERBS.md recipes repeat the PullRequest Comment loop block of skills/bbr/SKILL.md` in `src/api/cli.zig` keeps the two files in step. It compares the whole block, so it also checks the write marks. With the write mark removed from the reply comment in `VERBS.md`, the test fails.
 
 Size in characters:
 
 | File | Before | After |
 | --- | --- | --- |
-| `skills/bbr/SKILL.md` | 9,928 | 11,183 |
-| `skills/bbr/VERBS.md` | 10,282 | 9,186 |
-| Both | 20,210 | 20,369 |
+| `skills/bbr/SKILL.md` | 9,928 | 11,469 |
+| `skills/bbr/VERBS.md` | 10,282 | 10,040 |
+| Both | 20,210 | 21,509 |
 
-A Comment loop session now loads only `SKILL.md`, which is 11,183 characters instead of 20,210.
+A Comment loop session now loads only `SKILL.md`, which is 11,469 characters instead of 20,210.
 
 Checks:
 
