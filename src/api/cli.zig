@@ -581,6 +581,7 @@ test "skills/bbr/VERBS.md recipes repeat the PullRequest Comment loop block of s
     const section_end = std.mem.indexOfPos(u8, skill, section + 1, "\n## ") orelse skill.len;
     const fence = std.mem.indexOf(u8, skill[section..section_end], "\n```sh\n") orelse return error.TestUnexpectedResult;
     const start = section + fence + "\n```sh\n".len;
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, skill[section..section_end], "\n```sh\n"));
     const end = std.mem.indexOfPos(u8, skill[0..section_end], start, "```\n") orelse return error.TestUnexpectedResult;
     const block = skill[start..end];
     try std.testing.expect(std.mem.indexOf(u8, block, "bbr api ") != null);

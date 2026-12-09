@@ -6,7 +6,7 @@ A PullRequest is `--pull-request-id`, a Comment `--comment-id`, and a Task `--ta
 
 ## Recipes
 
-Replace `REPO`, `42`, `43`, and `7` with real values. Replace `UUID` with the `uuid` of `bbr api whoami --json`, which includes its braces. A write recipe still needs the approval of the mutation guard in SKILL.md.
+Replace `REPO`, `42`, `43`, and `7` with real values. Drop the second `--pull-request` for one PullRequest. Resolve takes a Thread root, which has no `reply #N` in its header. Replace `UUID` with the `uuid` of `bbr api whoami --json`, which includes its braces. A write recipe still needs the approval of the mutation guard in SKILL.md.
 
 ```sh
 # The PullRequest Comment loop of SKILL.md

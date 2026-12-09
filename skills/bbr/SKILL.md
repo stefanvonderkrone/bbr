@@ -15,7 +15,7 @@ On `MissingCredential`, stop and run `bbr auth login`. Never paste tokens into C
 
 ## 2. Pick verb
 
-To list, reply to, or resolve Comments, list Tasks, or read snapshots, copy a command from the PullRequest Comment loop below. Then go to step 4. For other Comment and Task verbs, read VERBS.md. Otherwise read [VERBS.md](./VERBS.md) and pick one verb from the matching group. Done when you name one verb.
+To list, reply to, or resolve Comments, copy a command from the PullRequest Comment loop below. To list Tasks or read snapshots, do the same. Then go to step 4, and to step 5 for a write. For any other verb, read [VERBS.md](./VERBS.md) and pick one verb from the matching group. Done when you name one verb.
 
 Groups: Workspaces, Repositories, Branches, PullRequests, Files, Comments, Tasks, Identity.
 

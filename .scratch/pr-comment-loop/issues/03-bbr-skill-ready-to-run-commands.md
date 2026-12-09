@@ -5,7 +5,7 @@ Blocked by: 01, 02, 04, 05, 06
 
 ## Problem
 
-In the retro, agents ran `bbr … --help` 88 times in 32 sessions. Each session also loaded `SKILL.md` and `VERBS.md`, about 15k characters together. Most of these sessions only fetched and answered PullRequest Comments.
+In the retro, agents ran `bbr … --help` 88 times in 32 sessions. Each session also loaded `SKILL.md` and `VERBS.md`. At the retro, the two files had about 15k characters together. Most of these sessions only fetched and answered PullRequest Comments.
 
 On `main`, step 3 of `skills/bbr/SKILL.md` no longer makes `--help` mandatory. It tells the agent to copy a recipe or example from `skills/bbr/VERBS.md`. The test `every command in the bbr skill parses through its CLI handler` checks each copied command. But the recipes still need `--repository` and `--pull-request-id`, and they read the Comments only as JSON. `SKILL.md` has no section for the PullRequest Comment loop.
 
@@ -59,17 +59,17 @@ The recipes in `skills/bbr/VERBS.md` start with the same seven commands. The old
 
 The install steps moved from `SKILL.md` to `README.md`, because only a person runs them.
 
-The new test `skills/bbr/VERBS.md recipes repeat the PullRequest Comment loop block of skills/bbr/SKILL.md` in `src/api/cli.zig` keeps the two files in step. It compares the whole block, so it also checks the write marks. With the write mark removed from the reply comment in `VERBS.md`, the test fails.
+The new test `skills/bbr/VERBS.md recipes repeat the PullRequest Comment loop block of skills/bbr/SKILL.md` is in `src/api/cli.zig`. It keeps the two files in step. It compares the whole block, so it also checks the write marks. With the write mark removed from the reply comment in `VERBS.md`, the test fails.
 
 Size in characters:
 
 | File | Before | After |
 | --- | --- | --- |
-| `skills/bbr/SKILL.md` | 9,928 | 11,713 |
-| `skills/bbr/VERBS.md` | 10,282 | 10,157 |
-| Both | 20,210 | 21,870 |
+| `skills/bbr/SKILL.md` | 9,928 | 11,716 |
+| `skills/bbr/VERBS.md` | 10,282 | 10,279 |
+| Both | 20,210 | 21,995 |
 
-The total grows by 1,660 characters. But a Comment loop session now loads only `SKILL.md`, which is 11,713 characters instead of 20,210.
+The total grows by 1,785 characters. But a Comment loop session now loads only `SKILL.md`, which is 11,716 characters instead of 20,210.
 
 Checks:
 
