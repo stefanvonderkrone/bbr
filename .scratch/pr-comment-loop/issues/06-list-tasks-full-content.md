@@ -60,6 +60,6 @@ Checks:
 On 2026-12-08 the agent checked the other text outputs that show a Task:
 
 - `get-task` prints every content line below `content:`. It hides no text.
-- `update-task` prints the raw content after the header. A multiline Task then continues on the next lines without an indent. It hides no text, so this ticket does not change it.
+- `update-task` prints the raw content after the header. A multiline Task then continues on the next lines without an indent. It hides no text, so this ticket does not change it. The user confirmed this on 2026-12-09. The full text shows what Bitbucket stored after a write.
 - `get-pull-request-snapshot` prints every Task line as an indented block.
 - The TUI does not show Tasks.
