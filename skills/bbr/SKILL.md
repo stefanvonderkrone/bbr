@@ -53,7 +53,7 @@ bbr api list-pull-requests --repository REPO --source-branch "$(git branch --sho
 bbr api list-tasks --repository REPO --pull-request-id 42 --state-filter UNRESOLVED
 # Read the Threads, Tasks, and Reviewer Verdicts of several PullRequests. Save the first snapshot.
 # Run it once. It also saves an incomplete snapshot. Use --since for the next runs.
-# After IncompleteSnapshot, run the --since command. A part that fails again shows as not compared.
+# After IncompleteSnapshot, run the --since command. A part that fails again shows as not compared. A part that works now shows in full.
 bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/43 --out snapshot.json
 # Report the changes since the saved snapshot, then save the new snapshot if it is complete
 bbr api get-pull-request-snapshot --since snapshot.json --out snapshot.json

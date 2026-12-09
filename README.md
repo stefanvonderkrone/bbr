@@ -168,21 +168,24 @@ Use the selected UUID in `--reviewer UUID` or `--uuid UUID`.
 
 #### Install the bbr skill
 
-Run one group from the repository root, then restart the agent. Each group replaces an earlier copy.
+Run one block from the repository root, then restart the agent. Each block replaces an earlier copy.
+
+For Claude Code, in every project:
 
 ```sh
-# Claude Code, for every project
 mkdir -p ~/.claude/skills
 rm -rf ~/.claude/skills/bbr
 cp -R skills/bbr ~/.claude/skills/bbr
 ls ~/.claude/skills/bbr/SKILL.md
+```
 
-# Another agent, for one project. Set PROJECT to its path.
-PROJECT=/path/to/project
-mkdir -p "$PROJECT/.agents/skills"
-rm -rf "$PROJECT/.agents/skills/bbr"
-cp -R skills/bbr "$PROJECT/.agents/skills/bbr"
-ls "$PROJECT/.agents/skills/bbr/SKILL.md"
+For another agent, in one project. Set `PROJECT` to the path of the project first:
+
+```sh
+mkdir -p "${PROJECT:?}/.agents/skills"
+rm -rf "${PROJECT:?}/.agents/skills/bbr"
+cp -R skills/bbr "${PROJECT:?}/.agents/skills/bbr"
+ls "${PROJECT:?}/.agents/skills/bbr/SKILL.md"
 ```
 
 #### Branches and PullRequests
