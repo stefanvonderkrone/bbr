@@ -545,11 +545,13 @@ const WrapLine = struct {
             if (std.mem.lastIndexOfScalar(u8, text[start .. start + width], ' ')) |space| return start + space + 1;
             return start + @max(width, 1);
         }
+        const diff_text = @import("diff_text.zig");
+        const column = diff_text.width(self.metrics, text[0..start], 0);
         var pos = start;
         var cells: usize = 0;
         var whitespace_end: ?usize = null;
         while (pos < text.len) {
-            const measured = self.metrics.next(text[pos..]);
+            const measured = diff_text.next(self.metrics, text[pos..], column + cells);
             if (cells + measured.cell_width > width) {
                 if (whitespace_end) |whitespace| if (whitespace > start) return whitespace;
                 return if (pos > start) pos else @min(pos + measured.byte_len, text.len);
