@@ -195,7 +195,11 @@ fn drawSearchRanges(win: vaxis.Window, frame: @import("frame.zig").Projection, t
                     .neutral => gutter_cols,
                 } else gutter_cols;
                 const diff_text = @import("diff_text.zig");
-                const column = diff_text.width(terminal_cell_metrics, text[0..row_start], 0);
+                const column = if (visual.halves) |halves| switch (range.relation) {
+                    .old => halves.left.?.tab_column,
+                    .new => halves.right.?.tab_column,
+                    .neutral => visual.tab_column,
+                } else visual.tab_column;
                 const before = diff_text.width(terminal_cell_metrics, text[row_start..range.source.start], column);
                 const start = base + before;
                 const width = diff_text.width(terminal_cell_metrics, text[range.source.start..range.source.end], column + before);
@@ -529,6 +533,7 @@ fn drawVisualRow(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, layout: 
         gutter_cols,
         line_row.line,
         line_row.line.text[visual_row.source_start..visual_row.source_end],
+        visual_row.tab_column,
         line_row.decoration,
         theme,
         style,
@@ -791,6 +796,7 @@ fn drawVisualHalf(scratch: std.mem.Allocator, win: vaxis.Window, half: ?@import(
         side_gutter,
         value.line,
         value.line.text[value.source_start..value.source_end],
+        value.tab_column,
         decoration,
         theme,
         style,
@@ -822,15 +828,15 @@ fn drawHalf(scratch: std.mem.Allocator, win: vaxis.Window, side_row: ?LineRow, t
 /// whole line prints in its band `style`; with emphasis, the line is drawn as a
 /// run of styled segments so only the changed runs get the brighter band.
 fn drawLineBody(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_col: u16, lr: LineRow, theme: Theme, style: vaxis.Style) void {
-    drawLineBodyText(scratch, win, r, body_col, lr.line, lr.line.text, lr.decoration, theme, style);
+    drawLineBodyText(scratch, win, r, body_col, lr.line, lr.line.text, 0, lr.decoration, theme, style);
 }
 
-fn drawLineBodyText(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_col: u16, line: *const bbr.diff.Line, text: []const u8, decoration: bbr.highlight.LineDecoration, theme: Theme, style: vaxis.Style) void {
+fn drawLineBodyText(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_col: u16, line: *const bbr.diff.Line, text: []const u8, tab_column: usize, decoration: bbr.highlight.LineDecoration, theme: Theme, style: vaxis.Style) void {
     const diff_text = @import("diff_text.zig");
     const emph = theme.emphasisStyle(line.kind);
     const source_start = @intFromPtr(text.ptr) - @intFromPtr(line.text.ptr);
     const source_end = source_start + text.len;
-    var column = diff_text.width(terminal_cell_metrics, line.text[0..source_start], 0);
+    var column = tab_column;
     var count: usize = 0;
     var offset: usize = 0;
     for (decoration.runs) |run| {
@@ -3082,7 +3088,11 @@ test "wrapped diff tabs keep logical tab stops and source byte boundaries" {
     defer arena.deinit();
     const a = arena.allocator();
     const line: bbr.diff.Line = .{ .old_no = 0, .new_no = 1, .kind = .added, .text = "\tabcdef\tz" };
-    const runs = [_]bbr.highlight.decoration.Run{.{ .text = line.text }};
+    const runs = [_]bbr.highlight.decoration.Run{
+        .{ .text = line.text[0..7] },
+        .{ .text = line.text[7..8], .emphasis = true },
+        .{ .text = line.text[8..] },
+    };
     const rows = [_]Row{.{ .line = .{ .line = &line, .decoration = .{ .runs = &runs } } }};
     const buf: Buffer = .{ .rows = &rows, .layout = .unified };
     const visual_rows = try @import("frame.zig").buildVisualRowsWithOptions(a, &rows, terminal_cell_metrics, .{ .layout = .unified, .width = gutter_cols + 5 });
@@ -3098,6 +3108,24 @@ test "wrapped diff tabs keep logical tab stops and source byte boundaries" {
     for ("f  z", 0..) |byte, col| {
         try testing.expectEqualStrings(&.{byte}, win.readCell(gutter_cols + @as(u16, @intCast(col)), 2).?.char.grapheme);
     }
+    const ranges = [_]@import("frame.zig").ProjectedSourceRange{
+        .{ .visual_row = 2, .relation = .new, .source = .{ .start = 7, .end = 8 }, .row = .{ .start = 6, .end = 9 }, .active = false },
+        .{ .visual_row = 2, .relation = .new, .source = .{ .start = 8, .end = 9 }, .row = .{ .start = 6, .end = 9 }, .active = true },
+    };
+    const frame: @import("frame.zig").Projection = .{
+        .revision = 1,
+        .visual_rows_revision = 1,
+        .geometry = .{ .cols = gutter_cols + 5, .rows = 3 },
+        .panes = @import("frame.zig").paneRects(.{ .cols = gutter_cols + 5, .rows = 3 }),
+        .visual_rows = visual_rows,
+        .buffer = buf,
+        .navigation = Nav.init(3, 3),
+        .search_ranges = &ranges,
+    };
+    drawSearchRanges(win, frame, theme_dark);
+    try testing.expectEqual(theme_dark.search_match, win.readCell(gutter_cols + 1, 2).?.style.bg);
+    try testing.expectEqual(theme_dark.search_match, win.readCell(gutter_cols + 2, 2).?.style.bg);
+    try testing.expectEqual(theme_dark.search_active, win.readCell(gutter_cols + 3, 2).?.style.bg);
 }
 
 test "syntax foreground composes over an added Line background" {

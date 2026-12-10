@@ -37,6 +37,7 @@ Wrapping uses its measurements.
 Painting expands clipped decoration runs after their source byte ranges determine their styles.
 Diff search paint uses the same tab-aware cell widths.
 Global CellMetrics and the source model stay unchanged.
+Wrapping now carries tab columns into paint, with a metric-call test that bounds long-line work.
 
 The new headless tests cover both diff layouts, syntax spans, search paint, and wrapped source byte boundaries.
 The first test expected a space but found `x` before the fix.
