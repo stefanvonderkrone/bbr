@@ -63,7 +63,7 @@ Change summary:
 
 - `file_tree.build` marks each tree node unread before it emits rows.
   An unread node marks its parent unread, so a collapsed Directory keeps the state of hidden Files.
-- `loadFileReads` returns one `FileReadState` with the entries and a `load_failed` flag.
+- `loadFileReads` returns one `FileReadState` with the entries and a `load_failure` field.
   A non-OOM `load` failure gives unread entries with their fingerprints.
   An `error.OutOfMemory` from `load` still fails the Candidate Session.
 - `Published.file_reads` holds the `FileReadState`.

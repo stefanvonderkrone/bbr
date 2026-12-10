@@ -1,6 +1,6 @@
 # M22 Durable File read state: brief
 
-Status: ready-for-agent
+Status: resolved
 Milestone: M22
 
 This brief records the `in-your-own-words` restatement and the `sharpen` pass for M22.

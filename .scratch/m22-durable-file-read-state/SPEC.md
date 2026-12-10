@@ -1,6 +1,6 @@
 # M22 Durable File read state
 
-Status: claimed
+Status: resolved
 Milestone: M22
 
 The [M22 brief](brief.md) records the approved decisions.
@@ -74,6 +74,10 @@ A failed receipt load shows every File unread and shows a warning.
 34. As a maintainer, I want each store to record the name of each step that it applied, so that two branches that add a step at the same version never skip a step on a real store.
 
 ## Glossary changes
+
+The agent text audit on main later deleted the glossaries, `GLOSSARY-MAP.md`, `docs/code-navigation.md`, and the `AGENTS.md` rules table.
+So the links in this section and in "AGENTS.md rules" are a record only.
+Ticket 04 names the doc comments that now hold these facts.
 
 The Review, Presentation, and Diff glossaries already name the main concepts.
 M22 sharpens these entries.
@@ -254,13 +258,20 @@ The status paints them through the existing `Theme.statusStyle` parts.
 
 ### Published state
 
-`Published` gets `file_reads: []FileReadEntry`, index-aligned with `session.diff.files`.
-It lives in `Published.review_arena`.
+`Published` gets `file_reads: FileReadState`.
+Its `entries` are index-aligned with `session.diff.files`, and they live in `Published.review_arena`.
+Its `load_failure` holds a failed receipt load, which Presentation records when it publishes.
+`FileReadEntry` lives in `src/tui/file_tree.zig`.
 
 ```zig
-const FileReadEntry = struct {
-    fingerprint: ?bbr.review.FileReviewFingerprint,
-    read: bool,
+const FileReadState = struct {
+    entries: []FileReadEntry,
+    load_failure: ?bbr.diagnostic.Failure = null,
+};
+
+pub const FileReadEntry = struct {
+    fingerprint: ?bbr.review.FileReviewFingerprint = null,
+    read: bool = false,
 };
 ```
 
