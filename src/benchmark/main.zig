@@ -151,7 +151,9 @@ fn run(writer: *std.Io.Writer, init: std.process.Init) !void {
     const side_by_side_source_rows = try p1_actions.sourceRows(visual_rows_arena.allocator(), &ascii_source_texts, 50_000, .side_by_side);
     const unicode_source_rows = try p1_actions.sourceRows(visual_rows_arena.allocator(), &unicode_source_texts, 50_000, .unified);
     const file_tree_tallies = try tui.buffer.fileTallies(comment_arena.allocator(), parsed, comment_contexts[2].threads, comment_contexts[2].drafts, .{ .drafts = comment_contexts[2].drafts });
-    const file_tree_context: p1_actions.FileTreeContext = .{ .diff = parsed, .tallies = file_tree_tallies };
+    const file_tree_reads = try comment_arena.allocator().alloc(tui.file_tree.FileReadEntry, parsed.files.len);
+    @memset(file_tree_reads, .{});
+    const file_tree_context: p1_actions.FileTreeContext = .{ .diff = parsed, .tallies = file_tree_tallies, .reads = file_tree_reads };
     var matched = false;
     if (selected == null or std.mem.eql(u8, selected.?, frame_paint.name)) {
         matched = true;
