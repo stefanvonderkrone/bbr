@@ -175,7 +175,7 @@ The `skills` CLI installs the skill from the `main` branch on GitHub. It needs N
 npx skills add stefanvonderkrone/bbr --skill bbr -g
 # Install for the project in the current directory
 npx skills add stefanvonderkrone/bbr --skill bbr
-# Update a global install. Drop -g for a project install.
+# Update a global install. Use -p in place of -g for a project install.
 npx skills update bbr -g
 ```
 

@@ -82,7 +82,7 @@ bbr api update-pull-request --repository REPO --pull-request-id 42 --description
 
 ## Comments
 
-Six Comment verbs use the AdjacentPullRequest when `--pull-request-id` is absent. It is the one open PullRequest whose source Branch is the current Branch. The Repository comes from `--repository` or the Remote. Its source Repository must match the selected Repository and Workspace. When the lookup fails, add `--repository` and `--pull-request-id`. An explicit `--pull-request-id` needs `--repository`. `delete-comment`, the Task verbs, and `get-pull-request` require both flags.
+Six Comment verbs use the AdjacentPullRequest when `--pull-request-id` is absent. It is the one open PullRequest whose source Branch is the current Branch. The Repository comes from `--repository` or the Remote. Its source Repository must match the selected Repository and Workspace. For a PullRequest from a fork, or when the lookup fails, add `--repository` and `--pull-request-id`. An explicit `--pull-request-id` needs `--repository`. `delete-comment`, the Task verbs, and `get-pull-request` require both flags.
 
 - `list-comments`. List Comments on a PullRequest, with the AdjacentPullRequest as the default. Example: `bbr api list-comments --no-head --limit 10`
 - `get-comment`. Get one Comment, with the AdjacentPullRequest as the default. Example: `bbr api get-comment --comment-id 7`
