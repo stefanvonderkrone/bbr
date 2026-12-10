@@ -166,6 +166,23 @@ The `bbr` skill uses a single result directly when the name or nickname has only
 It asks you to select a member for multiple results or to confirm a single result with larger differences.
 Use the selected UUID in `--reviewer UUID` or `--uuid UUID`.
 
+#### Install the bbr skill
+
+The `skills` CLI installs the skill from the `main` branch on GitHub. It needs Node.js.
+
+```sh
+# Install for every project
+npx skills add stefanvonderkrone/bbr --skill bbr -g
+# Install for the project in the current directory
+npx skills add stefanvonderkrone/bbr --skill bbr
+# Update a global install. Use -p in place of -g for a project install.
+npx skills update bbr -g
+```
+
+Consider restarting your agent.
+
+#### Branches and PullRequests
+
 Create a Branch and a Draft PullRequest, then mark the PullRequest ready:
 
 ```sh

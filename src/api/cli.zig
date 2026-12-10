@@ -575,6 +575,28 @@ test "every command in the bbr skill parses through its CLI handler" {
     try std.testing.expect(lookup_count > 0);
 }
 
+test "skills/bbr/VERBS.md recipes repeat the PullRequest Comment loop block of skills/bbr/SKILL.md" {
+    const skill = @embedFile("bbr_skill_md");
+    const block = commentLoopBlock(skill) orelse {
+        std.debug.print("skills/bbr/SKILL.md needs a `## PullRequest Comment loop` section with one ```sh block\n", .{});
+        return error.TestUnexpectedResult;
+    };
+    try std.testing.expect(std.mem.indexOf(u8, block, "bbr api ") != null);
+    if (std.mem.indexOf(u8, @embedFile("bbr_verbs_md"), block) != null) return;
+    std.debug.print("skills/bbr/VERBS.md must repeat the command block of the PullRequest Comment loop in skills/bbr/SKILL.md line for line, comments included\n", .{});
+    return error.TestUnexpectedResult;
+}
+
+fn commentLoopBlock(skill: []const u8) ?[]const u8 {
+    const section = std.mem.indexOf(u8, skill, "\n## PullRequest Comment loop\n") orelse return null;
+    const section_end = std.mem.indexOfPos(u8, skill, section + 1, "\n## ") orelse skill.len;
+    const text = skill[section..section_end];
+    if (std.mem.count(u8, text, "\n```sh\n") != 1) return null;
+    const start = std.mem.indexOf(u8, text, "\n```sh\n").? + "\n```sh\n".len;
+    const end = std.mem.indexOfPos(u8, text, start, "```\n") orelse return null;
+    return text[start..end];
+}
+
 test "copied commands remove shell quote delimiters before option parsing" {
     for ([_][]const u8{
         "list-comments --repository='sample' --pull-request-id=\"42\" --no-head",
