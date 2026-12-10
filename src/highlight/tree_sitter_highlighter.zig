@@ -398,8 +398,13 @@ fn appendContentRanges(
     }
     if (settings.include_children) return appendClipped(allocator, ranges, start, end, parent, lines);
     var at = start;
-    for (0..c.ts_node_named_child_count(node)) |child_index| {
-        const child = c.ts_node_named_child(node, @intCast(child_index));
+    // A cursor walks the children in linear time. `ts_node_named_child` restarts from the first child.
+    var cursor = c.ts_tree_cursor_new(node);
+    defer c.ts_tree_cursor_delete(&cursor);
+    var more = c.ts_tree_cursor_goto_first_child(&cursor);
+    while (more) : (more = c.ts_tree_cursor_goto_next_sibling(&cursor)) {
+        const child = c.ts_tree_cursor_current_node(&cursor);
+        if (!c.ts_node_is_named(child)) continue;
         const child_start = c.ts_node_start_byte(child);
         const child_end = c.ts_node_end_byte(child);
         if (child_start >= end) break;

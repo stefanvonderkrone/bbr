@@ -65,7 +65,7 @@ The side-by-side capture also showed eight indentation cells.
 The tmux server stopped after the check.
 The run used private config, data, state, and cache directories.
 
-Verification used `zsh /private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/zt.sh`.
+Verification used `zig build test`.
 The final full test run exited with code 0.
 It also used `zig fmt --check src build.zig tests` and `python3 tools/check_agent_docs.py`.
 The artifact build used `zig build -Doptimize=ReleaseSafe` on native aarch64-macos.
