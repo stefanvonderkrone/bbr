@@ -135,14 +135,14 @@ pub fn parse(allocator: std.mem.Allocator, raw: []const u8) ParseError!Diff {
                 continue;
             }
             if (std.mem.startsWith(u8, line, "--- ")) {
-                const parsed_path = try normalizeDiffPath(allocator, line["--- ".len..]);
+                const parsed_path = try normalizeDiffPath(allocator, line["--- ".len..], "a/");
                 old_path = parsed_path.path;
                 old_path_valid = parsed_path.valid;
                 if (std.mem.eql(u8, old_path, "/dev/null")) status = .added;
                 continue;
             }
             if (std.mem.startsWith(u8, line, "+++ ")) {
-                const parsed_path = try normalizeDiffPath(allocator, line["+++ ".len..]);
+                const parsed_path = try normalizeDiffPath(allocator, line["+++ ".len..], "b/");
                 new_path = parsed_path.path;
                 new_path_valid = parsed_path.valid;
                 if (std.mem.eql(u8, new_path, "/dev/null")) status = .removed;
@@ -158,8 +158,8 @@ pub fn parse(allocator: std.mem.Allocator, raw: []const u8) ParseError!Diff {
                 binary_expects_block = false;
                 // This line is the only place a binary diff names paths that `diff --git` cannot split.
                 if (splitBinaryOperands(line["Binary files ".len .. line.len - " differ".len])) |operands| {
-                    const old = try normalizeDiffPath(allocator, operands.old);
-                    const new = try normalizeDiffPath(allocator, operands.new);
+                    const old = try normalizeDiffPath(allocator, operands.old, "a/");
+                    const new = try normalizeDiffPath(allocator, operands.new, "b/");
                     old_path = old.path;
                     old_path_valid = old.valid;
                     new_path = new.path;
@@ -371,20 +371,18 @@ fn normalizePathOrOriginal(allocator: std.mem.Allocator, path: []const u8) std.m
     };
 }
 
-/// Strip the `a/` or `b/` prefix and drop a trailing tab-delimited timestamp
-/// (`git`/`diff -u` append `\t<date>` to `---`/`+++` lines). `/dev/null` passes
-/// through unchanged.
-fn stripDiffPath(rest: []const u8) []const u8 {
+/// Strip the side `prefix` (`a/` old, `b/` new) and drop a trailing tab-delimited
+/// timestamp (`git`/`diff -u` append `\t<date>` to `---`/`+++` lines). `/dev/null`
+/// passes through unchanged. Only one prefix goes, so `a/b/x` stays `b/x`.
+fn stripDiffPath(rest: []const u8, prefix: []const u8) []const u8 {
     var path = rest;
     if (std.mem.indexOfScalar(u8, path, '\t')) |t| path = path[0..t];
     if (std.mem.eql(u8, path, "/dev/null")) return path;
-    path = stripPrefix(path, "a/");
-    path = stripPrefix(path, "b/");
-    return path;
+    return stripPrefix(path, prefix);
 }
 
-fn normalizeDiffPath(allocator: std.mem.Allocator, rest: []const u8) std.mem.Allocator.Error!ParsedPath {
-    const stripped = stripDiffPath(rest);
+fn normalizeDiffPath(allocator: std.mem.Allocator, rest: []const u8, prefix: []const u8) std.mem.Allocator.Error!ParsedPath {
+    const stripped = stripDiffPath(rest, prefix);
     if (std.mem.eql(u8, stripped, "/dev/null")) return .{ .path = stripped, .valid = true };
     return normalizePathOrOriginal(allocator, stripped);
 }
@@ -836,6 +834,32 @@ test "M22 read a Binary files line names binary File sides whose paths have a sp
     try testing.expectEqualStrings("/dev/null", removed.new_path);
     try testing.expect(removed.content.old.? == .binary);
     try testing.expect(removed.content.new == null);
+}
+
+test "M22 read a File under a directory named b keeps that directory on both sides" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const raw =
+        \\diff --git a/b/logo.png b/b/logo.png
+        \\index 1111111..2222222 100644
+        \\Binary files a/b/logo.png and b/b/logo.png differ
+        \\diff --git a/b/main.zig b/b/main.zig
+        \\index 3333333..4444444 100644
+        \\--- a/b/main.zig
+        \\+++ b/b/main.zig
+        \\@@ -1 +1 @@
+        \\-old
+        \\+new
+        \\
+    ;
+
+    const diff = try parseInArena(&arena, raw);
+    try testing.expectEqual(@as(usize, 2), diff.files.len);
+    for (diff.files, [_][]const u8{ "b/logo.png", "b/main.zig" }) |file, path| {
+        try testing.expectEqual(FileStatus.modified, file.status);
+        try testing.expectEqualStrings(path, file.old_path);
+        try testing.expectEqualStrings(path, file.new_path);
+    }
 }
 
 test "M22 read an ambiguous Binary files line leaves the File sides unavailable" {
