@@ -363,12 +363,16 @@ class _QueryFile:
         self.edits.append((item.start, item.end, replacement))
 
     def remove(self, item, what):
-        line_end = self.text.find("\n", item.end)
-        rest = self.text[item.end : len(self.text) if line_end < 0 else line_end].strip()
-        line_start = self.text.rfind("\n", 0, item.start) + 1
+        self.comment_out(item.start, item.end, f"removed {what}")
+
+    def comment_out(self, start, end, note):
+        """Replace start..end with a `; bbr:` comment, and keep code after it on its own line."""
+        line_end = self.text.find("\n", end)
+        rest = self.text[end : len(self.text) if line_end < 0 else line_end].strip()
+        line_start = self.text.rfind("\n", 0, start) + 1
         indent = re.match(r"[ \t]*", self.text[line_start:]).group()
         tail = "\n" + indent if rest and not rest.startswith(";") else ""
-        self.replace(item, f"; bbr: removed {what}{tail}")
+        self.edits.append((start, end, f"; bbr: {note}{tail}"))
 
     def walk(self, items):
         for item in items:
@@ -463,7 +467,7 @@ class _QueryFile:
             return
         if language is None:
             self.fail(pattern[0], "injection pattern names no language")
-        self.edits.append((pattern[0].start, pattern[-1].end, f"; bbr: removed pattern for {language}"))
+        self.comment_out(pattern[0].start, pattern[-1].end, f"removed pattern for {language}")
 
 
 def top_level_patterns(items):
