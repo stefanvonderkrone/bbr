@@ -7,7 +7,7 @@ The [M27 brief](brief.md) records the approved decisions.
 This spec turns the brief and the M27 section of [TODO.md](../../TODO.md) into buildable form.
 The implementation tickets live in [issues](issues/).
 The delivery model is [ADR-0009](../../docs/adr/0009-built-in-grammars-now-user-grammars-later.md).
-The vocabulary comes from [the Highlighting glossary](../../src/highlight/GLOSSARY.md).
+The vocabulary came from the Highlighting glossary. Main later deleted it, and doc comments in `src/highlight/` hold the terms.
 
 ## Problem Statement
 

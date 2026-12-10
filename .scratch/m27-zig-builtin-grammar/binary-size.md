@@ -20,7 +20,7 @@ The SPEC sets no limit on any value.
 The largest user-visible cost is the `TreeSitterHighlighter.init` time.
 `src/main.zig` calls `TreeSitterHighlighter.init` before `app.run`.
 So the ReleaseSafe bbr starts about 0.39 s later before the TUI shows its first frame.
-The SPEC puts lazy query preparation out of scope, so M27 keeps this cost.
+Ticket 15 later made the preparation lazy. The section on ticket 15 below gives the new values.
 
 ## Host and toolchain
 

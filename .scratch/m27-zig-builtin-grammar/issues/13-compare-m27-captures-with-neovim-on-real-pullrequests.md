@@ -48,7 +48,8 @@ Do the steps below, then record the results under `## Completion`.
 #### 1. Build bbr
 
 ```sh
-cd /Volumes/Work/t3-code/m27-zig-builtin-grammar
+cd <your bbr checkout>
+BBR="$PWD/zig-out/bin/bbr"
 zig build -Doptimize=ReleaseSafe
 ./zig-out/bin/bbr --version
 ```
@@ -100,7 +101,7 @@ git commit -q --allow-empty -m base
 # Copy one real File for each Grammar into this directory.
 # Use real code from public repositories, not a toy sample.
 git add -A && git commit -q -m files
-/Volumes/Work/t3-code/m27-zig-builtin-grammar/zig-out/bin/bbr local HEAD~1 HEAD
+"$BBR" local HEAD~1 HEAD
 ```
 
 Include at least these Files:
@@ -150,7 +151,7 @@ Add `## Completion` to this ticket with these items:
 - For each difference: the reason from the Capture classification table, or a link to a new ticket.
 
 Then tick the acceptance criteria that the results prove, and set `Status: resolved`.
-After that, set the SPEC `Status: resolved` with the integrated evidence, as `docs/agents/issue-tracker.md` describes.
+After that, set the SPEC `Status: resolved` with the integrated evidence.
 
 ### Review finding M27-6
 
