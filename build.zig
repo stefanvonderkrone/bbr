@@ -119,6 +119,21 @@ pub fn build(b: *std.Build) void {
     bench_step.dependOn(&install_bench.step);
     bench_step.dependOn(&run_bench.step);
 
+    const capture_dump_mod = b.createModule(.{
+        .root_source_file = b.path("src/highlight/capture_dump.zig"),
+        .target = target,
+        .optimize = bench_optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "bbr", .module = bench_core_mod }},
+    });
+    addTreeSitter(b, capture_dump_mod);
+    addRe2(b, capture_dump_mod, target, macos_sdk);
+    const capture_dump = addBenchmark(b, test_step, "bbr-capture-dump", capture_dump_mod);
+    const run_capture_dump = b.addRunArtifact(capture_dump);
+    if (b.args) |args| run_capture_dump.addArgs(args);
+    const capture_dump_step = b.step("capture-dump", "Print the bbr Capture roles of Files for a comparison with Neovim");
+    capture_dump_step.dependOn(&run_capture_dump.step);
+
     const file_enrichment_bench_mod = b.createModule(.{
         .root_source_file = b.path("src/tui/file_enrichment.zig"),
         .target = target,
