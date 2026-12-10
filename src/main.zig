@@ -601,9 +601,14 @@ fn checkAcquisitionRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr
         return;
     }
     const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    var id_arg = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    while (true) {
+    var ids: std.ArrayList(u64) = .empty;
+    defer ids.deinit(gpa);
+    while (it.next()) |id_arg| {
         const id = std.fmt.parseInt(u64, id_arg, 10) catch |err| return invalidUsage(diagnostic, err, @src());
+        try ids.append(gpa, id);
+    }
+    if (ids.items.len == 0) return invalidUsage(diagnostic, error.MissingRequired, @src());
+    for (ids.items) |id| {
         var sequential: [10]u64 = undefined;
         var bounded: [10]u64 = undefined;
         var failures: usize = 0;
@@ -622,7 +627,6 @@ fn checkAcquisitionRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr
             id, sequential_median, bounded_median, reduction, max_connections, failures, rate_limited,
         });
         if (reduction < 30 or max_connections > 2 or failures != 0 or rate_limited != 0) return error.AcquisitionGateFailed;
-        id_arg = it.next() orelse break;
     }
 }
 
@@ -1363,7 +1367,7 @@ fn usage() void {
         \\  bbr local [base-ref] [source-ref] review committed local Git changes
         \\  bbr check <repo-slug> <pr-id>    live smoke check (fetch + print, no TUI)
         \\  bbr check-blobs <repo> <pr-id> [<class> <old|new> <path> <attrs|->]...
-        \\  bbr check-acquisition             opt-in Candidate Session acquisition gate
+        \\  bbr check-acquisition <repo> <pr-id>... opt-in Candidate Session acquisition gate
         \\  bbr check-mutation <repo> <pr-id> destructive live Comment lifecycle check
         \\  bbr check-verdict <repo> <pr-id>  destructive live Reviewer Verdict check
         \\  bbr external-edit-smoke          interactive PTY External Edit check
