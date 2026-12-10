@@ -179,6 +179,8 @@ npx skills add stefanvonderkrone/bbr --skill bbr
 npx skills update bbr -g
 ```
 
+Consider restarting your agent.
+
 #### Branches and PullRequests
 
 Create a Branch and a Draft PullRequest, then mark the PullRequest ready:
