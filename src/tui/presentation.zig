@@ -18,6 +18,7 @@ const ThemeId = @import("theme_id.zig").ThemeId;
 const frame_mod = @import("frame.zig");
 const KeyLists = @import("key_lists.zig").KeyLists;
 const file_tree = frame_mod.file_tree;
+const FileReadEntry = file_tree.FileReadEntry;
 const buffer_mod = @import("buffer.zig");
 const search = @import("search.zig");
 const review_card = @import("review_card.zig");
@@ -925,6 +926,8 @@ pub const OwnedRemoteReviewIdentity = struct {
 
 pub const Dependencies = struct {
     reviews: bbr.review.PendingReviewStore,
+    /// Null means every File stays unread and a toggle reports `file_read_save_failed`.
+    file_reads: ?bbr.review.FileReadStore = null,
     anchor_resolver: ?bbr.review.AnchorResolver = null,
     scope_resolver: ?bbr.review.ScopeResolver = null,
     submission_locks: ?bbr.review.SubmissionLocks = null,
@@ -2793,6 +2796,7 @@ const DisclosureInputs = struct {
     drafts: []const bbr.review.Draft = &.{},
     scopes: []const bbr.review.ScopeProjectionEntry = &.{},
     collapsed_directories: []const []const u8 = &.{},
+    file_reads: []const FileReadEntry = &.{},
     content_owner: ?*DisclosureInputs = null,
     blobs: []const bbr.diff.FileBlob = &.{},
     highlights: []const bbr.highlight.FileHighlights = &.{},
@@ -2801,7 +2805,7 @@ const DisclosureInputs = struct {
     leased: usize = 0,
 
     fn create(published: *Published) !*DisclosureInputs {
-        const self = try clone(std.heap.page_allocator, published.review.drafts.items, published.scope_projection.items, published.collapsed_directories.items, published.session.enrichment.projection());
+        const self = try clone(std.heap.page_allocator, published.review.drafts.items, published.scope_projection.items, published.collapsed_directories.items, published.file_reads.entries, published.session.enrichment.projection());
         errdefer self.release();
         self.leases = try self.arena.allocator().alloc(file_enrichment.ReadLease, published.session.enrichment.len());
         for (self.leases) |*lease| {
@@ -2811,7 +2815,7 @@ const DisclosureInputs = struct {
         return self;
     }
 
-    fn clone(backing: Allocator, drafts: []const bbr.review.Draft, scopes: []const bbr.review.ScopeProjectionEntry, directories: []const []const u8, enrichment: file_enrichment.Projection) !*DisclosureInputs {
+    fn clone(backing: Allocator, drafts: []const bbr.review.Draft, scopes: []const bbr.review.ScopeProjectionEntry, directories: []const []const u8, file_reads: []const FileReadEntry, enrichment: file_enrichment.Projection) !*DisclosureInputs {
         const self = try backing.create(DisclosureInputs);
         self.* = .{ .arena = std.heap.ArenaAllocator.init(backing) };
         errdefer self.release();
@@ -2827,6 +2831,7 @@ const DisclosureInputs = struct {
         const paths = try a.alloc([]const u8, directories.len);
         for (directories, paths) |path, *copy| copy.* = try a.dupe(u8, path);
         self.collapsed_directories = paths;
+        self.file_reads = try a.dupe(FileReadEntry, file_reads);
         self.blobs = try a.dupe(bbr.diff.FileBlob, enrichment.blobs);
         self.highlights = try a.dupe(bbr.highlight.FileHighlights, enrichment.highlights);
         self.content_statuses = try a.dupe(bbr.diff.FileContent, enrichment.content_statuses);
@@ -2837,7 +2842,7 @@ const DisclosureInputs = struct {
         _ = self.references.fetchAdd(1, .acq_rel);
     }
 
-    fn withDirectories(self: *DisclosureInputs, directories: []const []const u8) !*DisclosureInputs {
+    fn withFileTree(self: *DisclosureInputs, directories: []const []const u8, file_reads: []const FileReadEntry) !*DisclosureInputs {
         const backing = self.arena.child_allocator;
         const copy = try backing.create(DisclosureInputs);
         // Retain the content owner directly. Repeated Directory changes must not
@@ -2859,6 +2864,7 @@ const DisclosureInputs = struct {
         const paths = try a.alloc([]const u8, directories.len);
         for (directories, paths) |path, *item| item.* = try a.dupe(u8, path);
         copy.collapsed_directories = paths;
+        copy.file_reads = try a.dupe(FileReadEntry, file_reads);
         return copy;
     }
 
@@ -2984,6 +2990,7 @@ pub const DisclosureBuild = struct {
     scopes: []const bbr.review.ScopeProjectionEntry = &.{},
     disclosures: []const buffer_mod.DisclosureKey = &.{},
     collapsed_directories: []const []const u8 = &.{},
+    file_reads: []const FileReadEntry = &.{},
     wanted_cursor: ?file_tree.Identity = null,
     tree_scroll: usize = 0,
     active_file: ?usize = null,
@@ -3101,6 +3108,7 @@ pub const DisclosureBuild = struct {
         job.drafts = job.inputs.drafts;
         job.scopes = job.inputs.scopes;
         job.collapsed_directories = job.inputs.collapsed_directories;
+        job.file_reads = job.inputs.file_reads;
         job.tree_scroll = published.tree.scroll;
         job.active_file = if (published.session.diff.files.len == 0) null else published.isolated_file orelse published.buffer.fileIndexForRow(published.cursorBufferIndex());
         job.source_active_file = job.active_file;
@@ -3229,7 +3237,7 @@ pub const DisclosureBuild = struct {
             }
         }
         if (self.kind == .enrichment or self.kind == .cache_update or self.kind == .draft_save or self.kind == .draft_mutation) {
-            const inputs = try DisclosureInputs.clone(self.arena.child_allocator, self.drafts, self.scopes, self.collapsed_directories, .{
+            const inputs = try DisclosureInputs.clone(self.arena.child_allocator, self.drafts, self.scopes, self.collapsed_directories, self.file_reads, .{
                 .blobs = self.blobs,
                 .highlights = self.highlights,
                 .content_statuses = self.content_statuses,
@@ -3250,6 +3258,7 @@ pub const DisclosureBuild = struct {
                 self.drafts = inputs.drafts;
                 self.scopes = inputs.scopes;
                 self.collapsed_directories = inputs.collapsed_directories;
+                self.file_reads = inputs.file_reads;
                 self.blobs = inputs.blobs;
                 self.highlights = inputs.highlights;
                 self.content_statuses = inputs.content_statuses;
@@ -3313,7 +3322,7 @@ pub const DisclosureBuild = struct {
         if (self.version_restoration) |target| self.version_destination = versionNavigationDestination(self.session, self.buffer, self.visual_rows, target, self.preferences.selected_version);
         if (self.deletion_origin) |origin| self.surviving_row = survivingRowAfterDeletion(origin.deletion_rows, self.deleted_ids);
         const panes = frame_mod.paneRects(self.geometry);
-        self.tree = try file_tree.build(a, self.session.diff, self.buffer.file_tallies, self.collapsed_directories, self.active_file, panes.sidebar_content.width, panes.sidebar_content.height, self.wanted_cursor, self.tree_scroll, self.cell_metrics);
+        self.tree = try file_tree.build(a, self.session.diff, self.buffer.file_tallies, self.file_reads, self.collapsed_directories, self.active_file, panes.sidebar_content.width, panes.sidebar_content.height, self.wanted_cursor, self.tree_scroll, self.cell_metrics);
         self.projection = try SearchProjection.create(self.buffer, self.visual_rows, .{
             .session = self.session,
             .drafts = self.drafts,
@@ -3951,6 +3960,8 @@ pub const ActionAvailability = struct {
     suggestion_refusal: ?SuggestionRefusal = null,
     selection: bool = true,
     buffer_search: bool = true,
+    /// False when the focused Pane names no File, such as a DiffPane row outside every File.
+    file_read_target: bool = true,
     /// null means the ReviewCard under the cursor is editable.
     edit_refusal: ?MutationRefusal = .no_review_item,
     /// null means the ReviewCard under the cursor — or, while re-anchor is
@@ -3989,6 +4000,7 @@ pub const ActionAvailability = struct {
             .yank => self.yank_refusal == null,
             .toggle_select => self.selection,
             .open_buffer_search => self.buffer_search,
+            .toggle_file_read => self.file_read_target,
             .edit_review_item => self.edit_refusal == null,
             .reanchor_review_item => self.reanchor_refusal == null,
             .delete_review_item => self.delete_refusal == null,
@@ -4191,6 +4203,9 @@ pub const ActionError = enum {
     theme_not_saved_invalid_config,
     theme_not_saved_unreadable,
     persistence_failed,
+    file_read_save_failed,
+    file_read_load_failed,
+    file_read_unverifiable,
     submission_already_active,
     submission_launch_failed,
     submission_owned_elsewhere,
@@ -4537,6 +4552,54 @@ fn activeNumber(index: ?usize) ?usize {
 }
 
 const BufferTransactionError = error{ BufferBuildFailed, SearchFailed, OutOfMemory };
+const FileReadToggleError = error{ FileUnverifiable, FileReadStoreMissing, Reported, OutOfMemory };
+
+const FileReadState = struct {
+    entries: []FileReadEntry,
+    /// A failed receipt load. Every File stays unread, and Presentation records it when it publishes.
+    load_failure: ?bbr.diagnostic.Failure = null,
+};
+
+/// Reads File Read Receipts and never writes them. A File is read only when a
+/// receipt has its canonical path and its current fingerprint. The store holds
+/// one receipt per path, so a path that two Files share has no fingerprint.
+fn loadFileReads(
+    allocator: Allocator,
+    scratch_backing: Allocator,
+    store: ?bbr.review.FileReadStore,
+    identity: bbr.review.ReviewIdentity,
+    diff: bbr.diff.Diff,
+) error{OutOfMemory}!FileReadState {
+    var scratch = std.heap.ArenaAllocator.init(scratch_backing);
+    defer scratch.deinit();
+    var shared: std.StringHashMapUnmanaged(bool) = .empty;
+    try shared.ensureTotalCapacity(scratch.allocator(), @intCast(diff.files.len));
+    for (diff.files) |file| {
+        const slot = shared.getOrPutAssumeCapacity(file.displayPath());
+        slot.value_ptr.* = slot.found_existing;
+    }
+    const entries = try allocator.alloc(FileReadEntry, diff.files.len);
+    for (entries, diff.files) |*entry, file| entry.* = .{
+        .fingerprint = if (shared.get(file.displayPath()).?) null else bbr.review.file_read.fingerprint(file),
+    };
+    const reads = store orelse return .{ .entries = entries };
+    const receipts = reads.load(scratch.allocator(), identity) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{
+            .entries = entries,
+            .load_failure = bbr.diagnostic.Failure.capture(.persistence, .read, .{}, .{ .zig = err }, @src()),
+        },
+    };
+    var by_path: std.StringHashMapUnmanaged(bbr.review.FileReviewFingerprint) = .empty;
+    try by_path.ensureTotalCapacity(scratch.allocator(), @intCast(receipts.len));
+    for (receipts) |receipt| by_path.putAssumeCapacity(receipt.path, receipt.fingerprint);
+    for (entries, diff.files) |*entry, file| {
+        const current = entry.fingerprint orelse continue;
+        const stored = by_path.get(file.displayPath()) orelse continue;
+        entry.read = stored.eql(current);
+    }
+    return .{ .entries = entries };
+}
 const SaveDraftError = BufferTransactionError || error{ Reported, AnchorRangeTooLong, InvalidDraftScope };
 
 pub const ReplacementError = enum {
@@ -4664,6 +4727,8 @@ const Published = struct {
     review_arena: std.heap.ArenaAllocator,
     review: bbr.review.PendingReview,
     scope_projection: std.ArrayList(bbr.review.ScopeProjectionEntry),
+    /// Index-aligned with `session.diff.files`, in `review_arena`.
+    file_reads: FileReadState,
     emphasis_cache: buffer_mod.EmphasisCache,
     buffers: ArenaRing(2),
     trees: ArenaRing(2),
@@ -4709,6 +4774,7 @@ const Published = struct {
     fn create(
         allocator: Allocator,
         store: bbr.review.PendingReviewStore,
+        file_reads: ?bbr.review.FileReadStore,
         anchor_resolver: ?bbr.review.AnchorResolver,
         scope_resolver: ?bbr.review.ScopeResolver,
         key: OwnedReviewIdentity,
@@ -4720,7 +4786,7 @@ const Published = struct {
         cell_metrics: frame_mod.CellMetrics,
         comments_collapsed_rows: usize,
     ) !*Published {
-        const candidate = try createInputs(allocator, store, anchor_resolver, scope_resolver, key, epoch, session, geometry, preferences, cache_policy, cell_metrics, comments_collapsed_rows);
+        const candidate = try createInputs(allocator, store, file_reads, anchor_resolver, scope_resolver, key, epoch, session, geometry, preferences, cache_policy, cell_metrics, comments_collapsed_rows);
         errdefer candidate.destroyInputs();
         try candidate.finishCreate(preferences, null);
         return candidate;
@@ -4729,6 +4795,7 @@ const Published = struct {
     fn createInputs(
         allocator: Allocator,
         store: bbr.review.PendingReviewStore,
+        file_reads: ?bbr.review.FileReadStore,
         anchor_resolver: ?bbr.review.AnchorResolver,
         scope_resolver: ?bbr.review.ScopeResolver,
         key: OwnedReviewIdentity,
@@ -4781,6 +4848,7 @@ const Published = struct {
                 .unavailable;
             try published.scope_projection.append(published.review_arena.allocator(), .{ .temp_id = draft.local_id, .resolution = resolution });
         }
+        published.file_reads = try loadFileReads(published.review_arena.allocator(), allocator, file_reads, published.key.identity(), session.diff);
         published.buffers = ArenaRing(2).init(allocator);
         published.trees = ArenaRing(2).init(allocator);
         errdefer published.trees.deinit();
@@ -4911,6 +4979,7 @@ const Published = struct {
             buffer_allocator,
             session.diff,
             published.buffer.file_tallies,
+            published.file_reads.entries,
             published.collapsed_directories.items,
             if (session.diff.files.len == 0) null else 0,
             panes.sidebar_content.width,
@@ -5306,6 +5375,7 @@ const Published = struct {
             allocator,
             self.session.diff,
             candidate.file_tallies,
+            self.file_reads.entries,
             self.collapsed_directories.items,
             active_file,
             panes.sidebar_content.width,
@@ -5635,6 +5705,13 @@ const Published = struct {
         return self.isolated_file orelse self.buffer.fileIndexForRow(self.cursorBufferIndex());
     }
 
+    /// The File of the Sidebar cursor entry in the Sidebar, else the active File.
+    fn focusedFile(self: *const Published) ?usize {
+        if (self.focus == .diff) return self.activeFile();
+        const entry = self.sidebarEntry() orelse return null;
+        return if (entry.identity == .file) entry.identity.file else null;
+    }
+
     fn cancelReviewLocationForFile(self: *Published, index: usize) void {
         if (self.pending_review_location) |target| if (reviewLocationFile(self.session.diff.files, target) == index) {
             self.pending_review_location = null;
@@ -5678,16 +5755,58 @@ const Published = struct {
     }
 
     fn rebuildFileTree(self: *Published) !void {
+        const staged = try self.stageFileTree(self.file_reads.entries);
+        staged.publish(self);
+    }
+
+    const StagedFileTree = struct {
+        tree: file_tree.Projection,
+        inputs: *DisclosureInputs,
+
+        fn discard(self: StagedFileTree, published: *Published) void {
+            self.inputs.release();
+            published.trees.abort();
+        }
+
+        fn publish(self: StagedFileTree, published: *Published) void {
+            published.trees.commit();
+            published.tree = self.tree;
+            published.disclosure_inputs.release();
+            published.disclosure_inputs = self.inputs;
+            published.frame_revision += 1;
+        }
+    };
+
+    /// The new File Tree and the Frame inputs of a later worker build. In-flight
+    /// builds see other inputs and retry, so they cannot publish an older tree.
+    fn stageFileTree(self: *Published, file_reads: []const FileReadEntry) !StagedFileTree {
         const a = self.trees.begin();
         errdefer self.trees.abort();
         const panes = frame_mod.paneRects(self.geometry);
-        const tree = try file_tree.build(a, self.session.diff, self.buffer.file_tallies, self.collapsed_directories.items, self.activeFile(), panes.sidebar_content.width, panes.sidebar_content.height, if (self.sidebarEntry()) |entry| entry.identity else null, self.tree.scroll, self.cell_metrics);
-        const inputs = try self.disclosure_inputs.withDirectories(self.collapsed_directories.items);
-        self.trees.commit();
-        self.tree = tree;
-        self.disclosure_inputs.release();
-        self.disclosure_inputs = inputs;
-        self.frame_revision += 1;
+        const tree = try file_tree.build(a, self.session.diff, self.buffer.file_tallies, file_reads, self.collapsed_directories.items, self.activeFile(), panes.sidebar_content.width, panes.sidebar_content.height, if (self.sidebarEntry()) |entry| entry.identity else null, self.tree.scroll, self.cell_metrics);
+        return .{ .tree = tree, .inputs = try self.disclosure_inputs.withFileTree(self.collapsed_directories.items, file_reads) };
+    }
+
+    /// Stages the File Tree, persists the receipt change, and then publishes
+    /// through an infallible step. A failure leaves the previous Frame.
+    fn toggleFileRead(self: *Published, store: ?bbr.review.FileReadStore, file_index: usize) FileReadToggleError!void {
+        const entry = self.file_reads.entries[file_index];
+        const value = entry.fingerprint orelse return error.FileUnverifiable;
+        const reads = store orelse return error.FileReadStoreMissing;
+        const staged_reads = try self.allocator.dupe(FileReadEntry, self.file_reads.entries);
+        defer self.allocator.free(staged_reads);
+        staged_reads[file_index].read = !entry.read;
+        const staged = try self.stageFileTree(staged_reads);
+        const identity = self.key.identity();
+        const path = self.session.diff.files[file_index].displayPath();
+        const persisted = if (entry.read) reads.delete(identity, path) else reads.put(identity, path, value);
+        persisted catch |err| {
+            staged.discard(self);
+            self.diagnostic_failure = bbr.diagnostic.Failure.capture(.persistence, .write, .{ .session_epoch = self.epoch, .file_index = file_index }, .{ .zig = err }, @src());
+            return error.Reported;
+        };
+        self.file_reads.entries[file_index].read = !entry.read;
+        staged.publish(self);
     }
 
     fn sidebarVertical(self: *Published, direction: i2) void {
@@ -6858,6 +6977,7 @@ pub const Presentation = struct {
             self.published = try Published.create(
                 allocator,
                 dependencies.reviews,
+                dependencies.file_reads,
                 dependencies.anchor_resolver,
                 dependencies.scope_resolver,
                 initial.key,
@@ -6877,6 +6997,10 @@ pub const Presentation = struct {
                     error.ValueTooLong => null,
                 };
             if (initial.session.authenticated_account_unauthorized) self.authenticated_account_uuid = null;
+            if (self.published.?.file_reads.load_failure) |failure|
+                // The Session load owns the read-state store, so a reconciliation completion clears this error.
+                // A later recovery claim failure replaces it, because that concerns a Durable Operation.
+                self.withErrorOrigin(.reconciliation, showFileReadLoadFailure, .{ &self, failure });
         }
         // Recovery belongs to Submission, so its completion must clear its error.
         self.withErrorOrigin(.submission, discoverRecovery, .{&self});
@@ -7157,6 +7281,13 @@ pub const Presentation = struct {
         defer self.event_origin = outer;
         defer if (outer == null) self.finishEvent();
         return @call(.auto, work, args);
+    }
+
+    /// Shows that the read-state store did not load. The Session load owns
+    /// the store, so the error has the origin of the load.
+    fn showFileReadLoadFailure(self: *Presentation, failure: bbr.diagnostic.Failure) void {
+        self.showError(.file_read_load_failed);
+        self.reportEvidence(failure);
     }
 
     fn reportFailure(self: *Presentation, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase, err: anyerror, comptime source: std.builtin.SourceLocation) void {
@@ -7842,6 +7973,7 @@ pub const Presentation = struct {
             .suggestion_refusal = if (self.preferences.scope == .whole) wholeFileSuggestionRefusal(published) else if (source) null else .no_source,
             .selection = published.navigation.hasSelection() or canStartSelection(self.preferences.scope, published.cursorRow()),
             .buffer_search = !published.navigation.hasSelection(),
+            .file_read_target = published.focusedFile() != null,
             .edit_refusal = self.editRefusal(published),
             .reanchor_refusal = self.reanchorRefusal(published),
             .delete_refusal = self.deleteRefusal(published),
@@ -8634,6 +8766,7 @@ pub const Presentation = struct {
                 .yank => yankRefusalError(availability.yank_refusal, selected_version),
                 .toggle_select => .source_action_unavailable,
                 .open_buffer_search => .buffer_search_selection_active,
+                .toggle_file_read => .target_action_unavailable,
                 .edit_review_item => mutationRefusalError(availability.edit_refusal),
                 .reanchor_review_item => mutationRefusalError(availability.reanchor_refusal),
                 .delete_review_item => mutationRefusalError(availability.delete_refusal),
@@ -8777,6 +8910,14 @@ pub const Presentation = struct {
             .toggle_review_card => self.toggleDisclosure(published),
             .toggle_directory, .focus_file => self.activateSidebarEntry(published),
             .focus_next_pane => self.togglePaneFocus(published),
+            .toggle_file_read => published.toggleFileRead(self.dependencies.file_reads, published.focusedFile().?) catch |err| switch (err) {
+                error.FileUnverifiable => self.showError(.file_read_unverifiable),
+                error.FileReadStoreMissing, error.Reported => self.showError(.file_read_save_failed),
+                error.OutOfMemory => {
+                    self.reportFailure(.persistence, .prepare, err, @src());
+                    self.showError(.out_of_memory);
+                },
+            },
             .review_comment => self.openComposer(published, .{ .kind = .comment, .label = "New comment", .scope = .review }),
             .file_comment => self.openFileComposer(published),
             .reply => self.openReplyComposer(published),
@@ -13918,6 +14059,7 @@ pub const Presentation = struct {
         const candidate = try Published.createInputs(
             allocator,
             self.dependencies.reviews,
+            self.dependencies.file_reads,
             self.dependencies.anchor_resolver,
             self.dependencies.scope_resolver,
             key,
@@ -14047,6 +14189,7 @@ pub const Presentation = struct {
         self.replacement = null;
         self.replacement_error = null;
         self.clearError();
+        if (candidate.file_reads.load_failure) |failure| self.showFileReadLoadFailure(failure);
         if (replacement.cause == .reconciliation) if (self.durable_comment_edit) |durable| {
             if (OwnedReviewIdentity.eql(durable.key, replacement.key)) {
                 self.durable_comment_edit = null;
@@ -16052,7 +16195,7 @@ fn benchmarkInitialSession(allocator: Allocator, io: std.Io, store: bbr.review.P
     for (0..9) |sample| {
         session.retain();
         var start = std.Io.Clock.awake.now(io);
-        const candidate = try Published.create(allocator, store, null, null, key, 1, session, .{ .cols = 100, .rows = 30 }, .{}, .{}, .bytes, 8);
+        const candidate = try Published.create(allocator, store, null, null, null, key, 1, session, .{ .cols = 100, .rows = 30 }, .{}, .{}, .bytes, 8);
         times[0][sample] = @intCast(start.untilNow(io, .awake).toNanoseconds());
         if (candidate.visual_rows.len == 0 or candidate.search_corpus.?.candidates.len == 0) return error.MissingInitialFrame;
         const expected_rows = candidate.visual_rows.len;
@@ -27807,7 +27950,7 @@ fn checkCandidatePreparationAllocations(allocator: Allocator) !void {
     defer store.deinit();
     const key = try OwnedReviewIdentity.init("workspace", "repo", 2);
     try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "retained body" });
-    const candidate = try Published.createInputs(allocator, store.store(), null, null, key, 1, try testDisclosureSession(allocator, 2), .{ .cols = 45, .rows = 12 }, .{}, .{}, .bytes, 2);
+    const candidate = try Published.createInputs(allocator, store.store(), null, null, null, key, 1, try testDisclosureSession(allocator, 2), .{ .cols = 45, .rows = 12 }, .{}, .{}, .bytes, 2);
     var job: PrepareSession = .{ .allocator = allocator, .intent = 1, .preferences = .{}, .review_revision = 0, .candidate = candidate };
     defer if (job.ready) candidate.destroy() else candidate.destroyInputs();
     job.build();
@@ -38925,6 +39068,948 @@ test "Sidebar mouse click toggles a Directory and focuses a child File" {
     try testing.expectEqual(frame_mod.PaneFocus.diff, frame.focus);
     try testing.expect(frame.file_tree.entries[frame.file_tree.cursor].identity.eql(.{ .file = 0 }));
     try testing.expectEqual(@as(usize, 0), frame.navigation.cursor);
+}
+
+const m22_two_files =
+    \\diff --git a/a.zig b/a.zig
+    \\--- a/a.zig
+    \\+++ b/a.zig
+    \\@@ -1 +1 @@
+    \\-old a
+    \\+new a
+    \\diff --git a/b.zig b/b.zig
+    \\--- a/b.zig
+    \\+++ b/b.zig
+    \\@@ -1 +1 @@
+    \\-old b
+    \\+new b
+    \\
+;
+
+fn testFileReadSession(backing: std.mem.Allocator, id: u64, raw: []const u8) !*session_mod.Session {
+    const s = try testTwoFileSession(backing, id);
+    errdefer s.destroy();
+    s.diff = try bbr.diff.parse(s.arena.allocator(), try s.arena.allocator().dupe(u8, raw));
+    try s.initializeEnrichment();
+    return s;
+}
+
+fn testLocalFileReadSession(backing: std.mem.Allocator, source_commit: []const u8, raw: []const u8) !*session_mod.Session {
+    const s = try testLocalSession(backing);
+    errdefer s.destroy();
+    const a = s.arena.allocator();
+    s.header.source_commit = try a.dupe(u8, source_commit);
+    s.diff = try bbr.diff.parse(a, try a.dupe(u8, raw));
+    try s.initializeEnrichment();
+    return s;
+}
+
+const test_m: keymap_mod.KeyStroke = .{ .codepoint = 'm', .text = "m" };
+
+fn testFileUnread(presentation: *const Presentation, file_index: usize) !bool {
+    for (presentation.projection().review.?.frame.file_tree.entries) |entry| {
+        if (entry.identity.eql(.{ .file = file_index })) return entry.unread;
+    }
+    return error.FileNotInTree;
+}
+
+/// Delivers `session` for the next `load_session` Command and publishes its Candidate Session.
+fn testLoadNextSession(presentation: *Presentation, session: *session_mod.Session) !void {
+    while (presentation.takeCommand()) |taken| {
+        var command = taken;
+        if (command == .load_session) {
+            const load = command.load_session;
+            return dispatchSessionLoadForTest(presentation, .{ .session_loaded = .{
+                .command_id = load.command_id,
+                .intent = load.intent,
+                .outcome = .{ .loaded = session },
+            } });
+        }
+        command.deinit();
+    }
+    session.destroy();
+    return error.MissingSessionLoad;
+}
+
+fn testReceiptCount(reads: bbr.review.FileReadStore, identity: bbr.review.ReviewIdentity) !usize {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    return (try reads.load(arena.allocator(), identity)).len;
+}
+
+const m22_remote: bbr.review.ReviewIdentity = .{ .remote = .{ .workspace = "workspace", .repository = "repo", .pull_request_id = 1 } };
+
+test "M22 read an initial Session with no receipts shows every File unread" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+}
+
+test "M22 read m in the DiffPane and on a Sidebar File row marks the focused File read and stores one receipt" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        .geometry = .{ .cols = 100, .rows = 30 },
+    });
+    defer presentation.deinit();
+
+    try testing.expectEqual(keymap_mod.InteractionContext.diff, presentation.paneContext());
+    const cursor = presentation.projection().review.?.navigation.cursor;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(presentation.projection().action_error == null);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(cursor, presentation.projection().review.?.navigation.cursor);
+    try testing.expectEqual(@as(usize, 1), try testReceiptCount(reads.store(), m22_remote));
+
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try testing.expectEqual(keymap_mod.InteractionContext.sidebar_file, presentation.paneContext());
+    const tree_cursor = presentation.projection().review.?.frame.file_tree.cursor;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(!try testFileUnread(&presentation, 1));
+    try testing.expectEqual(tree_cursor, presentation.projection().review.?.frame.file_tree.cursor);
+    try testing.expectEqual(frame_mod.PaneFocus.sidebar, presentation.projection().review.?.frame.focus);
+    try testing.expectEqual(@as(usize, 2), try testReceiptCount(reads.store(), m22_remote));
+    try testing.expectEqual(@as(usize, 2), reads.writes);
+}
+
+test "M22 read m after a layout rebuild marks the File that the restored cursor is in" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        .geometry = .{ .cols = 100, .rows = 30 },
+    });
+    defer presentation.deinit();
+
+    try presentation.dispatch(.{ .action = .next_file });
+    try presentation.dispatch(.{ .action = .down });
+    try testing.expectEqual(@as(?usize, 1), presentation.published.?.activeFile());
+    const layout = presentation.preferences.layout;
+    try presentation.dispatch(.{ .action = .toggle_layout });
+    try completeQueuedTestWork(&presentation);
+    try testing.expect(layout != presentation.preferences.layout);
+    try testing.expectEqual(@as(?usize, 1), presentation.published.?.activeFile());
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(presentation.projection().action_error == null);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(!try testFileUnread(&presentation, 1));
+}
+
+test "M22 read m on a read File deletes its receipt and shows the File unread" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(presentation.projection().action_error == null);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expectEqual(@as(usize, 0), try testReceiptCount(reads.store(), m22_remote));
+}
+
+test "M22 read a failed receipt write keeps the previous weight and reports file_read_save_failed" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+
+    reads.fail_put = true;
+    var before = presentation.projection().revision.frame;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_save_failed, presentation.projection().action_error.?);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expectEqual(before, presentation.projection().revision.frame);
+    try testing.expectEqual(@as(usize, 0), try testReceiptCount(reads.store(), m22_remote));
+
+    reads.fail_put = false;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(!try testFileUnread(&presentation, 0));
+
+    reads.fail_delete = true;
+    before = presentation.projection().revision.frame;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_save_failed, presentation.projection().action_error.?);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expectEqual(before, presentation.projection().revision.frame);
+    try testing.expectEqual(@as(usize, 1), try testReceiptCount(reads.store(), m22_remote));
+}
+
+fn testFileReadFailures(presentation: *Presentation, phase: bbr.diagnostic.Phase, cause: anyerror) !usize {
+    var count: usize = 0;
+    while (presentation.takeCommand()) |command_value| {
+        var command = command_value;
+        defer command.deinit();
+        if (command != .report_diagnostic) continue;
+        try testing.expectEqual(bbr.diagnostic.Operation.persistence, command.report_diagnostic.operation);
+        try testing.expectEqual(phase, command.report_diagnostic.phase);
+        try testing.expectEqual(cause, command.report_diagnostic.cause.zig);
+        count += 1;
+    }
+    return count;
+}
+
+test "diagnostics a failed receipt load and a failed receipt write each have one record" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    reads.fail_load = true;
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        .diagnostic_state = .on,
+    });
+    defer presentation.deinit();
+    try testing.expectEqual(ActionError.file_read_load_failed, presentation.projection().action_error.?);
+    try testing.expectEqual(@as(usize, 1), try testFileReadFailures(&presentation, .read, error.InjectedLoadFailure));
+
+    reads.fail_put = true;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_save_failed, presentation.projection().action_error.?);
+    try testing.expectEqual(@as(usize, 1), try testFileReadFailures(&presentation, .write, error.InjectedPutFailure));
+}
+
+test "M22 read without a FileReadStore m reports file_read_save_failed and keeps the File unread" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_save_failed, presentation.projection().action_error.?);
+    try testing.expect(try testFileUnread(&presentation, 0));
+}
+
+test "M22 read an allocation failure while staging the toggle preserves the previous Frame, writes nothing, and has one record" {
+    var offset: usize = 0;
+    while (true) : (offset += 1) {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+        defer reads.deinit();
+        var failing = testing.FailingAllocator.init(testing.allocator, .{});
+        var presentation = try Presentation.init(failing.allocator(), .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+            .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+            .diagnostic_state = .on,
+        });
+        defer presentation.deinit();
+        const before = presentation.projection().review.?.frame;
+        const before_revision = presentation.projection().revision.frame;
+        failing.fail_index = failing.alloc_index + offset;
+        try presentation.dispatch(.{ .key = test_m });
+        failing.fail_index = std.math.maxInt(usize);
+        if (presentation.projection().action_error) |err| {
+            try testing.expectEqual(ActionError.out_of_memory, err);
+            try testing.expectEqual(before_revision, presentation.projection().revision.frame);
+            try testing.expectEqual(before.file_tree.entries.ptr, presentation.projection().review.?.frame.file_tree.entries.ptr);
+            try testing.expect(try testFileUnread(&presentation, 0));
+            try testing.expectEqual(@as(usize, 0), reads.writes);
+            try testing.expectEqual(@as(usize, 1), try testFileReadFailures(&presentation, .prepare, error.OutOfMemory));
+            continue;
+        }
+        try testing.expect(!try testFileUnread(&presentation, 0));
+        try testing.expectEqual(@as(usize, 1), reads.writes);
+        break;
+    }
+    try testing.expect(offset > 0);
+}
+
+test "M22 read m is refused on a DiffPane row without a File and does nothing on a Directory row" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .scope = .review, .body = "Review-level note" });
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = key, .session = try testFileReadSession(testing.allocator, 1,
+            \\diff --git a/src/a.zig b/src/a.zig
+            \\--- a/src/a.zig
+            \\+++ b/src/a.zig
+            \\@@ -1 +1 @@
+            \\-old a
+            \\+new a
+            \\diff --git a/src/b.zig b/src/b.zig
+            \\--- a/src/b.zig
+            \\+++ b/src/b.zig
+            \\@@ -1 +1 @@
+            \\-old b
+            \\+new b
+            \\
+        ) },
+        .geometry = .{ .cols = 100, .rows = 30 },
+    });
+    defer presentation.deinit();
+
+    try testing.expect(presentation.published.?.activeFile() == null);
+    try testing.expect(!presentation.projection().action_availability.available(.toggle_file_read));
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.target_action_unavailable, presentation.projection().action_error.?);
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .up });
+    try testing.expectEqual(keymap_mod.InteractionContext.sidebar_directory, presentation.paneContext());
+    const before = presentation.projection();
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(before.revision.frame, presentation.projection().revision.frame);
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+}
+
+test "M22 read a refresh keeps unchanged Files read and makes only a changed File unread" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .key = test_m });
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(!try testFileUnread(&presentation, 1));
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1,
+        \\diff --git a/a.zig b/a.zig
+        \\--- a/a.zig
+        \\+++ b/a.zig
+        \\@@ -40 +44 @@ fn moved
+        \\-old a
+        \\+new a
+        \\diff --git a/b.zig b/b.zig
+        \\--- a/b.zig
+        \\+++ b/b.zig
+        \\@@ -1 +1 @@
+        \\-old b
+        \\+newer b
+        \\
+    ));
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(@as(usize, 2), reads.writes);
+}
+
+test "M22 read m during Candidate Session preparation changes no receipt and the candidate shows the stored state" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+
+    try presentation.dispatch(.{ .action = .refresh });
+    const load = presentation.takeCommand().?.load_session;
+    try presentation.dispatch(.{ .session_loaded = .{
+        .command_id = load.command_id,
+        .intent = load.intent,
+        .outcome = .{ .loaded = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    } });
+    const prepare = presentation.takeCommand().?.prepare_session;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    prepare.build();
+    try presentation.dispatch(.{ .session_prepared = prepare });
+    try testing.expect(presentation.projection().replacement_error == null);
+    try testing.expect(try testFileUnread(&presentation, 0));
+
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(@as(usize, 1), reads.writes);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+}
+
+test "M22 read a refresh with a rename or a removal makes that File unread" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1,
+            \\diff --git a/a.zig b/a.zig
+            \\--- a/a.zig
+            \\+++ b/a.zig
+            \\@@ -1 +1 @@
+            \\-old a
+            \\+new a
+            \\diff --git a/b.zig b/b.zig
+            \\--- a/b.zig
+            \\+++ b/b.zig
+            \\@@ -1 +1 @@
+            \\-old b
+            \\+new b
+            \\diff --git a/c.zig b/c.zig
+            \\--- a/c.zig
+            \\+++ b/c.zig
+            \\@@ -1 +1 @@
+            \\-old c
+            \\+new c
+            \\
+        ) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .key = test_m });
+    for (0..3) |file_index| try testing.expect(!try testFileUnread(&presentation, file_index));
+    try testing.expectEqual(@as(usize, 3), reads.writes);
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1,
+        \\diff --git a/a.zig b/a2.zig
+        \\similarity index 50%
+        \\rename from a.zig
+        \\rename to a2.zig
+        \\--- a/a.zig
+        \\+++ b/a2.zig
+        \\@@ -1 +1 @@
+        \\-old a
+        \\+new a
+        \\diff --git a/b.zig b/b.zig
+        \\deleted file mode 100644
+        \\--- a/b.zig
+        \\+++ /dev/null
+        \\@@ -1 +0,0 @@
+        \\-new b
+        \\diff --git a/c.zig b/c.zig
+        \\--- a/c.zig
+        \\+++ b/c.zig
+        \\@@ -1 +1 @@
+        \\-old c
+        \\+new c
+        \\
+    ));
+    const files = presentation.published.?.session.diff.files;
+    try testing.expectEqual(bbr.diff.FileStatus.renamed, files[0].status);
+    try testing.expectEqual(bbr.diff.FileStatus.removed, files[1].status);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expect(!try testFileUnread(&presentation, 2));
+    try testing.expectEqual(@as(usize, 3), reads.writes);
+}
+
+fn m22BinaryDiff(comptime index_line: []const u8) []const u8 {
+    return "diff --git a/logo.png b/logo.png\n" ++ index_line ++
+        \\Binary files a/logo.png and b/logo.png differ
+        \\diff --git a/b.zig b/b.zig
+        \\--- a/b.zig
+        \\+++ b/b.zig
+        \\@@ -1 +1 @@
+        \\-old b
+        \\+new b
+        \\
+    ;
+}
+
+test "M22 read m marks a binary File with blob ids read and a later blob change makes it unread after a refresh" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    const first = m22BinaryDiff("index 1111111..2222222 100644\n");
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, first) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(presentation.projection().action_error == null);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expectEqual(@as(usize, 1), try testReceiptCount(reads.store(), m22_remote));
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, first));
+    try testing.expect(!try testFileUnread(&presentation, 0));
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22BinaryDiff("index 1111111..3333333 100644\n")));
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expectEqual(@as(usize, 1), reads.writes);
+}
+
+test "M22 read m on a binary File without blob ids reports file_read_unverifiable and writes nothing" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22BinaryDiff("")) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_unverifiable, presentation.projection().action_error.?);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+}
+
+test "M22 read two Files with one display path ignore a matching receipt and m on each is file_read_unverifiable" {
+    const type_change =
+        \\diff --git a/link b/link
+        \\deleted file mode 120000
+        \\index 1111111..0000000
+        \\--- a/link
+        \\+++ /dev/null
+        \\@@ -1 +0,0 @@
+        \\-target
+        \\diff --git a/link b/link
+        \\new file mode 100644
+        \\index 0000000..2222222
+        \\--- /dev/null
+        \\+++ b/link
+        \\@@ -0,0 +1 @@
+        \\+content
+        \\
+    ;
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var parsed = std.heap.ArenaAllocator.init(testing.allocator);
+    defer parsed.deinit();
+    const diff = try bbr.diff.parse(parsed.allocator(), type_change);
+    try testing.expectEqual(@as(usize, 2), diff.files.len);
+    try testing.expectEqualStrings("link", diff.files[0].displayPath());
+    try testing.expectEqualStrings("link", diff.files[1].displayPath());
+    try reads.store().put(m22_remote, "link", bbr.review.file_read.fingerprint(diff.files[1]).?);
+    const seeded = reads.writes;
+
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, type_change) },
+        .geometry = .{ .cols = 100, .rows = 30 },
+    });
+    defer presentation.deinit();
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_unverifiable, presentation.projection().action_error.?);
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    const tree = presentation.projection().review.?.frame.file_tree;
+    try testing.expect(tree.entries[tree.cursor].identity.eql(.{ .file = 1 }));
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_unverifiable, presentation.projection().action_error.?);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(seeded, reads.writes);
+}
+
+test "M22 read a refresh that only shifts Hunk line numbers keeps every File read" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .key = test_m });
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1,
+        \\diff --git a/a.zig b/a.zig
+        \\--- a/a.zig
+        \\+++ b/a.zig
+        \\@@ -7 +9 @@
+        \\-old a
+        \\+new a
+        \\diff --git a/b.zig b/b.zig
+        \\--- a/b.zig
+        \\+++ b/b.zig
+        \\@@ -30 +28 @@ section
+        \\-old b
+        \\+new b
+        \\
+    ));
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(!try testFileUnread(&presentation, 1));
+}
+
+test "M22 read a PullRequest switch and a switch back restore the read state" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+
+    try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 2) });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 2, m22_two_files));
+    try testing.expectEqual(@as(u64, 2), presentation.projection().review.?.pull_request.?.id);
+    try testing.expect(try testFileUnread(&presentation, 0));
+
+    try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 1) });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expectEqual(@as(u64, 1), presentation.projection().review.?.pull_request.?.id);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+}
+
+test "M22 read two Reviews with equal paths and PullRequestIds in other Repositories do not share read state" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+
+    try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "other", 1) });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expectEqualStrings("other", presentation.projection().review.?.key.repository());
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+}
+
+test "M22 read a LocalReview Ref refresh to a new SourceRef commit keeps unchanged Files read" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.initLocal(42, "refs/remotes/origin/main", "refs/heads/feature"), .session = try testLocalFileReadSession(testing.allocator, "source-1", m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .key = test_m });
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testLocalFileReadSession(testing.allocator, "source-2",
+        \\diff --git a/a.zig b/a.zig
+        \\--- a/a.zig
+        \\+++ b/a.zig
+        \\@@ -1 +1 @@
+        \\-old a
+        \\+new a
+        \\diff --git a/b.zig b/b.zig
+        \\--- a/b.zig
+        \\+++ b/b.zig
+        \\@@ -1 +1 @@
+        \\-old b
+        \\+second b
+        \\
+    ));
+    try testing.expectEqualStrings("source-2", presentation.projection().review.?.header.source_commit);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+}
+
+test "M22 read Candidate Session preparation never writes File Read Receipts" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    try reads.store().put(m22_remote, "a.zig", .{ .bytes = @splat(7) });
+    try reads.store().put(m22_remote, "gone.zig", .{ .bytes = @splat(8) });
+    const writes = reads.writes;
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try testing.expect(try testFileUnread(&presentation, 0));
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expect(try testFileUnread(&presentation, 0));
+
+    try presentation.dispatch(.{ .action = .refresh });
+    const load = presentation.takeCommand().?.load_session;
+    try presentation.dispatch(.{ .session_loaded = .{
+        .command_id = load.command_id,
+        .intent = load.intent,
+        .outcome = .{ .loaded = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    } });
+    const superseded = presentation.takeCommand().?.prepare_session;
+    try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 2) });
+    superseded.build();
+    try presentation.dispatch(.{ .session_prepared = superseded });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 2, m22_two_files));
+    try testing.expectEqual(@as(u64, 2), presentation.projection().review.?.pull_request.?.id);
+
+    try testing.expectEqual(writes, reads.writes);
+    try testing.expectEqual(@as(usize, 2), try testReceiptCount(reads.store(), m22_remote));
+}
+
+test "M22 read a worker Frame started before a toggle publishes the new File Read State" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .toggle_layout });
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    while (presentation.commands.items.len > 0) try completeDisclosureBuild(&presentation);
+    try testing.expectEqual(buffer_mod.Layout.side_by_side, presentation.projection().review.?.buffer.layout);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+}
+
+test "M22 read marking the last unread File makes its Directory regular in the same Frame" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDirectorySession(testing.allocator, 1) },
+    });
+    defer presentation.deinit();
+    try testing.expect(presentation.projection().review.?.frame.file_tree.entries[0].unread);
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(presentation.projection().review.?.frame.file_tree.entries[0].unread);
+    try presentation.dispatch(.{ .action = .next_file });
+    const before = presentation.projection().review.?.frame;
+    try presentation.dispatch(.{ .key = test_m });
+    const after = presentation.projection().review.?.frame;
+    try testing.expect(after.revision > before.revision);
+    try testing.expect(after.file_tree.entries[0].identity.eql(.{ .directory = "src" }));
+    try testing.expect(!after.file_tree.entries[0].unread);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(!try testFileUnread(&presentation, 1));
+    try testing.expectEqual(before.navigation, after.navigation);
+    try testing.expectEqual(before.file_tree.cursor, after.file_tree.cursor);
+    try testing.expectEqual(@as(usize, 2), try testReceiptCount(reads.store(), m22_remote));
+}
+
+test "M22 read an initial receipt load failure opens all Files unread and m still stores a receipt" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    const session = try testFileReadSession(testing.allocator, 1, m22_two_files);
+    try reads.store().put(m22_remote, "a.zig", bbr.review.file_read.fingerprint(session.diff.files[0]).?);
+    const writes = reads.writes;
+    reads.fail_load = true;
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
+    });
+    defer presentation.deinit();
+    try testing.expectEqual(@as(u64, 1), presentation.projection().review.?.pull_request.?.id);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(ActionError.file_read_load_failed, presentation.projection().action_error.?);
+    try testing.expectEqual(writes, reads.writes);
+
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expect(presentation.projection().action_error == null);
+    reads.fail_load = false;
+    try testing.expectEqual(@as(usize, 1), try testReceiptCount(reads.store(), m22_remote));
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(presentation.projection().action_error == null);
+}
+
+test "M22 read a receipt load failure warns only when each replacement Candidate Session publishes" {
+    for ([_]SessionLoadCause{ .refresh, .picker, .reconciliation }) |cause| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+        defer reads.deinit();
+        var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+            .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        });
+        defer presentation.deinit();
+        try presentation.dispatch(.{ .key = test_m });
+        const before = presentation.projection().review.?;
+        reads.fail_load = true;
+        const next_id: u64 = if (cause == .picker) 2 else 1;
+        switch (cause) {
+            .refresh => try presentation.dispatch(.{ .action = .refresh }),
+            .picker => try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", next_id) }),
+            .reconciliation => {
+                try presentation.commands.ensureUnusedCapacity(testing.allocator, 1);
+                presentation.queueReconciliation(try OwnedReviewIdentity.init("workspace", "repo", next_id));
+            },
+        }
+        const load = presentation.takeCommand().?.load_session;
+        try testing.expectEqual(cause, load.cause);
+        try presentation.dispatch(.{ .session_loaded = .{
+            .command_id = load.command_id,
+            .intent = load.intent,
+            .outcome = .{ .loaded = try testFileReadSession(testing.allocator, next_id, m22_two_files) },
+        } });
+        const prepare = presentation.takeCommand().?.prepare_session;
+        try testing.expect(presentation.projection().action_error == null);
+        try testing.expectEqual(before.session_epoch, presentation.projection().review.?.session_epoch);
+        try testing.expect(!try testFileUnread(&presentation, 0));
+        prepare.build();
+        try testing.expect(presentation.projection().action_error == null);
+        try presentation.dispatch(.{ .session_prepared = prepare });
+        try testing.expect(presentation.projection().replacement_error == null);
+        try testing.expectEqual(@as(u64, next_id), presentation.projection().review.?.pull_request.?.id);
+        try testing.expect(presentation.projection().review.?.session_epoch > before.session_epoch);
+        try testing.expect(try testFileUnread(&presentation, 0));
+        try testing.expect(try testFileUnread(&presentation, 1));
+        try testing.expectEqual(ActionError.file_read_load_failed, presentation.projection().action_error.?);
+        try testing.expectEqual(@as(usize, 1), reads.writes);
+    }
+}
+
+test "M22 read a LocalReview receipt load failure publishes unread Files and a warning after Ref refresh" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    const key = try OwnedReviewIdentity.initLocal(7, "refs/heads/main", "refs/heads/feature");
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = key, .session = try testLocalFileReadSession(testing.allocator, "source-1", m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    reads.fail_load = true;
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testLocalFileReadSession(testing.allocator, "source-2", m22_two_files));
+    try testing.expectEqualStrings("source-2", presentation.projection().review.?.header.source_commit);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(ActionError.file_read_load_failed, presentation.projection().action_error.?);
+}
+
+test "M22 read receipt load OutOfMemory fails the candidate and preserves the published Session and Frame" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    reads.load_error = error.OutOfMemory;
+    try presentation.dispatch(.{ .action = .refresh });
+    const before = presentation.projection().review.?;
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    const after = presentation.projection().review.?;
+    try testing.expectEqual(ReplacementError.out_of_memory, presentation.projection().replacement_error.?);
+    try testing.expect(presentation.projection().action_error == null);
+    try testing.expectEqual(before.session_epoch, after.session_epoch);
+    try testing.expectEqual(before.frame.revision, after.frame.revision);
+    try testing.expectEqual(before.frame.file_tree.entries.ptr, after.frame.file_tree.entries.ptr);
+    try testing.expectEqual(before.frame.navigation, after.frame.navigation);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expectEqual(@as(usize, 1), reads.writes);
+}
+
+test "M22 read receipt load OutOfMemory also fails the initial Session" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    reads.load_error = error.OutOfMemory;
+    try testing.expectError(error.OutOfMemory, Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    }));
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+}
+
+test "M22 read an abandoned Candidate Session never publishes its receipt load warning" {
+    for ([_]bool{ false, true }) |superseded| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+        defer reads.deinit();
+        var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+            .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        });
+        defer presentation.deinit();
+        try presentation.dispatch(.{ .key = test_m });
+        const before = presentation.projection().review.?;
+        reads.fail_load = true;
+        try presentation.dispatch(.{ .action = .refresh });
+        const load = presentation.takeCommand().?.load_session;
+        try presentation.dispatch(.{ .session_loaded = .{
+            .command_id = load.command_id,
+            .intent = load.intent,
+            .outcome = .{ .loaded = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        } });
+        const prepare = presentation.takeCommand().?.prepare_session;
+        prepare.build();
+        if (superseded) {
+            try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 2) });
+        } else {
+            prepare.failure = .buffer_build_failed;
+        }
+        try presentation.dispatch(.{ .session_prepared = prepare });
+        try testing.expect(presentation.projection().action_error == null);
+        try testing.expectEqual(before.session_epoch, presentation.projection().review.?.session_epoch);
+        try testing.expect(!try testFileUnread(&presentation, 0));
+        try testing.expectEqual(@as(usize, 1), reads.writes);
+        if (superseded) {
+            reads.fail_load = false;
+            try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 2, m22_two_files));
+            try testing.expectEqual(@as(u64, 2), presentation.projection().review.?.pull_request.?.id);
+            try testing.expect(presentation.projection().action_error == null);
+        } else {
+            try testing.expectEqual(ReplacementError.buffer_build_failed, presentation.projection().replacement_error.?);
+        }
+    }
+}
+
+test "M22 read a null FileReadStore opens and replaces a Session with unread Files and no warning" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expect(presentation.projection().action_error == null);
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expect(presentation.projection().action_error == null);
 }
 
 /// Publishes `completed` and checks the result against a full rank and projection.
