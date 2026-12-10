@@ -67,7 +67,7 @@ zig build run -- --version       # print the reproducible source identity
 zig build test                   # unit tests — hermetic, no network/disk (seams are faked)
 zig build check -- <repo> <id>   # live smoke check against real Bitbucket (needs creds)
 BBR_ALLOW_PTY_SMOKE=1 zig build check-external-edit
-BBR_ALLOW_LIVE_ACQUISITION_GATE=1 zig build check-acquisition
+BBR_ALLOW_LIVE_ACQUISITION_GATE=1 zig build check-acquisition -- <repo> <id>...
 BBR_ALLOW_LIVE_MUTATION=1 zig build check-mutation -- <repo> <id>
 BBR_ALLOW_LIVE_MUTATION=1 zig build check-verdict -- <repo> <id>
 zig build run -- local [base-ref] [source-ref]  # committed local review (no creds)
@@ -76,7 +76,9 @@ zig build run -- local [base-ref] [source-ref]  # committed local review (no cre
 `zig build test` is hermetic and CI-safe. The four required native CI jobs receive no Bitbucket
 Credential. The `check*` commands are explicit local opt-ins and are never part of `test`.
 The remote checks use a stored Profile, `--profile <name>`, `BBR_PROFILE`, or the Credential
-environment variables. The `BBR_ALLOW_*` variable of a command is its gate. Run a destructive check
+environment variables. The `BBR_ALLOW_*` variable of a command is its gate. Without it, the command
+refuses to run before it reads a Credential, and exits with status 1. After the Credential resolves,
+a bad argument prints the usage text and exits with status 1. Run a destructive check
 only on a disposable PullRequest. `check-verdict` refuses a PullRequest that the Authenticated
 Account opened. Before running `check-verdict`, record the initial Reviewer Verdict.
 The check changes the verdict and tries to restore the initial verdict, also after a failure.
@@ -134,7 +136,7 @@ Find a Workspace Member's UUID before assigning a reviewer:
 ```sh
 bbr api list-workspace-members --json
 bbr api search-workspace-members --name 'Ada Lovelace' --json
-bbr api search-workspace-members --name 'Kronechek Stefan' --limit 5 --json
+bbr api search-workspace-members --name 'Lovelce Ada' --limit 5 --json
 bbr api search-workspace-members --name 'Ada Lovelace' --concurrency 4 --json
 bbr api search-workspace-members --name 'Ada Lovelace' --name='Grace Hopper' --limit 5 --json
 ```

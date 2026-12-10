@@ -150,4 +150,4 @@ Its regression test rejects the old `recordHighlightFailure(diagnostic, err); re
 The catch baseline falls from 35 to 33 because both fallback catches now capture and record their causes.
 The record baseline stays empty.
 The behavioral test and checker tests fail on the old code and pass with the fix.
-The logs are `item-c-red.log`, `item-c-checker-red.log`, `item-c-green.log`, and `item-c-native-green.log` under `/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/`.
+The logs are `item-c-red.log`, `item-c-checker-red.log`, `item-c-green.log`, and `item-c-native-green.log` under `/tmp/opencode/`.

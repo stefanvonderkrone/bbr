@@ -541,7 +541,7 @@ test "loadWith builds a session in order and owns everything" {
 test "remote Session resolves each prose mention once and retains failed mentions" {
     const base = testRemoteResponses(200);
     const responses = [_]Canned{
-        .{ .request_key = "/users/id", .body = "{\"uuid\":\"{id}\",\"display_name\":\"Stefan von der Krone\"}" },
+        .{ .request_key = "/users/id", .body = "{\"uuid\":\"{id}\",\"display_name\":\"Ada von der Lovelace\"}" },
         .{ .request_key = "/users/nick", .body = "{\"uuid\":\"{nick}\",\"nickname\":\"Ada\"}" },
         .{ .request_key = "/users/missing", .status = 404 },
         .{ .request_key = "/users/control", .body = "{\"uuid\":\"{control}\",\"display_name\":\"bad\\nname\"}" },
@@ -561,7 +561,7 @@ test "remote Session resolves each prose mention once and retains failed mention
         const bb = Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws" });
         const s = if (sequential) try loadSequentialWith(testing.allocator, bb, "repo", 7) else try loadWith(testing.io, std.heap.page_allocator, bb, "repo", 7);
         defer s.destroy();
-        try testing.expectEqualStrings("@Stefan von der Krone", s.mention_names.get("id").?);
+        try testing.expectEqualStrings("@Ada von der Lovelace", s.mention_names.get("id").?);
         try testing.expectEqualStrings("@Ada", s.mention_names.get("nick").?);
         try testing.expectEqualStrings("", s.mention_names.get("missing").?);
         try testing.expectEqualStrings("", s.mention_names.get("control").?);

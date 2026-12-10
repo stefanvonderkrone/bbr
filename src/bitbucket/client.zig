@@ -3414,8 +3414,8 @@ test "API lifecycle commit lookup requests summary fields instead of the short d
     const fields = "values.id,values.title,values.state,values.author.display_name,values.source.branch.name,values.source.repository.full_name,values.destination.branch.name,values.destination.repository.full_name,values.draft,next,page,pagelen,size";
     const endpoint = base_url ++ "/repositories/check24/myrepo/commit/abc123/pullrequests";
     const next = endpoint ++ "?fields=" ++ fields ++ "&pagelen=1&page=2";
-    const short = "{\"repo_indexed\":true,\"type\":\"paginated_pullrequests\",\"page\":1,\"pagelen\":1,\"values\":[{\"draft\":false,\"id\":2389,\"links\":{\"self\":{\"href\":\"" ++ base_url ++ "/repositories/check24/myrepo/pullrequests/2389\"}},\"queued\":false,\"title\":\"Change\",\"type\":\"pullrequest\"}]}";
-    const summary = "{\"id\":2389,\"title\":\"Change\",\"state\":\"MERGED\",\"author\":{\"display_name\":\"Ada\"},\"source\":{\"branch\":{\"name\":\"feature\"}},\"destination\":{\"branch\":{\"name\":\"main\"},\"repository\":{\"full_name\":\"check24/myrepo\"}},\"draft\":false}";
+    const short = "{\"repo_indexed\":true,\"type\":\"paginated_pullrequests\",\"page\":1,\"pagelen\":1,\"values\":[{\"draft\":false,\"id\":43,\"links\":{\"self\":{\"href\":\"" ++ base_url ++ "/repositories/check24/myrepo/pullrequests/43\"}},\"queued\":false,\"title\":\"Change\",\"type\":\"pullrequest\"}]}";
+    const summary = "{\"id\":43,\"title\":\"Change\",\"state\":\"MERGED\",\"author\":{\"display_name\":\"Ada\"},\"source\":{\"branch\":{\"name\":\"feature\"}},\"destination\":{\"branch\":{\"name\":\"main\"},\"repository\":{\"full_name\":\"check24/myrepo\"}},\"draft\":false}";
     const responses = [_]httpc_fixture.Canned{
         .{ .request_key = "?fields=" ++ fields ++ "&pagelen=1&page=2", .body = "{\"page\":2,\"pagelen\":1,\"values\":[" ++ summary ++ "]}" },
         .{ .request_key = "?fields=" ++ fields, .body = "{\"page\":1,\"pagelen\":1,\"values\":[" ++ summary ++ "],\"next\":\"" ++ next ++ "\"}" },
@@ -3429,7 +3429,7 @@ test "API lifecycle commit lookup requests summary fields instead of the short d
     try testing.expectEqualStrings(endpoint ++ "?fields=" ++ fields ++ "&pagelen=1", fake.urlAt(0).?);
     try testing.expectEqualStrings(next, fake.urlAt(1).?);
     for (result) |pr| {
-        try testing.expectEqual(@as(u64, 2389), pr.id);
+        try testing.expectEqual(@as(u64, 43), pr.id);
         try testing.expectEqualStrings("Change", pr.title);
         try testing.expectEqualStrings("MERGED", pr.state);
         try testing.expectEqualStrings("Ada", pr.author_display_name);
@@ -4800,14 +4800,14 @@ test "getComments normalizes mixed-side inline ranges to the new side" {
     try testing.expectEqual(@as(?u32, 9), anchor.start_to);
 }
 
-// A real single-comment shape captured from PR 1726 (comment 811927613): an
+// A single-comment shape based on a live capture: an
 // inline suggestion Bitbucket flags outdated. `from` is JSON null, `to` set.
 const outdated_comment_page =
     \\{ "values": [
-    \\  { "id": 811927613, "deleted": false, "pending": false,
-    \\    "content": { "raw": "```suggestion\n        : phpOrigin;\n```\n\nyou already fall back" },
-    \\    "user": { "display_name": "Stefan von der Krone" },
-    \\    "inline": { "from": null, "to": 38, "path": "app/routes/rpc/$.ts",
+    \\  { "id": 11, "deleted": false, "pending": false,
+    \\    "content": { "raw": "```suggestion\n        : fallbackOrigin;\n```\n\nthis already has a fallback" },
+    \\    "user": { "display_name": "Ada" },
+    \\    "inline": { "from": null, "to": 38, "path": "src/rpc/$.ts",
     \\                "start_from": null, "start_to": null, "outdated": true, "base_rev": null } }
     \\] }
 ;
@@ -4817,7 +4817,7 @@ test "an inline.outdated comment parses to AnchorState.outdated" {
     var fake: FakeHttpClient = .{ .status = 200, .body = outdated_comment_page };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{});
+    const comments = try bb.getComments(a, "sample", 42, .{});
     defer @import("client.zig").deinitComments(a, comments);
 
     try testing.expectEqual(@as(usize, 1), comments.len);
@@ -4827,11 +4827,11 @@ test "an inline.outdated comment parses to AnchorState.outdated" {
     try testing.expect(comments[0].suggestion() != null);
 }
 
-// A multi-line-anchored comment as Bitbucket returns it (captured from a probe
-// on PR 1856): a new-side range spans start_to..to, old side null.
+// A multi-line-anchored comment as Bitbucket returns it (based on a live
+// probe): a new-side range spans start_to..to, old side null.
 const range_comment_page =
     \\{ "values": [
-    \\  { "id": 822941278, "deleted": false,
+    \\  { "id": 12, "deleted": false,
     \\    "content": { "raw": "spans three lines" }, "user": { "display_name": "Ada" },
     \\    "inline": { "from": null, "to": 69, "path": ".storybook/main.ts",
     \\                "start_from": null, "start_to": 67, "outdated": false } }
@@ -4843,7 +4843,7 @@ test "a multi-line-anchored comment parses start_to and to into a range" {
     var fake: FakeHttpClient = .{ .status = 200, .body = range_comment_page };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    const comments = try bb.getComments(a, "pr-webapp", 1856, .{});
+    const comments = try bb.getComments(a, "sample", 7, .{});
     defer @import("client.zig").deinitComments(a, comments);
 
     try testing.expectEqual(@as(usize, 1), comments.len);
@@ -4857,19 +4857,19 @@ test "a multi-line-anchored comment parses start_to and to into a range" {
 
 // A list page as the *list* endpoint actually shapes it (no inline.outdated),
 // with two comments: one anchored to the PR's current revision, one to an older
-// one. Mirrors PR 1726: outdated is derived from links.code, not a flag.
+// one. Mirrors a live capture: outdated is derived from links.code, not a flag.
 const list_with_revisions =
     \\{ "values": [
     \\  { "id": 1, "deleted": false,
     \\    "content": { "raw": "current one" }, "user": { "display_name": "Ada" },
-    \\    "inline": { "from": null, "to": 30, "path": "app/utility/env.ts" },
+    \\    "inline": { "from": null, "to": 30, "path": "src/env.ts" },
     \\    "links": { "code": { "href":
-    \\      "https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/diff/check24/pr-webapp:f6180208c871..41739df6fc7f?path=app%2Futility%2Fenv.ts" } } },
+    \\      "https://api.bitbucket.org/2.0/repositories/check24/sample/diff/check24/sample:abc123abc123..def456def456?path=src%2Fenv.ts" } } },
     \\  { "id": 2, "deleted": false,
     \\    "content": { "raw": "stale one" }, "user": { "display_name": "Ada" },
-    \\    "inline": { "from": null, "to": 38, "path": "app/routes/rpc/$.ts" },
+    \\    "inline": { "from": null, "to": 38, "path": "src/rpc/$.ts" },
     \\    "links": { "code": { "href":
-    \\      "https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/diff/check24/pr-webapp:c034a30e082c..826e08904076?path=app%2Froutes%2Frpc%2F%24.ts" } } }
+    \\      "https://api.bitbucket.org/2.0/repositories/check24/sample/diff/check24/sample:0123abcd0123..4567cdef4567?path=src%2Frpc%2F%24.ts" } } }
     \\] }
 ;
 
@@ -4878,10 +4878,10 @@ test "outdated is derived from links.code revision vs PR head" {
     var fake: FakeHttpClient = .{ .status = 200, .body = list_with_revisions };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    // PR head as captured for 1726.
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{
-        .source = "f6180208c871",
-        .destination = "41739df6fc7f",
+    // PR head of the fixture.
+    const comments = try bb.getComments(a, "sample", 42, .{
+        .source = "abc123abc123",
+        .destination = "def456def456",
     });
     defer @import("client.zig").deinitComments(a, comments);
 
@@ -4897,7 +4897,7 @@ test "without PR head, list comments default to current (no false outdated)" {
     var fake: FakeHttpClient = .{ .status = 200, .body = list_with_revisions };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{}); // no head
+    const comments = try bb.getComments(a, "sample", 42, .{}); // no head
     defer @import("client.zig").deinitComments(a, comments);
 
     try testing.expectEqual(review.AnchorState.current, comments[0].state);
@@ -4906,28 +4906,29 @@ test "without PR head, list comments default to current (no false outdated)" {
 
 test "parseCodeRevision extracts the src..dst pair" {
     const rev = parseCodeRevision(
-        "https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/diff/check24/pr-webapp:aaaa..bbbb?path=x",
+        "https://api.bitbucket.org/2.0/repositories/check24/sample/diff/check24/sample:aaaa..bbbb?path=x",
     ).?;
     try testing.expectEqualStrings("aaaa", rev.src);
     try testing.expectEqualStrings("bbbb", rev.dst);
     try testing.expect(parseCodeRevision("no colon or range here") == null);
 }
 
-// A full comments-list page captured live from PR 1726, then sanitized (author
-// names, prose, suggestion code, file paths, and workspace scrubbed; comment
-// ids and the links.code commit ranges kept, since outdated detection rides on
-// them). Guards the real wire shape against schema drift.
-const fixture_comments_1726 = @embedFile("testdata/comments_pr1726.json");
+// A full comments-list page captured live, then sanitized (author names,
+// prose, suggestion code, file paths, workspace, comment ids, and commit
+// hashes replaced with fake values; the links.code commit-range relations are
+// kept, since outdated detection rides on them). Guards the real wire shape
+// against schema drift.
+const fixture_comments_42 = @embedFile("testdata/comments_pr42.json");
 
-test "sanitized PR 1726 fixture: shape, deleted-skip, and outdated detection" {
+test "sanitized PR 42 fixture: shape, deleted-skip, and outdated detection" {
     const a = testing.allocator;
-    var fake: FakeHttpClient = .{ .status = 200, .body = fixture_comments_1726 };
+    var fake: FakeHttpClient = .{ .status = 200, .body = fixture_comments_42 };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    // PR 1726's real head (the "current" comment anchors exactly this range).
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{
-        .source = "f6180208c871",
-        .destination = "41739df6fc7f",
+    // The fixture PR head (the "current" comment anchors exactly this range).
+    const comments = try bb.getComments(a, "sample", 42, .{
+        .source = "abc123abc123",
+        .destination = "def456def456",
     });
     defer @import("client.zig").deinitComments(a, comments);
 
@@ -4959,9 +4960,9 @@ test "sanitized PR 1726 fixture: shape, deleted-skip, and outdated detection" {
 }
 
 test "hashMatches tolerates abbreviation" {
-    try testing.expect(hashMatches("f6180208c871", "f6180208c871abcd1234"));
-    try testing.expect(hashMatches("f6180208c871abcd1234", "f6180208c871"));
-    try testing.expect(!hashMatches("f6180208c871", "c034a30e082c"));
+    try testing.expect(hashMatches("abc123abc123", "abc123abc123abcd1234"));
+    try testing.expect(hashMatches("abc123abc123abcd1234", "abc123abc123"));
+    try testing.expect(!hashMatches("abc123abc123", "0123abcd0123"));
     try testing.expect(!hashMatches("", "abc"));
 }
 

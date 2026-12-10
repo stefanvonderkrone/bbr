@@ -50,9 +50,9 @@ A canceled Theme save was mapped to the read failure after `persistTheme` starte
 
 Checks:
 
-- `zig build test` after the Canceled edits: exit 0. `47/47 steps succeeded; 1546/1546 tests passed`. Log: `/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/issue04-zig-test-2.log`.
-- The same command after the Theme save fix: exit 0. `47/47 steps succeeded; 1546/1546 tests passed`. Log: `/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/issue04-zig-test-3.log`.
-- The red compile for the shadowed sleep capture is `/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/issue04-zig-build-6.log`.
+- `zig build test` after the Canceled edits: exit 0. `47/47 steps succeeded; 1546/1546 tests passed`. Log: `/tmp/opencode/issue04-zig-test-2.log`.
+- The same command after the Theme save fix: exit 0. `47/47 steps succeeded; 1546/1546 tests passed`. Log: `/tmp/opencode/issue04-zig-test-3.log`.
+- The red compile for the shadowed sleep capture is `/tmp/opencode/issue04-zig-build-6.log`.
 - `python3 tools/check_diagnostics.py` passes. The catch baseline is 36. The record baseline is unchanged.
 - `python3 tools/check_agent_docs.py` passes.
 
@@ -71,7 +71,7 @@ They cover retry suppression, canceled reads, worker retirement, account and men
 Benchmark auth resolution has compile coverage only. Its `main` has no injected auth seam, so selecting that error needs a new production interface.
 No other listed site was dismissed as unreachable.
 
-The logs are `red-final.log` and `green-final.log` under `/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/item-b-evidence/`.
+The logs are `red-final.log` and `green-final.log` under `/tmp/opencode/item-b-evidence/`.
 The cancellation fixes keep the existing catch counts. The independent Highlighting fix `defe67a` lowers the baseline from 35 to 33.
 The record baseline stays empty. No visible text literal changed.
 
@@ -90,7 +90,7 @@ The Select buffer holds at least as many results as the active task limit.
 
 The benchmark has no test module in `build.zig`, so this path has compile coverage only.
 `zig build bench-file-acquisition -- invalid` compiles the executable, then returns the expected `InvalidArguments` error.
-The log is `f18-benchmark-compile.log` under `/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/pr22-d-evidence/`.
+The log is `f18-benchmark-compile.log` under `/tmp/opencode/pr22-d-evidence/`.
 No runtime test reaches a canceled benchmark sample.
 
 ### 2026-11-09 File Enrichment join follow-up
@@ -112,5 +112,5 @@ The existing two-OutOfMemory test still checks one record per side.
 
 The detached `c8eab63` reproduction exits 1 and panics in `dropSide` through `Threaded.recancelInner`.
 The fixed diagnostic tests exit 0. The full suite exits 0 with `49/49 steps succeeded; 1597/1597 tests passed`.
-The logs are `f19-red.log`, `f19-green.log`, and `f19-full.log` under `/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/pr22-d-evidence/`.
+The logs are `f19-red.log`, `f19-green.log`, and `f19-full.log` under `/tmp/opencode/pr22-d-evidence/`.
 The catch baseline stays at 33. The record baseline stays empty.

@@ -37,21 +37,21 @@ The first run completed before the shared Bitbucket request quota was consumed:
 
 | PullRequest | Files | Limit | First File (ms) | Complete (ms) | Max requests | Failures | `429` | Retained bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `pr-webapp/1726` | 16 | 1 | 264 | 4,560 | 2 | 0 | 0 | 573,248 |
-| `pr-webapp/1726` | 16 | 2 | 240 | 2,168 | 4 | 0 | 0 | 587,700 |
-| `pr-webapp/1726` | 16 | 4 | 246 | 1,087 | 8 | 0 | 0 | 613,942 |
-| `pr-webapp/1726` | 16 | 8 | 245 | 566 | 15 | 0 | 0 | 611,206 |
+| `sample/42` | 16 | 1 | 264 | 4,560 | 2 | 0 | 0 | 573,248 |
+| `sample/42` | 16 | 2 | 240 | 2,168 | 4 | 0 | 0 | 587,700 |
+| `sample/42` | 16 | 4 | 246 | 1,087 | 8 | 0 | 0 | 613,942 |
+| `sample/42` | 16 | 8 | 245 | 566 | 15 | 0 | 0 | 611,206 |
 
-Limit 8 is the only remote limit within 10 percent of the fastest median on this fixture. PullRequest `pr-webapp/1856` was discarded because it contains only one changed File.
+Limit 8 is the only remote limit within 10 percent of the fastest median on this fixture. PullRequest `sample/7` was discarded because it contains only one changed File.
 
 The second run used a recovered Bitbucket quota:
 
 | PullRequest | Files | Limit | First File (ms) | Complete (ms) | Max requests | Failures | `429` | Retained bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `pr-webapp/2112` | 32 | 1 | 282 | 9,735 | 2 | 0 | 0 | 7,329,956 |
-| `pr-webapp/2112` | 32 | 2 | 293 | 4,831 | 4 | 0 | 0 | 7,002,164 |
-| `pr-webapp/2112` | 32 | 4 | 283 | 2,463 | 8 | 0 | 0 | 8,553,780 |
-| `pr-webapp/2112` | 32 | 8 | 252 | 1,407 | 16 | 0 | 0 | 7,258,762 |
+| `sample/43` | 32 | 1 | 282 | 9,735 | 2 | 0 | 0 | 7,329,956 |
+| `sample/43` | 32 | 2 | 293 | 4,831 | 4 | 0 | 0 | 7,002,164 |
+| `sample/43` | 32 | 4 | 283 | 2,463 | 8 | 0 | 0 | 8,553,780 |
+| `sample/43` | 32 | 8 | 252 | 1,407 | 16 | 0 | 0 | 7,258,762 |
 
 Bitbucket applies a [1,000-request rolling hour](https://support.atlassian.com/bitbucket-cloud/docs/api-request-limits/). Run large remote fixtures in separate recovered quota windows so the benchmark itself does not cause `429` responses.
 
