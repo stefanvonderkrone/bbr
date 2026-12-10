@@ -1,6 +1,6 @@
 # 18: Decide Injection for Dockerfile, Make, and Rust
 
-Status: needs-triage
+Status: resolved
 Blocked by: none
 Spec: [M27 spec](../SPEC.md)
 
@@ -31,4 +31,22 @@ The operator must decide whether bbr adds these hosts.
 
 ## Acceptance criteria
 
-- [ ] The operator chose an option, and this ticket records the choice with the date.
+- [x] The operator chose an option, and this ticket records the choice with the date.
+
+## Decision
+
+On 2026-12-10, the operator chose option 1: add the Injections in M27.
+
+## Completion
+
+- `tools/vendor_grammar.py --injections` vendored the injection queries of `dockerfile`, `make`, and `rust` at the pinned nvim-treesitter commit.
+- The adaptation removed the patterns for `comment` and `regex`. Bash, Rust, JSON, HTML, and XML are BuiltInGrammars, so no new Grammar was needed.
+- The test "M27 injection Dockerfile, Make, and Rust inject Bash, Rust, and JSON as nvim-treesitter does" failed before the change.
+- The SPEC section "Injection" and the README list the new hosts.
+- After the change, bbr and Neovim inject the same regions.
+  The rerun still shows 5131 bytes in Bash and 32 bytes in JSON with another role.
+- These bytes come from the queries, not from the Injections.
+  Bash and JSON are M13 Grammars, so bbr uses their upstream queries.
+- Proof: with `BBR_QUERY_OVERRIDE`, Neovim used the same M13 upstream queries.
+  Then no Bash or JSON byte differed. See `diff-m13-queries.tsv`.
+- A highlight of a 4016-line Rust File with 108 macros took 0.044 s with the Injection and 0.04 s without it.

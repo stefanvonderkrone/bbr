@@ -1,54 +1,29 @@
-Dockerfile	function.builtin	bash	nvim=function	bbr=unknown	27	L13	RUN set -eux; \
-Dockerfile	variable.parameter	bash	nvim=variable	bbr=unknown	728	L13	RUN set -eux; \
+Dockerfile	variable.parameter	bash	nvim=variable	bbr=constant	264	L13	RUN set -eux; \
 Dockerfile	punctuation.delimiter	bash	nvim=punctuation	bbr=unknown	79	L13	RUN set -eux; \
-Dockerfile	variable	bash	nvim=variable	bbr=unknown	169	L14	now="$(date '+%s')"; \
-Dockerfile	operator	bash	nvim=keyword	bbr=unknown	37	L14	now="$(date '+%s')"; \
-Dockerfile	string	bash	nvim=string	bbr=unknown	1260	L14	now="$(date '+%s')"; \
-Dockerfile	punctuation.special	bash	nvim=punctuation	bbr=unknown	50	L14	now="$(date '+%s')"; \
-Dockerfile	function.call	bash	nvim=function	bbr=unknown	138	L14	now="$(date '+%s')"; \
+Dockerfile	variable	bash	nvim=variable	bbr=property	169	L14	now="$(date '+%s')"; \
+Dockerfile	operator	bash	nvim=keyword	bbr=unknown	32	L14	now="$(date '+%s')"; \
+Dockerfile	punctuation.special	bash	nvim=punctuation	bbr=unknown	32	L14	now="$(date '+%s')"; \
 Dockerfile	string.regexp	bash	nvim=string	bbr=unknown	3	L15	arch="$(dpkg --print-architecture)"; arch="${arch##*-}"; \
-Dockerfile	keyword.conditional	bash	nvim=keyword	bbr=unknown	26	L17	case "$arch" in \
+Dockerfile	punctuation.special	bash	nvim=punctuation	bbr=keyword	18	L17	case "$arch" in \
 Dockerfile	punctuation.bracket	bash	nvim=punctuation	bbr=unknown	18	L18	'amd64') \
 Dockerfile	number	bash	nvim=constant	bbr=unknown	6	L46	*) echo >&2 "error: unsupported architecture '$arch' (likely packaging update needed)"; exit 1 ;; \
-Dockerfile	constant	bash	nvim=constant	bbr=unknown	113	L54	GNUPGHOME="$(mktemp -d)"; export GNUPGHOME; \
-Dockerfile	keyword.import	bash	nvim=keyword	bbr=unknown	12	L54	GNUPGHOME="$(mktemp -d)"; export GNUPGHOME; \
+Dockerfile	variable.parameter	bash	nvim=variable	bbr=unknown	464	L49	wget -O go.tgz.asc "$url.asc"; \
+Dockerfile	constant	bash	nvim=constant	bbr=property	113	L54	GNUPGHOME="$(mktemp -d)"; export GNUPGHOME; \
+Dockerfile	function.call	bash	nvim=function	bbr=constant	11	L73	[ "$SOURCE_DATE_EPOCH" -lt "$now" ]; \
 Dockerfile	string.special.path	bash	nvim=string	bbr=unknown	20	L82	} >> /usr/local/go/go.env; \
-ListenerListASTTransformation.groovy	punctuation.bracket	groovy	nvim=punctuation	bbr=function	4	L69	@GroovyASTTransformation(phase = CompilePhase.CANONICALIZATION)
-ListenerListASTTransformation.groovy	variable	groovy	nvim=variable	bbr=function	17	L69	@GroovyASTTransformation(phase = CompilePhase.CANONICALIZATION)
-ListenerListASTTransformation.groovy	punctuation.delimiter	groovy	nvim=punctuation	bbr=function	1	L69	@GroovyASTTransformation(phase = CompilePhase.CANONICALIZATION)
-ListenerListASTTransformation.groovy	constant	groovy	nvim=constant	bbr=function	16	L69	@GroovyASTTransformation(phase = CompilePhase.CANONICALIZATION)
-ListenerListASTTransformation.groovy	string	groovy	nvim=string	bbr=function	16	L70	@SuppressWarnings('ParameterCount')
-Makefile	function.call	bash	nvim=function	bbr=unknown	1000	L19	release_hdr := $(shell sh -c './mkreleasehdr.sh')
-Makefile	variable.parameter	bash	nvim=variable	bbr=unknown	1393	L19	release_hdr := $(shell sh -c './mkreleasehdr.sh')
-Makefile	string	bash	nvim=string	bbr=unknown	1034	L19	release_hdr := $(shell sh -c './mkreleasehdr.sh')
+Makefile	variable.parameter	bash	nvim=variable	bbr=constant	383	L19	release_hdr := $(shell sh -c './mkreleasehdr.sh')
 Makefile	operator	make	nvim=keyword	bbr=unknown	15	L19	release_hdr := $(shell sh -c './mkreleasehdr.sh')
 Makefile	punctuation.bracket	bash	nvim=punctuation	bbr=unknown	34	L30	ifeq (clang,$(CLANG))
-Makefile	constant	bash	nvim=constant	bbr=unknown	1091	L31	ENABLE_LTO=-flto
-Makefile	operator	bash	nvim=keyword	bbr=unknown	203	L31	ENABLE_LTO=-flto
-Makefile	keyword.import	bash	nvim=keyword	bbr=unknown	24	L126	export CXX:=clang
-Makefile	comment	bash	nvim=comment	bbr=unknown	762	L128	MALLOC=libc # MSan provides its own allocator so make sure not to use jemalloc as they clash
-Makefile	function.builtin	bash	nvim=function	bbr=unknown	117	L161	LIBZSTD_PKGCONFIG := $(shell $(PKG_CONFIG) --exists libzstd && echo $$?)
-Makefile	variable	bash	nvim=variable	bbr=unknown	36	L344	FINAL_CFLAGS+=-DUSE_OPENSSL=$(BUILD_YES) $(OPENSSL_CFLAGS) -DBUILD_TLS_MODULE=$(BUILD_NO)
+Makefile	constant	bash	nvim=constant	bbr=property	1091	L31	ENABLE_LTO=-flto
+Makefile	operator	bash	nvim=keyword	bbr=unknown	153	L31	ENABLE_LTO=-flto
+Makefile	string	bash	nvim=string	bbr=unknown	458	L31	ENABLE_LTO=-flto
+Makefile	function.call	bash	nvim=function	bbr=constant	512	L33	ENABLE_LTO=-flto=auto -ffat-lto-objects
+Makefile	variable.parameter	bash	nvim=variable	bbr=unknown	1010	L78	PYTHON := $(shell which python3 || which python)
+Makefile	variable	bash	nvim=variable	bbr=property	36	L344	FINAL_CFLAGS+=-DUSE_OPENSSL=$(BUILD_YES) $(OPENSSL_CFLAGS) -DBUILD_TLS_MODULE=$(BUILD_NO)
 Makefile	string.special.path	bash	nvim=string	bbr=unknown	211	L431	-$(REDIS_CC) -MM $(ALL_SOURCES) > Makefile.dep 2> /dev/null || true
+Makefile	operator	bash	nvim=keyword	bbr=constant	1	L431	-$(REDIS_CC) -MM $(ALL_SOURCES) > Makefile.dep 2> /dev/null || true
 Makefile	punctuation.delimiter	bash	nvim=punctuation	bbr=unknown	5	L542	@(cd ..; ./runtest)
-ParsableCommand.swift	variable	swift	nvim=variable	bbr=keyword	10	L149	#if DEBUG
-ParsableCommand.swift	punctuation.bracket	swift	nvim=punctuation	bbr=function	2	L150	if #available(macOS 10.15, macCatalyst 13, iOS 13, tvOS 13, watchOS 6, *) {
-ParsableCommand.swift	variable	swift	nvim=variable	bbr=function	30	L150	if #available(macOS 10.15, macCatalyst 13, iOS 13, tvOS 13, watchOS 6, *) {
-ParsableCommand.swift	punctuation.delimiter	swift	nvim=punctuation	bbr=function	6	L150	if #available(macOS 10.15, macCatalyst 13, iOS 13, tvOS 13, watchOS 6, *) {
 README.md	variable.parameter	bash	nvim=variable	bbr=string	8	L465	zig build lib
-adlist.c	operator	c	nvim=keyword	bbr=variable	35	L37	void listEmpty(list *list)
-adlist.c	keyword.type	c	nvim=keyword	bbr=type	6	L67	listRelease((struct list*)list);
-adlist.c	operator	c	nvim=keyword	bbr=type	1	L67	listRelease((struct list*)list);
-catch_approx.cpp	operator	cpp	nvim=keyword	bbr=function	1	L38	Approx Approx::operator-() const {
-catch_approx.cpp	operator	cpp	nvim=keyword	bbr=variable	1	L81	std::string StringMaker<Catch::Approx>::convert(Catch::Approx const& value) {
-codevember-3.html	tag.delimiter	html	nvim=punctuation	bbr=constant	1	L1	<!DOCTYPE html>
 codevember-3.html	type	css	nvim=type	bbr=property	20	L20	.center {
 codevember-3.html	string	css	nvim=string	bbr=type	8	L22	width: 100%;
-db.h	operator	cpp	nvim=keyword	bbr=variable	28	L37	Range(const Slice& s, const Slice& l) : start(s), limit(l) {}
-db.h	operator	cpp	nvim=keyword	bbr=function	1	L59	DB& operator=(const DB&) = delete;
-main.rs	module	rust	nvim=type	bbr=variable	34	L133	messages::stderr_path(haystack.path()).display(),
-main.rs	function.call	rust	nvim=function	bbr=variable	197	L133	messages::stderr_path(haystack.path()).display(),
-main.rs	property	json	nvim=property	bbr=string	25	L461	"type": "summary",
-main.rs	number	json	nvim=constant	bbr=variable	2	L467	"human": format!("{:0.6}s", elapsed.as_secs_f64()),
-textwrap.py	variable	python	nvim=variable	bbr=string	4	L432	msg = f'expected str object, not {type(text).__qualname__!r}'
-vector.sql	keyword	sql	nvim=keyword	bbr=type	108	L163	CREATE FUNCTION vector_accum(double precision[], vector) RETURNS double precision[]
+main.rs	property	json	nvim=property	bbr=string	32	L461	"type": "summary",

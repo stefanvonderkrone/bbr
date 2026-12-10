@@ -6,6 +6,12 @@ vim.opt.rtp:prepend(nts)
 -- BBR_QUERY_OVERRIDE puts a directory of queries first, such as the upstream M13 queries that bbr uses.
 if vim.env.BBR_QUERY_OVERRIDE then vim.opt.rtp:prepend(vim.env.BBR_QUERY_OVERRIDE) end
 for _, f in ipairs({ 'filetypes', 'query_predicates' }) do dofile(nts .. '/plugin/' .. f .. '.lua') end
+-- A colour scheme can add its own queries, as catppuccin/nvim does in after/queries/css. Compare without them.
+-- Runtime file search also reads start packages through 'packpath', so clear it too.
+for _, dir in ipairs(vim.api.nvim_list_runtime_paths()) do
+  if dir:find('/pack/', 1, true) and not dir:find('nvim-treesitter', 1, true) then vim.opt.rtp:remove(dir) end
+end
+vim.o.packpath = ''
 local Range = require('vim.treesitter._range')
 local out = assert(io.open(arg[1], 'w'))
 local i = 2

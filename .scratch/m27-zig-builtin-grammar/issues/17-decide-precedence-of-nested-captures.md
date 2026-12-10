@@ -1,6 +1,6 @@
 # 17: Decide the precedence of nested Captures
 
-Status: needs-triage
+Status: resolved
 Blocked by: none
 Spec: [M27 spec](../SPEC.md)
 
@@ -39,6 +39,21 @@ The code in an f-string interpolation shows the string color.
 
 ## Acceptance criteria
 
-- [ ] The operator chose an option, and this ticket records the choice with the date.
-- [ ] With option 1, the comparison in `neovim-compare/` shows no difference of this kind.
-- [ ] With option 2, the SPEC section "Precedence" names the nested case.
+- [x] The operator chose an option, and this ticket records the choice with the date.
+- [x] With option 1, the comparison in `neovim-compare/` shows no difference of this kind.
+- [x] With option 2, the SPEC section "Precedence" names the nested case.
+
+## Decision
+
+On 2026-12-10, the operator chose option 1: match Neovim.
+
+## Completion
+
+- `higherPrecedence` in `src/highlight/tree_sitter_highlighter.zig` now compares priority, then depth, then the node start, then the node end, then the pattern, then the match order.
+- A later node start wins. At the same start, the smaller node wins, so a child wins over its parent.
+- This follows the order of `iter_captures` in `vim/treesitter/highlighter.lua`.
+- `CaptureInterval` keeps the node range from before the clip to an Injection range.
+- The test "M27 precedence a nested Capture wins over a later pattern on its parent, as in Neovim" uses real lines from Groovy, Python, C, and SQL.
+  It failed before the fix. The C case also failed with only the node start rule.
+- The SPEC section "Precedence" states the new order.
+- The rerun of the comparison in `neovim-compare/` shows 0 bytes of this kind.

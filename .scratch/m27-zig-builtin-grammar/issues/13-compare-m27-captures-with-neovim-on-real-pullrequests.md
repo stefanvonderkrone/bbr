@@ -285,3 +285,21 @@ The agent ran bbr in tmux with 160 by 48 cells and saved each screen with `tmux 
 The four PNG files are outside the repository: `markdown-readme.png`, `html-codevember.png`, `php-about.png`, and `zig-key.png`.
 The operator signs off the colors by eye.
 
+### Rerun after tickets 17, 18, and 19
+
+On 2026-12-10, the agent ran the comparison again with Neovim 0.13.0.
+Homebrew had replaced Neovim 0.12.3 during the day.
+The ordering code in `vim/treesitter/highlighter.lua` is the same in both versions.
+`nvim_dump.lua` now ignores the start packages, because catppuccin/nvim adds its own CSS query.
+
+| Class | Before | After |
+| --- | --- | --- |
+| A, nested Captures | 288 bytes | 0 bytes |
+| B, Injection hosts | 8854 bytes | 0 bytes |
+| C, the tree-sitter API | 15 bytes | 15 bytes |
+| D, M13 upstream queries | 36 bytes | 5191 bytes |
+
+Class D grew, because the new Bash and JSON Injections use the M13 upstream queries.
+With the M13 queries in Neovim too, only the 15 bytes of class C stay.
+`summary.txt`, `diff.tsv`, `summary-m13-queries.txt`, and `diff-m13-queries.tsv` hold the rerun.
+
