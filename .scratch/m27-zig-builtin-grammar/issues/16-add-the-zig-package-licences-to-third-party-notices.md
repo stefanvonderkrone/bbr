@@ -1,6 +1,6 @@
 # 16: Add the Zig package licences to THIRD_PARTY_NOTICES
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 Spec: [M27 spec](../SPEC.md)
 
@@ -17,6 +17,13 @@ This gap existed before M27. The fix of review finding M27-2 found it.
 1. Add a `build.zig` step that reads each package `LICENSE` from its dependency path and appends it.
 2. Copy each package `LICENSE` into `vendors/` with a checksum, and list it in a manifest.
 3. Keep the gap and record the decision.
+
+## Decision
+
+On 2026-12-10, the operator chose option 1.
+A `build.zig` step reads `LICENSE` from the dependency path of `vaxis`, `zf`, `zigimg`, and `uucode`.
+The step appends each licence to `THIRD_PARTY_NOTICES`.
+This ticket does not land in M27. It lands as a small pull request right after M27.
 
 ## Comments
 
