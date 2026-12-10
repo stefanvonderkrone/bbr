@@ -1,6 +1,7 @@
 # 13: Compare M27 Captures with Neovim on real PullRequests
 
 Status: ready-for-human
+Note: only the screenshot sign-off by the operator remains.
 Blocked by: 12
 Spec: [M27 spec](../SPEC.md)
 
@@ -31,11 +32,11 @@ This check needs a Bitbucket Credential, real Repositories, and a human eye, so 
 
 ## Acceptance criteria
 
-- [ ] Every new BuiltInGrammar was checked on at least one real File.
-- [ ] Markdown, HTML, and PHP Injection show the expected injected highlighting.
-- [ ] Each difference is either explained by the Capture classification table or filed as a new ticket.
-- [ ] No Neovim-only predicate removal changes a role that a reviewer needs.
-- [ ] The Reviews, the bbr commit, the Theme, and the results are recorded under `## Completion` in this ticket.
+- [x] Every new BuiltInGrammar was checked on at least one real File.
+- [x] Markdown, HTML, and PHP Injection show the expected injected highlighting.
+- [x] Each difference is either explained by the Capture classification table or filed as a new ticket.
+- [x] No Neovim-only predicate removal changes a role that a reviewer needs.
+- [x] The Reviews, the bbr commit, the Theme, and the results are recorded under `## Completion` in this ticket.
 
 ## Comments
 
@@ -162,3 +163,125 @@ Neovim groups them per child language tree.
 So each Markdown `(inline)` node gets its own HTML layer in bbr.
 The SPEC says "one layer for each host layer and Grammar", so the code follows the SPEC.
 Step 6 now asks for this check. Ticket 14 records the decision.
+
+## Completion
+
+On 2026-12-10, the operator approved an automated run by the agent.
+The agent compared the roles by machine, not by eye.
+The scripts and the raw results are in [neovim-compare](../neovim-compare/).
+
+### Setup
+
+- bbr: commit `88e0f3aa`, built with `-Doptimize=ReleaseSafe`.
+  The work tree also held the new `bbr-capture-dump` tool. The bbr binary does not contain it.
+- Theme: `catppuccin-mocha` in a temporary `XDG_CONFIG_HOME`.
+- Neovim: 0.12.3 with the profile `NVIM_APPNAME=bbr-m27`. The normal Neovim setup did not change.
+- nvim-treesitter: commit `a2f694478be07f89c2d03cc17858a8745a400c4b`, the manifest `.nvim_treesitter.commit`.
+- Parsers: `setup_profile.sh` compiles every vendored parser into the profile.
+  So Neovim and bbr parse with the same parser source.
+  Neovim-only Injection languages, such as `comment` and `regex`, have no parser in the profile.
+- LocalReview: one commit that adds the 26 Files to an empty base commit.
+  `sources.tsv` names the repository, the path, and the commit of each File.
+  The Files are public code and are not in this repository.
+
+### Method
+
+1. `zig build capture-dump -- <files>` prints the bbr role of each Span.
+   It uses `TreeSitterHighlighter` and the GrammarMatch of bbr.
+2. `nvim_dump.lua` prints the winning Neovim Capture of each byte.
+   It copies the order of `vim/treesitter/highlighter.lua`: priority, then tree order, then insertion order.
+   It uses the Grammar that bbr selected for the File, so `db.h` uses C++ in both.
+3. `zig build capture-dump -- --roles` maps each Neovim Capture name to a role with `Capture.init`.
+   That is the code of the table "Capture classification" in the SPEC.
+4. `compare.py` compares the two roles at each byte that is not whitespace.
+
+### Results
+
+| Grammar | File | Source | Result |
+| --- | --- | --- | --- |
+| Zig | `Key.zig` | rockorager/libvaxis | same |
+| Zig | `build.zig.zon` | rockorager/libvaxis | same |
+| C | `adlist.c` | redis/redis | 42 bytes, class A |
+| C++ | `db.h` | google/leveldb | 29 bytes, class A. The `.h` File selects C++. |
+| C++ | `catch_approx.cpp` | catchorg/Catch2 | 2 bytes, class A |
+| C# | `LinkedList.cs` | dotnet/runtime | same |
+| PHP | `about.php` | WordPress/WordPress | same, with the HTML and CSS Injections |
+| Python | `textwrap.py` | python/cpython | 4 bytes, class A |
+| Python | `youtube-dl`, shebang only | ytdl-org/youtube-dl | same |
+| Rust | `main.rs` | BurntSushi/ripgrep | 258 bytes, class B |
+| Odin | `builder.odin` | odin-lang/Odin | same |
+| Swift | `ParsableCommand.swift` | apple/swift-argument-parser | 48 bytes, class A |
+| Kotlin | `Delay.kt` | Kotlin/kotlinx.coroutines | same |
+| Java | `Strings.java` | google/guava | same |
+| Groovy | `ListenerListASTTransformation.groovy` | apache/groovy | 54 bytes, class A |
+| Groovy | `Jenkinsfile` | jenkinsci/jenkins | same |
+| TOML | `Cargo.toml` | rust-lang/cargo | same |
+| Dockerfile | `Dockerfile` | docker-library/golang | 2686 bytes, class B |
+| Make | `Makefile` | redis/redis | 5910 bytes class B, 15 bytes class C |
+| Ruby | `methods.rb` | rails/rails | same |
+| Ruby | `Gemfile` | rails/rails | same |
+| HTML | `codevember-3.html` | mattdesl/codevember | same in `<script>`. 1 byte class A, 28 bytes class D in `<style>`. |
+| XML | `pom.xml` | google/guava | same |
+| XML | `alarm.svg` | twbs/icons | same |
+| Markdown | `README.md` | rockorager/libvaxis | same in headings, inline code, links, and the fenced `zig` blocks. 8 bytes class D in a fenced `console` block. |
+| SQL | `vector.sql` | pgvector/pgvector | 108 bytes, class A |
+
+`diff.tsv` lists each difference with the File, the Line, the bbr role, and the Neovim Capture.
+
+### Differences
+
+- Class A: nested Captures.
+  At equal priority, Neovim lets the Capture on a nested node win.
+  bbr lets the later pattern win, also when its node is the parent.
+  Examples: an annotation argument in Groovy shows the function role, and an f-string interpolation in Python shows the string role.
+  The Capture classification table does not explain it, and it changes roles that a reviewer needs.
+  Filed as [ticket 17](17-decide-precedence-of-nested-captures.md).
+- Class B: Injection hosts outside the SPEC scope.
+  Neovim injects Bash into Dockerfile `RUN` commands and Make recipes, and Rust and JSON into Rust macros.
+  The SPEC section "Injection" leaves these hosts out, but the difference changes roles that a reviewer needs.
+  Filed as [ticket 18](18-decide-injection-for-dockerfile-make-and-rust.md).
+- Class C: the tree-sitter API.
+  The closing `)` of `$(shell ...)` in Make has the operator role in Neovim and no role in bbr.
+  The query alternation `["$" "(" ")"] @operator "shell"` cannot match a `)` after `shell`.
+  bbr reads matches, so it shows no role. Neovim reads `iter_captures`, which still returns the `)`.
+  A closing parenthesis is not a role that a reviewer needs. No ticket.
+- Class D: the 8 M13 Grammars keep their upstream queries.
+  CSS in `<style>` and Bash in a fenced block use the M13 queries in bbr.
+  Neovim uses the nvim-treesitter queries for them.
+  The SPEC keeps the M13 roles on purpose. No ticket.
+
+No difference comes from a removed Neovim-only form.
+The adapted highlight queries remove only `@spell`, `@nospell`, `@conceal`, conceal and URL metadata, and one `#gsub!`.
+None of these sets a color.
+
+### Injection checks
+
+- Markdown: headings, inline code, links, and the fenced `zig` blocks have the same roles as in Neovim.
+- No public Markdown File with an inline HTML tag over two paragraphs was found.
+  A three-line diagnostic sample, not counted as a real File, showed no role difference.
+  bbr and Neovim both leave the tag name of the closing `</span>` without a role.
+- HTML: `<script>` has the JavaScript roles, and `<style>` has the CSS roles.
+- PHP: the PHP code has the PHP roles, and the HTML around it has the HTML roles.
+
+### UserGrammar precedence
+
+The agent used a temporary `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME`.
+The bundle `usertoml` holds the vendored TOML parser and the query `(bare_key) @keyword` and `(comment) @string`.
+
+1. `bbr grammar check ./bundle` printed `Affected BuiltInGrammars: TOML`.
+2. `bbr grammar install ./bundle --trust-sha256 <digest>` printed `usertoml installed and enabled`.
+3. In `Cargo.toml`, `resolver` had the keyword color and `# exclude bench testing` had the string color.
+4. `bbr grammar remove usertoml` printed `usertoml removed`.
+5. After the removal, `resolver` had the property color and the comment had the comment color.
+
+So the UserGrammar takes precedence over the TOML BuiltInGrammar.
+The first install attempt failed with `TreeSitterAbiMismatch`, because the bundle claimed ABI 15 for an ABI 14 parser.
+`bbr grammar check` does not load native code, so only the install found the mismatch.
+
+### Screenshots
+
+The agent ran bbr in tmux with 160 by 48 cells and saved each screen with `tmux capture-pane -e`.
+`ansi2png.py` turns the 24-bit colors into HTML, and headless Chrome renders it as a PNG.
+The four PNG files are outside the repository: `markdown-readme.png`, `html-codevember.png`, `php-about.png`, and `zig-key.png`.
+The operator signs off the colors by eye.
+
