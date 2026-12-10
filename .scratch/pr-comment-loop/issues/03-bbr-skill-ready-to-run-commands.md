@@ -57,7 +57,7 @@ Step 2 of `SKILL.md` sends the list, reply, resolve, Task list, and snapshot wor
 
 The recipes in `skills/bbr/VERBS.md` start with the same seven commands. The old `list-comments --json` recipes are gone, because the text output now shows each Comment body. The `--query` and `get-comment` recipes now use the AdjacentPullRequest default. The snapshot bullet and the AdjacentPullRequest rules are shorter. `--help` has the full rules.
 
-The install steps moved from `SKILL.md` to `README.md`, because only a person runs them.
+The install steps moved from `SKILL.md` to `README.md`, because only a person runs them. `README.md` now installs and updates the skill with the `skills` CLI.
 
 The new test `skills/bbr/VERBS.md recipes repeat the PullRequest Comment loop block of skills/bbr/SKILL.md` is in `src/api/cli.zig`. It keeps the two files in step. It compares the whole block, so it also checks the write marks. With the write mark removed from the reply comment in `VERBS.md`, the test fails.
 
@@ -66,13 +66,17 @@ Size in characters:
 | File | Before | After |
 | --- | --- | --- |
 | `skills/bbr/SKILL.md` | 9,928 | 11,846 |
-| `skills/bbr/VERBS.md` | 10,282 | 10,394 |
-| Both | 20,210 | 22,240 |
+| `skills/bbr/VERBS.md` | 10,282 | 10,540 |
+| Both | 20,210 | 22,386 |
 
-The total grows by 2,030 characters. But a Comment loop session now loads only `SKILL.md`, which is 11,846 characters instead of 20,210.
+The total grows by 2,176 characters. But a Comment loop session now loads only `SKILL.md`, which is 11,846 characters instead of 20,210.
 
 Checks:
 
 - `zig build test` passes.
 - `zig fmt --check src build.zig tests` passes.
 - `python3 tools/check_agent_docs.py` passes.
+
+## Comments
+
+On 2026-12-10 a live probe checked the note "Resolve takes a Thread root" in `SKILL.md`. `resolve-comment` with the id of a Reply failed. Bitbucket answered `Forbidden: Comment is not a top-level comment`. So the note stays.
