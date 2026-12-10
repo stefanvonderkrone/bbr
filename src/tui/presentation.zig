@@ -39421,6 +39421,37 @@ test "M22 read a refresh keeps unchanged Files read and makes only a changed Fil
     try testing.expectEqual(@as(usize, 2), reads.writes);
 }
 
+test "M22 read m during Candidate Session preparation changes no receipt and the candidate shows the stored state" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+
+    try presentation.dispatch(.{ .action = .refresh });
+    const load = presentation.takeCommand().?.load_session;
+    try presentation.dispatch(.{ .session_loaded = .{
+        .command_id = load.command_id,
+        .intent = load.intent,
+        .outcome = .{ .loaded = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    } });
+    const prepare = presentation.takeCommand().?.prepare_session;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    prepare.build();
+    try presentation.dispatch(.{ .session_prepared = prepare });
+    try testing.expect(presentation.projection().replacement_error == null);
+    try testing.expect(try testFileUnread(&presentation, 0));
+
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(@as(usize, 1), reads.writes);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+}
+
 test "M22 read a refresh with a rename or a removal makes that File unread" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
