@@ -320,7 +320,7 @@ test "member search supports German spelling and combined name-part typos" {
     try expectMatch("Müller", "Mueller", "", .spelling, 0);
     try expectMatch("Strasse", "Straße", "", .spelling, 0);
     try expectMatch("Mueller Jorg", "Jörg Michael Müller", "", .fuzzy, 0);
-    try expectMatch("Kronechek Stefan", "Stefan Michael Kronecheck", "", .fuzzy, 1);
+    try expectMatch("Lovelce Ada", "Ada Augusta Lovelace", "", .fuzzy, 1);
     try expectMatch("Mueller Jrog", "Jörg Michael Müller", "", .fuzzy, 1);
     try expectMatch("Adaa", "Ada", "", .fuzzy, 1);
     try expectMatch("Ad", "Ada", "", .partial, 0);
@@ -405,9 +405,9 @@ test "member search validates UTF-8, controls, blank names, and the Unicode scal
 
 fn searchAllocationCheck(a: Allocator) !void {
     const result = try search(a, &.{
-        .{ .uuid = "{first}", .display_name = "Stefan Michael Kronecheck" },
-        .{ .uuid = "{second}", .display_name = "Stefan Kronecheck", .nickname = "stefan" },
-    }, "Kronechek Stefan", 1);
+        .{ .uuid = "{first}", .display_name = "Ada Augusta Lovelace" },
+        .{ .uuid = "{second}", .display_name = "Ada Lovelace", .nickname = "ada" },
+    }, "Lovelce Ada", 1);
     defer result.deinit(a);
     try std.testing.expectEqual(@as(usize, 2), result.total_matches);
 }

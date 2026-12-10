@@ -173,11 +173,11 @@ test "a pasted URL opens that PR directly" {
     const bb = Client.init(http.httpClient(), testCred());
 
     const entry = try resolve(a, git.gitClient(), bb, .{
-        .url = "https://bitbucket.org/check24/pr-webapp/pull-requests/1726",
+        .url = "https://bitbucket.org/check24/sample/pull-requests/42",
     });
     try testing.expect(entry == .open);
-    try testing.expectEqualStrings("pr-webapp", entry.open.repo_slug);
-    try testing.expectEqual(@as(u64, 1726), entry.open.id);
+    try testing.expectEqualStrings("sample", entry.open.repo_slug);
+    try testing.expectEqual(@as(u64, 42), entry.open.id);
     try testing.expectEqual(@as(usize, 0), http.call_count); // no listing needed
 }
 
@@ -220,14 +220,14 @@ test "one adjacent PR opens directly, repo from the remote" {
 
     var git: FakeGitClient = .{
         .branch = "feature/x",
-        .remote_result = .{ .workspace = "check24", .repo_slug = "pr-webapp" },
+        .remote_result = .{ .workspace = "check24", .repo_slug = "sample" },
     };
     var http: FakeHttpClient = .{ .status = 200, .body = one_match };
     const bb = Client.init(http.httpClient(), testCred());
 
     const entry = try resolve(a, git.gitClient(), bb, .{});
     try testing.expect(entry == .open);
-    try testing.expectEqualStrings("pr-webapp", entry.open.repo_slug);
+    try testing.expectEqualStrings("sample", entry.open.repo_slug);
     try testing.expectEqual(@as(u64, 99), entry.open.id);
 }
 
@@ -238,7 +238,7 @@ test "several adjacent PRs raise a pre-filtered picker" {
 
     var git: FakeGitClient = .{
         .branch = "feature/x",
-        .remote_result = .{ .workspace = "check24", .repo_slug = "pr-webapp" },
+        .remote_result = .{ .workspace = "check24", .repo_slug = "sample" },
     };
     var http: FakeHttpClient = .{ .status = 200, .body = two_matches };
     const bb = Client.init(http.httpClient(), testCred());
@@ -257,7 +257,7 @@ test "no adjacent PR falls back to a picker over all open PRs" {
 
     var git: FakeGitClient = .{
         .branch = "feature/x",
-        .remote_result = .{ .workspace = "check24", .repo_slug = "pr-webapp" },
+        .remote_result = .{ .workspace = "check24", .repo_slug = "sample" },
     };
     // 1st list (filtered) is empty; 2nd list (all open) returns two.
     const Canned = @import("http/fake_client.zig").Canned;
@@ -282,7 +282,7 @@ test "detached HEAD skips the branch filter and lists all open PRs" {
 
     var git: FakeGitClient = .{
         .branch = GitError.DetachedHead,
-        .remote_result = .{ .workspace = "check24", .repo_slug = "pr-webapp" },
+        .remote_result = .{ .workspace = "check24", .repo_slug = "sample" },
     };
     var http: FakeHttpClient = .{ .status = 200, .body = two_matches };
     const bb = Client.init(http.httpClient(), testCred());
@@ -301,12 +301,12 @@ test "an empty repo yields empty" {
 
     var git: FakeGitClient = .{
         .branch = "feature/x",
-        .remote_result = .{ .workspace = "check24", .repo_slug = "pr-webapp" },
+        .remote_result = .{ .workspace = "check24", .repo_slug = "sample" },
     };
     var http: FakeHttpClient = .{ .status = 200, .body = no_values };
     const bb = Client.init(http.httpClient(), testCred());
 
     const entry = try resolve(a, git.gitClient(), bb, .{});
     try testing.expect(entry == .empty);
-    try testing.expectEqualStrings("pr-webapp", entry.empty);
+    try testing.expectEqualStrings("sample", entry.empty);
 }

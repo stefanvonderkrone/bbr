@@ -184,7 +184,7 @@ fn runMain(init: std.process.Init, snapshot: bbr.config_source.Snapshot, diagnos
         if (std.mem.eql(u8, f, "raw-comment")) return rawComment(init, gpa, cred, &rest, diagnostic);
         // Live smoke test: fetch + print, no TUI (scriptable, exits non-zero on failure).
         if (std.mem.eql(u8, f, "check")) return checkRun(init, gpa, cred, &rest, diagnostic);
-        if (std.mem.eql(u8, f, "check-acquisition")) return checkAcquisitionRun(init, gpa, cred, diagnostic);
+        if (std.mem.eql(u8, f, "check-acquisition")) return checkAcquisitionRun(init, gpa, cred, &rest, diagnostic);
         if (std.mem.eql(u8, f, "check-mutation")) return checkMutationRun(init, gpa, cred, &rest, diagnostic);
         if (std.mem.eql(u8, f, "check-verdict")) return checkVerdictRun(init, gpa, cred, &rest, diagnostic);
         // Print startup resolution (branch/remote/PR list) without the TUI.
@@ -595,21 +595,23 @@ fn checkRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.
     }
 }
 
-fn checkAcquisitionRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, diagnostic: bbr.diagnostics.Handle) !void {
+fn checkAcquisitionRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
     if (!std.mem.eql(u8, init.environ_map.get("BBR_ALLOW_LIVE_ACQUISITION_GATE") orelse "", "1")) {
         std.debug.print("bbr: refusing live acquisition gate without BBR_ALLOW_LIVE_ACQUISITION_GATE=1\n", .{});
         return;
     }
-    const ids = [_]u64{ 1856, 1726 };
-    for (ids) |id| {
+    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
+    var id_arg = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
+    while (true) {
+        const id = std.fmt.parseInt(u64, id_arg, 10) catch |err| return invalidUsage(diagnostic, err, @src());
         var sequential: [10]u64 = undefined;
         var bounded: [10]u64 = undefined;
         var failures: usize = 0;
         var rate_limited: usize = 0;
         var max_connections: usize = 0;
         for (0..10) |sample_index| {
-            sequential[sample_index] = acquisitionSample(init, gpa, cred, id, false, &failures, &rate_limited, &max_connections, diagnostic);
-            bounded[sample_index] = acquisitionSample(init, gpa, cred, id, true, &failures, &rate_limited, &max_connections, diagnostic);
+            sequential[sample_index] = acquisitionSample(init, gpa, cred, repo, id, false, &failures, &rate_limited, &max_connections, diagnostic);
+            bounded[sample_index] = acquisitionSample(init, gpa, cred, repo, id, true, &failures, &rate_limited, &max_connections, diagnostic);
         }
         std.mem.sort(u64, &sequential, {}, std.sort.asc(u64));
         std.mem.sort(u64, &bounded, {}, std.sort.asc(u64));
@@ -620,17 +622,18 @@ fn checkAcquisitionRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr
             id, sequential_median, bounded_median, reduction, max_connections, failures, rate_limited,
         });
         if (reduction < 30 or max_connections > 2 or failures != 0 or rate_limited != 0) return error.AcquisitionGateFailed;
+        id_arg = it.next() orelse break;
     }
 }
 
-fn acquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, id: u64, bounded: bool, failures: *usize, rate_limited: *usize, max_connections: *usize, diagnostic: bbr.diagnostics.Handle) u64 {
-    return runAcquisitionSample(init, gpa, cred, id, bounded, failures, rate_limited, max_connections, diagnostic) catch |err| {
+fn acquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, repo: []const u8, id: u64, bounded: bool, failures: *usize, rate_limited: *usize, max_connections: *usize, diagnostic: bbr.diagnostics.Handle) u64 {
+    return runAcquisitionSample(init, gpa, cred, repo, id, bounded, failures, rate_limited, max_connections, diagnostic) catch |err| {
         _ = diagnostic.forContext(.session_load, .{}).failure(.execute, .{ .zig = err }, @src());
         return 0;
     };
 }
 
-fn runAcquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, id: u64, bounded: bool, failures: *usize, rate_limited: *usize, max_connections: *usize, diagnostic: bbr.diagnostics.Handle) !u64 {
+fn runAcquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, repo: []const u8, id: u64, bounded: bool, failures: *usize, rate_limited: *usize, max_connections: *usize, diagnostic: bbr.diagnostics.Handle) !u64 {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     var transport = bbr.http.StdHttpClient.init(std.heap.page_allocator, init.io);
@@ -640,9 +643,9 @@ fn runAcquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bb
     const bb = bbr.bitbucket.Client.init(transport.httpClient(), cred).withDiagnostics(diagnostic);
     const start = std.Io.Clock.awake.now(init.io);
     const loaded = if (bounded)
-        session.loadWith(init.io, std.heap.page_allocator, bb, "pr-webapp", id)
+        session.loadWith(init.io, std.heap.page_allocator, bb, repo, id)
     else
-        session.loadSequentialWith(std.heap.page_allocator, bb, "pr-webapp", id);
+        session.loadSequentialWith(std.heap.page_allocator, bb, repo, id);
     const candidate = loaded catch |err| {
         failures.* += 1;
         switch (err) {
@@ -1402,8 +1405,8 @@ const demo_diff =
     \\--- a/README.md
     \\+++ b/README.md
     \\@@ -1,2 +1,2 @@
-    \\-# webapp
-    \\+# pr-webapp
+    \\-# demo
+    \\+# sample
     \\ A small demo service.
     \\
 ;

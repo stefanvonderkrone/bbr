@@ -67,7 +67,7 @@ zig build run -- --version       # print the reproducible source identity
 zig build test                   # unit tests — hermetic, no network/disk (seams are faked)
 zig build check -- <repo> <id>   # live smoke check against real Bitbucket (needs creds)
 BBR_ALLOW_PTY_SMOKE=1 zig build check-external-edit
-BBR_ALLOW_LIVE_ACQUISITION_GATE=1 zig build check-acquisition
+BBR_ALLOW_LIVE_ACQUISITION_GATE=1 zig build check-acquisition -- <repo> <id>...
 BBR_ALLOW_LIVE_MUTATION=1 zig build check-mutation -- <repo> <id>
 BBR_ALLOW_LIVE_MUTATION=1 zig build check-verdict -- <repo> <id>
 zig build run -- local [base-ref] [source-ref]  # committed local review (no creds)
@@ -134,7 +134,7 @@ Find a Workspace Member's UUID before assigning a reviewer:
 ```sh
 bbr api list-workspace-members --json
 bbr api search-workspace-members --name 'Ada Lovelace' --json
-bbr api search-workspace-members --name 'Kronechek Stefan' --limit 5 --json
+bbr api search-workspace-members --name 'Lovelce Ada' --limit 5 --json
 bbr api search-workspace-members --name 'Ada Lovelace' --concurrency 4 --json
 bbr api search-workspace-members --name 'Ada Lovelace' --name='Grace Hopper' --limit 5 --json
 ```

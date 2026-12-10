@@ -11,9 +11,9 @@ pub const MentionName = struct { []const u8, []const u8 };
 
 test "mentions resolve prose and link labels without changing authored bytes or code" {
     const a = std.testing.allocator;
-    const names = try MentionNames.init(&[_]MentionName{.{ "63ac09cbfa5fbde2ba44ac24", "@Stefan von der Krone" }}, a);
+    const names = try MentionNames.init(&[_]MentionName{.{ "000000000000000000000042", "@Ada von der Lovelace" }}, a);
     defer names.deinit(a);
-    const token = "@{63ac09cbfa5fbde2ba44ac24}";
+    const token = "@{000000000000000000000042}";
     const raw = "# **" ++ token ++ "**\n\n> " ++ token ++ "\n\n- [" ++ token ++ "](url/" ++ token ++ ")\n\n| Who |\n| --- |\n| " ++ token ++ " |\n\n\\" ++ token ++ " `" ++ token ++ "` @{missing} @{} @{bad id}\n\n```\n" ++ token ++ "\n```\n\n    " ++ token ++ "\n\n```suggestion\n" ++ token ++ "\n```";
     const body = try ReviewBody.parseWithMentions(a, raw, &names);
     defer freeBlocks(a, body.blocks);
@@ -25,7 +25,7 @@ test "mentions resolve prose and link labels without changing authored bytes or 
             try std.testing.expectEqualStrings("@{missing}", span.text);
         } else {
             count += 1;
-            try std.testing.expectEqualStrings("@Stefan von der Krone", span.text);
+            try std.testing.expectEqualStrings("@Ada von der Lovelace", span.text);
             try std.testing.expectEqualStrings(token, raw[span.source.start..span.source.end]);
             try std.testing.expect(block.kind != .code and block.kind != .suggestion);
             try std.testing.expect(!span.marks.inline_code and !span.marks.link_destination);
