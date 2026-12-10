@@ -3,6 +3,8 @@
 local nts = vim.fn.stdpath('data') .. '/site/pack/m27/start/nvim-treesitter'
 vim.opt.rtp:prepend(nts .. '/runtime')
 vim.opt.rtp:prepend(nts)
+-- BBR_QUERY_OVERRIDE puts a directory of queries first, such as the upstream M13 queries that bbr uses.
+if vim.env.BBR_QUERY_OVERRIDE then vim.opt.rtp:prepend(vim.env.BBR_QUERY_OVERRIDE) end
 for _, f in ipairs({ 'filetypes', 'query_predicates' }) do dofile(nts .. '/plugin/' .. f .. '.lua') end
 local Range = require('vim.treesitter._range')
 local out = assert(io.open(arg[1], 'w'))

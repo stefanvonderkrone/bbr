@@ -389,6 +389,12 @@ Only these BuiltInGrammars have an injection query:
 | `markdown_inline` | `markdown_inline/injections.scm` | `(html_tag)` to `html`, combined. |
 | `html` | `html_tags/injections.scm`, then `html/injections.scm` | `<script>` to `javascript`. `<style>` to `css`. |
 | `php` | `php_only/injections.scm`, then `php/injections.scm` | `(text)` to `html`, combined. |
+| `dockerfile` | `dockerfile/injections.scm` | `(shell_fragment)` of a `RUN` command to `bash`, combined. A `RUN` heredoc to `bash`. |
+| `make` | `make/injections.scm` | `(shell_text)` and `(shell_command)` to `bash`. |
+| `rust` | `rust/injections.scm` | Macro token trees and macro rules to `rust`. `json!`, `html!`, and `xml!` token trees to their Grammars. |
+
+Ticket 18 added the `dockerfile`, `make`, and `rust` hosts.
+Bash and JSON are M13 Grammars, so their injected Spans use the upstream M13 queries.
 
 The adaptation keeps an injection pattern when its static Grammar name equals a BuiltInGrammar name in the manifest.
 It also keeps every pattern with an `@injection.language` capture.

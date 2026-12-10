@@ -424,6 +424,9 @@ An Injection gives a region of a File to another BuiltInGrammar:
 - Markdown inline gives inline HTML to HTML.
 - HTML gives `<script>` to JavaScript and `<style>` to CSS.
 - PHP gives the text around the PHP code to HTML.
+- Dockerfile gives `RUN` commands and heredocs to Bash.
+- Make gives recipes and `$(shell ...)` to Bash.
+- Rust gives macro arguments and macro definitions to Rust, and `json!`, `html!`, and `xml!` arguments to their Grammars.
 
 An Injection uses only BuiltInGrammars.
 A UserGrammar is never the host of an Injection and never an injected Grammar.

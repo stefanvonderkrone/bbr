@@ -1735,6 +1735,22 @@ test "M27 precedence a nested Capture wins over a later pattern on its parent, a
     }
 }
 
+test "M27 injection Dockerfile, Make, and Rust inject Bash, Rust, and JSON as nvim-treesitter does" {
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    defer highlighter.deinit();
+    const cases = [_]struct { path: []const u8, source: []const u8, needle: []const u8, role: bbr.highlight.CaptureRole }{
+        .{ .path = "Dockerfile", .source = "RUN set -eux; \\\n\tnow=\"$(date '+%s')\"; \\\n\techo done\n", .needle = "'+%s'", .role = .string },
+        .{ .path = "Makefile", .source = "all:\n\techo \"hi\"\n", .needle = "\"hi\"", .role = .string },
+        .{ .path = "main.rs", .source = "fn f() {\n    err_message!(\n        \"{}: {}\",\n        messages::stderr_path(haystack.path()).display(),\n        err\n    );\n}\n", .needle = "display", .role = .function },
+        .{ .path = "main.rs", .source = "fn f() {\n    let v = serde_json::json!({\"type\": \"summary\", \"data\": null});\n}\n", .needle = "null", .role = .constant },
+    };
+    for (cases) |case| {
+        const result = try highlighter.highlighter().highlight(testing.allocator, case.path, case.source);
+        defer freeResult(result);
+        try expectRoleAt(result, case.source, case.needle, case.role);
+    }
+}
+
 /// The fastest of three runs, so one slow run on a busy host does not count.
 fn highlightNanoseconds(highlighter: *TreeSitterHighlighter, path: []const u8, source: []const u8) !u64 {
     var fastest: u64 = std.math.maxInt(u64);
@@ -2534,7 +2550,7 @@ test "M27 grammar TOML fixture has comment, string, keyword, property, and const
     try expectSpan(result, 4, 8, 12, "boolean");
 }
 
-test "M27 grammar Dockerfile fixture has comment, string, keyword, and property roles" {
+test "M27 grammar Dockerfile fixture has comment, string, keyword, and property roles, and Bash in a heredoc" {
     var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "Dockerfile", dockerfile_fixture);
@@ -2546,7 +2562,7 @@ test "M27 grammar Dockerfile fixture has comment, string, keyword, and property 
     try expectSpan(result, 3, 0, 3, "keyword");
     try expectSpan(result, 3, 4, 8, "property");
     try expectSpan(result, 3, 9, 18, "string");
-    try expectSpan(result, 5, 0, 12, "string");
+    try expectSpan(result, 5, 0, 4, "function");
 }
 
 test "M27 grammar Make fixture has comment, string, keyword, and function roles" {
