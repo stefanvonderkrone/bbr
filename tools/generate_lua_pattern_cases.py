@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Generate the Lua pattern cases that prove the RE2 translation of `tools/adapt_queries.py`.
 
-Usage: generate_lua_pattern_cases.py NVIM_TREESITTER_ROOT [--lua luajit]
+Usage: generate_lua_pattern_cases.py RAW_QUERIES [--lua luajit]
+
+RAW_QUERIES is `runtime/queries` of an nvim-treesitter checkout at the manifest commit.
+The vendored raw queries are too few, because they hold only the injection queries of hosts.
 
 The cases are every `#lua-match?` and `#not-lua-match?` pattern in the M27 queries and their bases,
 and extra patterns for the forms that those queries do not use. LuaJIT, the Lua of Neovim, gives the
@@ -113,6 +116,8 @@ def lua_patterns(raw_root):
     for name in QUERIES:
         for kind in adapter.KINDS:
             if not (raw_root / name / f"{kind}.scm").is_file():
+                if kind == adapter.HIGHLIGHTS:
+                    sys.exit(f"{raw_root / name}/highlights.scm is missing. Pass the raw query directory.")
                 continue
             for source_name, text in adapter.sources(name, kind, raw_root):
                 collect(adapter.parse(text, f"{source_name}/{kind}.scm"), found)

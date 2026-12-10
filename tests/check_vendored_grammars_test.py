@@ -127,6 +127,29 @@ class VendoredGrammarsTest(unittest.TestCase):
         found = self.violations()
         self.assertIn(f"{checker.VENDOR}/stray: directory has no manifest entry", found)
 
+    def test_changed_runtime_lib_c(self):
+        self.write("runtime/src/lib.c", "// changed runtime\n")
+        self.assertOneViolation("runtime/src/lib.c: checksum differs from .runtime.lib_c_sha256")
+
+    def test_path_listed_twice(self):
+        self.files.append("demo/LICENSE")
+        self.write_manifest()
+        self.assertIn(f"{checker.MANIFEST}: .demo.files lists a path twice", self.violations())
+
+    def test_listed_file_is_missing(self):
+        self.write_manifest()
+        (self.vendor / "demo/LICENSE").unlink()
+        self.assertIn(f"{checker.VENDOR}/demo/LICENSE: file in .demo.files is missing", self.violations())
+
+    def test_source_not_in_files(self):
+        self.write("demo/src/scanner.c", "// scanner\n")
+        self.files.append("demo/src/scanner.c")
+        self.write_manifest()
+        text = (self.vendor / "manifest.zig.zon").read_text(encoding="utf-8")
+        text = text.replace('.sources = .{"demo/src/parser.c"}', '.sources = .{"demo/src/parser.c", "demo/src/extra.c"}')
+        self.write("manifest.zig.zon", text)
+        self.assertIn(f"{checker.MANIFEST}: .demo uses demo/src/extra.c, which is not in .demo.files", self.violations())
+
     def test_hand_edited_adapted_query(self):
         path = self.vendor / "demo/queries/highlights.scm"
         path.write_bytes(path.read_bytes() + b"(string) @string\n")
