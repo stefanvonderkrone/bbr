@@ -378,7 +378,8 @@ pub const SqliteStore = struct {
                     @compileError("`migrations` in src/persist/sqlite_store.zig must keep the legacy step names in order");
             }
         }
-        if (try self.tableExists("schema_steps")) {
+        // A store can hold every name below `legacy_version` when a process stopped between the last two legacy steps.
+        if (try self.tableExists("schema_steps") and try self.userVersion() >= legacy_version) {
             for (steps) |step| {
                 if (!try self.recorded(step.name)) break;
             } else return;
@@ -2779,7 +2780,8 @@ comptime {
 /// Turns a migrated store into a `version` store for migration tests.
 /// Undoes legacy steps and deletes their names from `schema_steps`.
 /// A test that fakes a version 7 or later store uses this, not its own SQL.
-/// A test that fakes a store from before named steps also drops `schema_steps`.
+/// It keeps the tables of steps after `legacy_version`. So a test that fakes a
+/// store from before named steps uses `preTicketStore` instead.
 fn downgradeTo(sqlite: *SqliteStore, comptime version: i64) !void {
     const oldest = downgrades[0].from - 1;
     if (version < oldest) @compileError(std.fmt.comptimePrint(
@@ -2911,31 +2913,16 @@ test "M22 read a version 10 database migrates to version 11, keeps its Drafts, a
 test "M22 read a version 10 store that an old M22 build migrated reaches version 11 and keeps its Drafts and receipts" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const path = try std.fmt.allocPrintSentinel(arena.allocator(), ".zig-cache/tmp/{s}/old-m22.db", .{&tmp.sub_path}, 0);
-    const key = testReviewKey(71);
-    const review: ReviewIdentity = .{ .remote = key };
-
-    {
-        var sqlite = try SqliteStore.open(path);
-        defer sqlite.deinit();
-        try sqlite.store().put(key, .{ .local_id = 1, .kind = .comment, .body = "kept from the old M22 build" });
-        try sqlite.fileReadStore().put(review, "src/a.zig", .{ .bytes = @splat(5) });
-        try downgradeTo(&sqlite, 11);
-        // No current migration makes this shape. Old M22 builds set version 10 with file_read_receipts.
-        try sqlite.exec("DROP TABLE schema_steps; DROP TABLE posted_drafts; PRAGMA user_version = 10;");
-    }
+    const path = try std.fmt.allocPrintSentinel(testing.allocator, ".zig-cache/tmp/{s}/old-m22.db", .{&tmp.sub_path}, 0);
+    defer testing.allocator.free(path);
+    // Old M22 builds set version 10 with file_read_receipts and without posted_drafts.
+    try preTicketStore(path, 10, true);
 
     var upgraded = try SqliteStore.open(path);
     defer upgraded.deinit();
     try testing.expectEqual(@as(i64, 11), try upgraded.userVersion());
-    const drafts = try upgraded.store().load(arena.allocator(), key);
-    try testing.expectEqual(@as(usize, 1), drafts.len);
-    try testing.expectEqualStrings("kept from the old M22 build", drafts[0].body);
-    const receipts = try upgraded.fileReadStore().load(arena.allocator(), review);
-    try testing.expectEqual(@as(usize, 1), receipts.len);
-    try testing.expectEqualStrings("src/a.zig", receipts[0].path);
+    try testing.expectEqual(@as(i64, 1), try upgraded.queryInt("SELECT count(*) FROM drafts WHERE body='legacy Draft';", null));
+    try testing.expectEqual(@as(i64, 1), try upgraded.queryInt("SELECT count(*) FROM file_read_receipts WHERE path='kept.zig';", null));
     try upgraded.exec("INSERT INTO posted_drafts VALUES ('w', 'r', 1, 1, 7);");
 }
 
@@ -2988,10 +2975,10 @@ test "M22 read a migration step that another process already applied is skipped"
     try testing.expectEqual(@as(usize, 1), (try stale.fileReadStore().load(arena.allocator(), review)).len);
 }
 
-fn expectMigrationNames(sqlite: *SqliteStore, count: i64) !void {
-    try testing.expectEqual(count, try sqlite.queryInt("SELECT count(*) FROM schema_steps;", null));
-    try testing.expectEqual(count, try sqlite.queryInt("SELECT count(DISTINCT name) FROM schema_steps;", null));
-    for (SqliteStore.migrations) |step| {
+fn expectMigrationNames(sqlite: *SqliteStore, steps: []const SqliteStore.Step) !void {
+    try testing.expectEqual(@as(i64, @intCast(steps.len)), try sqlite.queryInt("SELECT count(*) FROM schema_steps;", null));
+    try testing.expectEqual(@as(i64, @intCast(steps.len)), try sqlite.queryInt("SELECT count(DISTINCT name) FROM schema_steps;", null));
+    for (steps) |step| {
         var buf: [160]u8 = undefined;
         try testing.expectEqual(@as(i64, 1), try sqlite.queryInt(try std.fmt.bufPrintZ(
             &buf,
@@ -3035,7 +3022,7 @@ test "M22 read named steps from two branches both run and keep earlier Drafts" {
     try sqlite.exec("INSERT INTO branch_a VALUES (1); INSERT INTO branch_b VALUES (2);");
     try testing.expectEqual(@as(i64, 1), try sqlite.queryInt("SELECT x FROM branch_a;", null));
     try testing.expectEqual(@as(i64, 2), try sqlite.queryInt("SELECT x FROM branch_b;", null));
-    try expectMigrationNames(&sqlite, 13);
+    try expectMigrationNames(&sqlite, &(SqliteStore.migrations ++ branch_b ++ branch_a));
     try testing.expectEqual(@as(i64, 2), try sqlite.queryInt("SELECT count(*) FROM schema_steps WHERE name IN ('branch_a', 'branch_b');", null));
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -3055,7 +3042,7 @@ test "M22 read pre-ticket versions and the old M22 shape record every name and k
         try preTicketStore(path, version, old_m22);
         var sqlite = try SqliteStore.open(path);
         defer sqlite.deinit();
-        try expectMigrationNames(&sqlite, 11);
+        try expectMigrationNames(&sqlite, &SqliteStore.migrations);
         try testing.expectEqual(@as(i64, 11), try sqlite.userVersion());
         try testing.expectEqual(@as(i64, if (version > 0) 1 else 0), try sqlite.queryInt("SELECT count(*) FROM drafts WHERE body='legacy Draft';", null));
         try testing.expectEqual(@as(i64, if (version == 11 or old_m22) 1 else 0), try sqlite.queryInt("SELECT count(*) FROM file_read_receipts WHERE path='kept.zig' AND fingerprint=zeroblob(32);", null));
@@ -3075,7 +3062,7 @@ test "M22 read two connections reconcile a pre-ticket store and skip every appli
     defer rival.deinit();
     for (SqliteStore.migrations, 0..) |step, index| try rival.migrateStep(index, step);
     for (SqliteStore.migrations, 0..) |step, index| try stale.migrateStep(index, step);
-    try expectMigrationNames(&stale, 11);
+    try expectMigrationNames(&stale, &SqliteStore.migrations);
     try testing.expectEqual(@as(i64, 1), try stale.queryInt("SELECT count(*) FROM drafts WHERE body='legacy Draft';", null));
 }
 
@@ -3093,7 +3080,7 @@ test "M22 read reconcile finds legacy steps applied after schema_steps was creat
     try preTicketStore(path, 10, false);
     var sqlite = try SqliteStore.open(path);
     defer sqlite.deinit();
-    try expectMigrationNames(&sqlite, 11);
+    try expectMigrationNames(&sqlite, &SqliteStore.migrations);
     try testing.expectEqual(@as(i64, 1), try sqlite.queryInt("SELECT count(*) FROM drafts WHERE body='legacy Draft';", null));
 }
 
@@ -3107,6 +3094,22 @@ test "M22 read a named step after the legacy steps leaves user_version at 11" {
     try testing.expectEqual(@as(i64, 1), try sqlite.queryInt("SELECT count(*) FROM schema_steps WHERE name='after_legacy';", null));
 }
 
+test "M22 read a store with every name below the legacy version finishes the version" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrintSentinel(testing.allocator, ".zig-cache/tmp/{s}/stopped.db", .{&tmp.sub_path}, 0);
+    defer testing.allocator.free(path);
+    {
+        var stopped = try SqliteStore.open(path);
+        defer stopped.deinit();
+        try stopped.exec("PRAGMA user_version = 10;");
+    }
+    var sqlite = try SqliteStore.open(path);
+    defer sqlite.deinit();
+    try testing.expectEqual(@as(i64, SqliteStore.legacy_version), try sqlite.userVersion());
+    try expectMigrationNames(&sqlite, &SqliteStore.migrations);
+}
+
 test "M22 read a store with every name opens without a write lock" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3117,7 +3120,7 @@ test "M22 read a store with every name opens without a write lock" {
     try owner.exec("BEGIN IMMEDIATE;");
     var reader = try SqliteStore.open(path);
     defer reader.deinit();
-    try expectMigrationNames(&reader, 11);
+    try expectMigrationNames(&reader, &SqliteStore.migrations);
     try owner.exec("ROLLBACK;");
 }
 
