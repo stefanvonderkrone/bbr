@@ -5,7 +5,9 @@ all open it (ticket 06). The store reaches the schema version and the step names
 of one bbr alone, also from the old M22 shape without `schema_steps` (ticket 08).
 """
 
+import os
 from pathlib import Path
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -148,8 +150,12 @@ with tempfile.TemporaryDirectory(prefix="bbr-store-race-cli-") as directory:
                 assert names(database) == expected_names, f"{shape} round {index} has wrong migration names"
         assert not failures, f"{len(failures)} of {2 * rounds * processes} opens failed: {failures[0]}"
     finally:
+        # Each worker leads its own session, so its group also holds a hung git child.
         for process in live:
-            process.kill()
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             process.wait()
 
 print(f"Store migration race CLI checks passed. {processes} bbr processes opened each of {rounds} new and {rounds} old M22 stores.")

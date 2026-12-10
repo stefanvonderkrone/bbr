@@ -8,7 +8,7 @@ Two branches gave schema version 10 to different migration steps. M22 used versi
 - The store records each applied name in `schema_steps (name TEXT PRIMARY KEY) WITHOUT ROWID`, in the same transaction as the step.
 - `migrate` applies each step whose name the store has not recorded, in array order.
 - Each step runs in its own `BEGIN IMMEDIATE` transaction. It reads the recorded names again inside the lock, so a step that another process applied runs once.
-- A store that records every name opens with reads only, without a write lock.
+- A store that records every name at `user_version` 11 or higher opens with reads only, without a write lock.
 - A name never changes after a build that applies it exists. A renamed step runs again on every store that recorded the old name.
 - `stepError` fails the build on an empty name, a name with a character outside `[a-z0-9_]`, and a repeated name. It also fails on `COMMIT` or `user_version` in step SQL outside literals and comments, because `migrateStep` owns the transaction and the version.
 
