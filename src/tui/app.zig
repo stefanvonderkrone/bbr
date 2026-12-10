@@ -1225,8 +1225,7 @@ fn drainPresentationCommands(
             const diagnostic = presentation_runtime.commandHandle(command, ctx.diagnostic, null);
             const input = presentation_adapter.copyToClipboard(vx.*, tty.writer(), command.copy_clipboard);
             command = undefined;
-            presentation_runtime.recordFailures(diagnostic, input);
-            try state.dispatch(input);
+            try state.dispatch(presentation_runtime.recordFailures(diagnostic, input));
             continue;
         }
         // config.toml is at most 64 KiB, so the write runs on the terminal
@@ -1260,7 +1259,7 @@ fn drainPresentationCommands(
                 return err;
             };
             command = undefined;
-            presentation_runtime.recordFailures(diagnostic, .{ .external_edit_completed = completed });
+            _ = presentation_runtime.recordFailures(diagnostic, .{ .external_edit_completed = completed });
             const restoration_failed = completed.outcome == .restoration_failed;
             const retained_path = if (restoration_failed) completed.outcome.restoration_failed else null;
             if (retained_path) |path| {
@@ -1804,7 +1803,7 @@ test "diagnostics a transport OutOfMemory on one File side keeps its phase in th
     });
     defer input.deinit();
     try std.testing.expect(input.file_enrichment_completed.outcome == .failed);
-    presentation_runtime.recordFailures(sink_context.handle(), input);
+    _ = presentation_runtime.recordFailures(sink_context.handle(), input);
     _ = sink.setEnabled(false);
     var dir = try tmp.dir.openDir(std.testing.io, "bbr/diagnostics", .{ .iterate = true });
     defer dir.close(std.testing.io);

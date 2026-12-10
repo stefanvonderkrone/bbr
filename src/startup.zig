@@ -56,6 +56,24 @@ pub const Picker = struct {
     prs: []PullRequestSummary,
 };
 
+/// The WorkingCopy facts that find an AdjacentPullRequest.
+pub const Location = struct {
+    /// The Workspace of the Remote. Null when the caller names the Repository, because then no Remote is read.
+    remote_workspace: ?[]const u8,
+    repo_slug: []const u8,
+    /// The current Branch. Null when HEAD is detached.
+    branch: ?[]const u8,
+};
+
+pub fn locate(allocator: Allocator, git: GitClient, explicit_repo: ?[]const u8) !Location {
+    var location = try locateRepository(allocator, git, explicit_repo);
+    location.branch = git.currentBranch(allocator) catch |err| switch (err) {
+        GitError.DetachedHead => null,
+        else => return err,
+    };
+    return location;
+}
+
 /// Resolve the startup entry. `git` and `bb` are seams; in tests they are fakes.
 pub fn resolve(allocator: Allocator, git: GitClient, bb: Client, input: Input) !Entry {
     // 1. A pasted URL wins. We open by (repo, id); the URL's workspace must
@@ -71,20 +89,14 @@ pub fn resolve(allocator: Allocator, git: GitClient, bb: Client, input: Input) !
 
     // 2. Explicit repo + id opens directly.
     if (input.id) |id| {
-        const repo = try resolveRepo(allocator, git, input.repo_slug);
-        return .{ .open = .{ .repo_slug = repo, .id = id } };
+        const location = try locateRepository(allocator, git, input.repo_slug);
+        return .{ .open = .{ .repo_slug = location.repo_slug, .id = id } };
     }
 
     // 3. Auto-detect from the worktree.
-    const repo = try resolveRepo(allocator, git, input.repo_slug);
-
-    // The current branch drives the AdjacentPullRequest lookup. A detached HEAD
-    // (or any branch error) just means "no branch to filter by" — fall through
-    // to the all-open picker rather than failing.
-    const branch: []const u8 = git.currentBranch(allocator) catch |err| switch (err) {
-        GitError.DetachedHead => "",
-        else => return err,
-    };
+    const location = try locate(allocator, git, input.repo_slug);
+    const repo = location.repo_slug;
+    const branch = location.branch orelse "";
 
     if (branch.len > 0) {
         const matches = try bb.listPullRequests(allocator, repo, .{ .source_branch = branch });
@@ -111,13 +123,18 @@ pub fn resolve(allocator: Allocator, git: GitClient, bb: Client, input: Input) !
     } };
 }
 
-/// The repo slug: the explicit arg if given, else the tracking Remote's slug.
-fn resolveRepo(allocator: Allocator, git: GitClient, explicit: ?[]const u8) ![]const u8 {
-    if (explicit) |r| return allocator.dupe(u8, r);
+fn locateRepository(allocator: Allocator, git: GitClient, explicit: ?[]const u8) !Location {
+    if (explicit) |r| return .{
+        .remote_workspace = null,
+        .repo_slug = try allocator.dupe(u8, r),
+        .branch = null,
+    };
     const remote = try git.remote(allocator);
-    // We only need the slug here; free the workspace copy the seam handed us.
-    allocator.free(remote.workspace);
-    return remote.repo_slug;
+    return .{
+        .remote_workspace = remote.workspace,
+        .repo_slug = remote.repo_slug,
+        .branch = null,
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -130,6 +147,20 @@ const Credential = @import("bitbucket/credential.zig").Credential;
 
 fn testCred() Credential {
     return .{ .username = "u", .token = "t", .workspace = "check24" };
+}
+
+test "locate explicit Repository reads Branch without touching Remote" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+
+    var git: FakeGitClient = .{
+        .branch = "feature/x",
+        .remote_result = GitError.NoRemote,
+    };
+    const location = try locate(arena.allocator(), git.gitClient(), "myrepo");
+    try testing.expectEqual(@as(?[]const u8, null), location.remote_workspace);
+    try testing.expectEqualStrings("myrepo", location.repo_slug);
+    try testing.expectEqualStrings("feature/x", location.branch.?);
 }
 
 test "a pasted URL opens that PR directly" {

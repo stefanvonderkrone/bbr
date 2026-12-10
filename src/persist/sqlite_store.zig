@@ -214,8 +214,11 @@ pub const SqliteStore = struct {
         return null;
     }
 
-    /// A name never changes after a build applies it. Append each new step.
-    /// Only the first `legacy_version` steps write `user_version`.
+    /// A name never changes after a build applies it. Otherwise the renamed
+    /// step runs again on every store that recorded the old name. Append each
+    /// new step. Only the first `legacy_version` steps write `user_version`.
+    /// A step has no `BEGIN` of its own, because `migrateStep` owns the
+    /// transaction. ADR-0018 gives the reasons.
     const migrations = [_]Step{
         .{ .name = "drafts", .sql = schema_v1 },
         // v2 (M10b): multi-line anchors. Add the range's top-line columns. They
@@ -404,6 +407,8 @@ pub const SqliteStore = struct {
 
     /// Old builds can advance `user_version` after a partial named migration.
     /// Version 10 can mean either table, so only versions 1 to 9 identify steps.
+    /// So a later step must never create a table named `posted_drafts` or
+    /// `file_read_receipts` again.
     fn reconcile(self: *SqliteStore) SqliteError!void {
         try self.exec("CREATE TABLE IF NOT EXISTS schema_steps (name TEXT PRIMARY KEY) WITHOUT ROWID;");
         const prefix: usize = @intCast(@min(@max(try self.userVersion(), 0), 9));
@@ -2773,6 +2778,8 @@ comptime {
 
 /// Turns a migrated store into a `version` store for migration tests.
 /// Undoes legacy steps and deletes their names from `schema_steps`.
+/// A test that fakes a version 7 or later store uses this, not its own SQL.
+/// A test that fakes a store from before named steps also drops `schema_steps`.
 fn downgradeTo(sqlite: *SqliteStore, comptime version: i64) !void {
     const oldest = downgrades[0].from - 1;
     if (version < oldest) @compileError(std.fmt.comptimePrint(

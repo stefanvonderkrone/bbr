@@ -1,0 +1,19 @@
+{
+  "run": "T2-C-1",
+  "task": "T2",
+  "cond": "C",
+  "stat": " src/tui/presentation.zig | 98 +++++++++++++++++++++++++++++++++++++++++++++---\n 1 file changed, 93 insertions(+), 5 deletions(-)\n",
+  "patch_bytes": 8300,
+  "token": "1f04f3dbfb",
+  "applied": true,
+  "apply_log": "",
+  "fmt_ok": true,
+  "probe_rc": 0,
+  "compile_error": false,
+  "hidden_total": 3,
+  "hidden_pass": 3,
+  "hidden_failed": [],
+  "probe_log": "",
+  "test_ok": true,
+  "test_log": "------------\nRan 33 tests in 1.587s\n\nOK\ntest\n+- run test w\nbbr: ReviewerVerdictChangeFailed (ConnectionResetByPeer)\nbbr: ReviewerVerdictChangeFailed (PullRequestAuthorCannotSetReviewerVerdict)\nbbr grammar: NativeLibraryLoadFailed (FileNotFound)\nbbr grammar: InvalidArchive (BadGzipHeader)\nbbr grammar: InvalidArchive (BadGzipHeader)\nbbr grammar: InvalidPredicate (OutOfMemory)\nbbr grammar: NativeLibraryLoadFailed (FileNotFound)\nerror: highlight-query:1:31: invalid #match? expression for RE2-2025-11-05: invalid_pattern\nerror: engine-code: 12; engine-fragment: (?=; dialect: https://github.com/google/re2/blob/2025-11-05/doc/syntax.txt\nbbr grammar: NativeLibraryLoadFailed (FileNotFound)\nbbr grammar: NativeLibraryLoadFailed (FileNotFound)\nbbr grammar: NativeLibraryLoadFailed (FileNotFound)\nfailed command: ./.zig-cache/o/71fe03be86ae108ff20f0f6adf5bbe08/test --cache-dir=./.zig-cache --seed=0x141b34cd --listen=-\n\ntest\n+- run test w\n/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/ablation/grade/T2-C-1/.zig-cache/tmp/JAO9xUsu17d8L-8m/bbr/auth.toml:2:15: invalid auth file\n/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/ablation/grade/T2-C-1/.zig-cache/tmp/JAO9xUsu17d8L-8m/bbr/auth.toml:1:1: invalid auth file\n/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/ablation/grade/T2-C-1/.zig-cache/tmp/JAO9xUsu17d8L-8m/bbr/auth.toml:1:1: invalid auth file\n/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/ablation/grade/T2-C-1/.zig-cache/tmp/FqcuyeCYeMNV6NOH/bbr/auth.toml:2:1: invalid auth file\nfailed command: ./.zig-cache/o/f72d1858511562289dd52591afe16d3f/test --cache-dir=./.zig-cache --seed=0x141b34cd --listen=-\n\n..\n----------------------------------------------------------------------\nRan 2 tests in 0.005s\n\nOK\n.\n----------------------------------------------------------------------\nRan 1 test in 0.083s\n\nOK\n..........................................\n----------------------------------------------------------------------\nRan 42 tests in 2.097s\n\nOK\n........\n----------------------------------------------------------------------\nRan 8 tests in 0.441s\n\nOK\n........\n----------------------------------------------------------------------\nRan 8 tests in 0.199s\n\nOK\n...\n----------------------------------------------------------------------\nRan 3 tests in 0.089s\n\nOK\n....\n----------------------------------------------------------------------\nRan 4 tests in 5.724s\n\nOK\n.............................\n----------------------------------------------------------------------\nRan 29 tests in 0.075s\n\nOK\n.............\n----------------------------------------------------------------------\nRan 13 tests in 0.804s\n\nOK\n........\n----------------------------------------------------------------------\nRan 8 tests in 0.006s\n\nOK\n........\n----------------------------------------------------------------------\nRan 8 tests in 0.414s\n\nOK\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.479s\n\nOK\n"
+}

@@ -1523,6 +1523,7 @@ test {
     _ = @import("api/pullrequests.zig");
     _ = @import("api/comments.zig");
     _ = @import("api/tasks.zig");
+    _ = @import("api/snapshots.zig");
     _ = @import("api/files.zig");
     _ = @import("api/commits.zig");
     _ = @import("api/branches.zig");
@@ -1533,6 +1534,8 @@ test {
     _ = @import("highlight/user_grammar.zig");
     _ = @import("highlight/grammar_cli.zig");
     _ = @import("tui/app.zig");
+    _ = @import("tui/emoji.zig");
+    _ = @import("tui/code_highlighting.zig");
     _ = @import("tui/config.zig");
     _ = @import("tui/review_body.zig");
     _ = @import("tui/review_card.zig");

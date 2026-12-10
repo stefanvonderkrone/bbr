@@ -106,6 +106,7 @@ pub const FileReadStore = struct {
     }
 
     /// Insert the receipt, or replace the receipt for the same identity and path.
+    /// Only `Published.toggleFileRead` calls `put` and `delete`.
     pub fn put(self: FileReadStore, identity: ReviewIdentity, path: []const u8, value: FileReviewFingerprint) !void {
         return self.vtable.put(self.ptr, identity, path, value);
     }

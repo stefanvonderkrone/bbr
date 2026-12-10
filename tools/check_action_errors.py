@@ -34,6 +34,7 @@ import re
 import sys
 
 from source_lines import zig_files
+from source_lines import line_facts, production_code
 
 SOURCES = (Path("src/tui/presentation.zig"),)
 # A member access: an expression, then `.`, then the field name.
@@ -103,7 +104,6 @@ ACCESSES = tuple(
 
 
 PRESENTATION = re.compile(r"^pub const Presentation = struct \{")
-TEST_BLOCK = re.compile(r"^test\b")
 ORIGIN_CALL = re.compile(r"(?<!fn )withErrorOrigin\((?!\s*\.[A-Za-z_]\w*\s*,)")
 ORIGIN_MESSAGE = (
     "passes a withErrorOrigin origin that is not an enum literal. Name the path, such as "
@@ -120,26 +120,10 @@ def presentation_span(lines):
     """The first and the last line index of the Presentation struct body."""
     for start, line in enumerate(lines):
         if PRESENTATION.match(line):
-            depth = 0
-            for end in range(start, len(lines)):
-                depth += lines[end].count("{") - lines[end].count("}")
-                if depth == 0:
-                    return start, end
+            for node in line_facts(lines).select("container"):
+                if node.get("container") == "Presentation" and node["span"]["line"] == start + 1:
+                    return start, node["span"]["end_line"] - 1
     return None
-
-
-def outside_tests(lines):
-    """Each line number outside the top-level test blocks."""
-    depth = 0
-    in_test = False
-    for number, line in enumerate(lines, 1):
-        if depth == 0 and TEST_BLOCK.match(line):
-            in_test = True
-        if not in_test:
-            yield number
-        depth += line.count("{") - line.count("}")
-        if depth == 0:
-            in_test = False
 
 
 def literal_origin_violations(relative, lines, span):
@@ -152,33 +136,29 @@ def literal_origin_violations(relative, lines, span):
     return found
 
 
-def outside_helpers(lines, helpers, span):
+def outside_helpers(lines, helpers):
     """Each line number outside the bodies of the helper functions.
 
-    A helper is a method of Presentation, so a function of the same name in
-    another struct is not one.
+    Only direct methods of a file-level container count here. The caller
+    restricts the exemption to the Presentation span when it checks that file.
     """
-    helper_depth = None
-    body_open = False
-    depth = 0
-    for number, line in enumerate(lines, 1):
-        method = span[0] < number <= span[1] + 1 and depth == 1
-        if helper_depth is None and method and helpers.match(line):
-            helper_depth = depth
-            body_open = False
-        elif helper_depth is None:
-            yield number
-        depth += line.count("{") - line.count("}")
-        if helper_depth is not None:
-            # A body on the line of the signature opens and closes there.
-            body_open = body_open or depth > helper_depth or "{" in line
-            if body_open and depth <= helper_depth:
-                helper_depth = None
+    excluded = set()
+    facts = line_facts(lines)
+    containers = facts.select("container")
+    for node in facts.functions:
+        fn = node["function"]
+        owners = [container for container in containers if container["span"]["start"] <= node["span"]["start"]
+                  and node["span"]["end"] <= container["span"]["end"]]
+        if (len(owners) == 1 and not node.get("owner_fn") and not node.get("block")
+                and not node["in_test"] and helpers.match(f"fn {fn['name']}(")):
+            excluded.update(range(node["span"]["line"], fn["body"]["end_line"] + 1))
+    yield from (number for number in range(1, len(lines) + 1) if number not in excluded)
 
 
 def matches(lines, helpers, pattern, numbers, span):
     """The line and the column of each match in the text of `numbers` outside the helpers, joined across lines."""
-    kept = set(outside_helpers(lines, helpers, span)) & numbers
+    outside = set(outside_helpers(lines, helpers))
+    kept = {number for number in numbers if number in outside or not span[0] < number <= span[1] + 1}
     text = "\n".join(line if number in kept else "" for number, line in enumerate(lines, 1))
     for match in pattern.finditer(text):
         start = match.start("name")
@@ -187,10 +167,32 @@ def matches(lines, helpers, pattern, numbers, span):
 
 def violations(root):
     found = []
+    for relative, lines in zig_files(root, ("src/tui",), literals=False, comments=True):
+        # Test blocks and their free helpers do not override a production event.
+        span = presentation_span(lines) if relative.name == "presentation.zig" else (0, len(lines) - 1)
+        if span is None:
+            found.append((str(relative), 1, f"{relative}:1: {MISSING_MESSAGE}"))
+            continue
+        for node in line_facts(lines).select("call"):
+            call = node["call"]
+            if node["in_test"] or call["chain"][-1] != "withErrorOrigin":
+                continue
+            index = call["members"][-1]["line"] - 1
+            if not span[0] <= index <= span[1]:
+                continue
+            code, _, comment = lines[index].partition("//")
+            previous = lines[index - 1].lstrip() if index else ""
+            if not comment.strip() and not (previous.startswith("//") and previous.lstrip("/").strip()):
+                found.append((str(relative), index + 1,
+                    f"{relative}:{index + 1}: withErrorOrigin has no reason comment. "
+                    "Add a comment on this line or directly above it. Name why this work belongs to another path "
+                    "and which completion must clear its error."))
     for relative, lines in zig_files(root, SOURCES, literals=False):
         span = presentation_span(lines)
         if span is None:
-            found.append((str(relative), 1, f"{relative}:1: {MISSING_MESSAGE}"))
+            missing = (str(relative), 1, f"{relative}:1: {MISSING_MESSAGE}")
+            if missing not in found:
+                found.append(missing)
             continue
         found.extend(literal_origin_violations(relative, lines, span))
         everywhere = set(range(1, len(lines) + 1))
@@ -199,12 +201,13 @@ def violations(root):
             for place in matches(lines, helpers, pattern, everywhere, span):
                 written.add(place)
                 found.append((str(relative), place[0], f"{relative}:{place[0]}: {message}"))
-        production = set(outside_tests(lines))
+        # production_code masks the test spans, so the reads need no line filter.
+        read_lines = production_code(lines)
         body = set(range(span[0] + 1, span[1] + 2))
         for field, helpers, pattern, message in ACCESSES:
             exempt = re.compile(PROJECTION_READ + pattern.pattern)
-            places = set(matches(lines, helpers, pattern, production & body, span))
-            places |= set(matches(lines, helpers, exempt, production - body, span))
+            places = set(matches(read_lines, helpers, pattern, body, span))
+            places |= set(matches(read_lines, helpers, exempt, everywhere - body, span))
             for place in sorted(places - written):
                 found.append((str(relative), place[0], f"{relative}:{place[0]}: {message}"))
     return [message for _, _, message in sorted(found)]

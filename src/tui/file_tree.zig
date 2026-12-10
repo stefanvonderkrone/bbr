@@ -54,6 +54,7 @@ const Node = struct {
     file_index: usize = 0,
     parent: ?usize,
     children: std.ArrayList(usize) = .empty,
+    /// A Directory is unread while any File below it is unread, also when it is collapsed.
     unread: bool = false,
 };
 
