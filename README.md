@@ -14,13 +14,7 @@ suggestions that stay **pending locally** until you submit them as a batch.
 | Document | What it is |
 |---|---|
 | [`docs/design.html`](docs/design.html) | The design document — architecture, seams, diff/rendering, pending review, concurrency, memory, milestones. **Start here.** |
-| [`GLOSSARY-MAP.md`](GLOSSARY-MAP.md) | Bounded contexts and how they relate. |
-| `src/*/GLOSSARY.md` | Per-context domain vocabulary. |
-| [`docs/code-navigation.md`](docs/code-navigation.md) | Code entry points, implementation seams, and links to context-specific implementation notes. |
 | [`docs/adr/`](docs/adr/) | Architecture Decision Records for the hard-to-reverse choices. |
-| [`ZIG.md`](ZIG.md) | Zig 0.16.0 feature/API notes this project depends on. |
-| [`docs/m16-operations.md`](docs/m16-operations.md) | Mutation, Submission repair, External Edit, and opt-in checks. |
-| [`docs/m19-operations.md`](docs/m19-operations.md) | Required CI, source identity, Credential and HTTP policy, Candidate Session acquisition, and Reviewer Verdict Actions. |
 | [`FEATURES.md`](FEATURES.md) | Feature set by area, tagged with delivering milestone. |
 | [`TODO.md`](TODO.md) | Near-term actionable work, per milestone. |
 
@@ -73,14 +67,22 @@ zig build run -- --version       # print the reproducible source identity
 zig build test                   # unit tests — hermetic, no network/disk (seams are faked)
 zig build check -- <repo> <id>   # live smoke check against real Bitbucket (needs creds)
 BBR_ALLOW_PTY_SMOKE=1 zig build check-external-edit
+BBR_ALLOW_LIVE_ACQUISITION_GATE=1 zig build check-acquisition
 BBR_ALLOW_LIVE_MUTATION=1 zig build check-mutation -- <repo> <id>
 BBR_ALLOW_LIVE_MUTATION=1 zig build check-verdict -- <repo> <id>
 zig build run -- local [base-ref] [source-ref]  # committed local review (no creds)
 ```
 
 `zig build test` is hermetic and CI-safe. The four required native CI jobs receive no Bitbucket
-Credential. The `check*` commands are explicit local opt-ins and are never part of `test`; see
-[`docs/m19-operations.md`](docs/m19-operations.md) for their gates and scope.
+Credential. The `check*` commands are explicit local opt-ins and are never part of `test`.
+The remote checks use a stored Profile, `--profile <name>`, `BBR_PROFILE`, or the Credential
+environment variables. The `BBR_ALLOW_*` variable of a command is its gate. Run a destructive check
+only on a disposable PullRequest. `check-verdict` refuses a PullRequest that the Authenticated
+Account opened. Before running `check-verdict`, record the initial Reviewer Verdict.
+The check changes the verdict and tries to restore the initial verdict, also after a failure.
+Cleanup is best effort. It can fail, for example, if the SourceCommit moves.
+After a failed check, inspect the current Reviewer Verdict.
+If cleanup fails, restore the recorded verdict by hand.
 
 Remote-review credentials are managed with `bbr auth login` / `bbr auth status` /
 `bbr auth logout` and stored in `$XDG_DATA_HOME/bbr/auth.toml` (fallback
@@ -164,6 +166,23 @@ The `bbr` skill uses a single result directly when the name or nickname has only
 It asks you to select a member for multiple results or to confirm a single result with larger differences.
 Use the selected UUID in `--reviewer UUID` or `--uuid UUID`.
 
+#### Install the bbr skill
+
+The `skills` CLI installs the skill from the `main` branch on GitHub. It needs Node.js.
+
+```sh
+# Install for every project
+npx skills add stefanvonderkrone/bbr --skill bbr -g
+# Install for the project in the current directory
+npx skills add stefanvonderkrone/bbr --skill bbr
+# Update a global install. Use -p in place of -g for a project install.
+npx skills update bbr -g
+```
+
+Consider restarting your agent.
+
+#### Branches and PullRequests
+
 Create a Branch and a Draft PullRequest, then mark the PullRequest ready:
 
 ```sh
@@ -220,6 +239,7 @@ Pending reviews persist in `$XDG_STATE_HOME/bbr/pending.db`, and submission lock
 `$XDG_STATE_HOME/bbr/submission-locks`. When `XDG_STATE_HOME` is unset, empty, or relative, the
 state directory is `$HOME/.local/state/bbr`. If you change `XDG_STATE_HOME`, move the existing
 `pending.db` to the new directory, because bbr does not look for it in the old one.
+File Read Receipts also persist in `pending.db`. They stay on your machine and never go to Bitbucket.
 
 ```toml
 theme = "system"
@@ -261,7 +281,8 @@ Each process owns separate files. Disabling logging stops writes but keeps exist
 Logs have no automatic size limit or cleanup. Remove old diagnostic files when you no longer need them.
 Records contain error names, source locations, native codes, and available numeric correlation IDs.
 They exclude Credentials, request and response bodies, authored content, Repository names, Ref names, and user paths.
-See [Diagnostic logging](docs/diagnostic-logging.md) for the record format, coverage, and limits.
+[`src/diagnostic.zig`](src/diagnostic.zig) defines the records.
+[`src/diagnostics.zig`](src/diagnostics.zig) writes them.
 
 `system` is the default Theme and uses the terminal foreground, background, and ANSI palette.
 Fixed Themes are `dark`, `light`, all four `catppuccin-*` flavors, `gruvbox-light`,
@@ -304,6 +325,21 @@ open PullRequests, accepts input while loading, shows a small spinner, and repla
 only after Enter confirms a result; Escape dismisses either Overlay. Unavailable Actions remain
 visible but subdued in help and explain why they cannot run—for example, remote-only Actions in a
 local review or source-only Actions away from a source row.
+
+The File Tree shows each unread File in bold and each read File at regular weight.
+A Directory row is bold while any File below it is unread, also when the Directory is collapsed.
+To mark the focused File read, press `m` on a File row in the Sidebar or in the DiffPane.
+Press `m` on a read File to make it unread again. The Action name for `[keymap]` is `toggle_file_read`.
+A File stays read across `R`, a PullRequest switch, and a restart while its File Review Fingerprint stays the same.
+Receipts belong to one PullRequest, or to one BaseRef and SourceRef pair in local review.
+So another Branch at the same commit starts with every File unread.
+The fingerprint covers the old and new paths, the change kind, and the Hunk Lines.
+So a rename makes the File unread, also when its Lines stay the same.
+A change in Hunk line numbers alone keeps the File read. A changed File becomes bold again.
+A binary File stays read only while its blob ids stay the same.
+A binary File without blob ids in its diff header always stays unread.
+If bbr cannot save a change, the File keeps its weight and the status shows a message.
+If bbr cannot load the read state, every File shows unread and the status shows a warning.
 
 Inside any Composer, `Ctrl-E` hands the exact current body to the first non-empty `GIT_EDITOR`,
 `VISUAL`, or `EDITOR`. External Edit returns to the same open Composer without saving or publishing.

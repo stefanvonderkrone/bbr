@@ -3,6 +3,8 @@
 
 Each mutation removes or weakens one guard in its own scratch copy of the tree.
 The named `zig build` step must then fail with a test failure.
+Add an entry for each guard that a ticket adds.
+The scratch copies share the `.zig-cache` of the checkout. CI runs this tool after `zig build test`.
 Usage: check_guard_mutations.py [--only ID]
 """
 

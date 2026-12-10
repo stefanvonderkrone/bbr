@@ -3,8 +3,7 @@
 The feature set of **bbr**, grouped by area and tagged with the milestone that delivers it
 (see `docs/design.html` §14 and `TODO.md`). Status: `planned` · `in progress` · `done`.
 
-> Vocabulary in this file is the ubiquitous language. See `GLOSSARY-MAP.md` and each
-> context's `GLOSSARY.md`. Rationale for the hard choices lives in `docs/adr/`.
+> Rationale for the hard choices lives in `docs/adr/`.
 
 ## Navigation & PR management
 - [x] **Open PR by id** — load a PullRequest from the workspace by integer id. `M0`
@@ -23,7 +22,7 @@ The feature set of **bbr**, grouped by area and tagged with the milestone that d
 - [x] **Scope: WholeFile** — entire file with changes inline. `M5` (fetched) · `M9` (true full file)
 - [x] **Single-file view** — isolate the DiffPane to one File (`only_file`); Sidebar selects it. `M8`
 - [x] **Jump-to-file** — motion to scroll the pane to a File's header. `M8`
-- [ ] **Durable File read state** — unread Files are bold; locally persisted read Files return to unread when their reviewed content changes. `M22`
+- [x] **Durable File read state** — unread Files are bold; locally persisted read Files return to unread when their reviewed content changes. `M22`
 - [x] **Syntax highlighting** — tree-sitter foreground over diff background. `M13`
 - [x] **BuiltInGrammar expansion** — Zig, C, C++, C#, PHP, Python, Rust, Odin, Swift, Kotlin, Java, Groovy, TOML, Dockerfile, Make, Ruby, HTML, XML, Markdown, and SQL highlight with no UserGrammar. Markdown, HTML, and PHP highlight their embedded languages through Injection. `M27`
 - [ ] **Binary and removed-file completeness** — safe placeholders and old-side whole-file splice. `M17`

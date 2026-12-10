@@ -1,4 +1,5 @@
 //! C-backed Highlighter adapter for the vendored BuiltInGrammars.
+//! Only this adapter does Injection. No other Highlighter and no caller of the seam injects a Grammar.
 
 const std = @import("std");
 const bbr = @import("bbr");
@@ -459,6 +460,8 @@ const LineStarts = struct {
     }
 };
 
+/// Keeps the open intervals in a priority queue, so a large injected region costs about as much
+/// as the same content without Injection.
 fn mergeCaptureIntervals(allocator: Allocator, content: []const u8, intervals: []CaptureInterval) ![]bbr.highlight.Span {
     if (!std.sort.isSorted(CaptureInterval, intervals, {}, intervalLessThan)) {
         std.mem.sort(CaptureInterval, intervals, {}, intervalLessThan);

@@ -75,7 +75,7 @@ pub const Store = struct {
     }
 
     fn readRegistry(self: *Store) !void {
-        const source = self.dir.readFileAlloc(self.io, "registry", self.arena.allocator(), .limited(1024 * 1024)) catch |err| switch (err) {
+        const source = self.dir.readFileAlloc(self.io, "registry", self.arena.allocator(), .limited(1024 * 1024 + 1)) catch |err| switch (err) {
             error.FileNotFound => return,
             else => return err,
         };
@@ -129,7 +129,7 @@ pub const Store = struct {
 pub fn loadOverrides(allocator: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map) ![]user_grammar.MatchOverride {
     const path = (try xdg.configFile(allocator, env)) orelse return &.{};
     defer allocator.free(path);
-    const source = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024)) catch |err| switch (err) {
+    const source = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024 + 1)) catch |err| switch (err) {
         error.FileNotFound => return &.{},
         else => return err,
     };
@@ -397,7 +397,7 @@ fn list(allocator: std.mem.Allocator, store: *Store, writer: *std.Io.Writer) !vo
 fn refuseConfiguredReference(allocator: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, name: []const u8) !void {
     const path = (try xdg.configFile(allocator, env)) orelse return;
     defer allocator.free(path);
-    const source = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024)) catch |err| switch (err) {
+    const source = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024 + 1)) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return err,
     };
@@ -523,4 +523,51 @@ test "M27 grammar bbr grammar check reports Zig as an affected BuiltInGrammar" {
 
     try run(std.testing.allocator, io, &env, &.{ "check", path }, null, &output.writer, .{});
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "Affected BuiltInGrammars: Zig\n") != null);
+}
+
+test "grammar configuration accepts exactly 64 KiB and rejects one byte more" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "bbr");
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(base);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("XDG_CONFIG_HOME", base);
+    const bytes = try testing.allocator.alloc(u8, 64 * 1024 + 1);
+    defer testing.allocator.free(bytes);
+    @memset(bytes, ' ');
+    const header = "[grammars.fixture]\nextensions = [\".fx\"]\n";
+    @memcpy(bytes[0..header.len], header);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "bbr/config.toml", .data = bytes[0 .. 64 * 1024] });
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const overrides = try loadOverrides(arena.allocator(), testing.io, &env);
+    try testing.expectEqual(@as(usize, 1), overrides.len);
+    try testing.expectError(error.UserGrammarReferencedByConfiguration, refuseConfiguredReference(testing.allocator, testing.io, &env, "fixture"));
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "bbr/config.toml", .data = bytes });
+    try testing.expectError(error.StreamTooLong, loadOverrides(arena.allocator(), testing.io, &env));
+    try testing.expectError(error.StreamTooLong, refuseConfiguredReference(testing.allocator, testing.io, &env, "fixture"));
+}
+
+test "grammar registry accepts exactly 1 MiB and rejects one byte more" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(base);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("XDG_DATA_HOME", base);
+    var store = try Store.open(testing.allocator, testing.io, &env);
+    defer store.deinit();
+    const bytes = try testing.allocator.alloc(u8, 1024 * 1024 + 1);
+    defer testing.allocator.free(bytes);
+    @memset(bytes, '\n');
+    try store.dir.writeFile(testing.io, .{ .sub_path = "registry", .data = bytes[0 .. 1024 * 1024] });
+    try store.readRegistry();
+    try testing.expectEqual(@as(usize, 0), store.entries.items.len);
+    try store.dir.writeFile(testing.io, .{ .sub_path = "registry", .data = bytes });
+    try testing.expectError(error.StreamTooLong, store.readRegistry());
 }

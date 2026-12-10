@@ -88,7 +88,7 @@ The helper records actions in `actions.jsonl`. Add assertions and record failure
 This LocalReview uses real Git and SQLite. It uses no mocks or dry-run flag.
 It does not simulate remote PullRequests, published Comments, Submission, Credential validation, or Reviewer Verdicts.
 For those features, use a dedicated remote fixture and the existing opt-in `check`, `check-mutation`, or `check-verdict` commands.
-Read `docs/m16-operations.md` and `docs/m19-operations.md` before those checks.
+Read the commands and the `BBR_ALLOW_LIVE_MUTATION` guard in the "Building" section of `README.md` before those checks.
 Never count a local refusal message as proof of a remote operation.
 Mock an external system only at an existing production boundary.
 If you use a dry-run elsewhere, inspect file changes, network activity, and Git Refs to prove what it skips.

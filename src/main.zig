@@ -337,6 +337,7 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
         .bitbucket = bb,
         .repo = repo_buf[0..repo_len],
         .store = store.store(),
+        .file_reads = store.fileReadStore(),
         .theme = configuration.theme,
         .keymap = configuration.keymap.keymap(),
         .highlighter = tree_sitter_highlighter.highlighter(),
@@ -449,6 +450,7 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
         .env_map = init.environ_map,
         .repo = "",
         .store = store.store(),
+        .file_reads = store.fileReadStore(),
         .theme = configuration.theme,
         .keymap = configuration.keymap.keymap(),
         .highlighter = tree_sitter_highlighter.highlighter(),
@@ -473,18 +475,23 @@ fn openStore(gpa: std.mem.Allocator, io: std.Io, env_map: *std.process.Environ.M
             return s;
         } else |err| switch (err) {
             // The SQLite seam recorded the result code. The error name says nothing more.
-            error.Reported => std.debug.print("bbr: could not open {s}; drafts won't persist this session\n", .{path}),
+            error.Reported => std.debug.print("bbr: could not open {s}; " ++ not_persisted ++ "\n", .{path}),
             else => {
                 _ = diagnostic.forContext(.persistence, .{}).failure(.open, .{ .zig = err }, @src());
-                std.debug.print("bbr: could not open {s} ({s}); drafts won't persist this session\n", .{ path, @errorName(err) });
+                std.debug.print("bbr: could not open {s} ({s}); " ++ not_persisted ++ "\n", .{ path, @errorName(err) });
             },
         }
     } else |err| switch (err) {
-        error.NoStateHome => {},
-        else => _ = diagnostic.forContext(.persistence, .{}).failure(.prepare, .{ .zig = err }, @src()),
+        error.NoStateHome => std.debug.print("bbr: no state home resolves; " ++ not_persisted ++ "\n", .{}),
+        else => {
+            _ = diagnostic.forContext(.persistence, .{}).failure(.prepare, .{ .zig = err }, @src());
+            std.debug.print("bbr: could not prepare the state directory ({s}); " ++ not_persisted ++ "\n", .{@errorName(err)});
+        },
     }
     return memoryStore(diagnostic);
 }
+
+const not_persisted = "drafts and File read state won't persist this session";
 
 fn memoryStore(diagnostic: bbr.diagnostics.Handle) persist.SqliteStore {
     return persist.SqliteStore.openDiagnostic(":memory:", diagnostic.forContext(.persistence, .{})) catch |err| {
@@ -1466,6 +1473,7 @@ fn demoRun(io: std.Io, gpa: std.mem.Allocator, env_map: *std.process.Environ.Map
         .env_map = env_map,
         .repo = "",
         .store = store.store(),
+        .file_reads = store.fileReadStore(),
         .theme = configuration.theme,
         .keymap = configuration.keymap.keymap(),
         .highlighter = plain_highlighter.highlighter(),
@@ -1520,16 +1528,21 @@ test {
     _ = @import("api/pullrequests.zig");
     _ = @import("api/comments.zig");
     _ = @import("api/tasks.zig");
+    _ = @import("api/snapshots.zig");
     _ = @import("api/files.zig");
     _ = @import("api/commits.zig");
     _ = @import("api/branches.zig");
     _ = @import("api/users.zig");
     _ = @import("highlight/tree_sitter_highlighter.zig");
+    _ = @import("highlight/query_predicates.zig");
+    _ = @import("highlight/grammar_match.zig");
     _ = @import("highlight_record_once_test.zig");
     _ = @import("highlight/query_regex.zig");
     _ = @import("highlight/user_grammar.zig");
     _ = @import("highlight/grammar_cli.zig");
     _ = @import("tui/app.zig");
+    _ = @import("tui/emoji.zig");
+    _ = @import("tui/code_highlighting.zig");
     _ = @import("tui/config.zig");
     _ = @import("tui/review_body.zig");
     _ = @import("tui/review_card.zig");

@@ -4,8 +4,8 @@
 //!
 //! One row per Draft, keyed `(workspace, repository, pr_id, local_id)`. `put` is INSERT OR REPLACE,
 //! `remove` a keyed DELETE, `load` a per-PR SELECT that dupes every string into
-//! the caller's allocator. Schema versioning rides SQLite's `PRAGMA user_version`
-//! so migrations are a simple forward switch (see `migrate`).
+//! the caller's allocator. Each migration has a stable name in `schema_steps`.
+//! `PRAGMA user_version` stops at 11 for builds that predate named steps.
 //!
 //! Concurrency: the store is touched only on the main thread (design §10/§11);
 //! the amalgamation is compiled `SQLITE_THREADSAFE=0` to match. The Bitbucket
@@ -40,6 +40,10 @@ const DraftReanchor = bbr.review.DraftReanchor;
 const DraftSubtreeDelete = bbr.review.DraftSubtreeDelete;
 const parentEql = bbr.review.parentEql;
 const SubmissionCompletion = bbr.review.SubmissionCompletion;
+const ReviewIdentity = bbr.review.ReviewIdentity;
+const FileReadStore = bbr.review.FileReadStore;
+const FileReadReceipt = bbr.review.FileReadReceipt;
+const FileReviewFingerprint = bbr.review.FileReviewFingerprint;
 
 pub const SqliteError = error{ Open, Exec, Prepare, Step, Reported };
 
@@ -108,6 +112,9 @@ pub const SqliteStore = struct {
         return self.diagnostic.fail(phase, .{ .sqlite = .{ .result = primary, .extended = c.sqlite3_extended_errcode(self.db) } }, source);
     }
 
+    /// Another bbr process can hold the write lock. Writes run on the TUI thread, so the wait stays short.
+    const busy_timeout_ms = 2000;
+
     /// Open (creating if needed) the database at `path`, a NUL-terminated path or
     /// `":memory:"`. Applies pending migrations before returning.
     pub fn open(path: [:0]const u8) SqliteError!SqliteStore {
@@ -125,6 +132,7 @@ pub const SqliteStore = struct {
         }
         var self: SqliteStore = .{ .db = db.?, .diagnostic = diagnostic };
         errdefer self.close();
+        _ = try self.native(c.sqlite3_busy_timeout(self.db, busy_timeout_ms), .open, @src());
         try self.migrate();
         return self;
     }
@@ -144,183 +152,298 @@ pub const SqliteStore = struct {
         return .{ .ptr = self, .vtable = &vtable };
     }
 
+    /// File Read Receipts share this connection with `store()`.
+    pub fn fileReadStore(self: *SqliteStore) FileReadStore {
+        return .{ .ptr = self, .vtable = &file_read_vtable };
+    }
+
     // --- migrations ---------------------------------------------------------
 
-    fn migrate(self: *SqliteStore) SqliteError!void {
-        if (try self.userVersion() < 1) {
-            try self.exec(schema_v1);
-            try self.exec("PRAGMA user_version = 1;");
+    const Step = struct { name: [:0]const u8, sql: [:0]const u8 };
+    const legacy_version = 11;
+
+    fn stepError(comptime steps: []const Step) ?[]const u8 {
+        @setEvalBranchQuota(100_000);
+        if (steps.len < legacy_version)
+            return std.fmt.comptimePrint("`migrations` in src/persist/sqlite_store.zig ends before step index {d}: keep all {d} legacy steps", .{ steps.len, legacy_version });
+        for (steps, 0..) |step, index| {
+            if (step.name.len == 0)
+                return std.fmt.comptimePrint("step index {d} in `migrations` in src/persist/sqlite_store.zig has an empty name: give each step a stable name", .{index});
+            for (step.name) |char| {
+                if (!(char >= 'a' and char <= 'z') and !(char >= '0' and char <= '9') and char != '_')
+                    return std.fmt.comptimePrint("step `{s}` in `migrations` in src/persist/sqlite_store.zig has an invalid name: use lowercase letters, digits, and underscores", .{step.name});
+            }
+            for (steps[0..index]) |previous| {
+                if (std.mem.eql(u8, previous.name, step.name))
+                    return std.fmt.comptimePrint("step `{s}` at index {d} in `migrations` in src/persist/sqlite_store.zig repeats a name: give each step a unique stable name", .{ step.name, index });
+            }
+            var offset: usize = 0;
+            while (offset < step.sql.len) {
+                const char = step.sql[offset];
+                if (char == '\'' or char == '"') {
+                    offset += 1;
+                    while (offset < step.sql.len) {
+                        if (step.sql[offset] == char) {
+                            offset += 1;
+                            if (offset == step.sql.len or step.sql[offset] != char) break;
+                        }
+                        offset += 1;
+                    }
+                    continue;
+                }
+                if (std.mem.startsWith(u8, step.sql[offset..], "--")) {
+                    while (offset < step.sql.len and step.sql[offset] != '\n') : (offset += 1) {}
+                    continue;
+                }
+                if (std.mem.startsWith(u8, step.sql[offset..], "/*")) {
+                    offset += 2;
+                    while (offset < step.sql.len and !std.mem.startsWith(u8, step.sql[offset..], "*/")) : (offset += 1) {}
+                    offset = @min(offset + 2, step.sql.len);
+                    continue;
+                }
+                const start = offset;
+                while (offset < step.sql.len and (std.ascii.isAlphanumeric(step.sql[offset]) or step.sql[offset] == '_')) : (offset += 1) {}
+                const word = step.sql[start..offset];
+                for (.{ "user_version", "COMMIT" }) |reserved| {
+                    if (std.ascii.eqlIgnoreCase(word, reserved))
+                        return std.fmt.comptimePrint("step `{s}` in `migrations` in src/persist/sqlite_store.zig contains `{s}`: remove it because migrateStep owns the transaction and the version", .{ step.name, reserved });
+                }
+                if (offset == start) offset += 1;
+            }
         }
+        return null;
+    }
+
+    /// A name never changes after a build applies it. Otherwise the renamed
+    /// step runs again on every store that recorded the old name. Append each
+    /// new step. Only the first `legacy_version` steps write `user_version`.
+    /// A step has no `BEGIN` of its own, because `migrateStep` owns the
+    /// transaction. ADR-0018 gives the reasons.
+    const migrations = [_]Step{
+        .{ .name = "drafts", .sql = schema_v1 },
         // v2 (M10b): multi-line anchors. Add the range's top-line columns. They
         // append at the end of the row, so v1 column indices are unaffected.
-        if (try self.userVersion() < 2) {
-            try self.exec(
-                \\ALTER TABLE drafts ADD COLUMN anchor_start_from INTEGER;
-                \\ALTER TABLE drafts ADD COLUMN anchor_start_to   INTEGER;
-            );
-            try self.exec("PRAGMA user_version = 2;");
-        }
+        .{ .name = "draft_range_anchors", .sql =
+        \\ALTER TABLE drafts ADD COLUMN anchor_start_from INTEGER;
+        \\ALTER TABLE drafts ADD COLUMN anchor_start_to   INTEGER;
+        },
         // v3: PullRequestId is only Repository-unique. Rebuild the table so
         // Workspace + Repository participate in the primary key. Legacy rows
         // retain an empty scope because the old schema did not record it.
-        if (try self.userVersion() < 3) {
-            try self.exec(
-                \\BEGIN;
-                \\ALTER TABLE drafts RENAME TO drafts_v2;
-                \\CREATE TABLE drafts (
-                \\  pr_id INTEGER NOT NULL, local_id INTEGER NOT NULL,
-                \\  kind INTEGER NOT NULL, target INTEGER NOT NULL,
-                \\  parent_kind INTEGER NOT NULL, parent_id INTEGER,
-                \\  anchor_path TEXT, anchor_from INTEGER, anchor_to INTEGER,
-                \\  anchor_commit TEXT, body TEXT NOT NULL,
-                \\  state_kind INTEGER NOT NULL, state_id INTEGER, state_err TEXT,
-                \\  anchor_start_from INTEGER, anchor_start_to INTEGER,
-                \\  workspace TEXT NOT NULL, repository TEXT NOT NULL,
-                \\  PRIMARY KEY (workspace, repository, pr_id, local_id)
-                \\) WITHOUT ROWID;
-                \\INSERT INTO drafts
-                \\ SELECT pr_id, local_id, kind, target, parent_kind, parent_id,
-                \\        anchor_path, anchor_from, anchor_to, anchor_commit,
-                \\        body, state_kind, state_id, state_err,
-                \\        anchor_start_from, anchor_start_to, '', ''
-                \\ FROM drafts_v2;
-                \\DROP TABLE drafts_v2;
-                \\COMMIT;
-            );
-            try self.exec("PRAGMA user_version = 3;");
-        }
+        .{ .name = "draft_review_scope", .sql =
+        \\ALTER TABLE drafts RENAME TO drafts_v2;
+        \\CREATE TABLE drafts (
+        \\  pr_id INTEGER NOT NULL, local_id INTEGER NOT NULL,
+        \\  kind INTEGER NOT NULL, target INTEGER NOT NULL,
+        \\  parent_kind INTEGER NOT NULL, parent_id INTEGER,
+        \\  anchor_path TEXT, anchor_from INTEGER, anchor_to INTEGER,
+        \\  anchor_commit TEXT, body TEXT NOT NULL,
+        \\  state_kind INTEGER NOT NULL, state_id INTEGER, state_err TEXT,
+        \\  anchor_start_from INTEGER, anchor_start_to INTEGER,
+        \\  workspace TEXT NOT NULL, repository TEXT NOT NULL,
+        \\  PRIMARY KEY (workspace, repository, pr_id, local_id)
+        \\) WITHOUT ROWID;
+        \\INSERT INTO drafts
+        \\ SELECT pr_id, local_id, kind, target, parent_kind, parent_id,
+        \\        anchor_path, anchor_from, anchor_to, anchor_commit,
+        \\        body, state_kind, state_id, state_err,
+        \\        anchor_start_from, anchor_start_to, '', ''
+        \\ FROM drafts_v2;
+        \\DROP TABLE drafts_v2;
+        },
         // v4: durable Submission recovery state. A partial unique index makes
         // the agreed single active Submission structural across processes.
-        if (try self.userVersion() < 4) {
-            try self.exec(
-                \\BEGIN;
-                \\CREATE TABLE submission_runs (
-                \\  operation_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                \\  workspace TEXT NOT NULL, repository TEXT NOT NULL,
-                \\  pr_id INTEGER NOT NULL, source_commit TEXT NOT NULL,
-                \\  current_temp_id INTEGER, state INTEGER NOT NULL DEFAULT 0
-                \\);
-                \\CREATE UNIQUE INDEX one_active_submission
-                \\  ON submission_runs(state) WHERE state=0;
-                \\PRAGMA user_version = 4;
-                \\COMMIT;
-            );
-        }
+        .{ .name = "submission_runs", .sql =
+        \\CREATE TABLE submission_runs (
+        \\  operation_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        \\  workspace TEXT NOT NULL, repository TEXT NOT NULL,
+        \\  pr_id INTEGER NOT NULL, source_commit TEXT NOT NULL,
+        \\  current_temp_id INTEGER, state INTEGER NOT NULL DEFAULT 0
+        \\);
+        \\CREATE UNIQUE INDEX one_active_submission
+        \\  ON submission_runs(state) WHERE state=0;
+        },
         // v5 (M14): stable logical-repository aliases and transactional Draft
         // identifiers shared by concurrent bbr processes.
-        if (try self.userVersion() < 5) {
-            try self.exec(
-                \\BEGIN;
-                \\CREATE TABLE review_repositories (
-                \\  repository_id INTEGER PRIMARY KEY AUTOINCREMENT
-                \\);
-                \\CREATE TABLE review_repository_aliases (
-                \\  alias TEXT PRIMARY KEY,
-                \\  repository_id INTEGER NOT NULL REFERENCES review_repositories(repository_id)
-                \\);
-                \\CREATE TABLE draft_temp_ids (
-                \\  workspace TEXT NOT NULL, repository TEXT NOT NULL, pr_id INTEGER NOT NULL,
-                \\  next_id INTEGER NOT NULL,
-                \\  PRIMARY KEY (workspace, repository, pr_id)
-                \\) WITHOUT ROWID;
-                \\PRAGMA user_version = 5;
-                \\COMMIT;
-            );
-        }
+        .{ .name = "review_repository_aliases", .sql =
+        \\CREATE TABLE review_repositories (
+        \\  repository_id INTEGER PRIMARY KEY AUTOINCREMENT
+        \\);
+        \\CREATE TABLE review_repository_aliases (
+        \\  alias TEXT PRIMARY KEY,
+        \\  repository_id INTEGER NOT NULL REFERENCES review_repositories(repository_id)
+        \\);
+        \\CREATE TABLE draft_temp_ids (
+        \\  workspace TEXT NOT NULL, repository TEXT NOT NULL, pr_id INTEGER NOT NULL,
+        \\  next_id INTEGER NOT NULL,
+        \\  PRIMARY KEY (workspace, repository, pr_id)
+        \\) WITHOUT ROWID;
+        },
         // v6 (M14): immutable fallback context for local root Draft Anchors.
-        if (try self.userVersion() < 6) {
-            try self.exec(
-                \\BEGIN;
-                \\ALTER TABLE drafts ADD COLUMN snapshot_text TEXT;
-                \\ALTER TABLE drafts ADD COLUMN snapshot_selection_start INTEGER;
-                \\ALTER TABLE drafts ADD COLUMN snapshot_selection_len INTEGER;
-                \\PRAGMA user_version = 6;
-                \\COMMIT;
-            );
-        }
+        .{ .name = "draft_snapshots", .sql =
+        \\ALTER TABLE drafts ADD COLUMN snapshot_text TEXT;
+        \\ALTER TABLE drafts ADD COLUMN snapshot_selection_start INTEGER;
+        \\ALTER TABLE drafts ADD COLUMN snapshot_selection_len INTEGER;
+        },
         // v7 (M15): exhaustive root CommentScope. Legacy parentless rows map
         // from optional anchors; Replies discard echoed scope and inherit.
-        if (try self.userVersion() < 7) {
-            try self.exec(
-                \\BEGIN;
-                \\ALTER TABLE drafts ADD COLUMN scope_kind INTEGER;
-                \\ALTER TABLE drafts ADD COLUMN file_source_commit TEXT;
-                \\UPDATE drafts SET scope_kind = CASE
-                \\  WHEN parent_kind != 0 THEN NULL
-                \\  WHEN anchor_path IS NULL THEN 0
-                \\  ELSE 2 END;
-                \\UPDATE drafts SET kind = CASE WHEN kind = 3 THEN 1 ELSE 0 END;
-                \\PRAGMA user_version = 7;
-                \\COMMIT;
-            );
-        }
+        .{ .name = "draft_comment_scope", .sql =
+        \\ALTER TABLE drafts ADD COLUMN scope_kind INTEGER;
+        \\ALTER TABLE drafts ADD COLUMN file_source_commit TEXT;
+        \\UPDATE drafts SET scope_kind = CASE
+        \\  WHEN parent_kind != 0 THEN NULL
+        \\  WHEN anchor_path IS NULL THEN 0
+        \\  ELSE 2 END;
+        \\UPDATE drafts SET kind = CASE WHEN kind = 3 THEN 1 ELSE 0 END;
+        },
         // v8 (M16): freeze each SubmissionRun's ordered dependency graph.
-        if (try self.userVersion() < 8) {
-            try self.exec(
-                \\BEGIN;
-                \\CREATE TABLE submission_run_items (
-                \\  operation_id INTEGER NOT NULL REFERENCES submission_runs(operation_id) ON DELETE CASCADE,
-                \\  ordinal INTEGER NOT NULL, temp_id INTEGER NOT NULL,
-                \\  parent_kind INTEGER NOT NULL, parent_id INTEGER,
-                \\  PRIMARY KEY (operation_id, ordinal),
-                \\  UNIQUE (operation_id, temp_id)
-                \\) WITHOUT ROWID;
-                // Legacy active runs did not record membership. Preserve their
-                // current item as the only participant that can be recovered safely.
-                \\INSERT INTO submission_run_items(operation_id, ordinal, temp_id, parent_kind, parent_id)
-                \\ SELECT r.operation_id, 0, r.current_temp_id, d.parent_kind, d.parent_id
-                \\ FROM submission_runs r JOIN drafts d
-                \\   ON d.workspace=r.workspace AND d.repository=r.repository
-                \\  AND d.pr_id=r.pr_id AND d.local_id=r.current_temp_id
-                \\ WHERE r.state=0 AND r.current_temp_id IS NOT NULL;
-                \\PRAGMA user_version = 8;
-                \\COMMIT;
-            );
-        }
+        .{
+            .name = "submission_run_items",
+            .sql =
+            \\CREATE TABLE submission_run_items (
+            \\  operation_id INTEGER NOT NULL REFERENCES submission_runs(operation_id) ON DELETE CASCADE,
+            \\  ordinal INTEGER NOT NULL, temp_id INTEGER NOT NULL,
+            \\  parent_kind INTEGER NOT NULL, parent_id INTEGER,
+            \\  PRIMARY KEY (operation_id, ordinal),
+            \\  UNIQUE (operation_id, temp_id)
+            \\) WITHOUT ROWID;
+            // Legacy active runs did not record membership. Preserve their
+            // current item as the only participant that can be recovered safely.
+            \\INSERT INTO submission_run_items(operation_id, ordinal, temp_id, parent_kind, parent_id)
+            \\ SELECT r.operation_id, 0, r.current_temp_id, d.parent_kind, d.parent_id
+            \\ FROM submission_runs r JOIN drafts d
+            \\   ON d.workspace=r.workspace AND d.repository=r.repository
+            \\  AND d.pr_id=r.pr_id AND d.local_id=r.current_temp_id
+            \\ WHERE r.state=0 AND r.current_temp_id IS NOT NULL;
+        },
         // v9 (M16): crash-safe bounded retry checkpoints. Durations are stored
         // as integer milliseconds; null retry_phase means no retry checkpoint.
-        if (try self.userVersion() < 9) {
-            try self.exec(
-                \\BEGIN;
-                \\ALTER TABLE submission_runs ADD COLUMN retry_phase INTEGER;
-                \\ALTER TABLE submission_runs ADD COLUMN retry_attempt INTEGER;
-                \\ALTER TABLE submission_runs ADD COLUMN retry_reason INTEGER;
-                \\ALTER TABLE submission_runs ADD COLUMN retry_local_ms INTEGER;
-                \\ALTER TABLE submission_runs ADD COLUMN retry_server_ms INTEGER;
-                \\ALTER TABLE submission_runs ADD COLUMN retry_effective_ms INTEGER;
-                \\ALTER TABLE submission_runs ADD COLUMN retry_pending_wait INTEGER;
-                \\ALTER TABLE submission_run_items ADD COLUMN retry_reason INTEGER;
-                \\ALTER TABLE submission_run_items ADD COLUMN retry_after_ms INTEGER;
-                \\CREATE TABLE submission_retry_carryovers (
-                \\ workspace TEXT NOT NULL, repository TEXT NOT NULL, pr_id INTEGER NOT NULL,
-                \\ temp_id INTEGER NOT NULL, retry_reason INTEGER NOT NULL, retry_after_ms INTEGER NOT NULL,
-                \\ PRIMARY KEY (workspace, repository, pr_id, temp_id)
-                \\) WITHOUT ROWID;
-                \\PRAGMA user_version = 9;
-                \\COMMIT;
-            );
-        }
+        .{ .name = "submission_retries", .sql =
+        \\ALTER TABLE submission_runs ADD COLUMN retry_phase INTEGER;
+        \\ALTER TABLE submission_runs ADD COLUMN retry_attempt INTEGER;
+        \\ALTER TABLE submission_runs ADD COLUMN retry_reason INTEGER;
+        \\ALTER TABLE submission_runs ADD COLUMN retry_local_ms INTEGER;
+        \\ALTER TABLE submission_runs ADD COLUMN retry_server_ms INTEGER;
+        \\ALTER TABLE submission_runs ADD COLUMN retry_effective_ms INTEGER;
+        \\ALTER TABLE submission_runs ADD COLUMN retry_pending_wait INTEGER;
+        \\ALTER TABLE submission_run_items ADD COLUMN retry_reason INTEGER;
+        \\ALTER TABLE submission_run_items ADD COLUMN retry_after_ms INTEGER;
+        \\CREATE TABLE submission_retry_carryovers (
+        \\ workspace TEXT NOT NULL, repository TEXT NOT NULL, pr_id INTEGER NOT NULL,
+        \\ temp_id INTEGER NOT NULL, retry_reason INTEGER NOT NULL, retry_after_ms INTEGER NOT NULL,
+        \\ PRIMARY KEY (workspace, repository, pr_id, temp_id)
+        \\) WITHOUT ROWID;
+        },
         // v10: the CommentId of each Draft that a clean completion removed. A
         // stale Session in another process can still save a Reply to it.
-        if (try self.userVersion() < 10) {
-            try self.exec(
-                \\BEGIN;
-                \\CREATE TABLE posted_drafts (
-                \\  workspace TEXT NOT NULL, repository TEXT NOT NULL, pr_id INTEGER NOT NULL,
-                \\  temp_id INTEGER NOT NULL, comment_id INTEGER NOT NULL,
-                \\  PRIMARY KEY (workspace, repository, pr_id, temp_id)
-                \\) WITHOUT ROWID;
-                \\PRAGMA user_version = 10;
-                \\COMMIT;
-            );
+        .{ .name = "posted_drafts", .sql =
+        \\CREATE TABLE posted_drafts (
+        \\  workspace TEXT NOT NULL, repository TEXT NOT NULL, pr_id INTEGER NOT NULL,
+        \\  temp_id INTEGER NOT NULL, comment_id INTEGER NOT NULL,
+        \\  PRIMARY KEY (workspace, repository, pr_id, temp_id)
+        \\) WITHOUT ROWID;
+        },
+        // v11 (M22): File Read Receipts, one per ReviewIdentity and canonical
+        // path. The table is independent of every PendingReview table.
+        .{ .name = "file_read_receipts", .sql =
+        \\CREATE TABLE file_read_receipts (
+        \\  review_kind   INTEGER NOT NULL,
+        \\  workspace     TEXT NOT NULL,
+        \\  repository    TEXT NOT NULL,
+        \\  pr_id         INTEGER NOT NULL,
+        \\  repository_id INTEGER NOT NULL,
+        \\  base_ref      TEXT NOT NULL,
+        \\  source_ref    TEXT NOT NULL,
+        \\  path          TEXT NOT NULL,
+        \\  fingerprint   BLOB NOT NULL,
+        \\  PRIMARY KEY (review_kind, workspace, repository, pr_id,
+        \\               repository_id, base_ref, source_ref, path)
+        \\) WITHOUT ROWID;
+        },
+    };
+
+    comptime {
+        if (stepError(&migrations)) |message| @compileError(message);
+    }
+
+    fn migrate(self: *SqliteStore) SqliteError!void {
+        return self.migrateSteps(&migrations);
+    }
+
+    fn migrateSteps(self: *SqliteStore, comptime steps: []const Step) SqliteError!void {
+        comptime {
+            if (stepError(steps)) |message| @compileError(message);
+            for (steps[0..legacy_version], migrations[0..legacy_version]) |step, legacy| {
+                if (!std.mem.eql(u8, step.name, legacy.name))
+                    @compileError("`migrations` in src/persist/sqlite_store.zig must keep the legacy step names in order");
+            }
         }
+        // A store can hold every name below `legacy_version` when a process stopped between the last two legacy steps.
+        if (try self.tableExists("schema_steps") and try self.userVersion() >= legacy_version) {
+            for (steps) |step| {
+                if (!try self.recorded(step.name)) break;
+            } else return;
+        }
+        for (steps, 0..) |step, index| try self.migrateStep(index, step);
+    }
+
+    fn migrateStep(self: *SqliteStore, index: usize, step: Step) SqliteError!void {
+        try self.exec("BEGIN IMMEDIATE;");
+        errdefer self.exec("ROLLBACK;") catch |err| switch (err) {
+            error.Exec, error.Open, error.Prepare, error.Step, error.Reported => {},
+        };
+        try self.reconcile();
+        if (!try self.recorded(step.name)) {
+            try self.exec(step.sql);
+            try self.recordStep(step.name);
+        }
+        if (index < legacy_version and try self.userVersion() < index + 1) {
+            var buf: [40]u8 = undefined;
+            try self.exec(std.fmt.bufPrintZ(&buf, "PRAGMA user_version = {d};", .{index + 1}) catch |err| switch (err) {
+                error.NoSpaceLeft => unreachable,
+            });
+        }
+        try self.exec("COMMIT;");
+    }
+
+    /// Old builds can advance `user_version` after a partial named migration.
+    /// Version 10 can mean either table, so only versions 1 to 9 identify steps.
+    /// So a later step must never create a table named `posted_drafts` or
+    /// `file_read_receipts` again.
+    fn reconcile(self: *SqliteStore) SqliteError!void {
+        try self.exec("CREATE TABLE IF NOT EXISTS schema_steps (name TEXT PRIMARY KEY) WITHOUT ROWID;");
+        const prefix: usize = @intCast(@min(@max(try self.userVersion(), 0), 9));
+        for (migrations[0..prefix]) |step| try self.recordStep(step.name);
+        if (try self.tableExists("posted_drafts")) try self.recordStep(migrations[9].name);
+        if (try self.tableExists("file_read_receipts")) try self.recordStep(migrations[10].name);
+    }
+
+    fn recordStep(self: *SqliteStore, name: [:0]const u8) SqliteError!void {
+        var stmt: ?*c.sqlite3_stmt = null;
+        _ = try self.native(c.sqlite3_prepare_v2(self.db, "INSERT OR IGNORE INTO schema_steps(name) VALUES (?1);", -1, &stmt, null), .prepare, @src());
+        defer settled(self.native(c.sqlite3_finalize(stmt), .finalize, @src()));
+        _ = try self.native(c.sqlite3_bind_text(stmt, 1, name.ptr, @intCast(name.len), null), .bind, @src());
+        _ = try self.native(c.sqlite3_step(stmt), .step, @src());
+    }
+
+    fn tableExists(self: *SqliteStore, name: [:0]const u8) SqliteError!bool {
+        return try self.queryInt("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1;", name) != 0;
+    }
+
+    fn recorded(self: *SqliteStore, name: [:0]const u8) SqliteError!bool {
+        return try self.queryInt("SELECT count(*) FROM schema_steps WHERE name=?1;", name) != 0;
     }
 
     fn userVersion(self: *SqliteStore) SqliteError!i64 {
+        return self.queryInt("PRAGMA user_version;", null);
+    }
+
+    fn queryInt(self: *SqliteStore, sql: [:0]const u8, text: ?[:0]const u8) SqliteError!i64 {
         var stmt: ?*c.sqlite3_stmt = null;
-        if (try self.native(c.sqlite3_prepare_v2(self.db, "PRAGMA user_version;", -1, &stmt, null), .prepare, @src()) != c.SQLITE_OK)
+        if (try self.native(c.sqlite3_prepare_v2(self.db, sql, -1, &stmt, null), .prepare, @src()) != c.SQLITE_OK)
             return error.Prepare;
         defer settled(self.native(c.sqlite3_finalize(stmt), .finalize, @src()));
+        if (text) |value| _ = try self.native(c.sqlite3_bind_text(stmt, 1, value.ptr, @intCast(value.len), null), .bind, @src());
         return switch (try self.native(c.sqlite3_step(stmt), .step, @src())) {
             c.SQLITE_ROW => c.sqlite3_column_int64(stmt, 0),
             else => error.Step,
@@ -349,6 +472,75 @@ pub const SqliteStore = struct {
         .resolve_repository = resolveRepositoryImpl,
         .reserve_temp_id = reserveTempIdImpl,
     };
+
+    const file_read_vtable: FileReadStore.VTable = .{
+        .load = loadFileReadsImpl,
+        .put = putFileReadImpl,
+        .delete = deleteFileReadImpl,
+    };
+
+    fn loadFileReadsImpl(ptr: *anyopaque, allocator: std.mem.Allocator, identity: ReviewIdentity) anyerror![]FileReadReceipt {
+        const self: *SqliteStore = @ptrCast(@alignCast(ptr));
+        var stmt: ?*c.sqlite3_stmt = null;
+        if (try self.native(c.sqlite3_prepare_v2(self.db,
+            \\SELECT path, fingerprint FROM file_read_receipts
+            \\ WHERE review_kind=?1 AND workspace=?2 AND repository=?3 AND pr_id=?4
+            \\   AND repository_id=?5 AND base_ref=?6 AND source_ref=?7;
+        , -1, &stmt, null), .prepare, @src()) != c.SQLITE_OK) return error.Prepare;
+        defer settled(self.native(c.sqlite3_finalize(stmt), .finalize, @src()));
+        bindReviewIdentity(self, stmt, identity);
+        var receipts: std.ArrayList(FileReadReceipt) = .empty;
+        errdefer {
+            for (receipts.items) |receipt| allocator.free(receipt.path);
+            receipts.deinit(allocator);
+        }
+        while (true) {
+            switch (try self.native(c.sqlite3_step(stmt), .step, @src())) {
+                c.SQLITE_ROW => {
+                    // A malformed fingerprint makes its receipt absent, so the File stays unread.
+                    const blob: [*]const u8 = @ptrCast(c.sqlite3_column_blob(stmt, 1) orelse continue);
+                    if (c.sqlite3_column_bytes(stmt, 1) != 32) continue;
+                    var value: FileReviewFingerprint = .{ .bytes = undefined };
+                    @memcpy(&value.bytes, blob[0..32]);
+                    try receipts.ensureUnusedCapacity(allocator, 1);
+                    const path = (try columnTextDup(allocator, stmt, 0)) orelse continue;
+                    receipts.appendAssumeCapacity(.{ .path = path, .fingerprint = value });
+                },
+                c.SQLITE_DONE => break,
+                else => return error.Step,
+            }
+        }
+        return receipts.toOwnedSlice(allocator);
+    }
+
+    fn putFileReadImpl(ptr: *anyopaque, identity: ReviewIdentity, path: []const u8, value: FileReviewFingerprint) anyerror!void {
+        const self: *SqliteStore = @ptrCast(@alignCast(ptr));
+        var stmt: ?*c.sqlite3_stmt = null;
+        if (try self.native(c.sqlite3_prepare_v2(self.db,
+            \\INSERT OR REPLACE INTO file_read_receipts
+            \\ (review_kind, workspace, repository, pr_id, repository_id, base_ref, source_ref, path, fingerprint)
+            \\ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);
+        , -1, &stmt, null), .prepare, @src()) != c.SQLITE_OK) return error.Prepare;
+        defer settled(self.native(c.sqlite3_finalize(stmt), .finalize, @src()));
+        bindReviewIdentity(self, stmt, identity);
+        bindText(self, stmt, 8, path);
+        settled(self.native(c.sqlite3_bind_blob(stmt, 9, &value.bytes, value.bytes.len, null), .bind, @src()));
+        if (try self.native(c.sqlite3_step(stmt), .step, @src()) != c.SQLITE_DONE) return error.Step;
+    }
+
+    fn deleteFileReadImpl(ptr: *anyopaque, identity: ReviewIdentity, path: []const u8) anyerror!void {
+        const self: *SqliteStore = @ptrCast(@alignCast(ptr));
+        var stmt: ?*c.sqlite3_stmt = null;
+        if (try self.native(c.sqlite3_prepare_v2(self.db,
+            \\DELETE FROM file_read_receipts
+            \\ WHERE review_kind=?1 AND workspace=?2 AND repository=?3 AND pr_id=?4
+            \\   AND repository_id=?5 AND base_ref=?6 AND source_ref=?7 AND path=?8;
+        , -1, &stmt, null), .prepare, @src()) != c.SQLITE_OK) return error.Prepare;
+        defer settled(self.native(c.sqlite3_finalize(stmt), .finalize, @src()));
+        bindReviewIdentity(self, stmt, identity);
+        bindText(self, stmt, 8, path);
+        if (try self.native(c.sqlite3_step(stmt), .step, @src()) != c.SQLITE_DONE) return error.Step;
+    }
 
     fn resolveRepositoryImpl(ptr: *anyopaque, aliases: []const []const u8) anyerror!bbr.review.ReviewRepositoryId {
         const self: *SqliteStore = @ptrCast(@alignCast(ptr));
@@ -1548,6 +1740,30 @@ fn bindText(self: *SqliteStore, stmt: ?*c.sqlite3_stmt, idx: c_int, s: []const u
     // stays valid through the `step` that reads it, before we finalize/return.
     settled(self.native(c.sqlite3_bind_text(stmt, idx, s.ptr, @intCast(s.len), null), .bind, @src()));
 }
+/// Binds `?1` to `?7` in the column order of `file_read_receipts`. The
+/// columns of the other review kind hold zero and empty text.
+fn bindReviewIdentity(self: *SqliteStore, stmt: ?*c.sqlite3_stmt, identity: ReviewIdentity) void {
+    switch (identity) {
+        .remote => |remote| {
+            bindInt(self, stmt, 1, 0);
+            bindText(self, stmt, 2, remote.workspace);
+            bindText(self, stmt, 3, remote.repository);
+            bindInt(self, stmt, 4, @intCast(remote.pull_request_id));
+            bindInt(self, stmt, 5, 0);
+            bindText(self, stmt, 6, "");
+            bindText(self, stmt, 7, "");
+        },
+        .local => |local| {
+            bindInt(self, stmt, 1, 1);
+            bindText(self, stmt, 2, "");
+            bindText(self, stmt, 3, "");
+            bindInt(self, stmt, 4, 0);
+            bindInt(self, stmt, 5, @intCast(local.repository_id));
+            bindText(self, stmt, 6, local.base_ref);
+            bindText(self, stmt, 7, local.source_ref);
+        },
+    }
+}
 fn bindOptText(self: *SqliteStore, stmt: ?*c.sqlite3_stmt, idx: c_int, s: ?[]const u8) void {
     if (s) |v| bindText(self, stmt, idx, v) else bindNull(self, stmt, idx);
 }
@@ -2527,6 +2743,69 @@ test "SQLite carries final server guidance into a fresh Submission budget" {
     try testing.expect(retry.pending_wait);
 }
 
+/// The SQL for `from` turns a `from` database into a `from - 1` database.
+/// These entries cover only the legacy steps.
+const downgrades = [_]struct { from: i64, sql: [*:0]const u8 }{
+    .{ .from = 8, .sql = "DROP TABLE submission_run_items;" },
+    .{ .from = 9, .sql =
+    \\DROP TABLE submission_retry_carryovers;
+    \\ALTER TABLE submission_run_items DROP COLUMN retry_reason;
+    \\ALTER TABLE submission_run_items DROP COLUMN retry_after_ms;
+    \\ALTER TABLE submission_runs DROP COLUMN retry_phase;
+    \\ALTER TABLE submission_runs DROP COLUMN retry_attempt;
+    \\ALTER TABLE submission_runs DROP COLUMN retry_reason;
+    \\ALTER TABLE submission_runs DROP COLUMN retry_local_ms;
+    \\ALTER TABLE submission_runs DROP COLUMN retry_server_ms;
+    \\ALTER TABLE submission_runs DROP COLUMN retry_effective_ms;
+    \\ALTER TABLE submission_runs DROP COLUMN retry_pending_wait;
+    },
+    .{ .from = 10, .sql = "DROP TABLE posted_drafts;" },
+    .{ .from = 11, .sql = "DROP TABLE file_read_receipts;" },
+};
+
+comptime {
+    for (downgrades[1..], downgrades[0 .. downgrades.len - 1]) |d, prev| {
+        if (d.from != prev.from + 1) @compileError(std.fmt.comptimePrint(
+            "`downgrades` in src/persist/sqlite_store.zig skips version {d}",
+            .{prev.from + 1},
+        ));
+    }
+    const last = downgrades[downgrades.len - 1].from;
+    if (last != SqliteStore.legacy_version) @compileError(std.fmt.comptimePrint(
+        "add the inverse of migration {d} to `downgrades` in src/persist/sqlite_store.zig",
+        .{last + 1},
+    ));
+}
+
+/// Turns a migrated store into a `version` store for migration tests.
+/// Undoes legacy steps and deletes their names from `schema_steps`.
+/// A test that fakes a version 7 or later store uses this, not its own SQL.
+/// It keeps the tables of steps after `legacy_version`. So a test that fakes a
+/// store from before named steps uses `preTicketStore` instead.
+fn downgradeTo(sqlite: *SqliteStore, comptime version: i64) !void {
+    const oldest = downgrades[0].from - 1;
+    if (version < oldest) @compileError(std.fmt.comptimePrint(
+        "add the inverse of migration {d} to `downgrades` in src/persist/sqlite_store.zig",
+        .{oldest},
+    ));
+    const current = try sqlite.userVersion();
+    if (current != SqliteStore.legacy_version) {
+        std.debug.print(
+            "migrate ended at version {d}, not legacy_version {d}\n",
+            .{ current, SqliteStore.legacy_version },
+        );
+        return error.SchemaVersionStale;
+    }
+    var from: i64 = SqliteStore.legacy_version;
+    while (from > version) : (from -= 1) {
+        try sqlite.exec(downgrades[@intCast(from - downgrades[0].from)].sql);
+        var name_buf: [160]u8 = undefined;
+        try sqlite.exec(try std.fmt.bufPrintZ(&name_buf, "DELETE FROM schema_steps WHERE name='{s}';", .{SqliteStore.migrations[@intCast(from - 1)].name}));
+        var buf: [40]u8 = undefined;
+        try sqlite.exec(try std.fmt.bufPrintZ(&buf, "PRAGMA user_version = {d};", .{from - 1}));
+    }
+}
+
 test "v8 migration preserves every authored Draft field and lifecycle state" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -2553,19 +2832,7 @@ test "v8 migration preserves every authored Draft field and lifecycle state" {
             .body = "reply",
             .state = .outcome_unknown,
         });
-        try sqlite.exec(
-            \\DROP TABLE posted_drafts;
-            \\DROP TABLE submission_run_items;
-            \\DROP TABLE submission_retry_carryovers;
-            \\ALTER TABLE submission_runs DROP COLUMN retry_phase;
-            \\ALTER TABLE submission_runs DROP COLUMN retry_attempt;
-            \\ALTER TABLE submission_runs DROP COLUMN retry_reason;
-            \\ALTER TABLE submission_runs DROP COLUMN retry_local_ms;
-            \\ALTER TABLE submission_runs DROP COLUMN retry_server_ms;
-            \\ALTER TABLE submission_runs DROP COLUMN retry_effective_ms;
-            \\ALTER TABLE submission_runs DROP COLUMN retry_pending_wait;
-            \\PRAGMA user_version = 7;
-        );
+        try downgradeTo(&sqlite, 7);
     }
 
     var upgraded = try SqliteStore.open(path);
@@ -2582,4 +2849,328 @@ test "v8 migration preserves every authored Draft field and lifecycle state" {
     try testing.expectEqual(ApiError.ServerError, drafts[0].state.failed);
     try testing.expect(drafts[1].parent.? == .draft and drafts[1].parent.?.draft == 4);
     try testing.expect(drafts[1].state == .outcome_unknown);
+}
+
+test "M22 read SqliteStore keeps the FileReadStore contract" {
+    var sqlite = try SqliteStore.open(":memory:");
+    defer sqlite.deinit();
+    try bbr.review.file_read.expectStoreContract(sqlite.fileReadStore());
+}
+
+test "M22 read SqliteStore drops a receipt whose fingerprint is not 32 bytes" {
+    var sqlite = try SqliteStore.open(":memory:");
+    defer sqlite.deinit();
+    const review: ReviewIdentity = .{ .remote = .{ .workspace = "workspace", .repository = "repo", .pull_request_id = 7 } };
+    try sqlite.fileReadStore().put(review, "src/a.zig", .{ .bytes = @splat(3) });
+    try sqlite.exec(
+        \\INSERT INTO file_read_receipts VALUES (0, 'workspace', 'repo', 7, 0, '', '', 'src/short.zig', x'0102');
+    );
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const loaded = try sqlite.fileReadStore().load(arena.allocator(), review);
+    try testing.expectEqual(@as(usize, 1), loaded.len);
+    try testing.expectEqualStrings("src/a.zig", loaded[0].path);
+}
+
+test "M22 read a version 10 database migrates to version 11, keeps its Drafts, and reopens once" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const path = try std.fmt.allocPrintSentinel(arena.allocator(), ".zig-cache/tmp/{s}/v10.db", .{&tmp.sub_path}, 0);
+    const key = testReviewKey(61);
+    const review: ReviewIdentity = .{ .remote = key };
+
+    {
+        var sqlite = try SqliteStore.open(path);
+        defer sqlite.deinit();
+        try sqlite.store().put(key, .{ .local_id = 1, .kind = .comment, .body = "kept across v11" });
+        try downgradeTo(&sqlite, 10);
+    }
+    {
+        var upgraded = try SqliteStore.open(path);
+        defer upgraded.deinit();
+        try testing.expectEqual(@as(i64, 11), try upgraded.userVersion());
+        const drafts = try upgraded.store().load(arena.allocator(), key);
+        try testing.expectEqual(@as(usize, 1), drafts.len);
+        try testing.expectEqualStrings("kept across v11", drafts[0].body);
+        try upgraded.fileReadStore().put(review, "src/a.zig", .{ .bytes = @splat(9) });
+
+        var stmt: ?*c.sqlite3_stmt = null;
+        try testing.expectEqual(c.SQLITE_OK, c.sqlite3_prepare_v2(upgraded.db, "PRAGMA foreign_key_list(file_read_receipts);", -1, &stmt, null));
+        defer _ = c.sqlite3_finalize(stmt);
+        try testing.expectEqual(c.SQLITE_DONE, c.sqlite3_step(stmt));
+    }
+    // A second migration would fail on the existing table.
+    var reopened = try SqliteStore.open(path);
+    defer reopened.deinit();
+    try testing.expectEqual(@as(i64, 11), try reopened.userVersion());
+    const receipts = try reopened.fileReadStore().load(arena.allocator(), review);
+    try testing.expectEqual(@as(usize, 1), receipts.len);
+    try testing.expectEqual(@as(usize, 1), (try reopened.store().load(arena.allocator(), key)).len);
+}
+
+test "M22 read a version 10 store that an old M22 build migrated reaches version 11 and keeps its Drafts and receipts" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrintSentinel(testing.allocator, ".zig-cache/tmp/{s}/old-m22.db", .{&tmp.sub_path}, 0);
+    defer testing.allocator.free(path);
+    // Old M22 builds set version 10 with file_read_receipts and without posted_drafts.
+    try preTicketStore(path, 10, true);
+
+    var upgraded = try SqliteStore.open(path);
+    defer upgraded.deinit();
+    try testing.expectEqual(@as(i64, 11), try upgraded.userVersion());
+    try testing.expectEqual(@as(i64, 1), try upgraded.queryInt("SELECT count(*) FROM drafts WHERE body='legacy Draft';", null));
+    try testing.expectEqual(@as(i64, 1), try upgraded.queryInt("SELECT count(*) FROM file_read_receipts WHERE path='kept.zig';", null));
+    try upgraded.exec("INSERT INTO posted_drafts VALUES ('w', 'r', 1, 1, 7);");
+}
+
+test "M22 read SqliteStore.open sets a busy timeout so a write waits for another bbr process" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrintSentinel(testing.allocator, ".zig-cache/tmp/{s}/busy.db", .{&tmp.sub_path}, 0);
+    defer testing.allocator.free(path);
+    var sqlite = try SqliteStore.open(path);
+    defer sqlite.deinit();
+
+    var stmt: ?*c.sqlite3_stmt = null;
+    try testing.expectEqual(c.SQLITE_OK, c.sqlite3_prepare_v2(sqlite.db, "PRAGMA busy_timeout;", -1, &stmt, null));
+    defer _ = c.sqlite3_finalize(stmt);
+    try testing.expectEqual(c.SQLITE_ROW, c.sqlite3_step(stmt));
+    try testing.expectEqual(@as(i64, SqliteStore.busy_timeout_ms), c.sqlite3_column_int64(stmt, 0));
+}
+
+fn openUnmigrated(path: [:0]const u8) !SqliteStore {
+    var db: ?*c.sqlite3 = null;
+    if (c.sqlite3_open_v2(path.ptr, &db, c.SQLITE_OPEN_READWRITE, null) != c.SQLITE_OK) {
+        _ = c.sqlite3_close(db);
+        return error.Open;
+    }
+    return .{ .db = db.? };
+}
+
+test "M22 read a migration step that another process already applied is skipped" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const path = try std.fmt.allocPrintSentinel(arena.allocator(), ".zig-cache/tmp/{s}/race.db", .{&tmp.sub_path}, 0);
+    {
+        var sqlite = try SqliteStore.open(path);
+        defer sqlite.deinit();
+        try downgradeTo(&sqlite, 10);
+    }
+    var stale = try openUnmigrated(path);
+    defer stale.deinit();
+    var rival = try openUnmigrated(path);
+    defer rival.deinit();
+
+    try rival.migrateStep(10, SqliteStore.migrations[10]);
+    try stale.migrateStep(10, SqliteStore.migrations[10]);
+
+    try testing.expectEqual(@as(i64, 11), try stale.userVersion());
+    const review: ReviewIdentity = .{ .remote = testReviewKey(81) };
+    try stale.fileReadStore().put(review, "src/a.zig", .{ .bytes = @splat(8) });
+    try testing.expectEqual(@as(usize, 1), (try stale.fileReadStore().load(arena.allocator(), review)).len);
+}
+
+fn expectMigrationNames(sqlite: *SqliteStore, steps: []const SqliteStore.Step) !void {
+    try testing.expectEqual(@as(i64, @intCast(steps.len)), try sqlite.queryInt("SELECT count(*) FROM schema_steps;", null));
+    try testing.expectEqual(@as(i64, @intCast(steps.len)), try sqlite.queryInt("SELECT count(DISTINCT name) FROM schema_steps;", null));
+    for (steps) |step| {
+        var buf: [160]u8 = undefined;
+        try testing.expectEqual(@as(i64, 1), try sqlite.queryInt(try std.fmt.bufPrintZ(
+            &buf,
+            "SELECT count(*) FROM schema_steps WHERE name='{s}';",
+            .{step.name},
+        ), null));
+    }
+}
+
+fn preTicketStore(path: [:0]const u8, version: usize, old_m22: bool) !void {
+    var db: ?*c.sqlite3 = null;
+    try testing.expectEqual(c.SQLITE_OK, c.sqlite3_open_v2(path, &db, c.SQLITE_OPEN_READWRITE | c.SQLITE_OPEN_CREATE, null));
+    var sqlite: SqliteStore = .{ .db = db.? };
+    defer sqlite.deinit();
+    for (SqliteStore.migrations[0..if (old_m22) 9 else version], 0..) |step, index| {
+        try sqlite.exec(step.sql);
+        if (index == 0) try sqlite.exec(
+            \\INSERT INTO drafts(pr_id, local_id, kind, target, parent_kind, body, state_kind)
+            \\VALUES (1, 1, 0, 0, 0, 'legacy Draft', 0);
+        );
+    }
+    if (old_m22) {
+        try sqlite.exec(SqliteStore.migrations[10].sql);
+    }
+    if (version == 11 or old_m22) try sqlite.exec(
+        \\INSERT INTO file_read_receipts VALUES (0, '', '', 1, 0, '', '', 'kept.zig', zeroblob(32));
+    );
+    var buf: [40]u8 = undefined;
+    try sqlite.exec(try std.fmt.bufPrintZ(&buf, "PRAGMA user_version = {d};", .{version}));
+}
+
+test "M22 read named steps from two branches both run and keep earlier Drafts" {
+    var sqlite = try SqliteStore.open(":memory:");
+    defer sqlite.deinit();
+    const key = testReviewKey(91);
+    try sqlite.store().put(key, .{ .local_id = 1, .kind = .comment, .body = "before the branches" });
+    const branch_a = [_]SqliteStore.Step{.{ .name = "branch_a", .sql = "CREATE TABLE branch_a (x INTEGER);" }};
+    const branch_b = [_]SqliteStore.Step{.{ .name = "branch_b", .sql = "CREATE TABLE branch_b (x INTEGER);" }};
+    try sqlite.migrateSteps(&(SqliteStore.migrations ++ branch_a));
+    try sqlite.migrateSteps(&(SqliteStore.migrations ++ branch_b ++ branch_a));
+    try sqlite.exec("INSERT INTO branch_a VALUES (1); INSERT INTO branch_b VALUES (2);");
+    try testing.expectEqual(@as(i64, 1), try sqlite.queryInt("SELECT x FROM branch_a;", null));
+    try testing.expectEqual(@as(i64, 2), try sqlite.queryInt("SELECT x FROM branch_b;", null));
+    try expectMigrationNames(&sqlite, &(SqliteStore.migrations ++ branch_b ++ branch_a));
+    try testing.expectEqual(@as(i64, 2), try sqlite.queryInt("SELECT count(*) FROM schema_steps WHERE name IN ('branch_a', 'branch_b');", null));
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const drafts = try sqlite.store().load(arena.allocator(), key);
+    try testing.expectEqual(@as(usize, 1), drafts.len);
+    try testing.expectEqualStrings("before the branches", drafts[0].body);
+}
+
+test "M22 read pre-ticket versions and the old M22 shape record every name and keep their rows" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for (0..13) |fixture| {
+        const old_m22 = fixture == 12;
+        const version = if (old_m22) 10 else fixture;
+        const path = try std.fmt.allocPrintSentinel(testing.allocator, ".zig-cache/tmp/{s}/legacy-{d}.db", .{ &tmp.sub_path, fixture }, 0);
+        defer testing.allocator.free(path);
+        try preTicketStore(path, version, old_m22);
+        var sqlite = try SqliteStore.open(path);
+        defer sqlite.deinit();
+        try expectMigrationNames(&sqlite, &SqliteStore.migrations);
+        try testing.expectEqual(@as(i64, 11), try sqlite.userVersion());
+        try testing.expectEqual(@as(i64, if (version > 0) 1 else 0), try sqlite.queryInt("SELECT count(*) FROM drafts WHERE body='legacy Draft';", null));
+        try testing.expectEqual(@as(i64, if (version == 11 or old_m22) 1 else 0), try sqlite.queryInt("SELECT count(*) FROM file_read_receipts WHERE path='kept.zig' AND fingerprint=zeroblob(32);", null));
+        try testing.expectEqual(@as(i64, 1), try sqlite.queryInt("SELECT integrity_check='ok' FROM pragma_integrity_check;", null));
+    }
+}
+
+test "M22 read two connections reconcile a pre-ticket store and skip every applied step" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrintSentinel(testing.allocator, ".zig-cache/tmp/{s}/legacy-race.db", .{&tmp.sub_path}, 0);
+    defer testing.allocator.free(path);
+    try preTicketStore(path, 7, false);
+    var stale = try openUnmigrated(path);
+    defer stale.deinit();
+    var rival = try openUnmigrated(path);
+    defer rival.deinit();
+    for (SqliteStore.migrations, 0..) |step, index| try rival.migrateStep(index, step);
+    for (SqliteStore.migrations, 0..) |step, index| try stale.migrateStep(index, step);
+    try expectMigrationNames(&stale, &SqliteStore.migrations);
+    try testing.expectEqual(@as(i64, 1), try stale.queryInt("SELECT count(*) FROM drafts WHERE body='legacy Draft';", null));
+}
+
+test "M22 read reconcile finds legacy steps applied after schema_steps was created" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrintSentinel(testing.allocator, ".zig-cache/tmp/{s}/old-build.db", .{&tmp.sub_path}, 0);
+    defer testing.allocator.free(path);
+    try preTicketStore(path, 0, false);
+    {
+        var sqlite = try openUnmigrated(path);
+        defer sqlite.deinit();
+        try sqlite.exec("CREATE TABLE schema_steps (name TEXT PRIMARY KEY) WITHOUT ROWID;");
+    }
+    try preTicketStore(path, 10, false);
+    var sqlite = try SqliteStore.open(path);
+    defer sqlite.deinit();
+    try expectMigrationNames(&sqlite, &SqliteStore.migrations);
+    try testing.expectEqual(@as(i64, 1), try sqlite.queryInt("SELECT count(*) FROM drafts WHERE body='legacy Draft';", null));
+}
+
+test "M22 read a named step after the legacy steps leaves user_version at 11" {
+    var sqlite = try SqliteStore.open(":memory:");
+    defer sqlite.deinit();
+    try sqlite.migrateSteps(&(SqliteStore.migrations ++ [_]SqliteStore.Step{
+        .{ .name = "after_legacy", .sql = "CREATE TABLE after_legacy (x INTEGER);" },
+    }));
+    try testing.expectEqual(@as(i64, 11), try sqlite.userVersion());
+    try testing.expectEqual(@as(i64, 1), try sqlite.queryInt("SELECT count(*) FROM schema_steps WHERE name='after_legacy';", null));
+}
+
+test "M22 read a store with every name below the legacy version finishes the version" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrintSentinel(testing.allocator, ".zig-cache/tmp/{s}/stopped.db", .{&tmp.sub_path}, 0);
+    defer testing.allocator.free(path);
+    {
+        var stopped = try SqliteStore.open(path);
+        defer stopped.deinit();
+        try stopped.exec("PRAGMA user_version = 10;");
+    }
+    var sqlite = try SqliteStore.open(path);
+    defer sqlite.deinit();
+    try testing.expectEqual(@as(i64, SqliteStore.legacy_version), try sqlite.userVersion());
+    try expectMigrationNames(&sqlite, &SqliteStore.migrations);
+}
+
+test "M22 read a store with every name opens without a write lock" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrintSentinel(testing.allocator, ".zig-cache/tmp/{s}/fast.db", .{&tmp.sub_path}, 0);
+    defer testing.allocator.free(path);
+    var owner = try SqliteStore.open(path);
+    defer owner.deinit();
+    try owner.exec("BEGIN IMMEDIATE;");
+    var reader = try SqliteStore.open(path);
+    defer reader.deinit();
+    try expectMigrationNames(&reader, &SqliteStore.migrations);
+    try owner.exec("ROLLBACK;");
+}
+
+test "M22 read steps reject invalid names lists and migration-owned SQL at comptime" {
+    comptime {
+        @setEvalBranchQuota(1_000_000);
+        var empty = SqliteStore.migrations;
+        empty[10].name = "";
+        if (SqliteStore.stepError(&empty) == null) @compileError("accepted an empty step name");
+        var repeated = SqliteStore.migrations;
+        repeated[10].name = repeated[0].name;
+        if (SqliteStore.stepError(&repeated) == null) @compileError("accepted a repeated step name");
+        var invalid = SqliteStore.migrations;
+        invalid[10].name = "not-a-name";
+        if (SqliteStore.stepError(&invalid) == null) @compileError("accepted an invalid step name");
+        if (SqliteStore.stepError(SqliteStore.migrations[0..10]) == null) @compileError("accepted too few legacy steps");
+        var old_version = SqliteStore.migrations;
+        old_version[10].sql = "PRAGMA user_version = 4;";
+        if (SqliteStore.stepError(&old_version) == null) @compileError("accepted the old version write");
+        var old_commit = SqliteStore.migrations;
+        old_commit[10].sql = "COMMIT;";
+        if (SqliteStore.stepError(&old_commit) == null) @compileError("accepted the old transaction end");
+        var mixed_case = SqliteStore.migrations;
+        for (.{ "pragma UsEr_VeRsIoN = 4;", "cOmMiT;" }) |sql| {
+            mixed_case[10].sql = sql;
+            if (SqliteStore.stepError(&mixed_case) == null) @compileError("accepted mixed-case migration-owned SQL");
+        }
+        var word_boundaries = SqliteStore.migrations;
+        word_boundaries[10].sql = "CREATE TABLE begin_steps (commit_id INTEGER, user_version_hint INTEGER);";
+        if (SqliteStore.stepError(&word_boundaries) != null) @compileError("rejected identifiers with reserved word prefixes");
+        var quoted = SqliteStore.migrations;
+        for (.{
+            "CREATE TRIGGER added AFTER INSERT ON drafts BEGIN SELECT 1; END;",
+            "SELECT 'commit', 'it''s user_version';",
+            "SELECT \"commit\", \"a\"\"user_version\" FROM drafts;",
+            "-- commit user_version\nSELECT 1;",
+            "/* COMMIT user_version */ SELECT 1;",
+        }) |sql| {
+            quoted[10].sql = sql;
+            if (SqliteStore.stepError(&quoted) != null) @compileError("rejected a trigger, literal, quoted identifier, or comment");
+        }
+        for (.{
+            "SELECT 'safe'; COMMIT;",
+            "SELECT \"safe\"; PRAGMA user_version = 4;",
+            "-- safe\nCOMMIT;",
+            "/* safe */ PRAGMA user_version = 4;",
+        }) |sql| {
+            quoted[10].sql = sql;
+            if (SqliteStore.stepError(&quoted) == null) @compileError("ignored migration-owned SQL after a quote or comment");
+        }
+        if (SqliteStore.stepError(&SqliteStore.migrations) != null) @compileError("rejected migrations");
+    }
 }

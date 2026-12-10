@@ -6,6 +6,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import check_task_spawns as checker
+from zig_fixture import fragment_sources
 
 # The page spawn of listPagesConcurrent at commit 2c8dbf0. Every page task got the
 # coordinator's Client and so the boundary's slot.
@@ -19,7 +20,8 @@ class TaskSpawnCheckTest(unittest.TestCase):
             source = root / path
             source.parent.mkdir(parents=True)
             source.write_text(text)
-            return list(checker.violations(root))
+            with fragment_sources(root):
+                return list(checker.violations(root))
 
     def test_the_old_page_spawn_is_rejected(self):
         found = self.check("fn list(self: Client) void {\n" + OLD_PAGE_SPAWN + "\n}\n")
