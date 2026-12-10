@@ -93,10 +93,12 @@ Each parser revision then equals the bbr manifest `.commit` of that Grammar.
 
 Use real PullRequests if you have them.
 Open one with `bbr` and its normal Credential.
-Otherwise, make a LocalReview from public files:
+Otherwise, make a LocalReview from public files.
+Run these commands in the shell of step 1, because they use `$BBR`.
 
 ```sh
-mkdir -p "$TMPDIR/m27-review" && cd "$TMPDIR/m27-review" && git init -q
+cd "$(mktemp -d)" || exit
+git init -q
 git commit -q --allow-empty -m base
 # Copy one real File for each Grammar into this directory.
 # Use real code from public repositories, not a toy sample.
