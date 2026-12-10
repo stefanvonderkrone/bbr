@@ -113,3 +113,11 @@ Each gets its own ticket later.
 
 Checks after the fixes: `zig build test`, `zig fmt --check build.zig src tests`, and `python3 tools/check_agent_docs.py` all exit 0.
 The Zig commands ran with HOME and XDG directories under `$TMPDIR`, no `BITBUCKET_*` variables, and proxies at 127.0.0.1:9.
+
+### After the merge of the agent text audit
+
+The agent text audit on main deleted the glossaries, `CODING_STANDARDS.md`, `docs/rules/`, and `docs/code-navigation.md`.
+The merge accepts each delete, so the links and paths above are a record only.
+The M22 facts that no test or check holds are now doc comments next to their code.
+They are on `SqliteStore.migrations`, `reconcile`, `downgradeTo`, `FileReadStore.put`, and the `unread` field of the File Tree `Node`.
+The README text and ADR 0018 did not change.
