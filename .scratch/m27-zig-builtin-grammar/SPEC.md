@@ -355,15 +355,22 @@ The classification also applies to UserGrammars, because they share `Capture.ini
 
 ### Precedence
 
-nvim-treesitter and bbr both give a later pattern precedence over an earlier pattern.
+bbr follows `vim/treesitter/highlighter.lua` in Neovim.
+Neovim sets one highlight for each capture in the order of `iter_captures`.
+At equal priority in one tree, the highlight that Neovim sets later wins.
 Ticket 02 adds pattern priority from `#set! priority N`.
-The default priority is 100, so the M13 queries keep their current precedence.
+The default priority is 100.
 `higherPrecedence` in `tree_sitter_highlighter.zig` compares in this order:
 
 1. The higher priority wins.
 2. The deeper Injection layer wins. The host layer has depth 0.
-3. The later pattern wins.
-4. The later match order wins.
+3. The capture whose node starts later wins.
+4. At the same start, the smaller node wins. So a child node wins over its parent.
+5. On the same node, the later pattern wins.
+6. The later match order wins.
+
+Rules 3 and 4 come from ticket 17.
+Before it, the later pattern won also when it captured the parent node.
 
 The new supported predicates and the priority also apply to UserGrammar queries.
 
