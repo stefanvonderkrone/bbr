@@ -37,7 +37,7 @@ Reads run free. Writes need approval unless the user ordered the write. The writ
 
 ## PullRequest Comment loop
 
-Without `--pull-request-id`, the Comment verbs use the AdjacentPullRequest, the one open PullRequest of the current Branch. For another PullRequest, or when the lookup fails, add `--repository REPO --pull-request-id 42`. Replace `REPO`, `42`, and `43` with real values. Drop the second `--pull-request` for one PullRequest. Replace `7` with a Comment id from the list. Resolve takes a Thread root, which has no `reply #N` in its header. `--state-filter` cannot combine with `--query`, `--limit`, `--page`, or `--no-follow`.
+Without `--pull-request-id`, the Comment verbs use the AdjacentPullRequest, the one open PullRequest of the current Branch. For another PullRequest, or when the lookup fails, add `--repository REPO --pull-request-id 42`. Replace `REPO`, `42`, and `43` with real values. Drop the second `--pull-request` for one PullRequest. Replace `7` with a Comment id from the list. Resolve takes a Thread root, which has no `reply #N` in its header. In `list-comments`, `--state-filter` cannot combine with `--query`, `--limit`, `--page`, or `--no-follow`.
 
 ```sh
 # Read the unresolved Threads, with each Comment body
