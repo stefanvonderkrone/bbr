@@ -314,6 +314,8 @@ A Directory row is bold while any File below it is unread, also when the Directo
 To mark the focused File read, press `m` on a File row in the Sidebar or in the DiffPane.
 Press `m` on a read File to make it unread again. The Action name for `[keymap]` is `toggle_file_read`.
 A File stays read across `R`, a PullRequest switch, and a restart while its File Review Fingerprint stays the same.
+Receipts belong to one PullRequest, or to one BaseRef and SourceRef pair in local review.
+So another Branch at the same commit starts with every File unread.
 The fingerprint covers the old and new paths, the change kind, and the Hunk Lines.
 So a rename makes the File unread, also when its Lines stay the same.
 A change in Hunk line numbers alone keeps the File read. A changed File becomes bold again.
