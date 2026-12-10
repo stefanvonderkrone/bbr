@@ -82,7 +82,8 @@ pub const TreeSitterHighlighter = struct {
     /// `allocator` must be thread-safe, because highlight workers prepare BuiltInGrammars with it.
     /// `diagnostic_handle` records a failed BuiltInGrammar preparation and is the default for a highlight request without a Sink.
     pub fn init(allocator: Allocator, io: std.Io, registry: ?*user_grammar.Registry, diagnostic_handle: diagnostics.Handle) TreeSitterHighlighter {
-        return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle } };
+        // Highlight workers record through this handle, so it must not share the evidence slot of the caller's thread.
+        return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null) } };
     }
 
     pub fn deinit(self: *TreeSitterHighlighter) void {
