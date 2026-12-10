@@ -7,7 +7,7 @@ The feature set of **bbr**, grouped by area and tagged with the milestone that d
 
 ## Navigation & PR management
 - [x] **Open PR by id** — load a PullRequest from the workspace by integer id. `M0`
-- [x] **Open PR by URL** — parse a `bitbucket.org/check24/<repo>/pull-requests/<id>` link. `M4`
+- [x] **Open PR by URL** — parse a `bitbucket.org/<workspace>/<repo>/pull-requests/<id>` link. `M4`
 - [x] **Auto-detect PR from CWD** — on launch, read the git branch + remote and open the matching open PR; no-PR chooser / pre-filtered picker otherwise. `M4`
 - [x] **PR Picker** — fuzzy-find a PullRequest by id or title (zf) and switch. `M4`
 - [x] **Epoch isolation** — switching PRs / files rejects stale Session and File Enrichment results. Started Candidate Session branches still finish. `M4` (Session) · `M9`/`M13` (File Enrichment)
@@ -24,15 +24,15 @@ The feature set of **bbr**, grouped by area and tagged with the milestone that d
 - [x] **Jump-to-file** — motion to scroll the pane to a File's header. `M8`
 - [ ] **Durable File read state** — unread Files are bold; locally persisted read Files return to unread when their reviewed content changes. `M22`
 - [x] **Syntax highlighting** — tree-sitter foreground over diff background. `M13`
-- [ ] **Binary and removed-file completeness** — safe placeholders and old-side whole-file splice. `M17`
-- [ ] **User-installed Grammars** — managed, validated tree-sitter Grammars and match rules. `M17`
+- [x] **Binary and removed-file completeness** — safe placeholders and old-side whole-file splice. `M17`
+- [x] **User-installed Grammars** — managed, validated tree-sitter Grammars and match rules. `M17`
 
 ## Comments (read)
 - [x] **View Threads** — root comments + replies, inline on the diff. `M3`
 - [x] **View PR-level comments** — unanchored comments. `M3`
 - [x] **Render suggestions** — show ```suggestion``` blocks distinctly. `M3`
 - [x] **Resolved toggle** — reveal whole resolved Threads (comment + replies). `M3`
-- [ ] **Collapsed resolved/outdated indicators** — independently expand and collapse hidden context. `M15`
+- [x] **Collapsed resolved/outdated indicators** — independently expand and collapse hidden context. `M15`
 
 ## Comment anchoring
 - [x] **Anchor state** — render comments as current / moved / outdated. `M3` (remote) · `M14` (local)
@@ -43,9 +43,9 @@ The feature set of **bbr**, grouped by area and tagged with the milestone that d
 - [x] **Basic motions** — arrows + `j`/`k`, `ctrl-d`/`ctrl-u`, `gg`/`G`. `M2`
 - [x] **Full vim motions** — `zz` and numeric Count (`5j`), complete set. `M11`
 - [x] **Configurable Keymap** — bindings from config; drives the help overlay. `M11`/`M12`
-- [ ] **Yank source text** — OSC 52 clipboard copy for current/selected diff lines. `M15`
-- [ ] **Search current Buffer** — `/` incremental smart-case search with highlighted matches and `n`/`N` traversal. `M21`
-- [ ] **Search changed Files** — fuzzy Review Search Overlay with streamed occurrences, contextual preview, and jump-to-match. `M21`
+- [x] **Yank source text** — OSC 52 clipboard copy for current/selected diff lines. `M15`
+- [x] **Search current Buffer** — `/` incremental smart-case search with highlighted matches and `n`/`N` traversal. `M21`
+- [x] **Search changed Files** — fuzzy Review Search Overlay with streamed occurrences, contextual preview, and jump-to-match. `M21`
 
 ## Pending Review (write)
 - [x] **Draft top-level comment** `M6`
@@ -80,8 +80,8 @@ The feature set of **bbr**, grouped by area and tagged with the milestone that d
 - [x] **Themes** — built-in Catppuccin / Gruvbox / Solarized + plain light/dark. `M12`
 - [x] **Command Palette** — `ctrl-p` in a Pane lists curated commands by title and description, greys unavailable commands, and runs the chosen one.
 - [x] **Theme Overlay** — preview each built-in Theme live from the Command Palette, and save the chosen Theme to config.toml.
-- [ ] **Credential login and logout** — `bbr auth` manages one validated Bitbucket Credential in an XDG auth file; complete environment credentials remain available for automation. `M26`
-- [ ] **Markdown comment bodies and long-body folding** `M15`
+- [x] **Credential login and logout** — `bbr auth` manages one validated Bitbucket Credential in an XDG auth file; complete environment credentials remain available for automation. `M26`
+- [x] **Markdown comment bodies and long-body folding** `M15`
 - [x] **External editor handoff** `M16`
 - [x] **Shell completions**. `bbr completion (bash|zsh|fish)` prints verbs, flags, and Profile names. `PR #7`
 
