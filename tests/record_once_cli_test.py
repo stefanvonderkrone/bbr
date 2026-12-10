@@ -30,11 +30,18 @@ cases = (
     (["auth", "status"], dict(credentials, https_proxy="socks5://record-once.invalid"), b"bbr: status failed: transport (InvalidProxyConfiguration)\n", "auth", "InvalidProxyConfiguration"),
 )
 # Bad usage and a closed live-check switch fail the command before any request.
-cases += (
+# The bad-usage cases have a Credential, because the main CLI resolves it before it parses the arguments.
+# A closed switch refuses before the Credential, so those cases have none.
+usage_cases = (
     (["record-once", "record-once-id"], credentials, b"usage:\n  bbr ", "arguments", "InvalidCharacter"),
     (["check-acquisition", "record-once", "7", "record-once-id"], dict(credentials, BBR_ALLOW_LIVE_ACQUISITION_GATE="1"), b"usage:\n  bbr ", "arguments", "InvalidCharacter"),
-    (["check-mutation", "record-once", "7"], credentials, b"bbr: refusing destructive check without BBR_ALLOW_LIVE_MUTATION=1\n", "arguments", "LiveGateClosed"),
 )
+gate_cases = (
+    (["check-acquisition", "record-once", "7"], {}, b"bbr: refusing live acquisition gate without BBR_ALLOW_LIVE_ACQUISITION_GATE=1\n", "arguments", "LiveGateClosed"),
+    (["check-mutation", "record-once", "7"], {}, b"bbr: refusing destructive check without BBR_ALLOW_LIVE_MUTATION=1\n", "arguments", "LiveGateClosed"),
+    (["check-verdict", "record-once", "7"], {}, b"bbr: refusing destructive check without BBR_ALLOW_LIVE_MUTATION=1\n", "arguments", "LiveGateClosed"),
+)
+cases += usage_cases + gate_cases
 # A proxy on a closed local port refuses the connection, so the transport fails without network access.
 with socket.socket() as probe:
     probe.bind(("127.0.0.1", 0))
@@ -85,6 +92,11 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
 
     for case in cases:
         check(*case)
+    # A request would fail and add its own record. One record with the refusing phase shows that none ran.
+    for case in usage_cases:
+        check(*case, evidence=" phase=decode ")
+    for case in gate_cases:
+        check(*case, evidence=" phase=validate ")
     for args, extra, _, operation, cause in cases:
         before = logs(env)
         with config.open("rb") as refused_stderr:

@@ -77,8 +77,8 @@ zig build run -- local [base-ref] [source-ref]  # committed local review (no cre
 Credential. The `check*` commands are explicit local opt-ins and are never part of `test`.
 The remote checks use a stored Profile, `--profile <name>`, `BBR_PROFILE`, or the Credential
 environment variables. The `BBR_ALLOW_*` variable of a command is its gate. Without it, the command
-refuses to run and exits with status 1. A bad argument prints the usage text and also exits with
-status 1, as every other bbr failure does. Run a destructive check
+refuses to run before it reads a Credential, and exits with status 1. After the Credential resolves,
+a bad argument prints the usage text and exits with status 1. Run a destructive check
 only on a disposable PullRequest. `check-verdict` refuses a PullRequest that the Authenticated
 Account opened. Before running `check-verdict`, record the initial Reviewer Verdict.
 The check changes the verdict and tries to restore the initial verdict, also after a failure.

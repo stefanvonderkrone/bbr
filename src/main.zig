@@ -144,6 +144,9 @@ fn runMain(init: std.process.Init, snapshot: bbr.config_source.Snapshot, diagnos
             exitFailure(diagnostic.forContext(.arguments, .{}), error.UnknownCommand, @src());
         }
         if (std.mem.eql(u8, f, "completion")) return completion_cli.run(init, gpa, &rest, diagnostic.forContext(.completion, .{}));
+        // A live check refuses before it resolves a Credential, so a missing switch fails the same way with or without one.
+        if (std.mem.eql(u8, f, "check-acquisition")) try requireGate(init, diagnostic, "BBR_ALLOW_LIVE_ACQUISITION_GATE", "live acquisition gate", @src());
+        if (std.mem.eql(u8, f, "check-mutation") or std.mem.eql(u8, f, "check-verdict")) try requireGate(init, diagnostic, "BBR_ALLOW_LIVE_MUTATION", "destructive check", @src());
         if (std.mem.eql(u8, f, "check-blobs")) {
             var blob_owned = auth.resolve(gpa, init.io, init.environ_map, flag_profile) catch |err| {
                 _ = diagnostic.forContext(.auth, .{}).failure(.read, .{ .zig = err }, @src());
@@ -593,7 +596,6 @@ fn checkRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.
 }
 
 fn checkAcquisitionRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    try requireGate(init, diagnostic, "BBR_ALLOW_LIVE_ACQUISITION_GATE", "live acquisition gate", @src());
     const repo = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
     var ids: std.ArrayList(u64) = .empty;
     defer ids.deinit(gpa);
@@ -658,7 +660,6 @@ fn runAcquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bb
 }
 
 fn checkMutationRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    try requireGate(init, diagnostic, "BBR_ALLOW_LIVE_MUTATION", "destructive check", @src());
     const repo = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
     const pull_request_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(init.io, diagnostic, err, @src());
     if (it.next() != null) return invalidUsage(init.io, diagnostic, error.UnexpectedArgument, @src());
@@ -694,7 +695,6 @@ fn checkMutationRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bi
 }
 
 fn checkVerdictRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    try requireGate(init, diagnostic, "BBR_ALLOW_LIVE_MUTATION", "destructive check", @src());
     const repo = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
     const pull_request_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(init.io, diagnostic, err, @src());
     if (it.next() != null) return invalidUsage(init.io, diagnostic, error.UnexpectedArgument, @src());
