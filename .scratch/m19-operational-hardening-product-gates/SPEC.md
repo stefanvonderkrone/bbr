@@ -117,7 +117,7 @@ The implementation uses existing high-level seams. Presentation owns Reviewer Ve
 - Internal acquisition completions never publish state. The current replacement intent admits or rejects the complete Candidate Session. Successful publication advances the Session Epoch once.
 - `HttpClient` permits concurrent sends up to the caller's bound. The production adapter shares one guarded connection pool.
 - `FakeHttpClient` supports request-keyed responses, locked active and maximum request counts, and test-controlled completion order. Existing call-order scripts remain only for sequential tests.
-- The opt-in benchmark alternates ten sequential and ten bounded complete loads for representative PullRequests 1856 and 1726. It records median latency, connection count, failures, and 429 responses without Credential data.
+- The opt-in benchmark alternates ten sequential and ten bounded complete loads for representative PullRequests 7 and 42. It records median latency, connection count, failures, and 429 responses without Credential data.
 - Bounded loading merges only if it reduces median latency by at least 30 percent on both PullRequests, uses at most two connections, and produces no failure or 429 response. A failed gate leaves production sequential and removes dormant fan-out code.
 - Bitbucket defines `ReviewerVerdict` as Approved, Changes Requested, or No Verdict. The Bitbucket context translates Atlassian participant data and does not expose the wire shape to Presentation.
 - PullRequest acquisition includes PullRequest state, PullRequest Author UUID, and enough translated reviewer data to derive the Authenticated Account's current Reviewer Verdict.

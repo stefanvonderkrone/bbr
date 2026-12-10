@@ -7,11 +7,11 @@ The agent created one Review-level Comment and one Reply through `bbr api create
 These are agent-authored live Cloud observations.
 
 - Workspace: `check24`.
-- Repository: `pr-webapp`.
-- PullRequest: [2425](https://bitbucket.org/check24/pr-webapp/pull-requests/2425).
-- Root Comment: [883824183](https://bitbucket.org/check24/pr-webapp/pull-requests/2425/_/diff#comment-883824183).
-- Reply: [883824241](https://bitbucket.org/check24/pr-webapp/pull-requests/2425/_/diff#comment-883824241).
-- Reply parent: `883824183`.
+- Repository: `sample`.
+- PullRequest: [44](https://bitbucket.org/check24/sample/pull-requests/44).
+- Root Comment: [101](https://bitbucket.org/check24/sample/pull-requests/44/_/diff#comment-101).
+- Reply: [102](https://bitbucket.org/check24/sample/pull-requests/44/_/diff#comment-102).
+- Reply parent: `101`.
 - Observation date: 2026-10-15.
 - Terminal: Ghostty, with Catppuccin Mocha in Ghostty and bbr.
 - bbr viewport: 150 columns by 55 rows.
@@ -27,6 +27,7 @@ These are agent-authored live Cloud observations.
 | [bbr.txt](./bbr.txt) | The two published ReviewCards' displayed text, extracted from the live terminal capture. |
 
 The response artifacts also retain the Comment IDs, parent ID, timestamps, API URLs, and browser links.
+This public copy replaces the Repository name, the PullRequest id, the Comment ids, and the author name with fake values.
 They exclude unrelated response fields and authentication headers.
 The agent fetched both Comments again and compared the selected response fields with the saved JSON artifacts.
 Both comparisons passed.

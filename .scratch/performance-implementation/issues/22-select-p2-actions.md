@@ -12,7 +12,7 @@ Which P2 experiments have enough profile evidence after P0 and accepted P1 work,
 
 The post-P1 ReleaseFast benchmarks measured 12,578,375 ns for 100 KiB JavaScript Highlighting, 913,664,208 ns for 2 MiB JavaScript Highlighting, 4,171,000 ns for a wrapped 50,000-row Presentation Frame, and 2,327,583 ns for painting 1,000 rows. Checksums stayed stable. Paint made no allocations and remained instruction-throughput-bound.
 
-The read-only live acquisition profile used the existing bounded two-request pool. PullRequest 1856 fell from 2,546 ms sequential to 1,758 ms bounded, a 30% reduction. PullRequest 1726 fell from 2,315 ms to 1,389 ms, a 40% reduction. Both runs used at most two connections and reported no failures or rate limits.
+The read-only live acquisition profile used the existing bounded two-request pool. PullRequest 7 fell from 2,546 ms sequential to 1,758 ms bounded, a 30% reduction. PullRequest 42 fell from 2,315 ms to 1,389 ms, a 40% reduction. Both runs used at most two connections and reported no failures or rate limits.
 
 ## Answer
 
