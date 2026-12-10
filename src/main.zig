@@ -129,10 +129,7 @@ fn runMain(init: std.process.Init, snapshot: bbr.config_source.Snapshot, diagnos
         }
         if (std.mem.eql(u8, f, "local")) return localRun(init, gpa, &rest, snapshot, diagnostic.forContext(.session_load, .{}));
         if (std.mem.eql(u8, f, "external-edit-smoke")) {
-            if (!std.mem.eql(u8, init.environ_map.get("BBR_ALLOW_PTY_SMOKE") orelse "", "1")) {
-                std.debug.print("bbr: refusing PTY smoke without BBR_ALLOW_PTY_SMOKE=1\n", .{});
-                return;
-            }
+            try requireGate(init, diagnostic, "BBR_ALLOW_PTY_SMOKE", "PTY smoke", @src());
             try app.externalEditSmoke(init.io, gpa, init.environ_map);
             std.debug.print("ok: External Edit PTY handoff, redraw, and recreated input verified\n", .{});
             return;
@@ -198,7 +195,7 @@ fn runMain(init: std.process.Init, snapshot: bbr.config_source.Snapshot, diagnos
         if (looksLikeUrl(f)) {
             input = .{ .url = f };
         } else if (rest.next()) |second| {
-            input = .{ .repo_slug = f, .id = std.fmt.parseInt(u64, second, 10) catch |err| return invalidUsage(diagnostic, err, @src()) };
+            input = .{ .repo_slug = f, .id = std.fmt.parseInt(u64, second, 10) catch |err| return invalidUsage(init.io, diagnostic, err, @src()) };
         } else {
             input = .{ .repo_slug = f };
         }
@@ -231,7 +228,7 @@ fn grammarCommand(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, d
     var interactive_digest: ?[32]u8 = null;
     if (needs_confirmation) {
         const path_index: usize = if (std.mem.eql(u8, args.items[0], "update")) 2 else 1;
-        if (args.items.len <= path_index) return invalidUsage(diagnostic, error.MissingRequired, @src());
+        if (args.items.len <= path_index) return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
         var previewed_digest: [32]u8 = undefined;
         try bbr.stdout.write(init.io, writeTrustQuestion, .{ gpa, init.io, args.items[path_index], &previewed_digest, diagnostic });
         var buffer: [16]u8 = undefined;
@@ -354,7 +351,7 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
 fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapshot: bbr.config_source.Snapshot, diagnostic: bbr.diagnostics.Handle) anyerror!void {
     const base_input = it.next();
     const source_input = it.next();
-    if (it.next() != null) return invalidUsage(diagnostic, error.UnexpectedArgument, @src());
+    if (it.next() != null) return invalidUsage(init.io, diagnostic, error.UnexpectedArgument, @src());
 
     var loaded = config.loadSnapshot(gpa, snapshot) catch |err| return configLoadFailed(init.io, diagnostic, err, @src());
     defer loaded.deinit(gpa);
@@ -519,8 +516,8 @@ fn looksLikeUrl(s: []const u8) bool {
 }
 
 fn rawComments(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const pr_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
+    const repo = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
+    const pr_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(init.io, diagnostic, err, @src());
 
     var client = bbr.http.StdHttpClient.init(gpa, init.io);
     defer client.deinit();
@@ -533,9 +530,9 @@ fn rawComments(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbuck
 }
 
 fn rawComment(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const pr_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
-    const cid = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
+    const repo = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
+    const pr_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(init.io, diagnostic, err, @src());
+    const cid = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(init.io, diagnostic, err, @src());
 
     var client = bbr.http.StdHttpClient.init(gpa, init.io);
     defer client.deinit();
@@ -548,8 +545,8 @@ fn rawComment(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucke
 }
 
 fn checkRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
+    const repo = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
+    const id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(init.io, diagnostic, err, @src());
 
     var client = bbr.http.StdHttpClient.init(gpa, init.io);
     defer client.deinit();
@@ -596,18 +593,15 @@ fn checkRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.
 }
 
 fn checkAcquisitionRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    if (!std.mem.eql(u8, init.environ_map.get("BBR_ALLOW_LIVE_ACQUISITION_GATE") orelse "", "1")) {
-        std.debug.print("bbr: refusing live acquisition gate without BBR_ALLOW_LIVE_ACQUISITION_GATE=1\n", .{});
-        return;
-    }
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
+    try requireGate(init, diagnostic, "BBR_ALLOW_LIVE_ACQUISITION_GATE", "live acquisition gate", @src());
+    const repo = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
     var ids: std.ArrayList(u64) = .empty;
     defer ids.deinit(gpa);
     while (it.next()) |id_arg| {
-        const id = std.fmt.parseInt(u64, id_arg, 10) catch |err| return invalidUsage(diagnostic, err, @src());
+        const id = std.fmt.parseInt(u64, id_arg, 10) catch |err| return invalidUsage(init.io, diagnostic, err, @src());
         try ids.append(gpa, id);
     }
-    if (ids.items.len == 0) return invalidUsage(diagnostic, error.MissingRequired, @src());
+    if (ids.items.len == 0) return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
     for (ids.items) |id| {
         var sequential: [10]u64 = undefined;
         var bounded: [10]u64 = undefined;
@@ -664,13 +658,10 @@ fn runAcquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bb
 }
 
 fn checkMutationRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    if (!std.mem.eql(u8, init.environ_map.get("BBR_ALLOW_LIVE_MUTATION") orelse "", "1")) {
-        std.debug.print("bbr: refusing destructive check without BBR_ALLOW_LIVE_MUTATION=1\n", .{});
-        return;
-    }
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const pull_request_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
-    if (it.next() != null) return invalidUsage(diagnostic, error.UnexpectedArgument, @src());
+    try requireGate(init, diagnostic, "BBR_ALLOW_LIVE_MUTATION", "destructive check", @src());
+    const repo = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
+    const pull_request_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(init.io, diagnostic, err, @src());
+    if (it.next() != null) return invalidUsage(init.io, diagnostic, error.UnexpectedArgument, @src());
 
     var client = bbr.http.StdHttpClient.init(gpa, init.io);
     defer client.deinit();
@@ -703,13 +694,10 @@ fn checkMutationRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bi
 }
 
 fn checkVerdictRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    if (!std.mem.eql(u8, init.environ_map.get("BBR_ALLOW_LIVE_MUTATION") orelse "", "1")) {
-        std.debug.print("bbr: refusing destructive check without BBR_ALLOW_LIVE_MUTATION=1\n", .{});
-        return;
-    }
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const pull_request_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
-    if (it.next() != null) return invalidUsage(diagnostic, error.UnexpectedArgument, @src());
+    try requireGate(init, diagnostic, "BBR_ALLOW_LIVE_MUTATION", "destructive check", @src());
+    const repo = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
+    const pull_request_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(init.io, diagnostic, err, @src());
+    if (it.next() != null) return invalidUsage(init.io, diagnostic, error.UnexpectedArgument, @src());
 
     var transport = bbr.http.StdHttpClient.init(gpa, init.io);
     defer transport.deinit();
@@ -780,8 +768,8 @@ fn verdictChangeSucceeded(result: bbr.bitbucket.ReviewerVerdictChangeResult) boo
 }
 
 fn checkBlobsRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const pull_request_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
+    const repo = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
+    const pull_request_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(init.io, diagnostic, err, @src());
     const fixture_classes = [_][]const u8{ "text", "empty", "binary", "path-special", "executable", "link" };
     var checked: [fixture_classes.len]bool = @splat(false);
 
@@ -793,9 +781,9 @@ fn checkBlobsRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbu
     defer bbr.bitbucket.deinitPullRequest(gpa, pull_request);
 
     while (it.next()) |class| {
-        const side = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-        const path = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-        const expected_attributes = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
+        const side = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
+        const path = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
+        const expected_attributes = it.next() orelse return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
         const class_index = for (fixture_classes, 0..) |known, index| {
             if (std.mem.eql(u8, known, class)) break index;
         } else return error.UnknownBlobFixtureClass;
@@ -1340,9 +1328,16 @@ fn exitFailure(diagnostic: bbr.diagnostics.Handle, cause: anyerror, comptime sou
     std.process.exit(1);
 }
 
-fn invalidUsage(diagnostic: bbr.diagnostics.Handle, cause: anyerror, comptime source: std.builtin.SourceLocation) void {
-    _ = diagnostic.forContext(.arguments, .{}).failure(.decode, .{ .zig = cause }, source);
-    usage();
+/// Records the bad argument once, prints the usage text, and fails the command, so it exits with status 1.
+fn invalidUsage(io: std.Io, diagnostic: bbr.diagnostics.Handle, cause: anyerror, comptime source: std.builtin.SourceLocation) error{Reported} {
+    return bbr.cli_failure.fail(io, diagnostic.forContext(.arguments, .{}), .decode, .{ .zig = cause }, source, std.Io.Writer.writeAll, .{usage_text});
+}
+
+/// Refuses a live or interactive check whose `BBR_ALLOW_*` switch is not 1. It records the
+/// refusal once and fails the command, so a script that forgot the switch sees status 1.
+fn requireGate(init: std.process.Init, diagnostic: bbr.diagnostics.Handle, comptime variable: []const u8, comptime what: []const u8, comptime source: std.builtin.SourceLocation) error{Reported}!void {
+    if (std.mem.eql(u8, init.environ_map.get(variable) orelse "", "1")) return;
+    return bbr.cli_failure.fail(init.io, diagnostic.forContext(.arguments, .{}), .validate, .{ .zig = error.LiveGateClosed }, source, std.Io.Writer.print, .{ "bbr: refusing " ++ what ++ " without " ++ variable ++ "=1\n", .{} });
 }
 
 fn configLoadFailed(io: std.Io, diagnostic: bbr.diagnostics.Handle, cause: anyerror, comptime source: std.builtin.SourceLocation) error{Reported} {
@@ -1354,39 +1349,37 @@ fn reportConfigFailure(diagnostic: bbr.diagnostics.Handle, failure: config.Failu
     failure.report();
 }
 
-fn usage() void {
-    std.debug.print(
-        \\usage:
-        \\  bbr                              auto-detect the PR for the current branch
-        \\  bbr [--profile <name>] <pr-url>  open a pasted Bitbucket PR URL
-        \\  bbr [--profile <name>] <repo-slug>  detect the current branch's PR in <repo>
-        \\  bbr [--profile <name>] <repo-slug> <pr-id>  open a specific PR in the TUI
-        \\  bbr auth login [profile] [--email E] [--workspace W] [--stdin]
-        \\  bbr auth status [profile]       prove the Credential live (never prints the token)
-        \\  bbr auth logout [profile|--all] remove saved credentials (idempotent)
-        \\  bbr local [base-ref] [source-ref] review committed local Git changes
-        \\  bbr check <repo-slug> <pr-id>    live smoke check (fetch + print, no TUI)
-        \\  bbr check-blobs <repo> <pr-id> [<class> <old|new> <path> <attrs|->]...
-        \\  bbr check-acquisition <repo> <pr-id>... opt-in Candidate Session acquisition gate
-        \\  bbr check-mutation <repo> <pr-id> destructive live Comment lifecycle check
-        \\  bbr check-verdict <repo> <pr-id>  destructive live Reviewer Verdict check
-        \\  bbr external-edit-smoke          interactive PTY External Edit check
-        \\  bbr demo                         open the TUI with synthetic data (no network)
-        \\  bbr grammar <command> ...        manage trusted local UserGrammars
-        \\  bbr api [--workspace SLUG] [--json] VERB [options]
-        \\  bbr api --help                   list all verbs (no credentials needed)
-        \\  bbr api VERB --help              options for one verb
-        \\  bbr completion (bash|zsh|fish)   print a shell completion script (no credentials needed)
-        \\  bbr completion --list-profiles   saved Profile names, one per line (for completion scripts)
-        \\
-        \\Credentials come from `$XDG_DATA_HOME/bbr/auth.toml` (see `bbr auth login`).
-        \\Pending reviews persist in `$XDG_STATE_HOME/bbr/pending.db`.
-        \\Each XDG base falls back under $HOME when unset, empty, or relative.
-        \\`--profile <name>` (or BBR_PROFILE) selects a saved profile.
-        \\BITBUCKET_USERNAME, BITBUCKET_TOKEN, BITBUCKET_WORKSPACE override the file per field.
-        \\
-    , .{});
-}
+const usage_text =
+    \\usage:
+    \\  bbr                              auto-detect the PR for the current branch
+    \\  bbr [--profile <name>] <pr-url>  open a pasted Bitbucket PR URL
+    \\  bbr [--profile <name>] <repo-slug>  detect the current branch's PR in <repo>
+    \\  bbr [--profile <name>] <repo-slug> <pr-id>  open a specific PR in the TUI
+    \\  bbr auth login [profile] [--email E] [--workspace W] [--stdin]
+    \\  bbr auth status [profile]       prove the Credential live (never prints the token)
+    \\  bbr auth logout [profile|--all] remove saved credentials (idempotent)
+    \\  bbr local [base-ref] [source-ref] review committed local Git changes
+    \\  bbr check <repo-slug> <pr-id>    live smoke check (fetch + print, no TUI)
+    \\  bbr check-blobs <repo> <pr-id> [<class> <old|new> <path> <attrs|->]...
+    \\  bbr check-acquisition <repo> <pr-id>... opt-in Candidate Session acquisition gate
+    \\  bbr check-mutation <repo> <pr-id> destructive live Comment lifecycle check
+    \\  bbr check-verdict <repo> <pr-id>  destructive live Reviewer Verdict check
+    \\  bbr external-edit-smoke          interactive PTY External Edit check
+    \\  bbr demo                         open the TUI with synthetic data (no network)
+    \\  bbr grammar <command> ...        manage trusted local UserGrammars
+    \\  bbr api [--workspace SLUG] [--json] VERB [options]
+    \\  bbr api --help                   list all verbs (no credentials needed)
+    \\  bbr api VERB --help              options for one verb
+    \\  bbr completion (bash|zsh|fish)   print a shell completion script (no credentials needed)
+    \\  bbr completion --list-profiles   saved Profile names, one per line (for completion scripts)
+    \\
+    \\Credentials come from `$XDG_DATA_HOME/bbr/auth.toml` (see `bbr auth login`).
+    \\Pending reviews persist in `$XDG_STATE_HOME/bbr/pending.db`.
+    \\Each XDG base falls back under $HOME when unset, empty, or relative.
+    \\`--profile <name>` (or BBR_PROFILE) selects a saved profile.
+    \\BITBUCKET_USERNAME, BITBUCKET_TOKEN, BITBUCKET_WORKSPACE override the file per field.
+    \\
+;
 
 /// First line of a string (up to the first newline). Borrows the input.
 fn firstLine(s: []const u8) []const u8 {
