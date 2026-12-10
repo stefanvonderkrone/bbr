@@ -475,18 +475,23 @@ fn openStore(gpa: std.mem.Allocator, io: std.Io, env_map: *std.process.Environ.M
             return s;
         } else |err| switch (err) {
             // The SQLite seam recorded the result code. The error name says nothing more.
-            error.Reported => std.debug.print("bbr: could not open {s}; drafts won't persist this session\n", .{path}),
+            error.Reported => std.debug.print("bbr: could not open {s}; " ++ not_persisted ++ "\n", .{path}),
             else => {
                 _ = diagnostic.forContext(.persistence, .{}).failure(.open, .{ .zig = err }, @src());
-                std.debug.print("bbr: could not open {s} ({s}); drafts won't persist this session\n", .{ path, @errorName(err) });
+                std.debug.print("bbr: could not open {s} ({s}); " ++ not_persisted ++ "\n", .{ path, @errorName(err) });
             },
         }
     } else |err| switch (err) {
-        error.NoStateHome => {},
-        else => _ = diagnostic.forContext(.persistence, .{}).failure(.prepare, .{ .zig = err }, @src()),
+        error.NoStateHome => std.debug.print("bbr: no state home resolves; " ++ not_persisted ++ "\n", .{}),
+        else => {
+            _ = diagnostic.forContext(.persistence, .{}).failure(.prepare, .{ .zig = err }, @src());
+            std.debug.print("bbr: could not prepare the state directory ({s}); " ++ not_persisted ++ "\n", .{@errorName(err)});
+        },
     }
     return memoryStore(diagnostic);
 }
+
+const not_persisted = "drafts and File read state won't persist this session";
 
 fn memoryStore(diagnostic: bbr.diagnostics.Handle) persist.SqliteStore {
     return persist.SqliteStore.openDiagnostic(":memory:", diagnostic.forContext(.persistence, .{})) catch |err| {
