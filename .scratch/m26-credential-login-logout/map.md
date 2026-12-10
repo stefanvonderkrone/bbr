@@ -17,7 +17,7 @@ Implementation can then finish Credential login and logout without guessing at i
 - TOML storage is accepted. Preserve named Profiles unless a later user decision changes them.
 - Account and Workspace validation already exist. Missing login integration tests do not mean validation is absent.
 - Command grouping includes status. The status-output ticket refines that command rather than introducing a separate feature.
-- Command, documentation, and test implementation remains in the [single M26 handoff](file:///var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/m26-auth-handoff.md). It is a session-local file. Decision answers override assumptions in that handoff.
+- Command, documentation, and test implementation remains in the [single M26 handoff](file:///tmp/opencode/m26-auth-handoff.md). It is a session-local file. Decision answers override assumptions in that handoff.
 - Relate work to the original ten-item review table through each ticket's coverage note.
 - Use the [local tracker operations](../../docs/agents/issue-tracker.md#wayfinding-operations). Find open tickets in `issues/`, ordered by filename. Do not list them on this map.
 - Each ticket has only a `wayfinder:` label. `Status: open` means unclaimed. Set `Status: claimed` before working a ticket.

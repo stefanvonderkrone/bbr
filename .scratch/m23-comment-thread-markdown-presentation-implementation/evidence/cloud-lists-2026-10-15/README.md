@@ -27,8 +27,8 @@ These are agent-authored live Cloud observations.
 | [bbr.txt](./bbr.txt) | The two published ReviewCards' displayed text, extracted from the live terminal capture. |
 
 The response artifacts also retain the Comment IDs, parent ID, timestamps, API URLs, and browser links.
-This public copy replaces the Repository name, the PullRequest id, the Comment ids, and the author name with fake values.
 They exclude unrelated response fields and authentication headers.
+This public copy replaces the Repository name, the PullRequest id, the Comment ids, and the author name with fake values.
 The agent fetched both Comments again and compared the selected response fields with the saved JSON artifacts.
 Both comparisons passed.
 The agent also compared each `content.raw` value with the corresponding authored file byte for byte.
