@@ -8,6 +8,7 @@ entry for vendors/tree-sitter/manifest.zig.zon. A rerun with the same inputs wri
 """
 
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
@@ -45,8 +46,17 @@ def parsers_entry(nvim_root, name):
     return fields
 
 
+# A caller such as a Git hook can set these, and they would override `git -C`.
+GIT_LOCATION = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                          "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX"})
+
+
+def checkout_env():
+    return {key: value for key, value in os.environ.items() if key not in GIT_LOCATION}
+
+
 def git(checkout, *arguments):
-    result = subprocess.run(["git", "-C", str(checkout), *arguments], capture_output=True, encoding="utf-8", timeout=60)
+    result = subprocess.run(["git", "-C", str(checkout), *arguments], capture_output=True, encoding="utf-8", timeout=60, env=checkout_env())
     if result.returncode != 0:
         raise VendorError(f"git {' '.join(arguments)} in {checkout} failed: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -161,9 +171,8 @@ def vendor_in(scratch, nvim_root, repository, name, repo_root, *, display_name, 
         copy(repository / path, staged / path)
 
     raw_root = vendor_root / check.RAW_QUERIES
+    # Only the upstream queries go to the stage, so a stale local base never joins the adaptation.
     staged_raw = stage / "raw"
-    if raw_root.is_dir():
-        shutil.copytree(raw_root, staged_raw)
     kinds = [adapt_queries.HIGHLIGHTS] + ([adapt_queries.INJECTIONS] if injections else [])
     builtin_names = frozenset(manifest["grammars"]) | {name}
     raw_paths, raw_sources = [], []
@@ -188,6 +197,7 @@ def vendor_in(scratch, nvim_root, repository, name, repo_root, *, display_name, 
     shutil.copytree(staged, target)
     for source in raw_sources:
         copy(staged_raw / source, raw_root / source)
+    remove_orphaned_raw_queries(vendor_root, manifest, name, previous, raw_paths)
     files = sorted(path.relative_to(vendor_root).as_posix() for path in target.rglob("*") if path.is_file())
     files += sorted(set(raw_paths))
     return {
@@ -207,6 +217,20 @@ def vendor_in(scratch, nvim_root, repository, name, repo_root, *, display_name, 
         "files": [{"path": path, "sha256": check.sha256(vendor_root / path)} for path in files],
         "matches": matches,
     }
+
+
+def remove_orphaned_raw_queries(vendor_root, manifest, name, previous, raw_paths):
+    """Delete each raw query that only the previous entry of name listed, because the check rejects an unowned file."""
+    if previous is None:
+        return
+    prefix = check.RAW_QUERIES + "/"
+    owned = set(raw_paths)
+    for other, entry in manifest["grammars"].items():
+        if other != name:
+            owned.update(file["path"] for file in entry.get("files", []))
+    for file in previous["files"]:
+        if file["path"].startswith(prefix) and file["path"] not in owned:
+            (vendor_root / file["path"]).unlink(missing_ok=True)
 
 
 def zon(value):
