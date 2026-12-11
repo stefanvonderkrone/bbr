@@ -21,11 +21,12 @@ A reviewer sees colours, not roles. The check must compare what the terminal dra
 ## Approach
 
 1. Read the operator's Neovim colour setup and reproduce it in a separate profile (`NVIM_APPNAME`), never in the operator's own configuration.
-   On 2026-12-11 the setup was: colorscheme `catppuccin-mocha`, catppuccin/nvim `edefef77`, `termguicolors` on, `transparent_background = true`, italic comments and italic conditionals.
+   On 2026-12-11 the setup was: colorscheme `catppuccin-mocha`, catppuccin/nvim `edefef77`, `termguicolors` on, italic comments and italic conditionals.
+   The background colour is out of scope, so `transparent_background` does not matter.
    The operator's nvim-treesitter is at `a7250f67`. The M27 manifest pins `a2f69447`. Triage decides which commit the comparison uses.
 2. Draw the same File at the same terminal size in bbr and in Neovim, and capture each screen with its escape sequences (for example tmux `capture-pane -e`).
 3. Parse the SGR sequences into one record per code cell: foreground colour, bold, italic, and underline.
-   Compare only the code cells. Leave out the gutter, the borders, the status lines, and the diff background of bbr.
+   Compare only the code cells. Leave out the gutter, the borders, the status lines, and every background colour.
 4. Report the differences per File, grouped by the Neovim highlight group of the cell and the bbr role of the cell.
 5. Remove each difference in the layer that causes it:
    - Capture to role: add roles where one bbr role holds Captures with different colours.

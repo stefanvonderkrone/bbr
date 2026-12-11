@@ -1,7 +1,6 @@
 # 13: Compare M27 Captures with Neovim on real PullRequests
 
-Status: ready-for-human
-Note: only the screenshot sign-off by the operator remains.
+Status: resolved
 Blocked by: 12
 Spec: [M27 spec](../SPEC.md)
 
@@ -303,3 +302,9 @@ Class D grew, because the new Bash and JSON Injections use the M13 upstream quer
 With the M13 queries in Neovim too, only the 15 bytes of class C stay.
 `summary.txt`, `diff.tsv`, `summary-m13-queries.txt`, and `diff-m13-queries.tsv` hold the rerun.
 
+
+### Sign-off
+
+On 2026-12-11 the operator compared the side-by-side images and signed off ticket 13 at the role level.
+The colours still differ from the operator's Neovim in builtins, booleans, fields, keyword arguments, docstrings, Bash, and the Theme.
+[Ticket 21](21-match-the-neovim-colours-cell-by-cell.md) tracks these colour differences after M27.
