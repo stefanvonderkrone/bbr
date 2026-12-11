@@ -1,6 +1,6 @@
 # Exit 1 when the Credential is missing
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 ## Problem
@@ -42,3 +42,15 @@ Triage corrected two facts:
 Out of scope: "could not resolve a PR" and the Git failures of `bbr local` also exit 0. `tests/record_once_cli_test.py` asserts that on purpose. They need their own ticket.
 
 m24 changes the same part of `runMain`, `tests/record_once_cli_test.py`, and the README. Whichever lands second resolves the conflict.
+
+## Completion
+
+2026-12-11, branch `credential-exit-code`.
+
+- `runMain` parses the arguments of each command that reads the Credential into a `RemoteCommand` before it calls `auth.resolve`. Each runner takes the parsed arguments, so no runner can read an argument after the Credential.
+- The parse also covers `check-acquisition`. The triage list leaves it out, but the triage rule says every command.
+- `credentialFailed` records the failure of `auth.resolve` once with operation `auth` and phase `read`, and the command exits with status 1. A missing field prints `bbr: missing credential: <error>` and the login hint. An invalid auth file keeps the message of `auth.load`. Any other cause prints `bbr: cannot read the credential: <error>`.
+- `check-blobs` without a Credential prints the same message and exits with status 1. The "skipped" line for a missing Credential is gone.
+- `check-blobs` parses each fixture group into a `BlobFixture` before its first request. A bad class, a duplicate class, a bad side, an empty attribute, or a missing field prints the usage text and exits with status 1.
+- `tests/record_once_cli_test.py` checks status 1, one record, and the record phase for each case. Each new case failed against the binary before the fix.
+- The README states the new order and exit codes.
