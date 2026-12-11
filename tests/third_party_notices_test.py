@@ -20,9 +20,9 @@ FIXED_LICENSES = (
 )
 
 
-def generate(root, output):
+def generate(root, output, *arguments):
     return subprocess.run(
-        [sys.executable, str(TOOL), str(root), str(output)],
+        [sys.executable, str(TOOL), str(root), str(output), *arguments],
         capture_output=True,
         text=True,
         check=False,
@@ -83,9 +83,9 @@ class FixtureNoticesTest(unittest.TestCase):
             f' .commit = "d", .files = .{{ {files} }} }} }} }}\n',
         )
 
-    def assertFails(self, fragment):
+    def assertFails(self, fragment, *arguments):
         output = self.root / "THIRD_PARTY_NOTICES"
-        result = generate(self.root, output)
+        result = generate(self.root, output, *arguments)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(fragment, result.stderr)
         self.assertFalse(output.exists())
@@ -97,6 +97,21 @@ class FixtureNoticesTest(unittest.TestCase):
         notices = output.read_text(encoding="utf-8")
         for text in ("MIT demo", *(f"licence of {path}" for path in FIXED_LICENSES)):
             self.assertEqual(notices.count(text), 1, text)
+
+    def test_zig_package_licence_follows_the_vendored_licences(self):
+        self.write("package/LICENSE.md", "MIT package\n")
+        output = self.root / "THIRD_PARTY_NOTICES"
+        result = generate(self.root, output, "--zig-package", "demo", "demo-1.0.0-h", "LICENSE.md", str(self.root / "package/LICENSE.md"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        notices = output.read_text(encoding="utf-8")
+        self.assertIn("\ndemo Zig package\nSource: build.zig.zon hash demo-1.0.0-h\nFile: LICENSE.md\n", notices)
+        self.assertEqual(notices.count("MIT package"), 1)
+        self.assertGreater(notices.index("MIT package"), notices.index("MIT demo"))
+        self.assertNotIn(str(self.root), notices)
+
+    def test_missing_zig_package_licence_fails(self):
+        missing = str(self.root / "package/LICENSE")
+        self.assertFails("Zig package demo: LICENSE: licence file is missing", "--zig-package", "demo", "h", "LICENSE", missing)
 
     def test_missing_grammar_licence_file_fails(self):
         (self.root / "vendors/tree-sitter/demo/LICENSE").unlink()

@@ -75,9 +75,11 @@ Each adapted query starts with a comment that names the source path and the comm
 This comment meets the Apache-2.0 notice rule for changed files.
 
 Each release archive has a `THIRD_PARTY_NOTICES` file next to `bbr`.
-`tools/third_party_notices.py` writes it from the manifests and the `LICENSE` files.
+`zig build notices` writes it to `zig-out/THIRD_PARTY_NOTICES` through `tools/third_party_notices.py`.
 The file holds every Grammar `LICENSE`, `nvim-treesitter/LICENSE`, `runtime/LICENSE`, and the RE2 and Abseil licences.
+It also holds the licence of each Zig package in `zig_packages` in `build.zig`, with the package hash from `build.zig.zon`.
 A Grammar without exactly one `LICENSE` entry in `.files` stops the release.
+A Zig package without its licence file, or a Zig dependency that `zig_packages` does not list, stops the release.
 
 ## Generated parser.c
 

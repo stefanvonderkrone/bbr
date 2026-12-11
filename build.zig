@@ -75,6 +75,8 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run bbr");
     run_step.dependOn(&run_cmd.step);
 
+    addNotices(b, test_step, target, optimize);
+
     const bench_optimize: std.builtin.OptimizeMode = if (optimize == .Debug) .ReleaseFast else optimize;
     const bench_core_mod = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
@@ -534,6 +536,76 @@ fn addBenchmark(b: *std.Build, test_step: *std.Build.Step, name: []const u8, roo
     return exe;
 }
 
+/// A Zig package that bbr links: its name in the build.zig.zon of `parent` (bbr when null) and its licence file.
+const ZigPackage = struct { name: []const u8, parent: ?[]const u8 = null, licence: []const u8 };
+
+/// THIRD_PARTY_NOTICES holds the licence of each package. A parent comes before its packages.
+const zig_packages = [_]ZigPackage{
+    .{ .name = "vaxis", .licence = "LICENSE" },
+    .{ .name = "zf", .licence = "LICENSE" },
+    .{ .name = "zigimg", .parent = "vaxis", .licence = "LICENSE" },
+    .{ .name = "uucode", .parent = "vaxis", .licence = "LICENSE.md" },
+};
+
+/// `zig build notices` writes zig-out/THIRD_PARTY_NOTICES for a release archive.
+/// The test step checks that the file holds the licence of each entry of zig_packages once.
+fn addNotices(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const notices_step = b.step("notices", "Write THIRD_PARTY_NOTICES for a release archive");
+    const generate = b.addSystemCommand(&.{"python3"});
+    generate.addFileArg(b.path("tools/third_party_notices.py"));
+    generate.setCwd(b.path("."));
+    generate.addArg(".");
+    // The script also reads the vendored licences, which are no inputs of this step.
+    generate.has_side_effects = true;
+    const notices = generate.addOutputFileArg("THIRD_PARTY_NOTICES");
+    const check = b.addTest(.{
+        .name = "third-party-notices-tests",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tests/third_party_notices.zig"), .target = b.graph.host }),
+    });
+    var names: [zig_packages.len][]const u8 = undefined;
+    var hashes: [zig_packages.len][]const u8 = undefined;
+    var dependencies: [zig_packages.len]*std.Build.Dependency = undefined;
+    requireListed(b, b, &.{ notices_step, test_step });
+    for (zig_packages, 0..) |package, index| {
+        const owner = if (package.parent) |parent| dependencies[packageIndex(parent).?].builder else b;
+        const dependency = owner.lazyDependency(package.name, .{ .target = target, .optimize = optimize }) orelse return;
+        requireListed(b, dependency.builder, &.{ notices_step, test_step });
+        const licence = dependency.path(package.licence);
+        dependencies[index] = dependency;
+        names[index] = package.name;
+        hashes[index] = dependency.builder.pkg_hash;
+        generate.addArgs(&.{ "--zig-package", package.name, hashes[index], package.licence });
+        generate.addFileArg(licence);
+        check.root_module.addAnonymousImport(b.fmt("licence_{s}", .{package.name}), .{ .root_source_file = licence });
+    }
+    const options = b.addOptions();
+    options.addOption([]const []const u8, "names", &names);
+    options.addOption([]const []const u8, "hashes", &hashes);
+    check.root_module.addOptions("zig_packages", options);
+    check.root_module.addAnonymousImport("third_party_notices", .{ .root_source_file = notices });
+    test_step.dependOn(&b.addRunArtifact(check).step);
+    notices_step.dependOn(&b.addInstallFile(notices, "THIRD_PARTY_NOTICES").step);
+}
+
+/// Fails `steps` when `owner` has a dependency that zig_packages does not list.
+fn requireListed(b: *std.Build, owner: *std.Build, steps: []const *std.Build.Step) void {
+    for (owner.available_deps) |dependency| {
+        if (packageIndex(dependency[0]) != null) continue;
+        const fail = b.addFail(b.fmt(
+            "Zig package {s} is no entry of zig_packages in build.zig. Add it with its licence file for THIRD_PARTY_NOTICES.",
+            .{dependency[0]},
+        ));
+        for (steps) |step| step.dependOn(&fail.step);
+    }
+}
+
+fn packageIndex(name: []const u8) ?usize {
+    for (zig_packages, 0..) |package, index| {
+        if (std.mem.eql(u8, package.name, name)) return index;
+    }
+    return null;
+}
+
 const TestScript = enum { python, shell, cli, ci };
 
 /// The first suffix that ends a tests/ file name decides where the file runs.
@@ -551,6 +623,7 @@ const test_support_files = [_][]const u8{
     "validate_release.sh",
     "grammar_cli_integration.zig",
     "user_grammar_fixture.zig",
+    "third_party_notices.zig",
 };
 
 /// Builds the host parser before Python reads its executable path.

@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Write THIRD_PARTY_NOTICES with the licence of every vendored component that bbr links.
+"""Write THIRD_PARTY_NOTICES with the licence of every vendored component and Zig package that bbr links.
 
-Usage: third_party_notices.py <repository root> <output file>
+Usage: third_party_notices.py <repository root> <output file> [--zig-package NAME HASH LICENCE LICENCE_FILE]...
 
-The vendored manifests are the source of truth. Every BuiltInGrammar must list one LICENSE file.
+Run it through `zig build notices`. The build passes one --zig-package for each entry of
+zig_packages in build.zig: the package name, its hash, the licence path in the package, and
+the licence file in the fetched package.
+The vendored manifests are the source of truth for the vendored components.
+Every BuiltInGrammar must list one LICENSE file.
 A missing licence stops the script and writes no output.
 Keep THIRD_PARTY_NOTICES with each copy of bbr that you distribute.
-The file does not hold the licences of the Zig packages that build.zig.zon fetches yet.
-Ticket 16 in .scratch/m27-zig-builtin-grammar/issues/ tracks that gap.
 """
 
+import argparse
 from pathlib import Path
 import sys
 
@@ -53,23 +56,42 @@ def notices(root):
     return found
 
 
-def render(root):
+def _licence(file, shown):
+    try:
+        return file.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        raise NoticeError(f"{shown}: licence file is missing") from None
+
+
+def render(root, zig_packages=()):
     sections = [HEADER]
     for component, source, path in notices(root):
-        try:
-            text = (root / path).read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            raise NoticeError(f"{path}: licence file is missing") from None
-        sections.append(f"{RULE}\n{component}\nSource: {source}\nFile: {path}\n{RULE}\n\n{text}\n")
+        sections.append(_section(component, source, path, _licence(root / path, path)))
+    for name, package_hash, licence, file in zig_packages:
+        text = _licence(Path(file), f"Zig package {name}: {licence}")
+        sections.append(_section(f"{name} Zig package", f"build.zig.zon hash {package_hash}", licence, text))
     return "\n".join(sections)
 
 
+def _section(component, source, path, text):
+    return f"{RULE}\n{component}\nSource: {source}\nFile: {path}\n{RULE}\n\n{text}\n"
+
+
 def main():
-    if len(sys.argv) != 3:
-        sys.exit("usage: third_party_notices.py <repository root> <output file>")
-    root, output = Path(sys.argv[1]), Path(sys.argv[2])
+    parser = argparse.ArgumentParser(prog="third_party_notices.py")
+    parser.add_argument("root", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--zig-package",
+        action="append",
+        default=[],
+        nargs=4,
+        metavar=("NAME", "HASH", "LICENCE", "LICENCE_FILE"),
+    )
+    arguments = parser.parse_args()
+    root, output = arguments.root, arguments.output
     try:
-        text = render(root)
+        text = render(root, arguments.zig_package)
     except (NoticeError, ZonError, KeyError, OSError) as error:
         sys.exit(f"third_party_notices: {error}")
     output.write_text(text, encoding="utf-8")
