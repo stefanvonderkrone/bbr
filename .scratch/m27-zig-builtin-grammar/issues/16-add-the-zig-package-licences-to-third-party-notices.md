@@ -1,6 +1,7 @@
 # 16: Add the Zig package licences to THIRD_PARTY_NOTICES
 
 Status: ready-for-agent
+Type: task
 Blocked by: none
 Spec: [M27 spec](../SPEC.md)
 

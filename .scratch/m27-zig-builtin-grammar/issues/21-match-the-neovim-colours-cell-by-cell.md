@@ -1,6 +1,7 @@
 # 21: Match the Neovim colours cell by cell
 
 Status: needs-triage
+Type: task
 Blocked by: none
 Spec: [M27 spec](../SPEC.md)
 

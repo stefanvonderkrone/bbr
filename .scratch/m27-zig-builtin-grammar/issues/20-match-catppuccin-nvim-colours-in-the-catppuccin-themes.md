@@ -1,6 +1,7 @@
 # 20: Match catppuccin/nvim colours in the Catppuccin Themes
 
 Status: wontfix
+Type: task
 Blocked by: none
 Spec: [M27 spec](../SPEC.md)
 
