@@ -150,7 +150,10 @@ fn runMain(init: std.process.Init, snapshot: bbr.config_source.Snapshot, diagnos
 
     // Bad usage wins over a missing Credential, so a command parses its arguments first.
     const command = try parseRemoteCommand(init.io, init.arena.allocator(), first, &rest, diagnostic);
-    var owned = auth.resolve(gpa, init.io, init.environ_map, flag_profile) catch |err| return credentialFailed(init.io, diagnostic, err, @src());
+    var owned = auth.resolve(gpa, init.io, init.environ_map, flag_profile) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return credentialFailed(init.io, diagnostic, err, @src()),
+    };
     defer owned.deinit(gpa);
     const cred = owned.credential();
 

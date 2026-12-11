@@ -77,9 +77,10 @@ zig build run -- local [base-ref] [source-ref]  # committed local review (no cre
 Credential. The `check*` commands are explicit local opt-ins and are never part of `test`.
 The remote checks use a stored Profile, `--profile <name>`, `BBR_PROFILE`, or the Credential
 environment variables. The `BBR_ALLOW_*` variable of a command is its gate. Without it, the command
-refuses to run before it reads a Credential, and exits with status 1. Every command that reads a
-Credential validates its arguments first. A bad argument prints the usage text and exits with
-status 1, also when no Credential exists. A missing or unreadable Credential then prints the cause
+refuses to run before it reads a Credential, and exits with status 1. The `check*`, `raw-comment`,
+`raw-comments`, and `detect` commands and `bbr <repo> <id>` validate their arguments before they
+read a Credential. A bad argument prints the usage text and exits with status 1, also when no
+Credential exists. A missing or unreadable Credential then prints the cause
 and exits with status 1. `check-blobs` also exits with status 1 without a Credential, and it
 validates every fixture group before its first request. Run a destructive check
 only on a disposable PullRequest. `check-verdict` refuses a PullRequest that the Authenticated
