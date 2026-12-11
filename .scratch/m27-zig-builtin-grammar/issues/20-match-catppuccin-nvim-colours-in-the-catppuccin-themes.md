@@ -1,6 +1,6 @@
 # 20: Match catppuccin/nvim colours in the Catppuccin Themes
 
-Status: ready-for-agent
+Status: wontfix
 Blocked by: none
 Spec: [M27 spec](../SPEC.md)
 
@@ -52,3 +52,5 @@ A role colour change cannot fix these. Only new roles can.
 On 2026-12-10 the operator chose option 1.
 It lands as a small PR after M27, not in M27.
 New roles (option 2) are out of scope for this ticket.
+
+On 2026-12-11 the operator chose a cell-by-cell comparison of the escape sequences instead. [Ticket 21](21-match-the-neovim-colours-cell-by-cell.md) replaces this ticket.
