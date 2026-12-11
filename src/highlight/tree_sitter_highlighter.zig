@@ -507,10 +507,25 @@ fn mergeCaptureIntervals(allocator: Allocator, content: []const u8, intervals: [
     return spans.toOwnedSlice(allocator);
 }
 
+/// The current line and its end. The end is found once for each line, so many Spans on one long line stay linear.
 const LineState = struct {
     line: u32 = 1,
     line_start: usize = 0,
-    scanned_to: usize = 0,
+    line_end: ?usize = null,
+
+    /// The index of the newline that ends the current line, or `content.len`.
+    fn end(self: *LineState, content: []const u8) usize {
+        if (self.line_end) |known| return known;
+        const found = std.mem.indexOfScalarPos(u8, content, self.line_start, '\n') orelse content.len;
+        self.line_end = found;
+        return found;
+    }
+
+    fn advance(self: *LineState, content: []const u8) void {
+        self.line_start = self.end(content) + 1;
+        self.line += 1;
+        self.line_end = null;
+    }
 };
 
 fn appendIntervalSpans(
@@ -524,17 +539,12 @@ fn appendIntervalSpans(
 ) !void {
     const start: usize = absolute_start;
     const end: usize = absolute_end;
-    while (std.mem.indexOfScalarPos(u8, content, state.scanned_to, '\n')) |newline| {
-        if (newline >= start) break;
-        state.line += 1;
-        state.line_start = newline + 1;
-        state.scanned_to = newline + 1;
-    }
+    while (state.end(content) < start) state.advance(content);
 
     var at = start;
     while (at < end) {
-        const newline = std.mem.indexOfScalarPos(u8, content, at, '\n');
-        const part_end = @min(end, newline orelse end);
+        const line_end = state.end(content);
+        const part_end = @min(end, line_end);
         if (at < part_end) {
             const relative_start = at - state.line_start;
             const relative_end = part_end - state.line_start;
@@ -549,13 +559,10 @@ fn appendIntervalSpans(
                 try spans.append(allocator, .{ .line = state.line, .start = @intCast(relative_start), .end = @intCast(relative_end), .capture = capture });
             }
         }
-        if (newline == null or newline.? >= end) break;
-        at = newline.? + 1;
-        state.line += 1;
-        state.line_start = at;
-        state.scanned_to = at;
+        if (line_end >= end) break;
+        state.advance(content);
+        at = state.line_start;
     }
-    state.scanned_to = @max(state.scanned_to, end);
 }
 
 fn intervalLessThan(_: void, a: CaptureInterval, b: CaptureInterval) bool {
@@ -1819,6 +1826,26 @@ test "M27 injection a large fenced Zig block costs about as much as the same Zig
     if (markdown_ns > 10 * zig_ns) {
         std.debug.print("Markdown took {d} ms, the Zig File took {d} ms\n", .{ markdown_ns / std.time.ns_per_ms, zig_ns / std.time.ns_per_ms });
         return error.FencedBlockTooSlow;
+    }
+}
+
+test "M27 grammar a long line of many Spans costs about as much as the same Spans on many lines" {
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    defer highlighter.deinit();
+    var one_line: std.ArrayList(u8) = .empty;
+    defer one_line.deinit(testing.allocator);
+    var many_lines: std.ArrayList(u8) = .empty;
+    defer many_lines.deinit(testing.allocator);
+    for (0..30000) |_| {
+        try one_line.appendSlice(testing.allocator, "a=1;");
+        try many_lines.appendSlice(testing.allocator, "a=1\n");
+    }
+    try one_line.append(testing.allocator, '\n');
+    const many_ns = try highlightNanoseconds(&highlighter, "a.js", many_lines.items);
+    const one_ns = try highlightNanoseconds(&highlighter, "a.js", one_line.items);
+    if (one_ns > 4 * many_ns) {
+        std.debug.print("One line took {d} ms, many lines took {d} ms\n", .{ one_ns / std.time.ns_per_ms, many_ns / std.time.ns_per_ms });
+        return error.LongLineTooSlow;
     }
 }
 
