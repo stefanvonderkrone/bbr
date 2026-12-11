@@ -2170,7 +2170,7 @@ test "list-tasks text output shows control bytes as escapes" {
     try tasks.runList(output.init(&env, &arena), bb, &.{ "--repository=sample", "--pull-request-id=42" }, false);
     try std.testing.expectEqualStrings(
         "#1 [unresolved] normal \\x1b[2Jhidden\n" ++
-            "#2 [unresolved] tab\\x09here\\x00nul\\x7fdel\\x07bell\n" ++
+            "#2 [unresolved] tab\there\\x00nul\\x7fdel\\x07bell\n" ++
             "#3 [unresolved] caf\u{e9} \\x1b\n" ++
             "#4 [unresolved] x\\u009b2Jy\\u0080a\\u0085#9 [resolved] fake\n" ++
             "#5 [unresolved] nbsp\u{a0}euro\u{20ac}\n" ++

@@ -13,28 +13,85 @@ pub fn firstLine(text: []const u8) []const u8 {
     return text;
 }
 
-/// Join nonempty CR/LF-delimited lines with one space. Show every other C0
-/// control byte and DEL as `\xNN`, and each UTF-8 C1 control as `\u00NN`, so
-/// the text cannot drive the terminal. `std.json` rejects invalid UTF-8, so a
-/// C1 control arrives only as the pair 0xC2 0x80..0x9F.
-pub fn joinLines(a: std.mem.Allocator, text: []const u8) ![]const u8 {
-    var joined: std.ArrayList(u8) = .empty;
-    errdefer joined.deinit(a);
+/// Format a one-line field, such as a title, a branch name, or a path, for
+/// `{f}`. See `writeText` for the escapes.
+pub fn line(text: []const u8) std.fmt.Alt([]const u8, writeLine) {
+    return .{ .data = text };
+}
+
+/// Format a block, such as a Comment body or a PullRequest description, for
+/// `{f}`. It keeps each LF and each CR before an LF. See `writeText`.
+pub fn block(text: []const u8) std.fmt.Alt([]const u8, writeBlock) {
+    return .{ .data = text };
+}
+
+/// Format the nonempty CR/LF-delimited lines of `text` joined with one space,
+/// for `{f}`. Each line is a one-line field.
+pub fn joinLines(text: []const u8) std.fmt.Alt([]const u8, writeJoinedLines) {
+    return .{ .data = text };
+}
+
+fn writeLine(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writeText(writer, text, .line);
+}
+
+fn writeBlock(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writeText(writer, text, .block);
+}
+
+fn writeJoinedLines(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
     var lines = std.mem.tokenizeAny(u8, text, "\r\n");
-    while (lines.next()) |line| {
-        if (joined.items.len > 0) try joined.append(a, ' ');
-        var i: usize = 0;
-        while (i < line.len) : (i += 1) {
-            const byte = line[i];
-            if (byte < 0x20 or byte == 0x7f) {
-                try joined.print(a, "\\x{x:0>2}", .{byte});
-            } else if (byte == 0xc2 and i + 1 < line.len and line[i + 1] >= 0x80 and line[i + 1] <= 0x9f) {
-                i += 1;
-                try joined.print(a, "\\u00{x:0>2}", .{line[i]});
-            } else try joined.append(a, byte);
+    var first = true;
+    while (lines.next()) |part| {
+        if (!first) try writer.writeByte(' ');
+        first = false;
+        try writeText(writer, part, .line);
+    }
+}
+
+const Shape = enum { line, block };
+
+/// Write text from Bitbucket so it cannot drive the terminal. TAB stays. A
+/// block keeps LF and a CR before an LF. Every other C0 control byte and DEL
+/// shows as `\xNN`. A C1 control and a bidi control show as `\uNNNN`. A
+/// byte outside valid UTF-8 shows as `\xNN`. A backslash stays, so only
+/// `--json` tells an escape from the same literal text.
+fn writeText(writer: *std.Io.Writer, text: []const u8, shape: Shape) std.Io.Writer.Error!void {
+    var i: usize = 0;
+    while (i < text.len) {
+        const byte = text[i];
+        if (byte < 0x80) {
+            const kept = byte == '\t' or (byte >= 0x20 and byte != 0x7f) or
+                (shape == .block and (byte == '\n' or (byte == '\r' and i + 1 < text.len and text[i + 1] == '\n')));
+            if (kept) try writer.writeByte(byte) else try writer.print("\\x{x:0>2}", .{byte});
+            i += 1;
+            continue;
+        }
+        const len = std.unicode.utf8ByteSequenceLength(byte) catch |err| switch (err) {
+            error.Utf8InvalidStartByte => 0,
+        };
+        const codepoint: ?u21 = if (len == 0 or i + len > text.len) null else std.unicode.utf8Decode(text[i..][0..len]) catch |err| switch (err) {
+            error.Utf8ExpectedContinuation,
+            error.Utf8OverlongEncoding,
+            error.Utf8EncodesSurrogateHalf,
+            error.Utf8CodepointTooLarge,
+            => null,
+        };
+        if (codepoint) |cp| {
+            if (isEscaped(cp)) try writer.print("\\u{x:0>4}", .{cp}) else try writer.writeAll(text[i..][0..len]);
+            i += len;
+        } else {
+            try writer.print("\\x{x:0>2}", .{byte});
+            i += 1;
         }
     }
-    return joined.toOwnedSlice(a);
+}
+
+fn isEscaped(codepoint: u21) bool {
+    return switch (codepoint) {
+        0x80...0x9f, 0x202a...0x202e, 0x2066...0x2069 => true,
+        else => false,
+    };
 }
 
 /// Print a value as JSON to stdout. `init.io` drives the writer.
@@ -144,4 +201,33 @@ test "firstLine stops at the first CR or LF" {
     }) |case| {
         try std.testing.expectEqualStrings(case.expected, firstLine(case.text));
     }
+}
+
+test "text formatter escapes control bytes by shape and keeps other text" {
+    for ([_]struct { text: []const u8, line: []const u8, block: []const u8 }{
+        .{ .text = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b", .line = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b", .block = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b" },
+        .{ .text = "a\tb", .line = "a\tb", .block = "a\tb" },
+        .{ .text = "\x1b[2J\x00\x07\x7f", .line = "\\x1b[2J\\x00\\x07\\x7f", .block = "\\x1b[2J\\x00\\x07\\x7f" },
+        .{ .text = "a\nb", .line = "a\\x0ab", .block = "a\nb" },
+        .{ .text = "a\r\nb", .line = "a\\x0d\\x0ab", .block = "a\r\nb" },
+        .{ .text = "a\rb\r", .line = "a\\x0db\\x0d", .block = "a\\x0db\\x0d" },
+        .{ .text = "x\u{9b}2J\u{80}\u{85}\u{9f}", .line = "x\\u009b2J\\u0080\\u0085\\u009f", .block = "x\\u009b2J\\u0080\\u0085\\u009f" },
+        .{ .text = "\u{2029}\u{202a}\u{202e}\u{202f}\u{2065}\u{2066}\u{2069}\u{206a}", .line = "\u{2029}\\u202a\\u202e\u{202f}\u{2065}\\u2066\\u2069\u{206a}", .block = "\u{2029}\\u202a\\u202e\u{202f}\u{2065}\\u2066\\u2069\u{206a}" },
+        .{ .text = "cut\xe2\x80 \x9b", .line = "cut\\xe2\\x80 \\x9b", .block = "cut\\xe2\\x80 \\x9b" },
+    }) |case| {
+        var buf: [128]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buf);
+        try writer.print("{f}", .{line(case.text)});
+        try std.testing.expectEqualStrings(case.line, writer.buffered());
+        writer = std.Io.Writer.fixed(&buf);
+        try writer.print("{f}", .{block(case.text)});
+        try std.testing.expectEqualStrings(case.block, writer.buffered());
+    }
+}
+
+test "joinLines joins nonempty lines with one space and escapes each line" {
+    var buf: [128]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buf);
+    try writer.print("{f}", .{joinLines("\r\na\tb\r\rc\n\x1b\u{202e}\n")});
+    try std.testing.expectEqualStrings("a\tb c \\x1b\\u202e", writer.buffered());
 }
