@@ -1,6 +1,6 @@
 # 20: Match catppuccin/nvim colours in the Catppuccin Themes
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 Spec: [M27 spec](../SPEC.md)
 
@@ -42,4 +42,13 @@ A role colour change cannot fix these. Only new roles can.
 
 ## Acceptance criteria
 
-- [ ] The operator chose an option, and this ticket records the choice with the date.
+- [x] The operator chose an option, and this ticket records the choice with the date.
+- [ ] `fixedTheme` has peach and lavender slots for each Catppuccin flavour.
+- [ ] constant, property, tag, comment, and punctuation use the catppuccin/nvim colours in the table.
+- [ ] A test checks the colour of each of the five roles in the Mocha Theme.
+
+## Decision
+
+On 2026-12-10 the operator chose option 1.
+It lands as a small PR after M27, not in M27.
+New roles (option 2) are out of scope for this ticket.
