@@ -1,6 +1,6 @@
 # Exit 1 when the Credential is missing
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 
 ## Problem
@@ -26,3 +26,19 @@ A CLI failure must exit with status 1, as [ADR 0014](../../../docs/adr/0014-a-fa
 - Tests in `tests/record_once_cli_test.py` check status 1, one record, and the record phase for: no Credential, no Credential plus a bad id, `check-blobs` without a Credential, and `check-blobs` with a bad class. Each test fails before the fix.
 - The `check-blobs` bad-class test proves that no request ran.
 - The README states the new exit codes.
+
+## Triage
+
+The operator decided on 2026-12-11:
+
+- `check-blobs` without a Credential exits 1. No CI job runs it, and live checks stay out of CI.
+- Every command validates its arguments before it reads the Credential. This covers `<repo> <id>`, `check-blobs`, `check`, `raw-comment`, `raw-comments`, `check-mutation`, `check-verdict`, and `detect`.
+
+Triage corrected two facts:
+
+- `InvalidAuthFile` prints `<path>:<line>:<col>: invalid auth file` in `auth.load`. Only its exit status 0 is wrong.
+- Every other `auth.resolve` error, such as `UnsafeAuthTarget` or `NoDataHome`, prints `missing credential`. The message must name the real cause.
+
+Out of scope: "could not resolve a PR" and the Git failures of `bbr local` also exit 0. `tests/record_once_cli_test.py` asserts that on purpose. They need their own ticket.
+
+m24 changes the same part of `runMain`, `tests/record_once_cli_test.py`, and the README. Whichever lands second resolves the conflict.
