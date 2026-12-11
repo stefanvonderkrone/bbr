@@ -21,9 +21,8 @@ const completion_cli = @import("completion.zig");
 const presentation = @import("tui/presentation.zig");
 const buffer_mod = @import("tui/buffer.zig");
 
-/// Single-pass view over already-collected argv. Subcommand runners take
-/// `it: anytype` and call `it.next()`, so this keeps their call sites
-/// unchanged while the global `--profile` flag is filtered out up front.
+/// Single-pass view over already-collected argv, after the global `--profile`
+/// flag is filtered out. Subcommands read their arguments with `next()`.
 const ArgSlice = struct {
     args: []const []const u8,
     idx: usize = 0,
