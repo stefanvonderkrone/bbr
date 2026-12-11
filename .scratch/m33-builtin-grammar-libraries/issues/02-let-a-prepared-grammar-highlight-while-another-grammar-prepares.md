@@ -16,22 +16,22 @@ With the current lock, one slow download stops highlighting of every language.
 ## Evidence
 
 - One mutex guards all slots.
-  `BuiltInPackages` has one `mutex` and an array of `slots` (`src/highlight/tree_sitter_highlighter.zig:42` to `:47`).
+  `BuiltInPackages` has one `mutex` and an array of `slots` (`src/highlight/tree_sitter_highlighter.zig:43` to `:48`).
 - `get` holds the mutex during the preparation.
-  It calls `lockUncancelable`, defers the unlock, and calls `prepare` inside the lock (`src/highlight/tree_sitter_highlighter.zig:50` to `:56`).
-  `prepare` calls `RuntimePackage.init`, which runs `ts_query_new` (`:66`).
+  It calls `lockUncancelable`, defers the unlock, and calls `prepare` inside the lock (`src/highlight/tree_sitter_highlighter.zig:51` to `:57`).
+  `prepare` calls `RuntimePackage.init`, which runs `ts_query_new` (`:69`).
   The M27 profile shows that `ts_query_new` uses almost all of that time (`.scratch/m27-zig-builtin-grammar/binary-size.md`, section on the `init` profile).
 - A prepared Grammar takes the same lock.
-  `get` locks before it reads the slot, so the fast path `if (slot.*) |*package| return package` also waits (`:51` to `:54`).
+  `get` locks before it reads the slot, so the fast path `if (slot.*) |*package| return package` also waits (`:52` to `:55`).
 - Every highlight goes through `get`.
-  `highlightBuiltIn` calls it for the File's Grammar (`:129`).
-  `appendLayer` calls it for each injected Grammar during a highlight (`:350`).
+  `highlightBuiltIn` calls it for the File's Grammar (`:131`).
+  `appendLayer` calls it for each injected Grammar during a highlight (`:358`).
 - Several tasks highlight at once.
   The TUI runs `std.Io.Threaded` (`src/main.zig:2`), so tasks run on OS threads.
-  Presentation queues up to 4 speculative File Enrichments (`max_speculative_enrichments`, `src/tui/presentation.zig:5739`) and the active File.
+  Presentation queues up to 4 speculative File Enrichments (`max_speculative_enrichments`, `src/tui/presentation.zig:6095`) and the active File.
   Each File Enrichment starts two side tasks, one per side (`src/tui/file_enrichment.zig:270` and `:274`).
   So up to 10 side tasks can highlight at once.
-  Code highlighting jobs use the same highlighter (`.highlight_code` in `src/tui/app.zig:1256`).
+  Code highlighting jobs use the same highlighter (`.highlight_code` in `src/tui/app.zig:1284`).
 - The wait cannot be canceled.
   `lockUncancelable` ignores cancellation, so a task that waits for a download cannot stop when its File leaves the screen.
 
@@ -74,9 +74,9 @@ For M33 that means two downloads of the same GrammarLibrary, so the per-slot onc
 - Ticket 01 decides where M33 waits for a GrammarLibrary.
   If the download runs inside `get`, the per-slot wait must be cancelable, or a canceled task holds its worker until the download ends.
   If a separate loader downloads and `get` only reads a ready GrammarLibrary, the wait in `get` stays at the query preparation.
-- The rule table in `AGENTS.md` asks for a guard mutation entry for each guard that a ticket adds.
+- A guard that the change adds gets an entry in `MUTATIONS` in `tools/check_guard_mutations.py`.
   A test that proves the change: a prepared Grammar highlights while the first preparation of another Grammar is blocked.
   The test needs a way to block one preparation, such as a test seam in `prepare`.
-  The existing test "M27 lazy concurrent first uses of one BuiltInGrammar give the eager output" (`src/highlight/tree_sitter_highlighter.zig:1044`) must still pass.
+  The existing test "M27 lazy concurrent first uses of one BuiltInGrammar give the eager output" (`src/highlight/tree_sitter_highlighter.zig:1064`) must still pass.
 
 ## Comments

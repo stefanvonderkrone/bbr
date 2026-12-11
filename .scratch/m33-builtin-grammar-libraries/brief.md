@@ -6,7 +6,7 @@ Blocked by: none
 
 This brief is the full write-up of option B for the size of the bbr executable.
 The requirements live in the M33 section of [TODO.md](../../TODO.md).
-The vocabulary lives in [the Highlighting glossary](../../src/highlight/GLOSSARY.md).
+The vocabulary came from the Highlighting glossary. Main later deleted it, and doc comments in `src/highlight/` hold the terms.
 The delivery model that M33 changes is in [ADR-0009](../../docs/adr/0009-built-in-grammars-now-user-grammars-later.md) and [ADR-0017](../../docs/adr/0017-builtin-grammar-queries-come-from-nvim-treesitter.md).
 The measurements come from [the M27 binary size record](../m27-zig-builtin-grammar/binary-size.md).
 The comparison with other review tools is in `research-diff-highlighting-tuicr-hunk.md`, a local report outside the repository.
@@ -69,7 +69,7 @@ A GrammarLibrary is not a UserGrammar.
 A UserGrammar comes from the user, needs a trust prompt, and takes no part in Injection.
 A GrammarLibrary comes from the bbr release, needs no prompt, and keeps every BuiltInGrammar right.
 
-The glossary gets this term after the grilling.
+The doc comments in `src/highlight/` get this term after the grilling.
 
 ## Decision summary
 
@@ -138,8 +138,8 @@ The pin covers the signed bytes.
 ### Release publication
 
 The release workflow uploads the GrammarLibraries of each target with the archive of that target.
-The current publication rule in AGENTS.md requires exactly four archives and `SHA256SUMS`.
-M33 changes that rule and its tests in `tests/publish_release_test.py`:
+`tools/publish_release.py` requires exactly four archives and `SHA256SUMS` today.
+M33 changes that check and its tests in `tests/publish_release_test.py`:
 
 - The expected asset set is the four archives, `SHA256SUMS`, and the GrammarLibraries that the four builds report.
 - `SHA256SUMS` also lists each GrammarLibrary.
@@ -151,7 +151,7 @@ M33 changes that rule and its tests in `tests/publish_release_test.py`:
 bbr stores GrammarLibraries under `xdg.dataHome()` in `bbr/grammars/<target>/`.
 The file name is the asset name.
 The folder has mode 0700 and each file has mode 0600.
-Only `src/xdg.zig` reads the XDG variables, as the AGENTS.md rule says.
+Only `src/xdg.zig` reads the XDG variables, as `tools/check_xdg_reads.py` checks.
 
 The digest in the file name keys the store.
 If a new bbr release builds a byte-equal GrammarLibrary, bbr does not download it again.
