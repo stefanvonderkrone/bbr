@@ -80,13 +80,13 @@ fn branchRequest(a: std.mem.Allocator, bb: bbr.bitbucket.Client, args: []const [
 
 fn printBranch(init: std.process.Init, branch: bbr.bitbucket.Branch, json: bool) !void {
     if (json) return out.printJson(init, branch);
-    try out.printLine(init, "{s} {s}", .{ branch.name, branch.target.hash });
-    if (branch.url.len != 0) try out.printLine(init, "url: {s}", .{branch.url});
-    try out.printLine(init, "author: {s}", .{branch.target.author});
-    try out.printLine(init, "date: {s}", .{branch.target.date});
-    try out.printLine(init, "message: {s}", .{branch.target.message});
-    try out.printLine(init, "default merge strategy: {s}", .{branch.default_merge_strategy});
-    for (branch.merge_strategies) |strategy| try out.printLine(init, "merge strategy: {s}", .{strategy});
+    try out.printLine(init, "{f} {f}", .{ out.line(branch.name), out.line(branch.target.hash) });
+    if (branch.url.len != 0) try out.printLine(init, "url: {f}", .{out.line(branch.url)});
+    try out.printLine(init, "author: {f}", .{out.line(branch.target.author)});
+    try out.printLine(init, "date: {f}", .{out.line(branch.target.date)});
+    try out.printLine(init, "message: {f}", .{out.block(branch.target.message)});
+    try out.printLine(init, "default merge strategy: {f}", .{out.line(branch.default_merge_strategy)});
+    for (branch.merge_strategies) |strategy| try out.printLine(init, "merge strategy: {f}", .{out.line(strategy)});
 }
 
 pub fn runCreate(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []const u8, json: bool) !void {
@@ -108,7 +108,7 @@ pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const [
     const concurrency = pages.effectiveConcurrency(p.concurrency.?, std.Thread.getCpuCount());
     const branches = try bb.listBranches(init.io, arena.allocator(), p.repository.?, p.page, concurrency);
     if (json) return out.printJson(init, branches);
-    for (branches) |branch| try out.printLine(init, "{s} {s}", .{ branch.name, branch.target.hash });
+    for (branches) |branch| try out.printLine(init, "{f} {f}", .{ out.line(branch.name), out.line(branch.target.hash) });
     try out.printLine(init, "ok: {d} branch(es)", .{branches.len});
 }
 

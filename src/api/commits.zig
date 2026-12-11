@@ -63,7 +63,7 @@ pub fn run(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []con
     if (json) {
         try out.printJson(init, items);
     } else {
-        for (items) |c| try out.printLine(init, "{s} {s} {s}", .{ c.hash, out.firstLine(c.author), out.firstLine(c.message) });
+        for (items) |c| try out.printLine(init, "{f} {f} {f}", .{ out.line(c.hash), out.line(out.firstLine(c.author)), out.line(out.firstLine(c.message)) });
         try out.printLine(init, "ok: {d} commit(s)", .{items.len});
     }
 }

@@ -183,8 +183,8 @@ fn printSummaries(init: std.process.Init, items: []const bbr.bitbucket.PullReque
     if (json) {
         try out.printJson(init, items);
     } else {
-        for (items) |pr| try out.printLine(init, "#{d} [{s}{s}] {s} ({s} -> {s})", .{
-            pr.id, pr.state, if (pr.draft) " draft" else "", pr.title, pr.source_branch, pr.destination_branch,
+        for (items) |pr| try out.printLine(init, "#{d} [{f}{s}] {f} ({f} -> {f})", .{
+            pr.id, out.line(pr.state), if (pr.draft) " draft" else "", out.line(pr.title), out.line(pr.source_branch), out.line(pr.destination_branch),
         });
         try out.printLine(init, "ok: {d} pull request(s)", .{items.len});
     }
@@ -256,8 +256,8 @@ pub fn runListWorkspace(init: std.process.Init, bb: bbr.bitbucket.Client, args: 
     defer arena.deinit();
     const items = try listWorkspacePullRequests(arena.allocator(), init.io, bb, args);
     if (json) return out.printJson(init, items);
-    for (items) |pr| try out.printLine(init, "{s}#{d} [{s}{s}] {s} ({s} -> {s})", .{
-        pr.destination_repository, pr.id, pr.state, if (pr.draft) " draft" else "", pr.title, pr.source_branch, pr.destination_branch,
+    for (items) |pr| try out.printLine(init, "{f}#{d} [{f}{s}] {f} ({f} -> {f})", .{
+        out.line(pr.destination_repository), pr.id, out.line(pr.state), if (pr.draft) " draft" else "", out.line(pr.title), out.line(pr.source_branch), out.line(pr.destination_branch),
     });
     try out.printLine(init, "ok: {d} pull request(s)", .{items.len});
 }
@@ -290,25 +290,25 @@ fn printPullRequest(init: std.process.Init, pr: bbr.bitbucket.PullRequest, json:
     if (json) {
         try out.printJson(init, pr);
     } else {
-        try out.printLine(init, "#{d} [{s}] {s}", .{ pr.id, pr.state, pr.title });
+        try out.printLine(init, "#{d} [{f}] {f}", .{ pr.id, out.line(pr.state), out.line(pr.title) });
         try out.printLine(init, "draft: {}", .{pr.draft});
-        if (pr.url.len != 0) try out.printLine(init, "url: {s}", .{pr.url});
-        try out.printLine(init, "author: {s}", .{pr.author_display_name});
-        try out.printLine(init, "author uuid: {s}", .{pr.author_uuid});
-        try out.printLine(init, "{s} -> {s}", .{ pr.source_branch, pr.destination_branch });
-        try out.printLine(init, "source: {s} destination: {s}", .{ pr.source_commit, pr.destination_commit });
-        if (pr.source_repository.len != 0) try out.printLine(init, "source repository: {s}", .{pr.source_repository});
-        if (pr.destination_repository.len != 0) try out.printLine(init, "destination repository: {s}", .{pr.destination_repository});
+        if (pr.url.len != 0) try out.printLine(init, "url: {f}", .{out.line(pr.url)});
+        try out.printLine(init, "author: {f}", .{out.line(pr.author_display_name)});
+        try out.printLine(init, "author uuid: {f}", .{out.line(pr.author_uuid)});
+        try out.printLine(init, "{f} -> {f}", .{ out.line(pr.source_branch), out.line(pr.destination_branch) });
+        try out.printLine(init, "source: {f} destination: {f}", .{ out.line(pr.source_commit), out.line(pr.destination_commit) });
+        if (pr.source_repository.len != 0) try out.printLine(init, "source repository: {f}", .{out.line(pr.source_repository)});
+        if (pr.destination_repository.len != 0) try out.printLine(init, "destination repository: {f}", .{out.line(pr.destination_repository)});
         try out.printLine(init, "close source branch: {}", .{pr.close_source_branch});
-        try out.printLine(init, "description: {s}", .{pr.description});
+        try out.printLine(init, "description: {f}", .{out.block(pr.description)});
         if (pr.reviewers) |reviewers| {
             try out.printLine(init, "reviewers: {d}", .{reviewers.len});
-            for (reviewers) |reviewer| try out.printLine(init, "  {s}: {s}", .{ reviewer.uuid, reviewer.display_name });
+            for (reviewers) |reviewer| try out.printLine(init, "  {f}: {f}", .{ out.line(reviewer.uuid), out.line(reviewer.display_name) });
         }
         if (pr.reviewer_verdicts) |verdicts| {
             try out.printLine(init, "reviewer verdicts: {d}", .{verdicts.len});
             for (verdicts) |entry| {
-                try out.printLine(init, "  {s}: {s}", .{ entry.account_uuid, @tagName(entry.verdict) });
+                try out.printLine(init, "  {f}: {s}", .{ out.line(entry.account_uuid), @tagName(entry.verdict) });
             }
         }
     }
@@ -450,7 +450,7 @@ fn withDefaultReviewers(a: std.mem.Allocator, io: std.Io, bb: bbr.bitbucket.Clie
     const selection = try mergeReviewerUuids(a, listed, defaults.add, author);
     if (selection.dropped_explicit_author) {
         const verb = if (pr_id == null) "create-pull-request" else "update-pull-request";
-        try out.printWarning(io, verb, "--reviewer {s} is the PullRequest Author. bbr leaves it out.", .{author});
+        try out.printWarning(io, verb, "--reviewer {f} is the PullRequest Author. bbr leaves it out.", .{out.line(author)});
     }
     return selection.uuids;
 }
@@ -549,7 +549,7 @@ pub fn runWhoami(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const
     if (json) {
         try out.printJson(init, .{ .uuid = uuid });
     } else {
-        try out.printLine(init, "{s}", .{uuid});
+        try out.printLine(init, "{f}", .{out.line(uuid)});
     }
 }
 
@@ -584,7 +584,7 @@ pub fn runGetVerdict(init: std.process.Init, bb: bbr.bitbucket.Client, args: []c
     if (json) {
         try out.printJson(init, .{ .uuid = account, .verdict = @tagName(verdict) });
     } else {
-        try out.printLine(init, "{s}: {s}", .{ account, @tagName(verdict) });
+        try out.printLine(init, "{f}: {s}", .{ out.line(account), @tagName(verdict) });
     }
 }
 
@@ -664,7 +664,7 @@ pub fn runSetVerdict(init: std.process.Init, bb: bbr.bitbucket.Client, args: []c
     if (json) {
         try out.printJson(init, .{ .result = name, .verdict = vs });
     } else {
-        try out.printLine(init, "ok: {s} (verdict {s})", .{ name, vs });
+        try out.printLine(init, "ok: {s} (verdict {f})", .{ name, out.line(vs) });
     }
 }
 
@@ -675,7 +675,7 @@ fn writeVerdictFailure(writer: *std.Io.Writer, detail: ?*const bbr.bitbucket.Cli
         try writer.print(": {s}", .{@errorName(cause)});
     } else if (rejection) |reason| {
         try writer.print(": Bitbucket rejected request ({s})", .{@errorName(reason)});
-        if (detail.?.message) |message| try writer.print(": {s}", .{message});
+        if (detail.?.message) |message| try writer.print(": {f}", .{out.line(message)});
     }
     try writer.writeByte('\n');
 }

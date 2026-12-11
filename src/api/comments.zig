@@ -273,22 +273,22 @@ pub fn printCommentBlock(init: std.process.Init, a: std.mem.Allocator, c: bbr.re
     else blk: {
         const scope = switch (c.effectiveScope()) {
             .review => "review",
-            .file => |file| file.path,
+            .file => |file| try std.fmt.allocPrint(a, "{f}", .{out.line(file.path)}),
             .@"inline" => |anchor| inline_blk: {
                 const new_side = anchor.to != null;
                 const side: []const u8 = if (new_side) "new" else "old";
                 const end = if (new_side) anchor.to.? else anchor.from.?;
                 const start = if (new_side) anchor.start_to else anchor.start_from;
                 break :inline_blk if (start) |first|
-                    try std.fmt.allocPrint(a, "{s}:{s}:{d}-{d}", .{ anchor.path, side, first, end })
+                    try std.fmt.allocPrint(a, "{f}:{s}:{d}-{d}", .{ out.line(anchor.path), side, first, end })
                 else
-                    try std.fmt.allocPrint(a, "{s}:{s}:{d}", .{ anchor.path, side, end });
+                    try std.fmt.allocPrint(a, "{f}:{s}:{d}", .{ out.line(anchor.path), side, end });
             },
         };
         break :blk try std.fmt.allocPrint(a, "{s} {s}", .{ scope, @tagName(c.state) });
     };
-    try out.printLine(init, "#{d} {s} [{s}]{s}{s}", .{
-        c.id,                              c.author, location,
+    try out.printLine(init, "#{d} {f} [{s}]{s}{s}", .{
+        c.id,                              out.line(c.author), location,
         switch (thread_state) {
             .resolved => " resolved",
             .unresolved => "",
@@ -299,7 +299,7 @@ pub fn printCommentBlock(init: std.process.Init, a: std.mem.Allocator, c: bbr.re
     const body = std.mem.trimEnd(u8, c.body, "\r\n");
     if (body.len != 0) {
         var lines = std.mem.splitScalar(u8, body, '\n');
-        while (lines.next()) |line| try out.printLine(init, "  {s}", .{std.mem.trimEnd(u8, line, "\r")});
+        while (lines.next()) |line| try out.printLine(init, "  {f}", .{out.block(std.mem.trimEnd(u8, line, "\r"))});
     }
 }
 
@@ -354,8 +354,8 @@ pub fn runGet(init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent
     if (json) {
         try out.printJson(init, single);
     } else {
-        try out.printLine(init, "#{d} {s}", .{ single.id, single.author });
-        if (single.author_uuid) |uuid| try out.printLine(init, "author uuid: {s}", .{uuid});
+        try out.printLine(init, "#{d} {f}", .{ single.id, out.line(single.author) });
+        if (single.author_uuid) |uuid| try out.printLine(init, "author uuid: {f}", .{out.line(uuid)});
         if (single.parent_id) |id| {
             try out.printLine(init, "parent: #{d}", .{id});
             try out.printLine(init, "scope: inherited", .{});
@@ -363,23 +363,23 @@ pub fn runGet(init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent
             .review => try out.printLine(init, "scope: review", .{}),
             .file => |file| {
                 try out.printLine(init, "scope: file", .{});
-                try out.printLine(init, "path: {s}", .{file.path});
-                try out.printLine(init, "source commit: {s}", .{file.source_commit});
+                try out.printLine(init, "path: {f}", .{out.line(file.path)});
+                try out.printLine(init, "source commit: {f}", .{out.line(file.source_commit)});
             },
             .@"inline" => |anchor| {
                 try out.printLine(init, "scope: inline", .{});
-                try out.printLine(init, "path: {s}", .{anchor.path});
+                try out.printLine(init, "path: {f}", .{out.line(anchor.path)});
                 if (anchor.from) |line| try out.printLine(init, "from: {d}", .{line});
                 if (anchor.to) |line| try out.printLine(init, "to: {d}", .{line});
                 if (anchor.start_from) |line| try out.printLine(init, "start from: {d}", .{line});
                 if (anchor.start_to) |line| try out.printLine(init, "start to: {d}", .{line});
-                if (anchor.commit) |commit| try out.printLine(init, "commit: {s}", .{commit});
+                if (anchor.commit) |commit| try out.printLine(init, "commit: {f}", .{out.line(commit)});
             },
         }
         try out.printLine(init, "state: {s}", .{@tagName(single.state)});
         try out.printLine(init, "resolved: {}", .{single.resolved});
         try out.printLine(init, "deleted: {}", .{single.deleted});
-        try out.printLine(init, "body:\n{s}", .{single.body});
+        try out.printLine(init, "body:\n{f}", .{out.block(single.body)});
     }
 }
 

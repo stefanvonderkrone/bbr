@@ -18,6 +18,7 @@ const commits = @import("commits.zig");
 const branches = @import("branches.zig");
 const users = @import("users.zig");
 const snapshots = @import("snapshots.zig");
+const out = @import("output.zig");
 
 pub const Verb = struct {
     name: []const u8,
@@ -250,19 +251,19 @@ fn writeError(writer: *std.Io.Writer, verb: ?Verb, err: anyerror, detail: ?*cons
     const api_error = if (detail) |d| d.reason else null;
     if (api_error != null and api_error.? == err) {
         try writer.print(": Bitbucket rejected request ({s})", .{@errorName(api_error.?)});
-        if (detail.?.message) |message| try writer.print(": {s}", .{message});
+        if (detail.?.message) |message| try writer.print(": {f}", .{out.line(message)});
         try writer.writeAll("\n");
     } else if (isOptionError(err)) {
         try writer.print(": bad options ({s})\n", .{@errorName(err)});
         try writeHelp(writer, if (verb) |v| v.name else null);
     } else switch (err) {
         error.NoAdjacentPullRequest => try writer.print(
-            ": No open PullRequest matches the Branch '{s}'. Use --repository and --pull-request-id to select a PullRequest.\n",
-            .{if (context) |c| c.branch orelse "unknown" else "unknown"},
+            ": No open PullRequest matches the Branch '{f}'. Use --repository and --pull-request-id to select a PullRequest.\n",
+            .{out.line(if (context) |c| c.branch orelse "unknown" else "unknown")},
         ),
         error.SeveralAdjacentPullRequests => try writer.print(
-            ": Several open PullRequests match the Branch '{s}'. Use --repository and --pull-request-id to select a PullRequest.\n",
-            .{if (context) |c| c.branch orelse "unknown" else "unknown"},
+            ": Several open PullRequests match the Branch '{f}'. Use --repository and --pull-request-id to select a PullRequest.\n",
+            .{out.line(if (context) |c| c.branch orelse "unknown" else "unknown")},
         ),
         error.DetachedHead => try writer.writeAll(": HEAD is detached. Use --repository and --pull-request-id to select a PullRequest.\n"),
         error.NotAGitRepo => try writer.writeAll(": NotAGitRepo. bbr cannot read the current Branch. Use --repository and --pull-request-id to select a PullRequest.\n"),
@@ -273,11 +274,11 @@ fn writeError(writer: *std.Io.Writer, verb: ?Verb, err: anyerror, detail: ?*cons
         error.WorkspaceMismatch => {
             const source: adjacent.WorkspaceSource = if (context) |c| c.found_in else .remote;
             try writer.print(
-                ": {s} Workspace '{s}' differs from selected Workspace '{s}'. {s}\n",
+                ": {s} Workspace '{f}' differs from selected Workspace '{f}'. {s}\n",
                 .{
                     if (source == .saved_snapshot) "Saved snapshot" else "Remote",
-                    if (context) |c| c.found_workspace orelse "unknown" else "unknown",
-                    if (context) |c| c.selected_workspace orelse "unknown" else "unknown",
+                    out.line(if (context) |c| c.found_workspace orelse "unknown" else "unknown"),
+                    out.line(if (context) |c| c.selected_workspace orelse "unknown" else "unknown"),
                     if (source == .saved_snapshot)
                         "Use --workspace to select the saved snapshot Workspace, or name another --since file."
                     else
@@ -2192,6 +2193,195 @@ test "list-tasks JSON output keeps raw Task content line breaks" {
     const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
     try tasks.runList(output.init(&env, &arena), bb, &.{ "--repository=sample", "--pull-request-id=42" }, true);
     try std.testing.expect(std.mem.indexOf(u8, output.stdoutBytes(), "\"content\":\"a\\nb\"") != null);
+}
+
+fn expectTextOutput(verb: []const u8, args: []const []const u8, responses: []const bbr.http.Canned, expected: []const u8) !void {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var fake: bbr.http.FakeHttpClient = .{ .responses = responses };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "user", .token = "token", .workspace = "demo" });
+    var output: TestOutput = .{};
+    try findVerb(verb).?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), args, false);
+    try std.testing.expectEqualStrings(expected, output.stdoutBytes());
+    try std.testing.expectEqualStrings("", output.stderrBytes());
+}
+
+test "get-task text output shows control bytes as escapes" {
+    try expectTextOutput("get-task", &.{ "--repository=sample", "--pull-request-id=42", "--task-id=3" }, &.{.{ .body =
+        \\{"id":3,"state":"UNRESOLVED","creator":{"uuid":"creator\u001b\u202e\n"},"content":{"raw":"body\u001b\rlone\nnext"}}
+    }}, "#3 [unresolved]\ncreator uuid: creator\\x1b\\u202e\\x0a\ncontent:\nbody\\x1b\\x0dlone\nnext\n");
+}
+
+test "update-task text output shows control bytes as escapes" {
+    try expectTextOutput("update-task", &.{ "--repository=sample", "--pull-request-id=42", "--task-id=3", "--state=RESOLVED" }, &.{.{ .body =
+        \\{"id":3,"state":"RESOLVED","content":{"raw":"body\u001b\rlone\nnext"}}
+    }}, "#3 [resolved] body\\x1b\\x0dlone\nnext\n");
+}
+
+test "list-comments text output shows control bytes as escapes" {
+    try expectTextOutput("list-comments", &.{ "--repository=sample", "--pull-request-id=42", "--no-head" }, &.{.{ .body =
+        \\{"values":[{"id":7,"user":{"display_name":"author\u001b\u202e\n"},"inline":{"path":"path\u001b\u202e\n","to":8},"content":{"raw":"body\u001b\rlone\nnext"}},{"id":8,"user":{"display_name":"author\u001b\u202e\n"},"inline":{"path":"file\u001b\u202e\n"},"content":{"raw":"file body\u001b\rlone\nnext"}}]}
+    }}, "#7 author\\x1b\\u202e\\x0a [path\\x1b\\u202e\\x0a:new:8 current]\n  body\\x1b\\x0dlone\n  next\n" ++
+        "#8 author\\x1b\\u202e\\x0a [file\\x1b\\u202e\\x0a current]\n  file body\\x1b\\x0dlone\n  next\nok: 2 comment(s)\n");
+}
+
+test "get-comment text output shows control bytes as escapes" {
+    try expectTextOutput("get-comment", &.{ "--repository=sample", "--pull-request-id=42", "--comment-id=7" }, &.{.{ .body =
+        \\{"id":7,"user":{"display_name":"author\u001b\u202e\n","uuid":"uuid\u001b\u202e\n"},"inline":{"path":"path\u001b\u202e\n","to":8},"content":{"raw":"body\u001b\rlone\nnext"}}
+    }}, "#7 author\\x1b\\u202e\\x0a\nauthor uuid: uuid\\x1b\\u202e\\x0a\nscope: inline\npath: path\\x1b\\u202e\\x0a\nto: 8\nstate: current\nresolved: false\ndeleted: false\nbody:\nbody\\x1b\\x0dlone\nnext\n");
+}
+
+const escaped_summary_json =
+    \\{"id":42,"title":"title\u001b\u202e\n","state":"OPEN\u001b\u202e\n","source":{"branch":{"name":"source\u001b\u202e\n"}},"destination":{"branch":{"name":"destination\u001b\u202e\n"},"repository":{"full_name":"demo/sample\u001b\u202e\n"}}}
+;
+const escaped_summary_text = "#42 [OPEN\\x1b\\u202e\\x0a] title\\x1b\\u202e\\x0a (source\\x1b\\u202e\\x0a -> destination\\x1b\\u202e\\x0a)\nok: 1 pull request(s)\n";
+
+test "list-pull-requests text output shows control bytes as escapes" {
+    try expectTextOutput("list-pull-requests", &.{"--repository=sample"}, &.{.{ .body = "{\"values\":[" ++ escaped_summary_json ++ "]}" }}, escaped_summary_text);
+}
+
+test "list-workspace-pull-requests text output shows control bytes as escapes" {
+    try expectTextOutput("list-workspace-pull-requests", &.{ "--reviewer={reviewer}", "--repository=sample" }, &.{.{ .body = "{\"values\":[" ++ escaped_summary_json ++ "]}" }}, "demo/sample\\x1b\\u202e\\x0a" ++ escaped_summary_text);
+}
+
+test "list-commit-pull-requests text output shows control bytes as escapes" {
+    try expectTextOutput("list-commit-pull-requests", &.{ "--repository=sample", "--commit=abc123" }, &.{.{ .body = "{\"values\":[" ++ escaped_summary_json ++ "]}" }}, escaped_summary_text);
+}
+
+const escaped_pull_request_json =
+    \\{"id":42,"title":"title\u001b\u202e\n","state":"OPEN\u001b\u202e\n","description":"body\u001b\rlone\nnext","author":{"display_name":"author\u001b\u202e\n","uuid":"author-id\u001b\u202e\n"},
+    \\"source":{"branch":{"name":"source\u001b\u202e\n"},"commit":{"hash":"source-hash\u001b\u202e\n"},"repository":{"full_name":"source-repo\u001b\u202e\n"}},
+    \\"destination":{"branch":{"name":"destination\u001b\u202e\n"},"commit":{"hash":"destination-hash\u001b\u202e\n"},"repository":{"full_name":"destination-repo\u001b\u202e\n"}},
+    \\"links":{"html":{"href":"url\u001b\u202e\n"}},"reviewers":[{"uuid":"reviewer-id\u001b\u202e\n","display_name":"reviewer\u001b\u202e\n"}],
+    \\"participants":[{"user":{"uuid":"participant\u001b\u202e\n"},"approved":true}]}
+;
+
+test "get-pull-request text output shows control bytes as escapes" {
+    try expectTextOutput("get-pull-request", &.{ "--repository=sample", "--pull-request-id=42" }, &.{.{ .body = escaped_pull_request_json }}, "#42 [OPEN\\x1b\\u202e\\x0a] title\\x1b\\u202e\\x0a\n" ++
+        "draft: false\nurl: url\\x1b\\u202e\\x0a\n" ++
+        "author: author\\x1b\\u202e\\x0a\nauthor uuid: author-id\\x1b\\u202e\\x0a\n" ++
+        "source\\x1b\\u202e\\x0a -> destination\\x1b\\u202e\\x0a\n" ++
+        "source: source-hash\\x1b\\u202e\\x0a destination: destination-hash\\x1b\\u202e\\x0a\n" ++
+        "source repository: source-repo\\x1b\\u202e\\x0a\ndestination repository: destination-repo\\x1b\\u202e\\x0a\n" ++
+        "close source branch: false\ndescription: body\\x1b\\x0dlone\nnext\n" ++
+        "reviewers: 1\n  reviewer-id\\x1b\\u202e\\x0a: reviewer\\x1b\\u202e\\x0a\n" ++
+        "reviewer verdicts: 1\n  participant\\x1b\\u202e\\x0a: approved\n");
+}
+
+test "get-pull-request JSON output keeps raw control characters" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var fake: bbr.http.FakeHttpClient = .{ .body = escaped_pull_request_json };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "user", .token = "token", .workspace = "demo" });
+    var output: TestOutput = .{};
+    try findVerb("get-pull-request").?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), &.{ "--repository=sample", "--pull-request-id=42" }, true);
+    const decoded = try std.json.parseFromSlice(std.json.Value, a, output.stdoutBytes(), .{});
+    defer decoded.deinit();
+    try std.testing.expectEqualStrings("title\x1b\u{202e}\n", decoded.value.object.get("title").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, output.stdoutBytes(), "\\u001b") != null);
+}
+
+const escaped_branch_json =
+    \\{"name":"branch\u001b\u202e\n","target":{"hash":"hash\u001b\u202e\n","author":{"raw":"author\u001b\u202e\n"},"date":"date\u001b\u202e\n","message":"body\u001b\rlone\nnext"},"links":{"html":{"href":"url\u001b\u202e\n"}},"default_merge_strategy":"default\u001b\u202e\n","merge_strategies":["strategy\u001b\u202e\n"]}
+;
+
+test "get-branch text output shows control bytes as escapes" {
+    try expectTextOutput("get-branch", &.{ "--repository=sample", "--name=feature" }, &.{.{ .body = escaped_branch_json }}, "branch\\x1b\\u202e\\x0a hash\\x1b\\u202e\\x0a\nurl: url\\x1b\\u202e\\x0a\n" ++
+        "author: author\\x1b\\u202e\\x0a\ndate: date\\x1b\\u202e\\x0a\nmessage: body\\x1b\\x0dlone\nnext\n" ++
+        "default merge strategy: default\\x1b\\u202e\\x0a\nmerge strategy: strategy\\x1b\\u202e\\x0a\n");
+}
+
+test "list-branches text output shows control bytes as escapes" {
+    try expectTextOutput("list-branches", &.{"--repository=sample"}, &.{.{ .body = "{\"values\":[" ++ escaped_branch_json ++ "]}" }}, "branch\\x1b\\u202e\\x0a hash\\x1b\\u202e\\x0a\nok: 1 branch(es)\n");
+}
+
+const escaped_repository_json =
+    \\{"slug":"slug\u001b\u202e\n","full_name":"full\u001b\u202e\n","name":"name\u001b\u202e\n","uuid":"uuid\u001b\u202e\n"}
+;
+
+test "list-repositories text output shows control bytes as escapes" {
+    try expectTextOutput("list-repositories", &.{}, &.{.{ .body = "{\"values\":[" ++ escaped_repository_json ++ "]}" }}, "slug\\x1b\\u202e\\x0a (full\\x1b\\u202e\\x0a)\nok: 1 repositor(ies)\n");
+}
+
+test "get-repository text output shows control bytes as escapes" {
+    try expectTextOutput("get-repository", &.{"--repository=sample"}, &.{.{ .body = escaped_repository_json }}, "slug\\x1b\\u202e\\x0a (full\\x1b\\u202e\\x0a) private=false\nname: name\\x1b\\u202e\\x0a\nuuid: uuid\\x1b\\u202e\\x0a\n");
+}
+
+const escaped_workspace_json =
+    \\{"slug":"slug\u001b\u202e\n","name":"name\u001b\u202e\n","uuid":"uuid\u001b\u202e\n"}
+;
+
+test "get-workspace text output shows control bytes as escapes" {
+    try expectTextOutput("get-workspace", &.{}, &.{.{ .body = escaped_workspace_json }}, "slug\\x1b\\u202e\\x0a (name\\x1b\\u202e\\x0a)\nuuid: uuid\\x1b\\u202e\\x0a\n");
+}
+
+test "list-workspaces text output shows control bytes as escapes" {
+    try expectTextOutput("list-workspaces", &.{}, &.{.{ .body = "{\"values\":[{\"workspace\":" ++ escaped_workspace_json ++ "}]}" }}, "slug\\x1b\\u202e\\x0a\nok: 1 workspace(s)\n");
+}
+
+test "check-blob text output shows control bytes as escapes" {
+    try expectTextOutput("check-blob", &.{ "--repository=sample", "--commit=abc123", "--path=path\x1b\u{202e}\n" }, &.{
+        .{ .body =
+        \\{"type":"commit_file","path":"path\u001b\u202e\n","commit":{"hash":"abc123"},"size":3}
+        },
+        .{ .body = "raw" },
+    }, "ok: path\\x1b\\u202e\\x0a size=3\n");
+}
+
+test "list-commits text output shows control bytes as escapes" {
+    try expectTextOutput("list-commits", &.{ "--repository=sample", "--revision=main" }, &.{.{ .body =
+        \\{"values":[{"hash":"hash\u001b\u202e\n","author":{"raw":"author\u001b\u202e\nignored"},"message":"message\u001b\u202e\r\nignored"}]}
+    }}, "hash\\x1b\\u202e\\x0a author\\x1b\\u202e message\\x1b\\u202e\nok: 1 commit(s)\n");
+}
+
+test "get-user text output shows control bytes as escapes" {
+    try expectTextOutput("get-user", &.{"--user-id=sample"}, &.{.{ .body =
+        \\{"uuid":"uuid\u001b\u202e\n","account_id":"account\u001b\u202e\n","display_name":"display\u001b\u202e\n","nickname":"nickname\u001b\u202e\n"}
+    }}, "uuid\\x1b\\u202e\\x0a display\\x1b\\u202e\\x0a\naccount_id: account\\x1b\\u202e\\x0a\nnickname: nickname\\x1b\\u202e\\x0a\n");
+}
+
+const escaped_member_page =
+    \\{"values":[{"user":{"uuid":"uuid\u001b\u202e\n","display_name":"sample\u001b\u202e\n","nickname":"nickname\u001b\u202e\n"}}]}
+;
+
+test "list-workspace-members text output shows control bytes as escapes" {
+    try expectTextOutput("list-workspace-members", &.{}, &.{.{ .body = escaped_member_page }}, "uuid\\x1b\\u202e\\x0a sample\\x1b\\u202e\\x0a nickname: nickname\\x1b\\u202e\\x0a\nok: 1 Workspace Member(s)\n");
+}
+
+test "search-workspace-members text output shows control bytes as escapes" {
+    try expectTextOutput("search-workspace-members", &.{"--name=sample"}, &.{.{ .body = escaped_member_page }}, "name: sample\nuuid\\x1b\\u202e\\x0a sample\\x1b\\u202e\\x0a nickname: nickname\\x1b\\u202e\\x0a\nok: 1 shown\n");
+}
+
+test "list-default-reviewers text output shows control bytes as escapes" {
+    try expectTextOutput("list-default-reviewers", &.{"--repository=sample"}, &.{.{ .body =
+        \\{"values":[{"uuid":"uuid\u001b\u202e\n","display_name":"display\u001b\u202e\n"}]}
+    }}, "uuid\\x1b\\u202e\\x0a display\\x1b\\u202e\\x0a (repository)\nok: 1 Default Reviewer(s)\n");
+}
+
+test "writeError text output shows Bitbucket control characters as escapes" {
+    const a = std.testing.allocator;
+    var detail: bbr.bitbucket.Client.ErrorDetail = .{ .allocator = a, .io = std.testing.io };
+    defer detail.deinit();
+    var fake: bbr.http.FakeHttpClient = .{ .status = 403, .body =
+        \\{"error":{"message":"denied\u001b\u009b\u202e"}}
+    };
+    var bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "user", .token = "token", .workspace = "demo" });
+    bb.error_detail = &detail;
+    try std.testing.expectError(error.Forbidden, bb.getUser(a, "sample"));
+    var buffer: [1024]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writeError(&writer, findVerb("get-user"), error.Forbidden, &detail, null);
+    try std.testing.expectEqualStrings("bbr api get-user: Bitbucket rejected request (Forbidden): denied \\u009b\\u202e\n", writer.buffered());
 }
 
 const TestLookup = struct {
