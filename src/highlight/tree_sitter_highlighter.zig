@@ -290,7 +290,9 @@ fn collectLayerIntervals(allocator: Allocator, intervals: *std.ArrayList(Capture
     if (c.ts_query_cursor_did_exceed_match_limit(cursor)) return error.QueryMatchLimitExceeded;
 }
 
+/// Like Neovim, one combined tree for each pattern and Grammar.
 const CombinedRanges = struct {
+    pattern: u32,
     grammar: grammar_match.BuiltInGrammar,
     ranges: std.ArrayList(c.TSRange) = .empty,
 };
@@ -336,9 +338,9 @@ fn collectInjectionLayers(
         const grammar = grammar_match.selectInjection(name orelse continue) orelse continue;
         if (settings.combined) {
             const group = for (combined.items) |*group| {
-                if (group.grammar == grammar) break group;
+                if (group.grammar == grammar and group.pattern == match.pattern_index) break group;
             } else new: {
-                try combined.append(allocator, .{ .grammar = grammar });
+                try combined.append(allocator, .{ .pattern = match.pattern_index, .grammar = grammar });
                 break :new &combined.items[combined.items.len - 1];
             };
             try appendContentRanges(allocator, &group.ranges, node, settings, parent, content, lines);
@@ -1624,6 +1626,15 @@ test "M27 injection combined ranges form one injected tree" {
     const separate = try highlighter.highlighter().highlight(testing.allocator, "src/a.js", source);
     defer freeResult(separate);
     try expectRoleAt(separate, source, "a", .string);
+
+    // Neovim combines the matches of one pattern. Two patterns give two trees, also for one Grammar.
+    try useJavaScriptQueries(&highlighter, javascript_query, javascript_locals_query,
+        \\((template_string (string_fragment) @injection.content) (#eq? @injection.content "a") (#set! injection.language "css") (#set! injection.combined))
+        \\((template_string (string_fragment) @injection.content) (#eq? @injection.content "{}") (#set! injection.language "css") (#set! injection.combined))
+    );
+    const two_patterns = try highlighter.highlighter().highlight(testing.allocator, "src/a.js", source);
+    defer freeResult(two_patterns);
+    try expectRoleAt(two_patterns, source, "a", .string);
 }
 
 test "M27 injection without include-children leaves child node ranges to the host" {
