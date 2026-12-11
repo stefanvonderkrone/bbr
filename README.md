@@ -424,7 +424,7 @@ An Injection gives a region of a File to another BuiltInGrammar:
 
 - Markdown gives inline content to Markdown inline, and fenced code to the Grammar of its info string.
 - Markdown inline gives inline HTML to HTML.
-- HTML gives `<script>` to JavaScript and `<style>` to CSS.
+- HTML gives `<script>` to JavaScript and `<style>` to CSS. A `<script type="importmap">` goes to JSON.
 - PHP gives the text around the PHP code to HTML.
 - Dockerfile gives `RUN` commands and heredocs to Bash.
 - Make gives recipes and `$(shell ...)` to Bash.
@@ -435,7 +435,8 @@ A UserGrammar is never the host of an Injection and never an injected Grammar.
 So a fenced `js` block in Markdown uses the JavaScript BuiltInGrammar, also when a UserGrammar claims `.js`.
 
 An active UserGrammar takes precedence over a BuiltInGrammar for the same File.
-`bbr grammar check` names each BuiltInGrammar that a UserGrammar overlaps.
+`bbr grammar check` names each BuiltInGrammar that the GrammarMatch rules of a UserGrammar select.
+A shebang rule can also claim a File that another BuiltInGrammar selects by its extension. The check does not name that BuiltInGrammar.
 
 ### Manage UserGrammars
 
