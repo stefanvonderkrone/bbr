@@ -214,7 +214,7 @@ M33 accepts this, because such a process can already change bbr itself.
 
 ### Commands and settings
 
-The existing `bbr grammar install` and `bbr grammar update` belong to UserGrammars.
+The existing `bbr grammar` verbs `list`, `check`, `install`, `update`, `enable`, `disable`, and `remove` belong to UserGrammars.
 M33 proposes new verbs that do not change them:
 
 - `bbr grammar fetch [--all | <name>...]` downloads GrammarLibraries in advance.

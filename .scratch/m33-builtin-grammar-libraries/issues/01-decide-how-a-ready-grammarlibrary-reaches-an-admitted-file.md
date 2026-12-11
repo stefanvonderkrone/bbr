@@ -27,6 +27,7 @@ This limit is older than PR #33. Commit `88696013` (2026-07-11) added the `Alrea
   Every queue site in `src/tui/presentation.zig` checks `needsEnrichment` first.
   The focus check does it at lines 13134, 13143, 13150, and 13155.
   The Review Search acquisition does it at lines 9309 and 9328.
+  The version select checks `versionNeedsEnrichment` at line 13528, which also tests for `.pending`.
 - The Storage rejects a second result for the File.
   `checkAdmission` returns `error.AlreadyAdmitted` when a side holds content (`src/tui/file_enrichment.zig:695`).
   `stageAdmission` calls it (`src/tui/file_enrichment.zig:700`), and `admit` calls `stageAdmission` (`:686`).

@@ -27,10 +27,11 @@ With the current lock, one slow download stops highlighting of every language.
   `highlightBuiltIn` calls it for the File's Grammar (`:131`).
   `appendLayer` calls it for each injected Grammar during a highlight (`:358`).
 - Several tasks highlight at once.
-  The TUI runs `std.Io.Threaded` (`src/main.zig:2`), so tasks run on OS threads.
+  The TUI runs on the `std.Io.Threaded` runtime that `main` receives (`src/main.zig:2`), so tasks run on OS threads.
   Presentation queues up to 4 speculative File Enrichments (`max_speculative_enrichments`, `src/tui/presentation.zig:6095`) and the active File.
   Each File Enrichment starts two side tasks, one per side (`src/tui/file_enrichment.zig:270` and `:274`).
-  So up to 10 side tasks can highlight at once.
+  So at least 10 side tasks can highlight at once.
+  Review Search acquisition opens up to 8 Files more (`src/tui/presentation.zig:9306`).
   Code highlighting jobs use the same highlighter (`.highlight_code` in `src/tui/app.zig:1284`).
 - The wait cannot be canceled.
   `lockUncancelable` ignores cancellation, so a task that waits for a download cannot stop when its File leaves the screen.
@@ -75,7 +76,9 @@ For M33 that means two downloads of the same GrammarLibrary, so the per-slot onc
   If the download runs inside `get`, the per-slot wait must be cancelable, or a canceled task holds its worker until the download ends.
   If a separate loader downloads and `get` only reads a ready GrammarLibrary, the wait in `get` stays at the query preparation.
 - A guard that the change adds gets an entry in `MUTATIONS` in `tools/check_guard_mutations.py`.
-  The entries `m27-lazy-reuse` and `m27-lazy-init` match the current `get` code, so the change updates them too.
+  The entry `m27-lazy-reuse` matches the fast path of `get`, so the change updates it.
+  The entry `m27-lazy-init` matches the `init` code, but its snippet is stale since M27 added `withLeaf(null)`.
+  That entry needs a repair before the change can rely on it.
   A test that proves the change: a prepared Grammar highlights while the first preparation of another Grammar is blocked.
   The test needs a way to block one preparation, such as a test seam in `prepare`.
   The existing test "M27 lazy concurrent first uses of one BuiltInGrammar give the eager output" (`src/highlight/tree_sitter_highlighter.zig:1064`) must still pass.

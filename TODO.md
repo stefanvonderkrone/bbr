@@ -412,7 +412,7 @@ full write-up is [the M33 brief](.scratch/m33-builtin-grammar-libraries/brief.md
 - [ ] Publish the GrammarLibraries with each release. Change the release publication rules and their tests to the new asset set.
 - [ ] Download, verify, store, and load a GrammarLibrary on first use, off the input and paint path. Show plain text until the Spans arrive. Never send a Bitbucket Credential with a GrammarLibrary request.
 - [ ] Keep Injection for every BuiltInGrammar. An unavailable injected GrammarLibrary leaves the host Spans and shows the injected region as plain text.
-- [ ] Add `bbr grammar` commands to fetch, show the state of, and prune GrammarLibraries, an offline import from a folder, a mirror setting, and a setting that turns downloads off. The UserGrammar verbs `install`, `list`, and `remove` stay as they are.
+- [ ] Add `bbr grammar` commands to fetch, show the state of, and prune GrammarLibraries, an offline import from a folder, a mirror setting, and a setting that turns downloads off. The existing UserGrammar verbs stay as they are.
 - [ ] Add hermetic tests with a loopback server for download, digest mismatch, redirect, proxy, timeout, partial write, concurrent first use, and offline behavior. Measure the executable size, the first-use latency, and the steady-state Highlighting cost before and after.
 
 ### Closed historical deferrals
