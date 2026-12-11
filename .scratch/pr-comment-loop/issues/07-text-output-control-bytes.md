@@ -1,6 +1,6 @@
 # Show control bytes as escapes in every text output of bbr api
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 ## Problem
@@ -46,10 +46,10 @@ One path prints a Bitbucket message to stderr:
 
 ## Acceptance criteria
 
-- [ ] One test for each path in the list checks that an ESC in the value shows as `\x1b`.
-- [ ] Each test fails before the change.
-- [ ] A test checks that `--json` keeps the raw value.
-- [ ] `zig build test` passes.
+- [x] One test for each path in the list checks that an ESC in the value shows as `\x1b`.
+- [x] Each test fails before the change.
+- [x] A test checks that `--json` keeps the raw value.
+- [x] `zig build test` passes.
 
 ## Triage
 
@@ -67,3 +67,43 @@ Triage answered the open questions:
 - `writeError` already maps C0 and DEL to a space in `ErrorDetail.record` in `src/bitbucket/client.zig`. Only C1 controls and bidi controls pass through. It uses the same formatter.
 
 Each acceptance test also covers a lone CR in a block and a bidi control in a one-line field.
+
+## Completion
+
+`src/api/output.zig` has one shared formatter. `out.line`, `out.block`, and `out.joinLines` format text for `{f}`. They share one function, `writeText`.
+
+- A TAB stays.
+- A block keeps LF and a CR before an LF. A lone CR shows as `\x0d`.
+- A one-line field shows LF as `\x0a` and CR as `\x0d`.
+- Every other C0 control byte and DEL show as `\xNN`.
+- A C1 control shows as `\u00NN`. A bidi control from U+202A to U+202E or from U+2066 to U+2069 shows as `\u202e` and so on.
+- A byte outside valid UTF-8 shows as `\xNN`. `std.json` rejects invalid UTF-8, so this is only a fallback.
+
+Every human text output of `bbr api` prints text from Bitbucket or from a saved snapshot through this formatter. This covers every path in the Problem list. It also covers these paths, which the search found:
+
+- `whoami`, `get-verdict`, and `set-verdict` print the account UUID and the Reviewer Verdict.
+- The Reviewer Verdict failure in `src/api/pullrequests.zig` prints the Bitbucket message to stderr.
+- The warning for a `--reviewer` that is the PullRequest Author prints the Author.
+- The `get-pull-request-snapshot` text prints the Repository, the state, the source commit, and the Reviewer UUIDs. The `--since` report prints them too.
+- `writeError` prints the Branch and the Workspaces of an AdjacentPullRequest error.
+
+The rule is simple. Each `{s}` value from Bitbucket, from a saved snapshot, or from a Bitbucket error message goes through `out.line` or `out.block`. A literal, `@tagName`, `@errorName`, or a number does not.
+
+`list-tasks` uses `out.joinLines`, which uses the same rules. A TAB in a Task now stays a TAB in `list-tasks`. Before, it showed as `\x09`. The Triage decision on TAB covers a one-line field too, so the test of ticket 06 now expects a TAB.
+
+`--json` does not change. `get-blob`, `get-diff`, and `get-compare-diff` do not change.
+
+Tests:
+
+- `src/api/output.zig` checks each rule for both shapes, and the joined lines.
+- `src/api/cli.zig` has one test for each verb in the Problem list, named `VERB text output shows control bytes as escapes`. It also has `writeError text output shows Bitbucket control characters as escapes` and `get-pull-request JSON output keeps raw control characters`.
+- `src/api/snapshots.zig` has `get-pull-request-snapshot text output shows control bytes as escapes` and `get-pull-request-snapshot --since text output escapes saved Comment authors and Task lines`.
+- Each test puts an ESC in each field. A block also gets a lone CR and an LF. A one-line field also gets U+202E and an LF.
+
+Proof that each test fails before the change: `writeText` was changed to write the text raw, as the old code did. Then `zig build test` failed 26 tests. These are the 23 new text tests, the two formatter tests, and the `list-tasks` control byte test. The JSON test passed.
+
+Checks:
+
+- `zig build test` passes.
+- `zig fmt --check src build.zig tests` passes.
+- `python3 tools/check_agent_docs.py` passes.
