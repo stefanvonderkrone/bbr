@@ -46,15 +46,18 @@ def parsers_entry(nvim_root, name):
 
 
 def git(checkout, *arguments):
-    result = subprocess.run(["git", "-C", str(checkout), *arguments], capture_output=True, text=True)
+    result = subprocess.run(["git", "-C", str(checkout), *arguments], capture_output=True, encoding="utf-8", timeout=60)
     if result.returncode != 0:
         raise VendorError(f"git {' '.join(arguments)} in {checkout} failed: {result.stderr.strip()}")
     return result.stdout.strip()
 
 
-def require_clean(checkout):
-    """Refuse a checkout with tracked changes, because the recorded commit would not reproduce the files."""
-    changed = git(checkout, "status", "--porcelain", "--untracked-files=no")
+def require_clean(checkout, *paths):
+    """Refuse tracked changes in the paths that the tool copies, because the recorded commit would not reproduce them.
+
+    Other changes, such as a package-lock.json that npm rewrote before a generation, do not count.
+    """
+    changed = git(checkout, "status", "--porcelain", "--untracked-files=no", "--", *paths)
     if changed:
         raise VendorError(f"{checkout} has uncommitted changes to tracked files:\n{changed}")
 
@@ -118,7 +121,7 @@ def vendor_in(scratch, nvim_root, repository, name, repo_root, *, display_name, 
     vendor_root = repo_root / check.VENDOR
     manifest = check.load_manifest(repo_root)
     nvim_commit = git(nvim_root, "rev-parse", "HEAD")
-    require_clean(nvim_root)
+    require_clean(nvim_root, "runtime/queries", "lua/nvim-treesitter/parsers.lua")
     if nvim_commit != manifest["nvim_treesitter"]["commit"]:
         raise VendorError(f"nvim-treesitter is at {nvim_commit}, but the manifest pins {manifest['nvim_treesitter']['commit']}")
     previous = manifest["grammars"].get(name)
@@ -133,7 +136,8 @@ def vendor_in(scratch, nvim_root, repository, name, repo_root, *, display_name, 
 
     info = parsers_entry(nvim_root, name)
     commit = pinned_commit(repository, info["revision"])
-    require_clean(repository)
+    location_path = Path(info["location"]) if info.get("location") else Path(".")
+    require_clean(repository, "LICENSE", (location_path / "src").as_posix())
     location = info.get("location")
     grammar_root = repository / location if location else repository
     if not (repository / "LICENSE").is_file():

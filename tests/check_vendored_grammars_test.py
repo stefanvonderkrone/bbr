@@ -231,7 +231,7 @@ class VendorGrammarManifestTest(unittest.TestCase):
 
 
 def run_git(directory, *arguments):
-    subprocess.run(["git", "-C", str(directory), *arguments], check=True, capture_output=True,
+    subprocess.run(["git", "-C", str(directory), *arguments], check=True, capture_output=True, timeout=60,
                    env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
                         "GIT_COMMITTER_EMAIL": "t@example.invalid", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"})
 
@@ -242,8 +242,8 @@ class VendorTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         base = Path(self.temp.name)
         self.repo, self.grammar, self.nvim = base / "bbr", base / "grammar", base / "nvim"
-        self.commit_files(self.grammar, {"LICENSE": "MIT\n", "src/parser.c": "#define LANGUAGE_VERSION 15\nconst TSLanguage *tree_sitter_demo(void) {\n"})
-        revision = subprocess.run(["git", "-C", str(self.grammar), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.commit_files(self.grammar, {"LICENSE": "MIT\n", "package-lock.json": "{}\n", "src/parser.c": "#define LANGUAGE_VERSION 15\nconst TSLanguage *tree_sitter_demo(void) {\n"})
+        revision = subprocess.run(["git", "-C", str(self.grammar), "rev-parse", "HEAD"], capture_output=True, encoding="utf-8", timeout=60, check=True).stdout.strip()
         self.commit_files(self.nvim, {
             "lua/nvim-treesitter/parsers.lua": "return {\n  demo = {\n    install_info = {\n"
             f"      revision = '{revision}',\n      url = 'https://example.invalid/demo',\n    }},\n  }},\n}}\n".replace("}}", "}"),
@@ -258,7 +258,7 @@ class VendorTest(unittest.TestCase):
             run_git(directory.parent, "init", "-q", str(directory))
         run_git(directory, "add", "-A")
         run_git(directory, "commit", "-q", "-m", "files")
-        commit = subprocess.run(["git", "-C", str(directory), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        commit = subprocess.run(["git", "-C", str(directory), "rev-parse", "HEAD"], capture_output=True, encoding="utf-8", timeout=60, check=True).stdout.strip()
         if directory == getattr(self, "nvim", None):
             manifest = self.repo / checker.MANIFEST
             manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -272,6 +272,10 @@ class VendorTest(unittest.TestCase):
         (self.grammar / "src/parser.c").write_text("#define LANGUAGE_VERSION 14\n", encoding="utf-8")
         with self.assertRaisesRegex(vendor_grammar.VendorError, "uncommitted changes"):
             self.vendor()
+
+    def test_a_change_outside_the_copied_files_does_not_stop_the_tool(self):
+        (self.grammar / "package-lock.json").write_text("{ }\n", encoding="utf-8")
+        self.vendor()
 
     def test_a_failed_adaptation_keeps_the_vendored_grammar(self):
         self.vendor()
