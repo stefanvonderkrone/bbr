@@ -35,7 +35,7 @@ Five Grammars cause 74% of the growth:
 
 M27 ticket 15 made the query preparation lazy.
 That change moved 422 ms of start work to the first use of each language.
-It saved no bytes, because the parser code stays in the executable.
+It saved only about 17 KB, because the parser code stays in the executable.
 
 Every reviewer downloads and stores every parser, also for languages that the reviewer never opens.
 Most reviewers use a small number of languages.
@@ -148,7 +148,8 @@ M33 changes that check and its tests in `tests/publish_release_test.py`:
 
 ### Storage
 
-bbr stores GrammarLibraries under `xdg.dataHome()` in `bbr/grammars/<target>/`.
+bbr stores GrammarLibraries under `xdg.dataHome()` in `bbr/grammar-libraries/<target>/`.
+The UserGrammar store already uses `bbr/grammars/`, so the GrammarLibrary store takes its own folder.
 The file name is the asset name.
 The folder has mode 0700 and each file has mode 0600.
 Only `src/xdg.zig` reads the XDG variables, as `tools/check_xdg_reads.py` checks.

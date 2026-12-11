@@ -75,6 +75,7 @@ For M33 that means two downloads of the same GrammarLibrary, so the per-slot onc
   If the download runs inside `get`, the per-slot wait must be cancelable, or a canceled task holds its worker until the download ends.
   If a separate loader downloads and `get` only reads a ready GrammarLibrary, the wait in `get` stays at the query preparation.
 - A guard that the change adds gets an entry in `MUTATIONS` in `tools/check_guard_mutations.py`.
+  The entries `m27-lazy-reuse` and `m27-lazy-init` match the current `get` code, so the change updates them too.
   A test that proves the change: a prepared Grammar highlights while the first preparation of another Grammar is blocked.
   The test needs a way to block one preparation, such as a test seam in `prepare`.
   The existing test "M27 lazy concurrent first uses of one BuiltInGrammar give the eager output" (`src/highlight/tree_sitter_highlighter.zig:1064`) must still pass.
