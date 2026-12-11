@@ -230,5 +230,59 @@ class VendorGrammarManifestTest(unittest.TestCase):
                 vendor_grammar.parsers_entry(root, "missing")
 
 
+def run_git(directory, *arguments):
+    subprocess.run(["git", "-C", str(directory), *arguments], check=True, capture_output=True,
+                   env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+                        "GIT_COMMITTER_EMAIL": "t@example.invalid", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"})
+
+
+class VendorTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name)
+        self.repo, self.grammar, self.nvim = base / "bbr", base / "grammar", base / "nvim"
+        self.commit_files(self.grammar, {"LICENSE": "MIT\n", "src/parser.c": "#define LANGUAGE_VERSION 15\nconst TSLanguage *tree_sitter_demo(void) {\n"})
+        revision = subprocess.run(["git", "-C", str(self.grammar), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.commit_files(self.nvim, {
+            "lua/nvim-treesitter/parsers.lua": "return {\n  demo = {\n    install_info = {\n"
+            f"      revision = '{revision}',\n      url = 'https://example.invalid/demo',\n    }},\n  }},\n}}\n".replace("}}", "}"),
+            "runtime/queries/demo/highlights.scm": "(identifier) @variable\n",
+        })
+
+    def commit_files(self, directory, files):
+        for path, text in files.items():
+            (directory / path).parent.mkdir(parents=True, exist_ok=True)
+            (directory / path).write_text(text, encoding="utf-8")
+        if not (directory / ".git").exists():
+            run_git(directory.parent, "init", "-q", str(directory))
+        run_git(directory, "add", "-A")
+        run_git(directory, "commit", "-q", "-m", "files")
+        commit = subprocess.run(["git", "-C", str(directory), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        if directory == getattr(self, "nvim", None):
+            manifest = self.repo / checker.MANIFEST
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text(f'.{{ .nvim_treesitter = .{{ .commit = "{commit}" }}, .tree_sitter_cli = .{{ .version = "0.26.9" }}, .grammars = .{{ .other = .{{ .name = "Other" }} }} }}\n', encoding="utf-8")
+
+    def vendor(self):
+        return vendor_grammar.vendor(self.nvim, self.grammar, "demo", self.repo, display_name="Demo",
+                                     matches={"filenames": None, "extensions": None, "shebangs": None}, injections=False, cli="tree-sitter")
+
+    def test_a_tracked_change_in_a_checkout_stops_the_tool(self):
+        (self.grammar / "src/parser.c").write_text("#define LANGUAGE_VERSION 14\n", encoding="utf-8")
+        with self.assertRaisesRegex(vendor_grammar.VendorError, "uncommitted changes"):
+            self.vendor()
+
+    def test_a_failed_adaptation_keeps_the_vendored_grammar(self):
+        self.vendor()
+        query = self.repo / checker.VENDOR / "demo/queries/highlights.scm"
+        before = query.read_bytes()
+        self.commit_files(self.nvim, {"runtime/queries/demo/highlights.scm": "((identifier) @variable (#unknown-predicate? @variable))\n"})
+        with self.assertRaises(adapt_queries.AdaptError):
+            self.vendor()
+        self.assertEqual(query.read_bytes(), before)
+        self.assertEqual((self.repo / checker.VENDOR / "nvim-treesitter/queries/demo/highlights.scm").read_text(encoding="utf-8"), "(identifier) @variable\n")
+
+
 if __name__ == "__main__":
     unittest.main()
