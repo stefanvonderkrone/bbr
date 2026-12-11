@@ -8,12 +8,11 @@ SCOPE = """# bbr review rules
 bbr is a Zig 0.16 terminal UI for Bitbucket pull requests, built on libvaxis.
 Report a defect only when you can name the trigger, the path through the code, and the effect.
 Give the line, the cause, and the smallest fix. Do not report style that `zig fmt` or a check in `tools/` already handles.
-Before you report intended behavior as a defect, read the ADRs in `docs/adr/` and the area rule in `docs/rules/`.
-Verify a Zig API against ZIG.md before you claim that it behaves in a particular way."""
+Before you report intended behavior as a defect, read the relevant ADRs in `docs/adr/`.
+Verify a Zig API against the installed source before you claim that it behaves in a particular way."""
 
 THREADS = """## Thread safety (highest priority)
 
-The thread model is in ZIG.md section 2 and in `.agents/skills/zig/runtime.md`.
 - Only the main thread changes UI state: Presentation, a Session after publication, a Buffer, a Frame, and the vaxis loop. A worker delivers its result as an event through `loop.postEvent`. Report each worker that writes state that the main thread reads, unless a mutex or an atomic protects it.
 - `gpa` belongs to the main thread. A worker allocates from `std.heap.page_allocator` or from an arena that it owns, and moves ownership to the main thread through the event. This toolchain has no `std.heap.ThreadSafeAllocator`.
 - `std.Io.concurrent`, `async`, and `groupAsync` copy the argument tuple by value. A slice copies only its header. Report a task argument whose backing storage can be freed or reused before the task ends.
@@ -50,14 +49,14 @@ SAFETY = """## Memory, illegal behavior, and errors
 - Use saturating arithmetic or an overflow check when a user setting can reach the maximum of its type.
 - Report `.?` on a path where an earlier mode, such as local or demo mode, leaves the optional null.
 - `vaxis` cells borrow their text until `render`. Report text from a stack buffer or from memory freed before the render.
-- Follow `docs/rules/diagnostics.md`: one record per failure. Report `catch null`, `catch {}`, `_ = err;`, or an `else` prong over a whole error set when the code means to skip one expected error. `OutOfMemory`, `Canceled`, and the other errors must propagate.
+- Keep one record per failure. Report `catch null`, `catch {}`, `_ = err;`, or an `else` prong over a whole error set when the code means to skip one expected error. `OutOfMemory`, `Canceled`, and the other errors must propagate.
 - A `catch` whose error set contains `error.Canceled` names `error.Canceled`. A cancelation does not count toward a retry or give-up limit and starts no retry. A diagnostic record of the cause before `io.recancel()` is not such a count.
 - An `errdefer` that records a diagnostic must record the correct phase for every error that can pass it.
 - On each failure branch, restore the state that the success path changed before the call, such as a hidden Overlay, a pending destination, or a status message that the user must see."""
 
 DOCS_DRIFT = """## Docs must not drift
 
-When the change alters a behavior, a name, a key, a command, a limit, or a rule, search for it with `code_search` in `docs/`, `CODING_STANDARDS.md`, `ZIG.md`, `FEATURES.md`, `TODO.md`, `README.md`, `AGENTS.md`, the `GLOSSARY.md` files, `skills/bbr/`, and `.agents/skills/`. Report each text that the change makes stale, and name the file and the line. A doc that the diff does not touch can still be stale."""
+When the change alters a behavior, a name, a key, a command, a limit, or a rule, search for it in `docs/adr/`, `FEATURES.md`, `TODO.md`, `README.md`, `AGENTS.md`, `skills/bbr/`, and the remaining `.agents/skills/`. Report each text that the change makes stale, and name the file and the line. A doc that the diff does not touch can still be stale."""
 
 GUARDS = """## Do not report these
 
@@ -71,7 +70,7 @@ GUARDS = """## Do not report these
 
 TUI = """## TUI state and paint
 
-Read `docs/rules/tui-state.md`, `docs/rules/tui-paint.md`, and the TUI sections of `CODING_STANDARDS.md` for the area of the change.
+Read the relevant ADRs. The rules below are the TUI judgment rules that no check enforces.
 - Build a label or a Title from an exhaustive `switch` over the state enum, not from a list of `if` checks.
 - No code changes a published Session through `@constCast`, a field reassignment, or a mutable alias.
 - State that outlives its Frame holds no row number and no `*const bbr.diff.Line`. Make Line row identities through `LineOwner.of`.
@@ -83,7 +82,7 @@ Read `docs/rules/tui-state.md`, `docs/rules/tui-paint.md`, and the TUI sections 
 
 CONTRACTS = """## API, CLI, and file contracts
 
-Read `docs/rules/cli.md` before a finding about stdout, stderr, or a config path.
+Read the messages and module docs of the relevant checks in `tools/`.
 - A paginator stops on a repeated `next` link.
 - Treat an empty environment variable as unset. Accept only an absolute `HOME` or XDG base directory for a fallback path.
 - Reject invalid flags and trailing input before any network call or storage write.
@@ -94,7 +93,7 @@ Read `docs/rules/cli.md` before a finding about stdout, stderr, or a config path
 
 BUILD = """# bbr build rules
 
-Read `docs/rules/build-and-checks.md` and ZIG.md section 5.
+Read the messages and module docs of the relevant checks in `tools/`.
 - A source file belongs to one module only. Shared declarations go through the public API of the `bbr` module.
 - Only the exe module links libc and SQLite. The `bbr` core module and its tests stay C-free.
 - Pin each dependency by commit and hash in `build.zig.zon`.
@@ -104,24 +103,23 @@ Read `docs/rules/build-and-checks.md` and ZIG.md section 5.
 
 TOOLS = """# bbr line-check rules
 
-The scripts in `tools/` enforce the rules in `docs/rules/`. `zig build test` runs them.
+The scripts in `tools/` state their rules, reasons, and fixes. `zig build test` runs their tests.
 - Remove comments and string literals before a match. Use the shared `tools/source_lines.py`.
 - Match across line breaks, both operand orders, and `test` blocks nested inside a struct.
 - Report a check that can pass on a violation, or fail on correct code. Name the input that does it.
 - Each check has a test in `tests/` with a violation and a passing case.
 - Read files as UTF-8 explicitly, and set a timeout on each subprocess.
-- The message of a failed check names the rule and the fix.
+- The message of a failed check names the rule, the reason, and the fix.
 
 """ + DOCS_DRIFT
 
 DOCS = """# bbr documentation rules
 
-The docs of bbr are agent instructions and rules. A wrong doc makes an agent write wrong code.
+The docs of bbr include product references, decisions, and agent instructions. A wrong doc can cause a wrong change.
 - Check each claim about code against the code: names, paths, line numbers, keys, commands, limits, and counts. Report each claim that the code does not support.
-- An Enforcement line names a mechanism that rejects the violation: a compile error, a test, or a check in `tools/`. Report a claim that a type or a convention enforces a rule when nothing fails on a violation.
-- A rule in `CODING_STANDARDS.md` says why no check covers it and links its related checked rule.
+- A claim that something enforces a rule names a mechanism that rejects the violation: a compile error, a test, or a check in `tools/`. Report a claim that a type or a convention enforces a rule when nothing fails on a violation.
 - Report links to missing files, to ignored paths, or to machine-local paths such as `/var/folders/` or `file://`.
-- Use one term for each thing, the term from `GLOSSARY-MAP.md` and the glossaries.
+- Use one term for each thing. Use the names in the code and the relevant ADRs.
 - Use ASD-STE100 Simplified Technical English: one thought per sentence, active voice, simple tenses, no semicolons, and no em dashes."""
 
 ZIG_CORE = "\n\n".join([SCOPE, THREADS, DOD, SAFETY, DOCS_DRIFT, GUARDS])
@@ -146,5 +144,6 @@ rules = {
     ],
 }
 
-target = Path(__file__).with_name("rule.json")
-target.write_text(json.dumps(rules, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+if __name__ == "__main__":
+    target = Path(__file__).with_name("rule.json")
+    target.write_text(json.dumps(rules, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

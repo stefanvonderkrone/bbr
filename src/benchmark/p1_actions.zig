@@ -59,6 +59,7 @@ pub fn wholeFile(allocator: std.mem.Allocator, scratch_allocator: std.mem.Alloca
         .whole_file = true,
         .blobs = context.blobs,
         .scratch_allocator = scratch_allocator,
+        .cell_metrics = tui.terminal_cell_metrics,
     });
 }
 
@@ -118,6 +119,7 @@ pub fn visualRowsChecksum(rows: []const tui.frame.VisualRow) u64 {
 pub const FileTreeContext = struct {
     diff: bbr.diff.Diff,
     tallies: []const tui.buffer.FileTally,
+    reads: []const tui.file_tree.FileReadEntry,
 };
 
 pub fn fileTree(allocator: std.mem.Allocator, context: *const FileTreeContext) !tui.file_tree.Projection {
@@ -125,6 +127,7 @@ pub fn fileTree(allocator: std.mem.Allocator, context: *const FileTreeContext) !
         allocator,
         context.diff,
         context.tallies,
+        context.reads,
         &.{},
         null,
         40,

@@ -1373,16 +1373,16 @@ test "both searches map mention labels and filtered emoji to complete authored t
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const names = try review_body.MentionNames.init(&[_]review_body.MentionName{.{ "id", "@Stefan von der Krone" }}, a);
+    const names = try review_body.MentionNames.init(&[_]review_body.MentionName{.{ "id", "@Ada von der Lovelace" }}, a);
     const suffix = ":pray:{: data-emoji-id='1f64f' data-emoji-text='🙏' }";
     const raw = "π **@{id}** thanks " ++ suffix ++ " tail";
     const body = try review_body.ReviewBody.parseWithMentions(a, raw, &names);
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
     try appendReviewBodyCandidates(a, body, .{ .comment = 7 }, 9, &order, &candidates);
-    try testing.expectEqualStrings("π @Stefan von der Krone thanks 🙏 tail", candidates.items[0].text);
+    try testing.expectEqualStrings("π @Ada von der Lovelace thanks 🙏 tail", candidates.items[0].text);
     for ([_]Mode{ .literal, .fuzzy }) |mode| {
-        for ([_][]const u8{ "Stefan", "von der Krone", "@{id}", "🙏", "pray" }) |query| {
+        for ([_][]const u8{ "Ada", "von der Lovelace", "@{id}", "🙏", "pray" }) |query| {
             const batch = try scan(a, try Query.init(a, query), candidates.items, mode);
             try testing.expectEqual(@as(usize, 1), batch.occurrences.len);
             const ranges = batch.occurrences[0].ranges;

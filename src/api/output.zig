@@ -13,6 +13,30 @@ pub fn firstLine(text: []const u8) []const u8 {
     return text;
 }
 
+/// Join nonempty CR/LF-delimited lines with one space. Show every other C0
+/// control byte and DEL as `\xNN`, and each UTF-8 C1 control as `\u00NN`, so
+/// the text cannot drive the terminal. `std.json` rejects invalid UTF-8, so a
+/// C1 control arrives only as the pair 0xC2 0x80..0x9F.
+pub fn joinLines(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var joined: std.ArrayList(u8) = .empty;
+    errdefer joined.deinit(a);
+    var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+    while (lines.next()) |line| {
+        if (joined.items.len > 0) try joined.append(a, ' ');
+        var i: usize = 0;
+        while (i < line.len) : (i += 1) {
+            const byte = line[i];
+            if (byte < 0x20 or byte == 0x7f) {
+                try joined.print(a, "\\x{x:0>2}", .{byte});
+            } else if (byte == 0xc2 and i + 1 < line.len and line[i + 1] >= 0x80 and line[i + 1] <= 0x9f) {
+                i += 1;
+                try joined.print(a, "\\u00{x:0>2}", .{line[i]});
+            } else try joined.append(a, byte);
+        }
+    }
+    return joined.toOwnedSlice(a);
+}
+
 /// Print a value as JSON to stdout. `init.io` drives the writer.
 pub fn printJson(init: std.process.Init, value: anytype) !void {
     try printJsonFile(init, value, "", null);

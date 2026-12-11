@@ -22,7 +22,7 @@ The branch merges `origin/main` first, then fixes each finding test first.
 
 ### Merge
 
-- `da8743b` merges `origin/main` at `497c86f` (PR #16). Git reported no conflict.
+- `da8743b` merges `origin/main` at `497c86f`. Git reported no conflict.
 - Main adds `src/tui/help.zig` and an exhaustive `keymap.helpSection`.
 - M27 adds no Keymap Action and no Overlay. So no help section and no `help.fixed_sections` entry changed.
 - The recipe `single-A-m27.remerge.diff` also shows a merge with no change.

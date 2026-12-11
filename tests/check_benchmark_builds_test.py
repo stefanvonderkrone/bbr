@@ -142,7 +142,7 @@ class BenchmarkBuildsTest(unittest.TestCase):
 
     def test_app_name_does_not_hide_another_call_on_the_same_line(self):
         self.source.write_text(
-            'const exe = b.addExecutable(.{ .name = "bbr", .root_module = exe_mod }); b.addExecutable(options);\n',
+            'const exe = b.addExecutable(.{ .name = "bbr", .root_module = exe_mod }); fn other() void { b.addExecutable(options); }\n',
             encoding="utf-8",
         )
         self.assertEqual(sum("executable bypasses" in message for message in checker.violations(self.root)), 1)

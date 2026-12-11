@@ -1,4 +1,4 @@
-//! The parsed diff model — the vocabulary of `src/diff/GLOSSARY.md` as data.
+//! The parsed diff model.
 //!
 //! Everything here is **zero-copy**: `Line.text`, hunk headers, and file paths
 //! all borrow slices of the raw unified-diff text passed to the parser. The raw
@@ -29,6 +29,9 @@ pub const Line = struct {
     /// blob-sourced line never captures a comment or Draft (M9). Defaults true so
     /// the parser and every existing construction stay Hunk lines.
     in_hunk: bool = true,
+    /// True when a `\ No newline at end of file` marker follows this Line, so
+    /// its side of the file ends without a newline.
+    no_newline_at_eof: bool = false,
 
     pub fn oldNo(self: Line) ?u32 {
         return if (self.old_no == 0) null else self.old_no;
@@ -87,6 +90,13 @@ pub const FileContent = struct {
     new: ?FileContentStatus = null,
 };
 
+/// The old and new blob ids from the `index <old>..<new>` diff header line,
+/// borrowed from the raw diff. Their length follows the diff producer.
+pub const BlobIds = struct {
+    old: []const u8,
+    new: []const u8,
+};
+
 /// One changed path within a `Diff`. `old_path`/`new_path` are borrowed from the
 /// raw diff and differ only for renames; for adds `old_path` and for removes
 /// `new_path` may be `"/dev/null"`.
@@ -98,6 +108,8 @@ pub const File = struct {
     /// File Content Status known from the RawDiff. File Enrichment refines text
     /// sizes and failures but must preserve binary sides.
     content: FileContent = .{ .old = .{ .text = null }, .new = .{ .text = null } },
+    /// Null when the diff has no `index` line for this File.
+    blob_ids: ?BlobIds = null,
 
     /// The path to show a reviewer. For a removed file the new side is
     /// `/dev/null`, so the real name lives on `old_path`; every other status

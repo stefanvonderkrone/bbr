@@ -5,6 +5,9 @@ Usage: third_party_notices.py <repository root> <output file>
 
 The vendored manifests are the source of truth. Every BuiltInGrammar must list one LICENSE file.
 A missing licence stops the script and writes no output.
+Keep THIRD_PARTY_NOTICES with each copy of bbr that you distribute.
+The file does not hold the licences of the Zig packages that build.zig.zon fetches yet.
+Ticket 16 in .scratch/m27-zig-builtin-grammar/issues/ tracks that gap.
 """
 
 from pathlib import Path

@@ -1,13 +1,13 @@
 # M27 BuiltInGrammar expansion
 
-Status: claimed
+Status: resolved
 Milestone: M27
 
 The [M27 brief](brief.md) records the approved decisions.
 This spec turns the brief and the M27 section of [TODO.md](../../TODO.md) into buildable form.
 The implementation tickets live in [issues](issues/).
 The delivery model is [ADR-0009](../../docs/adr/0009-built-in-grammars-now-user-grammars-later.md).
-The vocabulary comes from [the Highlighting glossary](../../src/highlight/GLOSSARY.md).
+The vocabulary came from the Highlighting glossary. Main later deleted it, and doc comments in `src/highlight/` hold the terms.
 
 ## Problem Statement
 
@@ -355,15 +355,22 @@ The classification also applies to UserGrammars, because they share `Capture.ini
 
 ### Precedence
 
-nvim-treesitter and bbr both give a later pattern precedence over an earlier pattern.
+bbr follows `vim/treesitter/highlighter.lua` in Neovim.
+Neovim sets one highlight for each capture in the order of `iter_captures`.
+At equal priority in one tree, the highlight that Neovim sets later wins.
 Ticket 02 adds pattern priority from `#set! priority N`.
-The default priority is 100, so the M13 queries keep their current precedence.
+The default priority is 100.
 `higherPrecedence` in `tree_sitter_highlighter.zig` compares in this order:
 
 1. The higher priority wins.
 2. The deeper Injection layer wins. The host layer has depth 0.
-3. The later pattern wins.
-4. The later match order wins.
+3. The capture whose node starts later wins.
+4. At the same start, the smaller node wins. So a child node wins over its parent.
+5. On the same node, the later pattern wins.
+6. The later match order wins.
+
+Rules 3 and 4 come from ticket 17.
+Before it, the later pattern won also when it captured the parent node.
 
 The new supported predicates and the priority also apply to UserGrammar queries.
 
@@ -382,6 +389,12 @@ Only these BuiltInGrammars have an injection query:
 | `markdown_inline` | `markdown_inline/injections.scm` | `(html_tag)` to `html`, combined. |
 | `html` | `html_tags/injections.scm`, then `html/injections.scm` | `<script>` to `javascript`. `<style>` to `css`. |
 | `php` | `php_only/injections.scm`, then `php/injections.scm` | `(text)` to `html`, combined. |
+| `dockerfile` | `dockerfile/injections.scm` | `(shell_fragment)` of a `RUN` command to `bash`, combined. A `RUN` heredoc to `bash`. |
+| `make` | `make/injections.scm` | `(shell_text)` and `(shell_command)` to `bash`. |
+| `rust` | `rust/injections.scm` | Macro token trees and macro rules to `rust`. `json!`, `html!`, and `xml!` token trees to their Grammars. |
+
+Ticket 18 added the `dockerfile`, `make`, and `rust` hosts.
+Bash and JSON are M13 Grammars, so their injected Spans use the upstream M13 queries.
 
 The adaptation keeps an injection pattern when its static Grammar name equals a BuiltInGrammar name in the manifest.
 It also keeps every pattern with an `@injection.language` capture.

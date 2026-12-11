@@ -20,6 +20,18 @@ pub fn build(b: *std.Build) void {
         null;
     const optimize = b.standardOptimizeOption(.{});
     const version = resolveVersion(b);
+    const test_step = b.step("test", "Run tests");
+    const facts = b.addExecutable(.{
+        .name = "zig_facts",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/zig_facts.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    test_step.dependOn(&facts.step);
+    const install_facts = b.addInstallArtifact(facts, .{});
+    b.step("zig-facts", "Install the host Zig syntax facts tool").dependOn(&install_facts.step);
 
     // The network-free core, exposed as the `bbr` module (no TUI deps → testable).
     const mod = b.addModule("bbr", .{
@@ -63,7 +75,6 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run bbr");
     run_step.dependOn(&run_cmd.step);
 
-    const test_step = b.step("test", "Run tests");
     const bench_optimize: std.builtin.OptimizeMode = if (optimize == .Debug) .ReleaseFast else optimize;
     const bench_core_mod = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
@@ -107,6 +118,21 @@ pub fn build(b: *std.Build) void {
     const bench_step = b.step("bench", "Run deterministic ReleaseFast benchmarks");
     bench_step.dependOn(&install_bench.step);
     bench_step.dependOn(&run_bench.step);
+
+    const capture_dump_mod = b.createModule(.{
+        .root_source_file = b.path("src/highlight/capture_dump.zig"),
+        .target = target,
+        .optimize = bench_optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "bbr", .module = bench_core_mod }},
+    });
+    addTreeSitter(b, capture_dump_mod);
+    addRe2(b, capture_dump_mod, target, macos_sdk);
+    const capture_dump = addBenchmark(b, test_step, "bbr-capture-dump", capture_dump_mod);
+    const run_capture_dump = b.addRunArtifact(capture_dump);
+    if (b.args) |args| run_capture_dump.addArgs(args);
+    const capture_dump_step = b.step("capture-dump", "Print the bbr Capture roles of Files for a comparison with Neovim");
+    capture_dump_step.dependOn(&run_capture_dump.step);
 
     const file_enrichment_bench_mod = b.createModule(.{
         .root_source_file = b.path("src/tui/file_enrichment.zig"),
@@ -164,6 +190,7 @@ pub fn build(b: *std.Build) void {
     const acquisition_check_cmd = b.addRunArtifact(exe);
     acquisition_check_cmd.step.dependOn(b.getInstallStep());
     acquisition_check_cmd.addArg("check-acquisition");
+    if (b.args) |args| acquisition_check_cmd.addArgs(args);
     const acquisition_check_step = b.step("check-acquisition", "Opt-in Candidate Session acquisition gate");
     acquisition_check_step.dependOn(&acquisition_check_cmd.step);
 
@@ -270,10 +297,26 @@ pub fn build(b: *std.Build) void {
     action_errors.addFileArg(b.path("tools/check_action_errors.py"));
     action_errors.addDirectoryArg(b.path("."));
     test_step.dependOn(&action_errors.step);
+    const tui_boundaries = b.addSystemCommand(&.{"python3"});
+    tui_boundaries.addFileArg(b.path("tools/check_tui_boundaries.py"));
+    tui_boundaries.addDirectoryArg(b.path("."));
+    test_step.dependOn(&tui_boundaries.step);
     const task_spawns = b.addSystemCommand(&.{"python3"});
     task_spawns.addFileArg(b.path("tools/check_task_spawns.py"));
     task_spawns.addDirectoryArg(b.path("."));
     test_step.dependOn(&task_spawns.step);
+    for ([_][]const u8{
+        "tools/check_read_limits.py",
+        "tools/check_dependency_pins.py",
+        "tools/check_test_reach.py",
+        "tools/check_review_rules.py",
+    }) |path| {
+        const check = b.addSystemCommand(&.{"python3"});
+        useZigFacts(b, check, install_facts);
+        check.addFileArg(b.path(path));
+        check.addDirectoryArg(b.path("."));
+        test_step.dependOn(&check.step);
+    }
     const diagnostic_tests = b.addTest(.{ .root_module = exe.root_module, .filters = &.{"diagnostics"} });
     const diagnostic_core_tests = b.addTest(.{ .root_module = mod, .filters = &.{"diagnostics"} });
     const diagnostic_step = b.step("test-diagnostics", "Run diagnostic logging checks");
@@ -282,13 +325,19 @@ pub fn build(b: *std.Build) void {
     diagnostic_step.dependOn(&b.addRunArtifact(diagnostic_core_tests).step);
     for ([_][]const u8{ "tests/check_diagnostics_test.py", "tests/diagnostic_types_test.py" }) |path| {
         const run = b.addSystemCommand(&.{"python3"});
+        useZigFacts(b, run, install_facts);
         run.addFileArg(b.path(path));
         run.setCwd(b.path("."));
         run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
         diagnostic_step.dependOn(&run.step);
     }
     const cli_test_step = b.step("test-cli", "Run hermetic Python CLI checks (requires python3)");
-    addTestScripts(b, exe, test_step, cli_test_step);
+    addTestScripts(b, exe, install_facts, test_step, cli_test_step);
+    for ([_]*std.Build.Step.Run{
+        xdg_reads,         box_glyphs,       benchmark_metrics, benchmark_builds, doc_symbols,
+        stdio_writers,     diagnostic_check, error_comparisons, search_index,     row_scans,
+        navigation_fields, action_errors,    tui_boundaries,    task_spawns,
+    }) |check| useZigFacts(b, check, install_facts);
 
     const re2_tests = b.addTest(.{
         .name = "re2-wrapper-tests",
@@ -316,6 +365,13 @@ pub fn build(b: *std.Build) void {
     const run_search_kernel_tests = b.addRunArtifact(search_kernel_tests);
     const search_kernel_test_step = b.step("test-search-kernel", "Run M21 search kernel and reachable-source tests");
     search_kernel_test_step.dependOn(&run_search_kernel_tests.step);
+
+    // The fingerprint and the fake live in the `bbr` module, Presentation and SQLite in the executable.
+    const file_read_step = b.step("test-file-read", "Run M22 File read state tests");
+    for ([_]*std.Build.Module{ mod, exe.root_module }) |root_module| {
+        const file_read_tests = b.addTest(.{ .name = "file-read-tests", .root_module = root_module, .filters = &.{"M22 read"} });
+        file_read_step.dependOn(&b.addRunArtifact(file_read_tests).step);
+    }
 
     const authored_search_tests = b.addTest(.{
         .name = "authored-search-tests",
@@ -369,9 +425,11 @@ pub fn build(b: *std.Build) void {
     const code_step = b.step("test-code-highlighting", "Run fenced-code Highlighting tests");
     code_step.dependOn(&b.addRunArtifact(code_tests).step);
 
-    const builtin_grammar_tests = b.addTest(.{ .name = "builtin-grammar-tests", .root_module = exe.root_module, .filters = &.{"M27"} });
     const builtin_grammar_step = b.step("test-builtin-grammars", "Run M27 BuiltInGrammar and Injection tests");
-    builtin_grammar_step.dependOn(&b.addRunArtifact(builtin_grammar_tests).step);
+    for ([_]*std.Build.Module{ mod, exe.root_module }) |root_module| {
+        const builtin_grammar_tests = b.addTest(.{ .name = "builtin-grammar-tests", .root_module = root_module, .filters = &.{"M27"} });
+        builtin_grammar_step.dependOn(&b.addRunArtifact(builtin_grammar_tests).step);
+    }
 
     const container_tests = b.addTest(.{
         .name = "container-tests",
@@ -489,14 +547,21 @@ const test_script_suffixes = [_]struct { []const u8, TestScript }{
 /// Files in tests/ that tests use and that run in no step of their own.
 const test_support_files = [_][]const u8{
     "cli_env.py",
+    "zig_fixture.py",
     "validate_release.sh",
     "grammar_cli_integration.zig",
     "user_grammar_fixture.zig",
 };
 
+/// Builds the host parser before Python reads its executable path.
+fn useZigFacts(b: *std.Build, run: *std.Build.Step.Run, install: *std.Build.Step.InstallArtifact) void {
+    run.setEnvironmentVariable("BBR_ZIG_FACTS", b.getInstallPath(.bin, "zig_facts"));
+    run.step.dependOn(&install.step);
+}
+
 /// Runs each tests/ script by the suffix of its name, so a new test needs no registration.
 /// The `test` step fails on a file that fits no suffix and is not a support file.
-fn addTestScripts(b: *std.Build, exe: *std.Build.Step.Compile, test_step: *std.Build.Step, cli_test_step: *std.Build.Step) void {
+fn addTestScripts(b: *std.Build, exe: *std.Build.Step.Compile, facts: *std.Build.Step.InstallArtifact, test_step: *std.Build.Step, cli_test_step: *std.Build.Step) void {
     const io = b.graph.io;
     var dir = b.build_root.handle.openDir(io, "tests", .{ .iterate = true }) catch |err|
         std.process.fatal("cannot open tests/: {s}", .{@errorName(err)});
@@ -525,6 +590,7 @@ fn addTestScripts(b: *std.Build, exe: *std.Build.Step.Compile, test_step: *std.B
         run.addFileArg(b.path(path));
         run.setCwd(b.path("."));
         if (script != .cli) {
+            useZigFacts(b, run, facts);
             // A test that compiles Zig uses the compiler of this build, also when PATH has none.
             run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
             test_step.dependOn(&run.step);

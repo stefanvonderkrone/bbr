@@ -194,9 +194,17 @@ fn drawSearchRanges(win: vaxis.Window, frame: @import("frame.zig").Projection, t
                     .new => win.width / 2 + 1 + side_gutter,
                     .neutral => gutter_cols,
                 } else gutter_cols;
-                const start = base + vaxis.gwidth.gwidth(text[row_start..range.source.start], .unicode);
-                const width = vaxis.gwidth.gwidth(text[range.source.start..range.source.end], .unicode);
-                paintSearchCells(win, @intCast(screen_row), start, width, active, theme);
+                const diff_text = @import("diff_text.zig");
+                const column = if (visual.halves) |halves| switch (range.relation) {
+                    .old => halves.left.?.tab_column,
+                    .new => halves.right.?.tab_column,
+                    .neutral => visual.tab_column,
+                } else visual.tab_column;
+                const before = diff_text.width(terminal_cell_metrics, text[row_start..range.source.start], column);
+                const start = base + before;
+                const width = diff_text.width(terminal_cell_metrics, text[range.source.start..range.source.end], column + before);
+                const limit = if (visual.halves != null and range.relation == .old) win.width / 2 else win.width;
+                paintSearchCells(win, @intCast(screen_row), start, @min(width, limit -| start), active, theme);
             },
             .comment => |card| drawReviewCardSearchRange(win, @intCast(screen_row), card, range, active, theme),
             .draft => |card| drawReviewCardSearchRange(win, @intCast(screen_row), card, range, active, theme),
@@ -332,7 +340,9 @@ fn drawFileTree(win: vaxis.Window, tree: @import("file_tree.zig").Projection, th
         const index = tree.scroll + screen_row;
         if (index >= tree.entries.len) break;
         const entry = tree.entries[index];
-        const style = if (entry.active or index == tree.cursor) theme.sidebar_selected else theme.sidebar_item;
+        var style = if (entry.active or index == tree.cursor) theme.sidebar_selected else theme.sidebar_item;
+        // File Read State decides the weight, also on the cursor and active rows.
+        style.bold = entry.unread;
         fillRow(win, screen_row, style);
         var col: u16 = @intCast(@min(entry.depth * 2, win.width));
         if (col < win.width) {
@@ -344,7 +354,7 @@ fn drawFileTree(win: vaxis.Window, tree: @import("file_tree.zig").Projection, th
             if (col < win.width) win.writeCell(col, screen_row, .{ .char = .{ .grapheme = if (entry.expanded) "▾" else "▸", .width = 1 }, .style = style });
             col +|= 1;
         } else if (entry.status) |status| {
-            if (col < win.width) win.writeCell(col, screen_row, .{ .char = .{ .grapheme = statusChar(status), .width = 1 }, .style = .{ .fg = theme.statusColor(status), .bg = style.bg } });
+            if (col < win.width) win.writeCell(col, screen_row, .{ .char = .{ .grapheme = statusChar(status), .width = 1 }, .style = .{ .fg = theme.statusColor(status), .bg = style.bg, .bold = style.bold } });
             col +|= 1;
         }
         col +|= 1;
@@ -523,6 +533,7 @@ fn drawVisualRow(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, layout: 
         gutter_cols,
         line_row.line,
         line_row.line.text[visual_row.source_start..visual_row.source_end],
+        visual_row.tab_column,
         line_row.decoration,
         theme,
         style,
@@ -785,6 +796,7 @@ fn drawVisualHalf(scratch: std.mem.Allocator, win: vaxis.Window, half: ?@import(
         side_gutter,
         value.line,
         value.line.text[value.source_start..value.source_end],
+        value.tab_column,
         decoration,
         theme,
         style,
@@ -816,13 +828,15 @@ fn drawHalf(scratch: std.mem.Allocator, win: vaxis.Window, side_row: ?LineRow, t
 /// whole line prints in its band `style`; with emphasis, the line is drawn as a
 /// run of styled segments so only the changed runs get the brighter band.
 fn drawLineBody(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_col: u16, lr: LineRow, theme: Theme, style: vaxis.Style) void {
-    drawLineBodyText(scratch, win, r, body_col, lr.line, lr.line.text, lr.decoration, theme, style);
+    drawLineBodyText(scratch, win, r, body_col, lr.line, lr.line.text, 0, lr.decoration, theme, style);
 }
 
-fn drawLineBodyText(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_col: u16, line: *const bbr.diff.Line, text: []const u8, decoration: bbr.highlight.LineDecoration, theme: Theme, style: vaxis.Style) void {
+fn drawLineBodyText(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_col: u16, line: *const bbr.diff.Line, text: []const u8, tab_column: usize, decoration: bbr.highlight.LineDecoration, theme: Theme, style: vaxis.Style) void {
+    const diff_text = @import("diff_text.zig");
     const emph = theme.emphasisStyle(line.kind);
     const source_start = @intFromPtr(text.ptr) - @intFromPtr(line.text.ptr);
     const source_end = source_start + text.len;
+    var column = tab_column;
     var count: usize = 0;
     var offset: usize = 0;
     for (decoration.runs) |run| {
@@ -832,7 +846,10 @@ fn drawLineBodyText(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_
     }
     const segs = scratch.alloc(vaxis.Segment, count) catch |err| switch (err) {
         error.OutOfMemory => {
-            _ = win.printSegment(.{ .text = text, .style = style }, .{ .row_offset = r, .col_offset = body_col, .wrap = .none });
+            const display = diff_text.expand(scratch, terminal_cell_metrics, text, &column) catch |expand_err| switch (expand_err) {
+                error.OutOfMemory => return,
+            };
+            _ = win.printSegment(.{ .text = display, .style = style }, .{ .row_offset = r, .col_offset = body_col, .wrap = .none });
             return;
         },
     };
@@ -850,7 +867,10 @@ fn drawLineBodyText(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_
         if (run.capture) |capture| {
             if (theme.captureColor(capture)) |fg| run_style.fg = fg;
         }
-        segs[index] = .{ .text = run.text[overlap_start - offset .. overlap_end - offset], .style = theme.resolveStyle(run_style) };
+        const display = diff_text.expand(scratch, terminal_cell_metrics, run.text[overlap_start - offset .. overlap_end - offset], &column) catch |err| switch (err) {
+            error.OutOfMemory => return,
+        };
+        segs[index] = .{ .text = display, .style = theme.resolveStyle(run_style) };
         index += 1;
         offset = run_end;
     }
@@ -2969,6 +2989,145 @@ test "diff lines render with their band background at the text cells" {
     try testing.expect(context_cell.style.bg == .default);
 }
 
+test "diff tabs paint four-column stops and keep source syntax spans" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const diff = try bbr.diff.parse(a, "diff --git a/a.php b/a.php\n--- a/a.php\n+++ b/a.php\n@@ -0,0 +1 @@\n+\t\tx\tnew\n");
+    const spans = [_]bbr.highlight.Span{.{ .line = 1, .start = 4, .end = 7, .capture = bbr.highlight.Capture.init(0, "keyword") }};
+    const highlights = [_]bbr.highlight.FileHighlights{.{ .new = .{ .spans = &spans } }};
+    for ([_]buffer_mod.Layout{ .unified, .side_by_side }) |layout| {
+        const buf = try buffer_mod.buildWithComments(a, diff, layout, &.{}, .{ .highlights = &highlights });
+        const visual_rows = try @import("frame.zig").buildVisualRowsWithOptions(a, buf.rows, terminal_cell_metrics, .{ .layout = layout, .width = 80 });
+        var screen = try vaxis.Screen.init(a, .{ .rows = 8, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+        defer screen.deinit(a);
+        const win = headlessWindow(&screen);
+        drawVisualPane(a, win, buf, visual_rows, theme_dark, Nav.init(visual_rows.len, 8));
+        const body: u16 = if (layout == .unified) gutter_cols else 80 / 2 + 1 + side_gutter;
+        const expected = "        x   new";
+        for (expected, 0..) |byte, col| {
+            try testing.expectEqualStrings(&.{byte}, win.readCell(body + @as(u16, @intCast(col)), 2).?.char.grapheme);
+        }
+        try testing.expectEqual(theme_dark.syntax_keyword, win.readCell(body + 12, 2).?.style.fg);
+        try testing.expectEqualStrings("\t\tx\tnew", diff.files[0].hunks[0].lines[0].text);
+    }
+}
+
+test "diff search after a tab paints the source byte range" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const line: bbr.diff.Line = .{ .old_no = 0, .new_no = 1, .kind = .added, .text = "\tneedle" };
+    const runs = [_]bbr.highlight.decoration.Run{.{ .text = line.text }};
+    const rows = [_]Row{.{ .line = .{ .line = &line, .decoration = .{ .runs = &runs } } }};
+    const buf: Buffer = .{ .rows = &rows, .layout = .unified };
+    const visual_rows = try @import("frame.zig").buildVisualRowsWithOptions(a, &rows, terminal_cell_metrics, .{ .layout = .unified, .width = 40 });
+    const ranges = [_]@import("frame.zig").ProjectedSourceRange{
+        .{ .visual_row = 0, .relation = .new, .source = .{ .start = 1, .end = 7 }, .row = .{ .start = 1, .end = 7 }, .active = true },
+    };
+    const nav = Nav.init(1, 1);
+    const frame: @import("frame.zig").Projection = .{
+        .revision = 1,
+        .visual_rows_revision = 1,
+        .geometry = .{ .cols = 40, .rows = 1 },
+        .panes = @import("frame.zig").paneRects(.{ .cols = 40, .rows = 1 }),
+        .visual_rows = visual_rows,
+        .buffer = buf,
+        .navigation = nav,
+        .search_ranges = &ranges,
+    };
+    var screen = try vaxis.Screen.init(a, .{ .rows = 1, .cols = 40, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    drawVisualPane(a, win, buf, visual_rows, theme_dark, nav);
+    const indentation_bg = win.readCell(gutter_cols, 0).?.style.bg;
+    drawSearchRanges(win, frame, theme_dark);
+    try testing.expectEqualStrings("n", win.readCell(gutter_cols + 4, 0).?.char.grapheme);
+    try testing.expectEqual(theme_dark.search_active, win.readCell(gutter_cols + 9, 0).?.style.bg);
+    try testing.expectEqual(indentation_bg, win.readCell(gutter_cols, 0).?.style.bg);
+}
+
+test "diff tab search clips an oversized tab at the side divider" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const line: bbr.diff.Line = .{ .old_no = 1, .new_no = 0, .kind = .removed, .text = "\t" };
+    const runs = [_]bbr.highlight.decoration.Run{.{ .text = line.text }};
+    const rows = [_]Row{.{ .line_pair = .{ .left = .{ .line = &line, .decoration = .{ .runs = &runs } } } }};
+    const buf: Buffer = .{ .rows = &rows, .layout = .side_by_side };
+    const visual_rows = try @import("frame.zig").buildVisualRowsWithOptions(a, &rows, terminal_cell_metrics, .{ .layout = .side_by_side, .width = 17 });
+    const ranges = [_]@import("frame.zig").ProjectedSourceRange{
+        .{ .visual_row = 0, .relation = .old, .source = .{ .start = 0, .end = 1 }, .row = .{ .start = 0, .end = 1 }, .active = true },
+    };
+    const nav = Nav.init(1, 1);
+    const frame: @import("frame.zig").Projection = .{
+        .revision = 1,
+        .visual_rows_revision = 1,
+        .geometry = .{ .cols = 17, .rows = 1 },
+        .panes = @import("frame.zig").paneRects(.{ .cols = 17, .rows = 1 }),
+        .visual_rows = visual_rows,
+        .buffer = buf,
+        .navigation = nav,
+        .search_ranges = &ranges,
+    };
+    var screen = try vaxis.Screen.init(a, .{ .rows = 1, .cols = 17, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    drawVisualPane(a, win, buf, visual_rows, theme_dark, nav);
+    const divider = win.readCell(8, 0).?;
+    const right_gutter = win.readCell(9, 0).?;
+    drawSearchRanges(win, frame, theme_dark);
+    try testing.expectEqual(divider.style, win.readCell(8, 0).?.style);
+    try testing.expectEqual(right_gutter.style, win.readCell(9, 0).?.style);
+    try testing.expectEqual(theme_dark.search_active, win.readCell(6, 0).?.style.bg);
+    try testing.expectEqual(theme_dark.search_active, win.readCell(7, 0).?.style.bg);
+}
+
+test "wrapped diff tabs keep logical tab stops and source byte boundaries" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const line: bbr.diff.Line = .{ .old_no = 0, .new_no = 1, .kind = .added, .text = "\tabcdef\tz" };
+    const runs = [_]bbr.highlight.decoration.Run{
+        .{ .text = line.text[0..7] },
+        .{ .text = line.text[7..8], .emphasis = true },
+        .{ .text = line.text[8..] },
+    };
+    const rows = [_]Row{.{ .line = .{ .line = &line, .decoration = .{ .runs = &runs } } }};
+    const buf: Buffer = .{ .rows = &rows, .layout = .unified };
+    const visual_rows = try @import("frame.zig").buildVisualRowsWithOptions(a, &rows, terminal_cell_metrics, .{ .layout = .unified, .width = gutter_cols + 5 });
+    try testing.expectEqual(@as(usize, 3), visual_rows.len);
+    for (visual_rows, [_][2]usize{ .{ 0, 1 }, .{ 1, 6 }, .{ 6, 9 } }) |visual, bytes| {
+        try testing.expectEqual(bytes[0], visual.source_start);
+        try testing.expectEqual(bytes[1], visual.source_end);
+    }
+    var screen = try vaxis.Screen.init(a, .{ .rows = 3, .cols = gutter_cols + 5, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    drawVisualPane(a, win, buf, visual_rows, theme_dark, Nav.init(3, 3));
+    for ("f  z", 0..) |byte, col| {
+        try testing.expectEqualStrings(&.{byte}, win.readCell(gutter_cols + @as(u16, @intCast(col)), 2).?.char.grapheme);
+    }
+    const ranges = [_]@import("frame.zig").ProjectedSourceRange{
+        .{ .visual_row = 2, .relation = .new, .source = .{ .start = 7, .end = 8 }, .row = .{ .start = 6, .end = 9 }, .active = false },
+        .{ .visual_row = 2, .relation = .new, .source = .{ .start = 8, .end = 9 }, .row = .{ .start = 6, .end = 9 }, .active = true },
+    };
+    const frame: @import("frame.zig").Projection = .{
+        .revision = 1,
+        .visual_rows_revision = 1,
+        .geometry = .{ .cols = gutter_cols + 5, .rows = 3 },
+        .panes = @import("frame.zig").paneRects(.{ .cols = gutter_cols + 5, .rows = 3 }),
+        .visual_rows = visual_rows,
+        .buffer = buf,
+        .navigation = Nav.init(3, 3),
+        .search_ranges = &ranges,
+    };
+    drawSearchRanges(win, frame, theme_dark);
+    try testing.expectEqual(theme_dark.search_match, win.readCell(gutter_cols + 1, 2).?.style.bg);
+    try testing.expectEqual(theme_dark.search_match, win.readCell(gutter_cols + 2, 2).?.style.bg);
+    try testing.expectEqual(theme_dark.search_active, win.readCell(gutter_cols + 3, 2).?.style.bg);
+}
+
 test "syntax foreground composes over an added Line background" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -4116,6 +4275,68 @@ test "focused Pane frames and File Tree tallies use Frame-owned geometry" {
     drawFileTree(content, .{ .entries = &entries, .cursor = 0, .scroll = 0, .viewport = content.height }, theme_dark);
     try testing.expectEqualStrings("1", content.readCell(content.width - 1, 0).?.char.grapheme);
     try testing.expectEqualStrings("●", content.readCell(content.width - 5, 0).?.char.grapheme);
+}
+
+test "M22 read the File Tree weight follows File Read State on every row" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 4, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    const Entry = @import("file_tree.zig").Entry;
+    for (@import("theme.zig").builtins) |builtin| for ([_]bool{ false, true }) |unread| {
+        const theme = builtin.value;
+        // Row 0 is the active row, row 1 the cursor row, and row 2 a plain row with the opposite state.
+        const entries = [_]Entry{
+            .{ .identity = .{ .file = 0 }, .parent = null, .depth = 0, .label = "a.zig", .active = true, .unread = unread, .status = .modified, .tally = "●1", .tally_width = 2 },
+            .{ .identity = .{ .file = 1 }, .parent = null, .depth = 0, .label = "b.zig", .unread = unread, .status = .added },
+            .{ .identity = .{ .file = 2 }, .parent = null, .depth = 0, .label = "c.zig", .unread = !unread, .status = .removed },
+        };
+        win.clear();
+        drawFileTree(win, .{ .entries = &entries, .cursor = 1, .scroll = 0, .viewport = 4 }, theme);
+        for (entries, 0..) |entry, row| {
+            const row_style = if (row < 2) theme.sidebar_selected else theme.sidebar_item;
+            for (0..win.width) |col| {
+                const cell = win.readCell(@intCast(col), @intCast(row)).?;
+                try testing.expectEqual(entry.unread, cell.style.bold);
+                try testing.expectEqual(row_style.bg, cell.style.bg);
+            }
+            try testing.expectEqual(row_style.fg, win.readCell(3, @intCast(row)).?.style.fg);
+            try testing.expectEqual(theme.statusColor(entry.status.?), win.readCell(1, @intCast(row)).?.style.fg);
+        }
+    };
+}
+
+test "M22 read Directory row weight follows descendants in every Theme including selected rows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 3, .cols = 20, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    const Entry = @import("file_tree.zig").Entry;
+    for (@import("theme.zig").builtins) |builtin| for ([_]bool{ false, true }) |unread| {
+        const theme = builtin.value;
+        const entries = [_]Entry{
+            .{ .identity = .{ .directory = "src" }, .parent = null, .depth = 0, .label = "src/", .expanded = true, .active_descendant = true, .unread = unread },
+            .{ .identity = .{ .directory = "docs" }, .parent = null, .depth = 0, .label = "docs/", .unread = unread },
+            .{ .identity = .{ .directory = "test" }, .parent = null, .depth = 0, .label = "test/", .unread = !unread },
+        };
+        for (0..entries.len) |cursor| {
+            win.clear();
+            drawFileTree(win, .{ .entries = &entries, .cursor = cursor, .viewport = 3 }, theme);
+            for (entries, 0..) |entry, row| {
+                const row_style = if (row == cursor) theme.sidebar_selected else theme.sidebar_item;
+                for (0..win.width) |col| {
+                    const cell = win.readCell(@intCast(col), @intCast(row)).?;
+                    try testing.expectEqual(entry.unread, cell.style.bold);
+                    try testing.expectEqual(row_style.fg, cell.style.fg);
+                    try testing.expectEqual(row_style.bg, cell.style.bg);
+                }
+            }
+        }
+    };
 }
 
 test "File header junctions keep the DiffPane border style" {

@@ -18,6 +18,13 @@ pub const Identity = union(enum) {
     }
 };
 
+/// The File Read State of one File, index-aligned with `Diff.files`. A null
+/// fingerprint marks an unverifiable File, which is never read.
+pub const FileReadEntry = struct {
+    fingerprint: ?bbr.review.FileReviewFingerprint = null,
+    read: bool = false,
+};
+
 pub const Entry = struct {
     identity: Identity,
     parent: ?Identity,
@@ -26,6 +33,7 @@ pub const Entry = struct {
     expanded: bool = false,
     active: bool = false,
     active_descendant: bool = false,
+    unread: bool = false,
     status: ?bbr.diff.FileStatus = null,
     comments: usize = 0,
     drafts: usize = 0,
@@ -46,12 +54,15 @@ const Node = struct {
     file_index: usize = 0,
     parent: ?usize,
     children: std.ArrayList(usize) = .empty,
+    /// A Directory is unread while any File below it is unread, also when it is collapsed.
+    unread: bool = false,
 };
 
 pub fn build(
     allocator: std.mem.Allocator,
     diff: bbr.diff.Diff,
     tallies: []const buffer_mod.FileTally,
+    reads: []const FileReadEntry,
     collapsed: []const []const u8,
     active_file: ?usize,
     content_width: usize,
@@ -64,6 +75,14 @@ pub fn build(
     try nodes.append(allocator, .{ .kind = .root, .path = "", .parent = null });
     for (diff.files, 0..) |file, file_index| try insertFile(allocator, &nodes, file.displayPath(), file_index);
     sortChildren(&nodes, 0);
+
+    var index = nodes.items.len;
+    while (index > 1) {
+        index -= 1;
+        const node = &nodes.items[index];
+        if (node.kind == .file) node.unread = !reads[node.file_index].read;
+        if (node.unread) nodes.items[node.parent.?].unread = true;
+    }
 
     var entries: std.ArrayList(Entry) = .empty;
     for (nodes.items[0].children.items) |child| try emit(allocator, &nodes, child, null, 0, diff, tallies, collapsed, active_file, content_width, metrics, &entries);
@@ -148,6 +167,7 @@ fn emit(
             .depth = indent / 2,
             .label = try truncate(allocator, leaf(start.path), available, metrics),
             .active = active_file != null and active_file.? == start.file_index,
+            .unread = start.unread,
             .status = file.status,
             .comments = file_tally.comments,
             .drafts = file_tally.drafts,
@@ -179,6 +199,7 @@ fn emit(
         .depth = @min(depth, (content_width -| 2) / 2),
         .label = try truncate(allocator, directory_label, content_width -| prefix, metrics),
         .expanded = expanded,
+        .unread = end.unread,
         .active_descendant = if (active_file) |index| pathDescends(diff.files[index].displayPath(), end.path) else false,
     });
     if (!expanded) return;
@@ -239,7 +260,7 @@ test "empty File Tree is a valid stable projection" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const empty_diff: bbr.diff.Diff = .{ .files = &.{} };
-    const tree = try build(arena.allocator(), empty_diff, &.{}, &.{}, null, 0, 0, null, 0, .bytes);
+    const tree = try build(arena.allocator(), empty_diff, &.{}, &.{}, &.{}, null, 0, 0, null, 0, .bytes);
     try testing.expectEqual(@as(usize, 0), tree.entries.len);
     try testing.expectEqual(@as(usize, 0), tree.cursor);
     try testing.expectEqual(@as(usize, 0), tree.scroll);
@@ -250,7 +271,7 @@ test "compacted File Tree is deterministic and keeps stable identities" {
     defer arena.deinit();
     const diff = try bbr.diff.parse(arena.allocator(), "diff --git a/docs/adr/a.md b/docs/adr/a.md\n--- a/docs/adr/a.md\n+++ b/docs/adr/a.md\n@@ -1 +1 @@\n-a\n+b\n" ++
         "diff --git a/src/z.zig b/src/z.zig\n--- a/src/z.zig\n+++ b/src/z.zig\n@@ -1 +1 @@\n-a\n+b\n");
-    const tree = try build(arena.allocator(), diff, &.{ .{}, .{} }, &.{}, 0, 28, 8, .{ .file = 0 }, 0, .bytes);
+    const tree = try build(arena.allocator(), diff, &.{ .{}, .{} }, &.{ .{}, .{} }, &.{}, 0, 28, 8, .{ .file = 0 }, 0, .bytes);
     try testing.expectEqual(@as(usize, 4), tree.entries.len);
     try testing.expectEqualStrings("docs/adr/", tree.entries[0].label);
     try testing.expect(tree.entries[0].identity.eql(.{ .directory = "docs/adr" }));
@@ -272,9 +293,52 @@ test "File Tree truncation respects injected grapheme boundaries and fixed talli
     const metrics_vtable: CellMetrics.VTable = .{ .next = Metrics.next };
     const metrics_context: u8 = 0;
     const metrics: CellMetrics = .{ .ptr = &metrics_context, .vtable = &metrics_vtable };
-    const tree = try build(a, diff, &.{.{ .comments = 1 }}, &.{}, 0, 12, 4, .{ .file = 0 }, 0, metrics);
+    const tree = try build(a, diff, &.{.{ .comments = 1 }}, &.{.{}}, &.{}, 0, 12, 4, .{ .file = 0 }, 0, metrics);
     try testing.expectEqualStrings("●1", tree.entries[0].tally);
     try testing.expect(std.mem.endsWith(u8, tree.entries[0].label, "…"));
     try testing.expect(std.unicode.utf8ValidateSlice(tree.entries[0].label));
     try testing.expectEqualStrings("ab🙂…", try truncate(a, "ab🙂xy", 5, metrics));
+}
+
+test "M22 read File entries follow File Read State" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const diff = try bbr.diff.parse(arena.allocator(), "diff --git a/a.zig b/a.zig\n--- a/a.zig\n+++ b/a.zig\n@@ -1 +1 @@\n-a\n+b\n" ++
+        "diff --git a/b.zig b/b.zig\n--- a/b.zig\n+++ b/b.zig\n@@ -1 +1 @@\n-a\n+b\n");
+    const tree = try build(arena.allocator(), diff, &.{ .{}, .{} }, &.{ .{ .read = true }, .{} }, &.{}, 0, 28, 8, .{ .file = 0 }, 0, .bytes);
+    try testing.expect(tree.entries[0].identity.eql(.{ .file = 0 }));
+    try testing.expect(!tree.entries[0].unread);
+    try testing.expect(tree.entries[1].unread);
+}
+
+test "M22 read Directories follow deep descendants through expanded and collapsed Directories" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const files = [_]bbr.diff.File{
+        .{ .old_path = "src/a.zig", .new_path = "src/a.zig", .status = .modified, .hunks = &.{} },
+        .{ .old_path = "src/lib/b.zig", .new_path = "src/lib/b.zig", .status = .modified, .hunks = &.{} },
+        .{ .old_path = "src/lib/deep/c.zig", .new_path = "src/lib/deep/c.zig", .status = .modified, .hunks = &.{} },
+        .{ .old_path = "src/lib/deep/d.zig", .new_path = "src/lib/deep/d.zig", .status = .modified, .hunks = &.{} },
+        .{ .old_path = "docs/e.md", .new_path = "docs/e.md", .status = .modified, .hunks = &.{} },
+    };
+    const cases = [_]struct { collapsed: []const []const u8, rows: usize }{
+        .{ .collapsed = &.{}, .rows = 9 },
+        .{ .collapsed = &.{"src/lib/deep"}, .rows = 7 },
+        .{ .collapsed = &.{"src/lib"}, .rows = 5 },
+        .{ .collapsed = &.{"src"}, .rows = 3 },
+    };
+    for (cases) |case| for ([_]bool{ false, true }) |last_read| {
+        const tree = try build(arena.allocator(), .{ .files = &files }, &.{ .{}, .{}, .{}, .{}, .{} }, &.{
+            .{ .read = true }, .{ .read = true }, .{ .read = last_read }, .{ .read = true }, .{ .read = true },
+        }, case.collapsed, 2, 28, 10, null, 0, .bytes);
+        try testing.expectEqual(case.rows, tree.entries.len);
+        for (tree.entries) |entry| {
+            if (entry.identity != .directory) continue;
+            const expected_unread = !last_read and !std.mem.eql(u8, entry.identity.directory, "docs");
+            try testing.expectEqual(expected_unread, entry.unread);
+            try testing.expectEqualStrings("", entry.tally);
+            try testing.expectEqual(@as(usize, 0), entry.comments);
+            try testing.expectEqual(@as(usize, 0), entry.drafts);
+        }
+    };
 }

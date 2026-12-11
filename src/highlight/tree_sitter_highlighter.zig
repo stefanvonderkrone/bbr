@@ -1,4 +1,5 @@
 //! C-backed Highlighter adapter for the vendored BuiltInGrammars.
+//! Only this adapter does Injection. No other Highlighter and no caller of the seam injects a Grammar.
 
 const std = @import("std");
 const bbr = @import("bbr");
@@ -81,7 +82,8 @@ pub const TreeSitterHighlighter = struct {
     /// `allocator` must be thread-safe, because highlight workers prepare BuiltInGrammars with it.
     /// `diagnostic_handle` records a failed BuiltInGrammar preparation and is the default for a highlight request without a Sink.
     pub fn init(allocator: Allocator, io: std.Io, registry: ?*user_grammar.Registry, diagnostic_handle: diagnostics.Handle) TreeSitterHighlighter {
-        return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle } };
+        // Highlight workers record through this handle, so it must not share the evidence slot of the caller's thread.
+        return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null) } };
     }
 
     pub fn deinit(self: *TreeSitterHighlighter) void {
@@ -184,6 +186,10 @@ const CaptureInterval = struct {
     priority: u16,
     /// The Injection layer depth. The host layer has depth 0.
     depth: u8,
+    /// The captured node, before any clip. Neovim sets its highlights in the order of node starts,
+    /// and a parent node comes before a child node that starts at the same byte.
+    node_start: u32,
+    node_end: u32,
     pattern_index: u32,
     order: usize,
 };
@@ -260,6 +266,8 @@ fn collectLayerIntervals(allocator: Allocator, intervals: *std.ArrayList(Capture
                 .capture = package.captures[capture.index] orelse continue,
                 .priority = package.highlight.predicates.priorities[match.pattern_index],
                 .depth = layer.depth,
+                .node_start = @intCast(range.start),
+                .node_end = @intCast(range.end),
                 .pattern_index = match.pattern_index,
                 .order = 0,
             };
@@ -390,8 +398,13 @@ fn appendContentRanges(
     }
     if (settings.include_children) return appendClipped(allocator, ranges, start, end, parent, lines);
     var at = start;
-    for (0..c.ts_node_named_child_count(node)) |child_index| {
-        const child = c.ts_node_named_child(node, @intCast(child_index));
+    // A cursor walks the children in linear time. `ts_node_named_child` restarts from the first child.
+    var cursor = c.ts_tree_cursor_new(node);
+    defer c.ts_tree_cursor_delete(&cursor);
+    var more = c.ts_tree_cursor_goto_first_child(&cursor);
+    while (more) : (more = c.ts_tree_cursor_goto_next_sibling(&cursor)) {
+        const child = c.ts_tree_cursor_current_node(&cursor);
+        if (!c.ts_node_is_named(child)) continue;
         const child_start = c.ts_node_start_byte(child);
         const child_end = c.ts_node_end_byte(child);
         if (child_start >= end) break;
@@ -459,6 +472,8 @@ const LineStarts = struct {
     }
 };
 
+/// Keeps the open intervals in a priority queue, so a large injected region costs about as much
+/// as the same content without Injection.
 fn mergeCaptureIntervals(allocator: Allocator, content: []const u8, intervals: []CaptureInterval) ![]bbr.highlight.Span {
     if (!std.sort.isSorted(CaptureInterval, intervals, {}, intervalLessThan)) {
         std.mem.sort(CaptureInterval, intervals, {}, intervalLessThan);
@@ -545,9 +560,14 @@ fn intervalLessThan(_: void, a: CaptureInterval, b: CaptureInterval) bool {
     return a.start < b.start or (a.start == b.start and a.order < b.order);
 }
 
+/// The order of `vim/treesitter/highlighter.lua`: priority, then tree, then the order of `iter_captures`.
+/// That iterator gives captures by node start byte, a parent node before its child, then by pattern index.
+/// At equal priority and tree, the capture that Neovim sets later wins.
 fn higherPrecedence(_: void, a: CaptureInterval, b: CaptureInterval) std.math.Order {
     if (a.priority != b.priority) return std.math.order(b.priority, a.priority);
     if (a.depth != b.depth) return std.math.order(b.depth, a.depth);
+    if (a.node_start != b.node_start) return std.math.order(b.node_start, a.node_start);
+    if (a.node_end != b.node_end) return std.math.order(a.node_end, b.node_end);
     if (a.pattern_index != b.pattern_index) return std.math.order(b.pattern_index, a.pattern_index);
     return std.math.order(b.order, a.order);
 }
@@ -1473,12 +1493,13 @@ fn spansFromBytePlanes(allocator: Allocator, content: []const u8, intervals: []c
     const winners = try allocator.alloc(?bbr.highlight.Capture, content.len);
     defer allocator.free(winners);
     @memset(winners, null);
-    const keys = try allocator.alloc(u128, content.len);
+    const keys = try allocator.alloc(u256, content.len);
     defer allocator.free(keys);
     @memset(keys, 0);
 
     for (intervals) |interval| {
-        const key = @as(u128, interval.priority) << 112 | @as(u128, interval.depth) << 104 | @as(u128, interval.pattern_index) << 64 | interval.order;
+        const key = @as(u256, interval.priority) << 192 | @as(u256, interval.depth) << 184 | @as(u256, interval.node_start) << 152 |
+            @as(u256, std.math.maxInt(u32) - interval.node_end) << 120 | @as(u256, interval.pattern_index) << 64 | interval.order;
         for (interval.start..interval.end) |byte| {
             if (winners[byte] == null or key > keys[byte]) {
                 winners[byte] = interval.capture;
@@ -1682,10 +1703,10 @@ test "M27 injection a higher host priority wins over a deeper layer" {
     const host: bbr.highlight.Capture = .init(0, "keyword");
     const injected: bbr.highlight.Capture = .init(0, "variable");
     var intervals = [_]CaptureInterval{
-        .{ .start = 0, .end = 3, .capture = host, .priority = default_priority + 1, .depth = 0, .pattern_index = 0, .order = 0 },
-        .{ .start = 1, .end = 2, .capture = injected, .priority = default_priority, .depth = 1, .pattern_index = 9, .order = 1 },
-        .{ .start = 4, .end = 7, .capture = host, .priority = default_priority, .depth = 0, .pattern_index = 9, .order = 2 },
-        .{ .start = 5, .end = 6, .capture = injected, .priority = default_priority, .depth = 1, .pattern_index = 0, .order = 3 },
+        .{ .start = 0, .end = 3, .capture = host, .priority = default_priority + 1, .depth = 0, .node_start = 0, .node_end = 0, .pattern_index = 0, .order = 0 },
+        .{ .start = 1, .end = 2, .capture = injected, .priority = default_priority, .depth = 1, .node_start = 0, .node_end = 0, .pattern_index = 9, .order = 1 },
+        .{ .start = 4, .end = 7, .capture = host, .priority = default_priority, .depth = 0, .node_start = 0, .node_end = 0, .pattern_index = 9, .order = 2 },
+        .{ .start = 5, .end = 6, .capture = injected, .priority = default_priority, .depth = 1, .node_start = 0, .node_end = 0, .pattern_index = 0, .order = 3 },
     };
     const source = "abc def\n";
     const expected = try spansFromBytePlanes(testing.allocator, source, &intervals);
@@ -1699,6 +1720,40 @@ test "M27 injection a higher host priority wins over a deeper layer" {
         .{ .line = 1, .start = 5, .end = 6, .capture = injected },
         .{ .line = 1, .start = 6, .end = 7, .capture = host },
     }, actual);
+}
+
+test "M27 precedence a nested Capture wins over a later pattern on its parent, as in Neovim" {
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    defer highlighter.deinit();
+    // The lines come from the Files of the ticket 13 comparison: apache/groovy, python/cpython, redis/redis, and pgvector/pgvector.
+    const cases = [_]struct { path: []const u8, source: []const u8, needle: []const u8, role: bbr.highlight.CaptureRole }{
+        .{ .path = "A.groovy", .source = "@GroovyASTTransformation(phase = CompilePhase.CANONICALIZATION)\n@SuppressWarnings('ParameterCount')\nclass A {}\n", .needle = "'ParameterCount'", .role = .string },
+        .{ .path = "A.groovy", .source = "@GroovyASTTransformation(phase = CompilePhase.CANONICALIZATION)\nclass A {}\n", .needle = "CANONICALIZATION", .role = .constant },
+        .{ .path = "textwrap.py", .source = "msg = f'expected str object, not {type(text).__qualname__!r}'\n", .needle = "text)", .role = .variable },
+        .{ .path = "adlist.c", .source = "void listEmpty(list *list)\n{\n}\n", .needle = "*", .role = .keyword },
+        .{ .path = "vector.sql", .source = "CREATE FUNCTION vector_accum(double precision[], vector) RETURNS double precision[]\n\tAS 'MODULE_PATHNAME' LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;\n", .needle = "precision", .role = .keyword },
+    };
+    for (cases) |case| {
+        const result = try highlighter.highlighter().highlight(testing.allocator, case.path, case.source);
+        defer freeResult(result);
+        try expectRoleAt(result, case.source, case.needle, case.role);
+    }
+}
+
+test "M27 injection Dockerfile, Make, and Rust inject Bash, Rust, and JSON as nvim-treesitter does" {
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    defer highlighter.deinit();
+    const cases = [_]struct { path: []const u8, source: []const u8, needle: []const u8, role: bbr.highlight.CaptureRole }{
+        .{ .path = "Dockerfile", .source = "RUN set -eux; \\\n\tnow=\"$(date '+%s')\"; \\\n\techo done\n", .needle = "'+%s'", .role = .string },
+        .{ .path = "Makefile", .source = "all:\n\techo \"hi\"\n", .needle = "\"hi\"", .role = .string },
+        .{ .path = "main.rs", .source = "fn f() {\n    err_message!(\n        \"{}: {}\",\n        messages::stderr_path(haystack.path()).display(),\n        err\n    );\n}\n", .needle = "display", .role = .function },
+        .{ .path = "main.rs", .source = "fn f() {\n    let v = serde_json::json!({\"type\": \"summary\", \"data\": null});\n}\n", .needle = "null", .role = .constant },
+    };
+    for (cases) |case| {
+        const result = try highlighter.highlighter().highlight(testing.allocator, case.path, case.source);
+        defer freeResult(result);
+        try expectRoleAt(result, case.source, case.needle, case.role);
+    }
 }
 
 /// The fastest of three runs, so one slow run on a busy host does not count.
@@ -1754,12 +1809,15 @@ test "M27 injection merged Spans match the byte planes for random overlapping in
     for (0..200) |_| {
         for (&intervals, 0..) |*interval, order| {
             const start = random.uintLessThan(u32, content.len);
+            const end = random.intRangeAtMost(u32, start + 1, content.len);
             interval.* = .{
                 .start = start,
-                .end = random.intRangeAtMost(u32, start + 1, content.len),
+                .end = end,
                 .capture = .init(random.uintLessThan(u16, 3), "keyword"),
                 .priority = default_priority + random.uintLessThan(u16, 2),
                 .depth = random.uintLessThan(u8, 3),
+                .node_start = random.uintLessThan(u32, start + 1),
+                .node_end = end + random.uintLessThan(u32, 3),
                 .pattern_index = random.uintLessThan(u32, 3),
                 .order = order,
             };
@@ -2497,7 +2555,7 @@ test "M27 grammar TOML fixture has comment, string, keyword, property, and const
     try expectSpan(result, 4, 8, 12, "boolean");
 }
 
-test "M27 grammar Dockerfile fixture has comment, string, keyword, and property roles" {
+test "M27 grammar Dockerfile fixture has comment, string, keyword, and property roles, and Bash in a heredoc" {
     var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "Dockerfile", dockerfile_fixture);
@@ -2509,7 +2567,7 @@ test "M27 grammar Dockerfile fixture has comment, string, keyword, and property 
     try expectSpan(result, 3, 0, 3, "keyword");
     try expectSpan(result, 3, 4, 8, "property");
     try expectSpan(result, 3, 9, 18, "string");
-    try expectSpan(result, 5, 0, 12, "string");
+    try expectSpan(result, 5, 0, 4, "function");
 }
 
 test "M27 grammar Make fixture has comment, string, keyword, and function roles" {

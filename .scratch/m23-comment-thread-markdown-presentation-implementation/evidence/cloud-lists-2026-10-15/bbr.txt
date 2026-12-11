@@ -1,11 +1,11 @@
-▸ Stefan von der Krone
+▸ Ada Lovelace
   M23 Cloud list observation L01. Agent-authored test example.
 
   3. L01 Ordered parent with bold, italic, and code.
     • L01a Unordered child with docs ‹https://example.invalid/list-root›.
     • L01b Unordered child with strike.
   4. L02 Second ordered item. The authored marker is 8.
-    ↳ Stefan von der Krone
+    ↳ Ada Lovelace
       M23 Cloud list observation L03. Agent-authored test Reply.
 
       • L03 Unordered parent with bold, italic, and code.

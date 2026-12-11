@@ -214,6 +214,8 @@ pub const VisualRow = struct {
     owner: RowOwner,
     source_start: usize = 0,
     source_end: usize = 0,
+    /// Logical source column for tab stops. Tab-free Lines can use zero.
+    tab_column: usize = 0,
     continuation: bool = false,
     halves: ?Halves = null,
     yank_candidates: YankCandidates = .{},
@@ -235,6 +237,8 @@ pub const VisualHalf = struct {
     line: *const bbr.diff.Line,
     source_start: usize,
     source_end: usize,
+    /// Logical source column for tab stops. Tab-free Lines can use zero.
+    tab_column: usize = 0,
     continuation: bool,
 };
 
@@ -378,11 +382,11 @@ pub fn buildVisualRowsWithOptions(
                 try visual_rows.append(allocator, makeVisualRow(row, buffer_index, file));
                 continue;
             }
-            const wrap: WrapLine = .init(line_row.line.text, metrics);
+            var wrap: WrapLine = .init(line_row.line.text, metrics);
             var start: usize = 0;
             while (start < line_row.line.text.len) {
                 const end = wrap.end(start, body_width);
-                try appendWrappedVisualRow(allocator, &visual_rows, row, buffer_index, start, end, file);
+                try appendWrappedVisualRow(allocator, &visual_rows, row, buffer_index, start, end, wrap.column, file);
                 start = end;
             }
         },
@@ -423,11 +427,11 @@ fn appendWrappedLinePair(
     var right_start: usize = 0;
     var left_done = pair.left == null;
     var right_done = pair.right == null;
-    const left_wrap: ?WrapLine = if (pair.left) |half| .init(half.line.text, metrics) else null;
-    const right_wrap: ?WrapLine = if (pair.right) |half| .init(half.line.text, metrics) else null;
+    var left_wrap: ?WrapLine = if (pair.left) |half| .init(half.line.text, metrics) else null;
+    var right_wrap: ?WrapLine = if (pair.right) |half| .init(half.line.text, metrics) else null;
     while (!left_done or !right_done) {
-        const left = if (!left_done) makeVisualHalf(pair.left.?, left_start, widths.left, left_wrap.?) else null;
-        const right = if (!right_done) makeVisualHalf(pair.right.?, right_start, widths.right, right_wrap.?) else null;
+        const left = if (!left_done) makeVisualHalf(pair.left.?, left_start, widths.left, &left_wrap.?) else null;
+        const right = if (!right_done) makeVisualHalf(pair.right.?, right_start, widths.right, &right_wrap.?) else null;
         const target = right orelse left.?;
         try visual_rows.append(allocator, .{
             .buffer_index = buffer_index,
@@ -435,6 +439,7 @@ fn appendWrappedLinePair(
             .owner = .{ .line = .of(file, target.line) },
             .source_start = target.source_start,
             .source_end = target.source_end,
+            .tab_column = target.tab_column,
             .continuation = target.continuation,
             .halves = .{ .left = left, .right = right },
             .yank_candidates = .{
@@ -453,12 +458,13 @@ fn appendWrappedLinePair(
     }
 }
 
-fn makeVisualHalf(line_row: buffer_mod.LineRow, start: usize, width: usize, wrap: WrapLine) VisualHalf {
+fn makeVisualHalf(line_row: buffer_mod.LineRow, start: usize, width: usize, wrap: *WrapLine) VisualHalf {
     const end = if (line_row.line.text.len == 0) 0 else wrap.end(start, width);
     return .{
         .line = line_row.line,
         .source_start = start,
         .source_end = end,
+        .tab_column = wrap.column,
         .continuation = start != 0,
     };
 }
@@ -470,6 +476,7 @@ fn appendWrappedVisualRow(
     buffer_index: usize,
     start: usize,
     end: usize,
+    tab_column: usize,
     file: ?*const bbr.diff.File,
 ) !void {
     try visual_rows.append(allocator, .{
@@ -478,6 +485,7 @@ fn appendWrappedVisualRow(
         .owner = owner(row, file),
         .source_start = start,
         .source_end = end,
+        .tab_column = tab_column,
         .continuation = start != 0,
         .yank_candidates = yankCandidates(row),
     });
@@ -530,26 +538,41 @@ const WrapLine = struct {
     text: []const u8,
     metrics: CellMetrics,
     narrow_ascii: bool,
+    has_tabs: bool,
+    measured_start: usize = 0,
+    column: usize = 0,
 
     fn init(text: []const u8, metrics: CellMetrics) WrapLine {
-        return .{ .text = text, .metrics = metrics, .narrow_ascii = metrics.narrowAscii(text) };
+        return .{
+            .text = text,
+            .metrics = metrics,
+            .narrow_ascii = metrics.narrowAscii(text),
+            .has_tabs = std.mem.indexOfScalar(u8, text, '\t') != null,
+        };
     }
 
     /// The end of the visual row that starts at `start`. On a printable ASCII
     /// Line each byte is one grapheme of one cell and the space is the only
     /// whitespace, so the end is the one the grapheme loop gives.
-    fn end(self: WrapLine, start: usize, width: usize) usize {
+    fn end(self: *WrapLine, start: usize, width: usize) usize {
         const text = self.text;
         if (self.narrow_ascii) {
             if (text.len - start <= width) return text.len;
             if (std.mem.lastIndexOfScalar(u8, text[start .. start + width], ' ')) |space| return start + space + 1;
             return start + @max(width, 1);
         }
+        const diff_text = @import("diff_text.zig");
+        std.debug.assert(start >= self.measured_start);
+        if (self.has_tabs) {
+            self.column += diff_text.width(self.metrics, text[self.measured_start..start], self.column);
+            self.measured_start = start;
+        }
+        const column = self.column;
         var pos = start;
         var cells: usize = 0;
         var whitespace_end: ?usize = null;
         while (pos < text.len) {
-            const measured = self.metrics.next(text[pos..]);
+            const measured = diff_text.next(self.metrics, text[pos..], column + cells);
             if (cells + measured.cell_width > width) {
                 if (whitespace_end) |whitespace| if (whitespace > start) return whitespace;
                 return if (pos > start) pos else @min(pos + measured.byte_len, text.len);
@@ -571,6 +594,46 @@ fn isUnicodeWhitespace(grapheme: []const u8) bool {
     return (cp >= 0x09 and cp <= 0x0d) or cp == 0x20 or cp == 0x85 or cp == 0xa0 or
         cp == 0x1680 or (cp >= 0x2000 and cp <= 0x200a) or cp == 0x2028 or cp == 0x2029 or
         cp == 0x202f or cp == 0x205f or cp == 0x3000;
+}
+
+test "wrapping long Lines measures cells in linear work" {
+    const Counter = struct {
+        calls: usize = 0,
+
+        fn next(ptr: *const anyopaque, _: []const u8) @import("cell_metrics.zig").Measurement {
+            const self: *@This() = @ptrCast(@alignCast(@constCast(ptr)));
+            self.calls += 1;
+            return .{ .byte_len = 1, .cell_width = 1 };
+        }
+    };
+    var text: [8192]u8 = undefined;
+    for ([_]bool{ false, true }) |tabs| {
+        @memset(&text, 'x');
+        if (tabs) {
+            var offset: usize = 17;
+            while (offset < text.len) : (offset += 37) text[offset] = '\t';
+        }
+        var counter: Counter = .{};
+        const metrics: CellMetrics = .{
+            .ptr = &counter,
+            .vtable = &.{ .next = Counter.next },
+            .ascii_is_narrow = false,
+        };
+        _ = @import("diff_text.zig").width(metrics, &text, 0);
+        const baseline = counter.calls;
+        counter.calls = 0;
+        var wrap: WrapLine = .init(&text, metrics);
+        var start: usize = 0;
+        var rows: usize = 0;
+        while (start < text.len) {
+            const end = wrap.end(start, 80);
+            try std.testing.expect(end > start);
+            start = end;
+            rows += 1;
+        }
+        try std.testing.expect(rows > 100);
+        try std.testing.expect(counter.calls <= 4 * baseline);
+    }
 }
 
 /// Built with the candidate Frame. Lookup does not allocate or walk the Frame.
@@ -1129,6 +1192,15 @@ fn expectSameVisualRows(rows: []const buffer_mod.Row, fast: CellMetrics, graphem
     defer testing.allocator.free(expected);
     const actual = try buildVisualRowsWithOptions(testing.allocator, rows, fast, options);
     defer testing.allocator.free(actual);
+    for (actual) |visual| {
+        if (visual.halves) |halves| {
+            for ([_]?VisualHalf{ halves.left, halves.right }) |half| {
+                if (half) |value| try expectTabColumn(fast, value.line.text, value.source_start, value.tab_column);
+            }
+        } else if (rows[visual.buffer_index] == .line) {
+            try expectTabColumn(fast, rows[visual.buffer_index].line.line.text, visual.source_start, visual.tab_column);
+        }
+    }
     try testing.expectEqual(expected.len, actual.len);
     for (expected, actual) |want, got| {
         try testing.expectEqual(want.buffer_index, got.buffer_index);
@@ -1136,6 +1208,12 @@ fn expectSameVisualRows(rows: []const buffer_mod.Row, fast: CellMetrics, graphem
         try testing.expectEqual(want.source_end, got.source_end);
         try testing.expectEqual(want.continuation, got.continuation);
         try testing.expectEqual(want.halves, got.halves);
+    }
+}
+
+fn expectTabColumn(metrics: CellMetrics, text: []const u8, start: usize, actual: usize) !void {
+    if (std.mem.indexOfScalar(u8, text, '\t') != null) {
+        try testing.expectEqual(@import("diff_text.zig").width(metrics, text[0..start], 0), actual);
     }
 }
 

@@ -33,7 +33,7 @@ BBR = re.compile(r'^const\s+bbr\s*=\s*@import\("bbr"\)\s*;', re.MULTILINE)
 FIX = (
     "Start the task with diagnostics.concurrent or diagnostics.selectConcurrent, which clear "
     "each evidence slot in the task arguments. Give the task its own slot by pointer "
-    "and adopt it after the join."
+    "and adopt it after the join. Shared slots let concurrent tasks overwrite each other's failure evidence."
 )
 
 

@@ -244,6 +244,13 @@ class AdaptQueriesTest(unittest.TestCase):
         self.assertNotIn("latex_block", result)
         self.assertIn('; bbr: removed (#gsub! @injection.language "(.+)/(.+)" "%2")\n)', result)
 
+    def test_a_removed_injection_pattern_keeps_the_next_pattern_on_its_line(self):
+        result = self.body(
+            '((a) @injection.content (#set! injection.language "latex")) ((b) @injection.content (#set! injection.language "html"))\n',
+            kind="injections",
+        )
+        self.assertIn('; bbr: removed pattern for latex\n ((b) @injection.content (#set! injection.language "html"))\n', result)
+
     def test_injection_forms_outside_the_supported_set_stop_the_adaptation(self):
         for form in ("(#offset! @other 0 0 0 0)", "(#set! injection.self)"):
             with self.subTest(form=form):

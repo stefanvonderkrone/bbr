@@ -39,6 +39,7 @@ pub const RunCtx = struct {
     bitbucket: ?bbr.bitbucket.Client = null,
     repo: []const u8,
     store: PendingReviewStore,
+    file_reads: ?bbr.review.FileReadStore = null,
     theme: ThemeId,
     /// False for the demo, which must not change the reviewer's config.toml.
     persist_theme: bool = true,
@@ -108,6 +109,7 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
     defer git_anchor_resolver.deinit();
     var state = presentation.Presentation.init(ctx.gpa, .{
         .reviews = ctx.store,
+        .file_reads = ctx.file_reads,
         .anchor_resolver = git_anchor_resolver.resolver(),
         .scope_resolver = git_anchor_resolver.scopeResolver(),
         .submission_locks = ctx.submission_locks,
@@ -625,6 +627,9 @@ fn actionErrorText(err: presentation.ActionError) []const u8 {
         .buffer_search_no_matches => "No matches",
         .buffer_search_hit_bottom => "Search hit BOTTOM, continuing at TOP",
         .buffer_search_hit_top => "Search hit TOP, continuing at BOTTOM",
+        .file_read_save_failed => "File read state not saved",
+        .file_read_load_failed => "File read state unavailable, all Files show unread",
+        .file_read_unverifiable => "File cannot be verified, so it stays unread",
         else => @tagName(err),
     };
 }
@@ -1220,8 +1225,7 @@ fn drainPresentationCommands(
             const diagnostic = presentation_runtime.commandHandle(command, ctx.diagnostic, null);
             const input = presentation_adapter.copyToClipboard(vx.*, tty.writer(), command.copy_clipboard);
             command = undefined;
-            presentation_runtime.recordFailures(diagnostic, input);
-            try state.dispatch(input);
+            try state.dispatch(presentation_runtime.recordFailures(diagnostic, input));
             continue;
         }
         // config.toml is at most 64 KiB, so the write runs on the terminal
@@ -1255,7 +1259,7 @@ fn drainPresentationCommands(
                 return err;
             };
             command = undefined;
-            presentation_runtime.recordFailures(diagnostic, .{ .external_edit_completed = completed });
+            _ = presentation_runtime.recordFailures(diagnostic, .{ .external_edit_completed = completed });
             const restoration_failed = completed.outcome == .restoration_failed;
             const retained_path = if (restoration_failed) completed.outcome.restoration_failed else null;
             if (retained_path) |path| {
@@ -1675,6 +1679,10 @@ test "pinned vaxis fixtures preserve Shift Arrow selection input" {
     }
 }
 
+test "M22 read the receipt load failure status names the unread fallback" {
+    try std.testing.expectEqualStrings("File read state unavailable, all Files show unread", actionErrorText(.file_read_load_failed));
+}
+
 var test_store_diagnostic: bbr.diagnostics.Handle = .{};
 
 fn failTestLoad(_: *anyopaque, _: std.mem.Allocator, _: bbr.review.RemoteReviewIdentity) anyerror![]bbr.review.Draft {
@@ -1795,7 +1803,7 @@ test "diagnostics a transport OutOfMemory on one File side keeps its phase in th
     });
     defer input.deinit();
     try std.testing.expect(input.file_enrichment_completed.outcome == .failed);
-    presentation_runtime.recordFailures(sink_context.handle(), input);
+    _ = presentation_runtime.recordFailures(sink_context.handle(), input);
     _ = sink.setEnabled(false);
     var dir = try tmp.dir.openDir(std.testing.io, "bbr/diagnostics", .{ .iterate = true });
     defer dir.close(std.testing.io);

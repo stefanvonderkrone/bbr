@@ -11,6 +11,6 @@
 1 src/review/draft.zig
 6 src/tui/config.zig
 1 src/tui/frame.zig
-4 src/tui/presentation.zig
+3 src/tui/presentation.zig
 1 src/tui/render.zig
 6 src/tui/search.zig

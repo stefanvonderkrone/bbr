@@ -7,16 +7,6 @@ description: Bitbucket Cloud work through bbr api. Use for account ID or UUID lo
 
 `bbr api` talks to Bitbucket Cloud REST (`api.bitbucket.org/2.0`) without the TUI. Use this skill for any Bitbucket work in another project. It assumes login already works.
 
-## Install
-
-Copy this folder to your agent skill dir, then restart the agent:
-
-```sh
-cp -r skills/bbr ~/.claude/skills/bbr
-# or: cp -r skills/bbr .agents/skills/bbr
-ls ~/.claude/skills/bbr/SKILL.md
-```
-
 ## 1. Select scope
 
 Use the Profile default Workspace. Add `--workspace SLUG` only for cross-Workspace work. Done when you name the Workspace source (default or flag).
@@ -25,7 +15,7 @@ On `MissingCredential`, stop and run `bbr auth login`. Never paste tokens into C
 
 ## 2. Pick verb
 
-Read [VERBS.md](./VERBS.md) and pick one verb from the matching group. Done when you name one verb.
+To list, reply to, or resolve Comments, copy a command from the PullRequest Comment loop below. To list Tasks or read snapshots, do the same. For a write, do step 5 first. Then do step 4. For any other verb, read [VERBS.md](./VERBS.md) and pick one verb from the matching group. Done when you name one verb.
 
 Groups: Workspaces, Repositories, Branches, PullRequests, Files, Comments, Tasks, Identity.
 
@@ -44,6 +34,31 @@ Add `--json` for scripts. Default prints human lines. `get-diff`, `get-compare-d
 Reads run free. Writes need approval unless the user ordered the write. The write commands are `create-branch`, `create-pull-request`, `update-pull-request`, `decline-pull-request`, `create-comment`, `update-comment`, `delete-comment`, `resolve-comment`, `reopen-comment`, `create-task`, `update-task`, `delete-task`, `resolve-task`, `reopen-task`, and `set-verdict`. Done when approval exists or the user ordered it.
 
 `Resolve` closes without editing prose. `reopen` reverses it. bbr refuses to set a Reviewer Verdict for the PullRequest Author. `set-verdict` needs `--expected-source-commit`. Use `--body-file`, `--content-file`, or `--description-file` for long text. Use `whoami` for the Authenticated Account's UUID. For another account named by the user, follow the member lookup steps below.
+
+## PullRequest Comment loop
+
+Without `--pull-request-id`, the Comment verbs use the AdjacentPullRequest, the one open PullRequest from the current Branch into the same Repository. For a PullRequest from a fork, for another PullRequest, or when the lookup fails, add `--repository REPO --pull-request-id 42`. Replace `REPO`, `42`, and `43` with real values. Drop the second `--pull-request` for one PullRequest. Replace `7` with a Comment id from the list. Resolve takes a Thread root, which has no `reply #N` in its header. In `list-comments`, `--state-filter` cannot combine with `--query`, `--limit`, `--page`, or `--no-follow`.
+
+```sh
+# Read the unresolved Threads, with each Comment body
+bbr api list-comments --state-filter UNRESOLVED
+# Reply to Comment 7 (write)
+bbr api create-comment --parent-id 7 --body-file reply.md
+# Resolve the Thread of root Comment 7 (write)
+bbr api resolve-comment --comment-id 7
+# Find the id of the PullRequest of the current Branch, for list-tasks and snapshots.
+# REPO is the destination Repository. Pick the item whose source_repository holds your Branch.
+# Ask the user when several items match.
+bbr api list-pull-requests --repository REPO --source-branch "$(git branch --show-current)" --json
+# Read the unresolved Tasks, one line each. Add --json for the raw line breaks.
+bbr api list-tasks --repository REPO --pull-request-id 42 --state-filter UNRESOLVED
+# Read the Threads, Tasks, and Reviewer Verdicts of several PullRequests. Save the first snapshot.
+# Run it once. It also saves an incomplete snapshot. Use --since for the next runs.
+# After IncompleteSnapshot, run the --since command. A part that fails again shows as not compared. A part that works now shows in full.
+bbr api get-pull-request-snapshot --pull-request REPO/42 --pull-request REPO/43 --out snapshot.json
+# Report the changes since the saved snapshot, then save the new snapshot if it is complete
+bbr api get-pull-request-snapshot --since snapshot.json --out snapshot.json
+```
 
 ## Resolve an account ID or UUID
 
