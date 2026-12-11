@@ -275,17 +275,27 @@ pub const Set = struct {
         return true;
     }
 
-    /// Like Neovim, a condition holds for every node of its Capture, so it holds when the match has none.
+    /// Like the predicate handlers of Neovim. `#eq?` and `#match?` hold when every node of the Capture holds.
+    /// `#any-of?`, `#has-ancestor?`, and `#has-parent?` hold when one node holds.
+    /// Each condition holds when the match has no node of its Capture.
     fn holds(self: Set, condition: Condition, match: c.TSQueryMatch, content: []const u8, locals: Locals) !bool {
         const capture_id = switch (condition) {
             .local => return matchIsLocal(match, content, locals),
             .eq_capture => |pair| return matchCaptures(pair.left, pair.right, match, content),
             inline else => |operands| operands.capture,
         };
+        const any = switch (condition) {
+            .any_of, .ancestor => true,
+            .match, .eq_string => false,
+            .eq_capture, .local => unreachable,
+        };
+        var found = false;
         for (capturesOf(match)) |capture| {
-            if (capture.index == capture_id and !try self.nodeHolds(condition, capture.node, content)) return false;
+            if (capture.index != capture_id) continue;
+            found = true;
+            if (try self.nodeHolds(condition, capture.node, content) == any) return any;
         }
-        return true;
+        return !found or !any;
     }
 
     fn nodeHolds(self: Set, condition: Condition, node: c.TSNode, content: []const u8) !bool {
@@ -347,7 +357,11 @@ fn parsePredicate(
             if (std.mem.eql(u8, existing, expression)) break index;
         } else switch (regex_mod.Regex.compile(expression)) {
             .regex => |regex| index: {
-                try regexes.append(allocator, regex);
+                // The list owns the regex only after the append, so free it here when the append fails.
+                regexes.append(allocator, regex) catch |err| {
+                    regex.deinit();
+                    return err;
+                };
                 try expressions.append(allocator, expression);
                 break :index regexes.items.len - 1;
             },
@@ -564,10 +578,13 @@ fn findPredicateOffset(source: []const u8, start: usize, end: usize) ?usize {
     return null;
 }
 
+/// Like Neovim, every node of the left Capture must equal the first node of the right Capture.
 fn matchCaptures(left: u32, right: u32, match: c.TSQueryMatch, content: []const u8) !bool {
-    const left_text = try captureText(left, match, content) orelse return true;
     const right_text = try captureText(right, match, content) orelse return true;
-    return std.mem.eql(u8, left_text, right_text);
+    for (capturesOf(match)) |capture| {
+        if (capture.index == left and !std.mem.eql(u8, try nodeText(capture.node, content), right_text)) return false;
+    }
+    return true;
 }
 
 fn matchIsLocal(match: c.TSQueryMatch, content: []const u8, locals: Locals) !bool {

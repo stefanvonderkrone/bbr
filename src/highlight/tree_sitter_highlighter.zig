@@ -1370,6 +1370,31 @@ test "M27 grammar a hidden Capture produces no Span and still filters" {
     try expectRoleAt(result, source, "beta", .keyword);
 }
 
+test "M27 grammar list predicates hold for any node and eq holds for every node of a Capture, as in Neovim" {
+    const source = "f(x, y); g(x, z);\n";
+    for ([_]struct { query: []const u8, f: bool, g: bool }{
+        .{ .query = "(call_expression function: (identifier) @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#any-of? @_arg \"y\"))", .f = true, .g = false },
+        .{ .query = "(call_expression function: (identifier) @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#not-any-of? @_arg \"y\"))", .f = false, .g = true },
+        .{ .query = "(call_expression function: (identifier) @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#has-ancestor? @_arg \"call_expression\"))", .f = true, .g = true },
+        .{ .query = "(call_expression function: (identifier) @_fn @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#eq? @_arg @_fn))", .f = false, .g = false },
+    }) |case| {
+        const result = try highlightWithQuery(testing.allocator, language(.javascript).?, case.query, "", source);
+        defer freeResult(result);
+        try testing.expectEqual(case.f, captureOver(result, source, std.mem.indexOf(u8, source, "f(").?) != null);
+        try testing.expectEqual(case.g, captureOver(result, source, std.mem.indexOf(u8, source, "g(").?) != null);
+    }
+    const repeated = "f(f, f); g(g, x);\n";
+    for ([_]struct { query: []const u8, f: bool, g: bool }{
+        .{ .query = "(call_expression function: (identifier) @_fn @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#eq? @_arg @_fn))", .f = true, .g = false },
+        .{ .query = "(call_expression function: (identifier) @_fn @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#not-eq? @_arg @_fn))", .f = false, .g = true },
+    }) |case| {
+        const result = try highlightWithQuery(testing.allocator, language(.javascript).?, case.query, "", repeated);
+        defer freeResult(result);
+        try testing.expectEqual(case.f, captureOver(result, repeated, std.mem.indexOf(u8, repeated, "f(").?) != null);
+        try testing.expectEqual(case.g, captureOver(result, repeated, std.mem.indexOf(u8, repeated, "g(").?) != null);
+    }
+}
+
 test "M27 grammar a predicate on an absent optional Capture behaves like Neovim" {
     const source = "alpha(); beta(y); gamma(x);\n";
     const positive = try highlightWithQuery(testing.allocator, language(.javascript).?,
