@@ -5,7 +5,7 @@ Blocked by: none
 
 ## Problem
 
-`AGENTS.md` is 44,531 bytes in 82 lines, about 11,000 tokens. Every agent session in this repo loads it, subagents included. In the 30 days before November 11, 353 OpenCode sessions ran in bbr checkouts. The retro in session `ses_e38baeb9cffe00nhxrCe6jCmIf` (ranked finding 5) flagged this file.
+`AGENTS.md` is 44,531 bytes in 82 lines, about 11,000 tokens. Every agent session in this repo loads it, subagents included. In the 30 days before November 11, 353 OpenCode sessions ran in bbr checkouts. The retro in session `ses_redacted` (ranked finding 5) flagged this file.
 
 The table "Rules and enforcement" holds 43,496 of the 44,531 bytes in 56 rows:
 

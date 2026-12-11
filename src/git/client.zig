@@ -609,13 +609,13 @@ test "fake surfaces a detached-head error" {
 }
 
 test "fake resolves a remote, caller owns the strings" {
-    var fake: FakeGitClient = .{ .remote_result = .{ .workspace = "check24", .repo_slug = "pr-webapp" } };
+    var fake: FakeGitClient = .{ .remote_result = .{ .workspace = "check24", .repo_slug = "sample" } };
     const gc = fake.gitClient();
     const r = try gc.remote(testing.allocator);
     defer testing.allocator.free(r.workspace);
     defer testing.allocator.free(r.repo_slug);
     try testing.expectEqualStrings("check24", r.workspace);
-    try testing.expectEqualStrings("pr-webapp", r.repo_slug);
+    try testing.expectEqualStrings("sample", r.repo_slug);
 }
 
 test "fake surfaces a missing remote" {

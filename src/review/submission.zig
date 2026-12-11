@@ -953,9 +953,9 @@ test "backoffMs has exact one-second and two-second fallback waits" {
 }
 
 test "headChanged detects a moved source head, tolerant of abbreviation" {
-    try testing.expect(!headChanged("f6180208c871", "f6180208c871abcd"));
-    try testing.expect(!headChanged("f6180208c871abcd", "f6180208c871"));
-    try testing.expect(headChanged("f6180208c871", "c034a30e082c"));
+    try testing.expect(!headChanged("abc123abc123", "abc123abc123abcd"));
+    try testing.expect(!headChanged("abc123abc123abcd", "abc123abc123"));
+    try testing.expect(headChanged("abc123abc123", "0123abcd0123"));
     try testing.expect(!headChanged("", "abc")); // unknown → don't warn
 }
 

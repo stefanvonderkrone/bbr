@@ -190,6 +190,7 @@ pub fn build(b: *std.Build) void {
     const acquisition_check_cmd = b.addRunArtifact(exe);
     acquisition_check_cmd.step.dependOn(b.getInstallStep());
     acquisition_check_cmd.addArg("check-acquisition");
+    if (b.args) |args| acquisition_check_cmd.addArgs(args);
     const acquisition_check_step = b.step("check-acquisition", "Opt-in Candidate Session acquisition gate");
     acquisition_check_step.dependOn(&acquisition_check_cmd.step);
 

@@ -22782,7 +22782,7 @@ test "mention display survives reprojection and both searches while yank keeps a
         @constCast(session.threads[0].root).body = raw;
         const review_body = @import("review_body.zig");
         const mention_names = try session.arena.allocator().create(review_body.MentionNames);
-        mention_names.* = try review_body.MentionNames.init(&[_]review_body.MentionName{.{ "id", "@Stefan von der Krone" }}, session.arena.allocator());
+        mention_names.* = try review_body.MentionNames.init(&[_]review_body.MentionName{.{ "id", "@Ada von der Lovelace" }}, session.arena.allocator());
         session.mention_names = mention_names;
         var state = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 0 }, .{
             .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
@@ -22810,14 +22810,14 @@ test "mention display survives reprojection and both searches while yank keeps a
                     try testing.expect(std.mem.indexOf(u8, segment.text, "data-emoji") == null);
                 }
             }
-            try testing.expectEqualStrings("@Stefan von der Krone", label.items);
+            try testing.expectEqualStrings("@Ada von der Lovelace", label.items);
             try testing.expectEqual(@as(usize, 1), emoji_count);
             const buffer_corpus = try published.bufferSearchCorpus(state.preferences, null);
             defer buffer_corpus.release();
             const review_corpus = try published.reviewSearchCorpus();
             defer review_corpus.release();
             for ([_]*BufferSearchCorpus{ buffer_corpus, review_corpus }) |corpus| {
-                for ([_][]const u8{ "Stefan", "@{id}", "pray", "🙏" }) |text| {
+                for ([_][]const u8{ "Ada", "@{id}", "pray", "🙏" }) |text| {
                     var query = try search.Query.init(testing.allocator, text);
                     defer query.deinit(testing.allocator);
                     var batch = try search.scan(testing.allocator, query, corpus.candidates, if (corpus == buffer_corpus) .literal else .fuzzy);
