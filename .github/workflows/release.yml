@@ -123,7 +123,7 @@ jobs:
           zig build notices -Doptimize=ReleaseSafe --summary all
           mkdir -p "$RUNNER_TEMP/release"
           archive="$RUNNER_TEMP/release/bbr-$RELEASE_TAG-$TARGET.tar.gz"
-          COPYFILE_DISABLE=1 tar -czf "$archive" -C zig-out/bin bbr -C zig-out THIRD_PARTY_NOTICES
+          COPYFILE_DISABLE=1 tar -czf "$archive" -C zig-out/bin bbr -C "$PWD/zig-out" THIRD_PARTY_NOTICES
           test "$(tar -tzf "$archive")" = "$(printf 'bbr\nTHIRD_PARTY_NOTICES')"
       - name: Upload release archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
