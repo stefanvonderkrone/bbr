@@ -75,6 +75,8 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run bbr");
     run_step.dependOn(&run_cmd.step);
 
+    addNotices(b, test_step, target, optimize);
+
     const bench_optimize: std.builtin.OptimizeMode = if (optimize == .Debug) .ReleaseFast else optimize;
     const bench_core_mod = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
@@ -534,6 +536,129 @@ fn addBenchmark(b: *std.Build, test_step: *std.Build.Step, name: []const u8, roo
     return exe;
 }
 
+/// A Zig package that bbr links: its name in the build.zig.zon of `parent` (bbr when null) and its licence file.
+/// `vendored` holds licence files that the package names but does not ship.
+const ZigPackage = struct {
+    name: []const u8,
+    parent: ?[]const u8 = null,
+    licence: []const u8,
+    vendored: ?VendoredLicences = null,
+};
+
+/// Licence files copied from the package repository at `commit` into vendors/<package name>/.
+/// `package_hash` is the package hash of that commit. The build fails when the resolved package has another hash.
+const VendoredLicences = struct {
+    repository: []const u8,
+    commit: []const u8,
+    package_hash: []const u8,
+    files: []const struct { path: []const u8, sha256: []const u8 },
+};
+
+/// THIRD_PARTY_NOTICES holds the licence of each package. A parent comes before its packages.
+const zig_packages = [_]ZigPackage{
+    .{ .name = "vaxis", .licence = "LICENSE" },
+    .{ .name = "zf", .licence = "LICENSE" },
+    .{ .name = "zigimg", .parent = "vaxis", .licence = "LICENSE" },
+    .{ .name = "uucode", .parent = "vaxis", .licence = "LICENSE.md", .vendored = @import("vendors/uucode/manifest.zig.zon") },
+};
+
+const licence_file_count = count: {
+    var total = 0;
+    for (zig_packages) |package| total += 1 + if (package.vendored) |vendored| vendored.files.len else 0;
+    break :count total;
+};
+
+/// `zig build notices` writes zig-out/THIRD_PARTY_NOTICES for a release archive.
+/// The test step checks that the file holds each licence file of zig_packages once,
+/// and that each vendored licence file matches its checksum.
+fn addNotices(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const notices_step = b.step("notices", "Write THIRD_PARTY_NOTICES for a release archive");
+    const generate = b.addSystemCommand(&.{"python3"});
+    generate.addFileArg(b.path("tools/third_party_notices.py"));
+    generate.setCwd(b.path("."));
+    generate.addArg(".");
+    // The script also reads the vendored licences, which are no inputs of this step.
+    generate.has_side_effects = true;
+    const notices = generate.addOutputFileArg("THIRD_PARTY_NOTICES");
+    const check = b.addTest(.{
+        .name = "third-party-notices-tests",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tests/third_party_notices.zig"), .target = b.graph.host }),
+    });
+    var names: [zig_packages.len][]const u8 = undefined;
+    var hashes: [zig_packages.len][]const u8 = undefined;
+    var shown: [licence_file_count][]const u8 = undefined;
+    var sha256: [licence_file_count][]const u8 = undefined;
+    var file_packages: [licence_file_count]usize = undefined;
+    var file_count: usize = 0;
+    var dependencies: [zig_packages.len]*std.Build.Dependency = undefined;
+    requireListed(b, b, &.{ notices_step, test_step });
+    for (zig_packages, 0..) |package, index| {
+        const owner = if (package.parent) |parent| dependencies[packageIndex(parent).?].builder else b;
+        const dependency = owner.lazyDependency(package.name, .{ .target = target, .optimize = optimize }) orelse return;
+        requireListed(b, dependency.builder, &.{ notices_step, test_step });
+        dependencies[index] = dependency;
+        names[index] = package.name;
+        hashes[index] = dependency.builder.pkg_hash;
+        const licence = .{ package.licence, dependency.path(package.licence), "" };
+        const vendored_files = if (package.vendored) |vendored| vendored.files else &.{};
+        for (0..1 + vendored_files.len) |part| {
+            const label, const file, const checksum = if (part == 0) licence else vendored: {
+                const vendored = package.vendored.?;
+                const entry = vendored_files[part - 1];
+                break :vendored .{
+                    b.fmt("{s} (vendored from {s} at commit {s})", .{ entry.path, vendored.repository, vendored.commit }),
+                    b.path(b.fmt("vendors/{s}/{s}", .{ package.name, entry.path })),
+                    entry.sha256,
+                };
+            };
+            generate.addArgs(&.{ "--zig-package", package.name, hashes[index], label });
+            generate.addFileArg(file);
+            check.root_module.addAnonymousImport(b.fmt("licence_{d}", .{file_count}), .{ .root_source_file = file });
+            shown[file_count] = label;
+            sha256[file_count] = checksum;
+            file_packages[file_count] = index;
+            file_count += 1;
+        }
+        if (package.vendored) |vendored| if (!std.mem.eql(u8, vendored.package_hash, hashes[index])) {
+            const fail = b.addFail(b.fmt(
+                "vendors/{s}/manifest.zig.zon: .package_hash {s} is not the resolved {s} package {s}. Vendor the licence files of the new commit and update the manifest.",
+                .{ package.name, vendored.package_hash, package.name, hashes[index] },
+            ));
+            notices_step.dependOn(&fail.step);
+            test_step.dependOn(&fail.step);
+        };
+    }
+    const options = b.addOptions();
+    options.addOption([]const []const u8, "names", &names);
+    options.addOption([]const []const u8, "hashes", &hashes);
+    options.addOption([]const []const u8, "files", &shown);
+    options.addOption([]const []const u8, "sha256", &sha256);
+    options.addOption([]const usize, "packages", &file_packages);
+    check.root_module.addOptions("zig_packages", options);
+    check.root_module.addAnonymousImport("third_party_notices", .{ .root_source_file = notices });
+    test_step.dependOn(&b.addRunArtifact(check).step);
+    notices_step.dependOn(&b.addInstallFile(notices, "THIRD_PARTY_NOTICES").step);
+}
+
+/// Fails `steps` when `owner` has a dependency that zig_packages does not list.
+fn requireListed(b: *std.Build, owner: *std.Build, steps: []const *std.Build.Step) void {
+    for (owner.available_deps) |dependency| {
+        if (packageIndex(dependency[0]) != null) continue;
+        const fail = b.addFail(b.fmt(
+            "Zig package {s} is no entry of zig_packages in build.zig. Add it with its licence file for THIRD_PARTY_NOTICES.",
+            .{dependency[0]},
+        ));
+        for (steps) |step| step.dependOn(&fail.step);
+    }
+}
+
+fn packageIndex(name: []const u8) ?usize {
+    for (zig_packages, 0..) |package, index| {
+        if (std.mem.eql(u8, package.name, name)) return index;
+    }
+    return null;
+}
+
 const TestScript = enum { python, shell, cli, ci };
 
 /// The first suffix that ends a tests/ file name decides where the file runs.
@@ -551,6 +676,7 @@ const test_support_files = [_][]const u8{
     "validate_release.sh",
     "grammar_cli_integration.zig",
     "user_grammar_fixture.zig",
+    "third_party_notices.zig",
 };
 
 /// Builds the host parser before Python reads its executable path.
