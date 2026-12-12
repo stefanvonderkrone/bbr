@@ -133,6 +133,12 @@ class Builds:
                 kill_group(process)
 
 
+def stop_on_sigterm():
+    """The builds run in their own sessions, so an outer SIGTERM reaches only this process.
+    SystemExit takes the interrupt path of `report`, which stops the builds before the slot locks go."""
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+
+
 def kill_group(process):
     with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
@@ -184,6 +190,7 @@ def main():
     runs = [(None, step) for step in sorted({m.step for m in selected})] + [(m, m.step) for m in selected]
     cache = root / ".zig-cache"
     started = time.monotonic()
+    stop_on_sigterm()
     with contextlib.ExitStack() as locks:
         slots = queue.Queue()
         for slot in claim_slots(cache / "guard-mutations", max(1, arguments.jobs), locks):
