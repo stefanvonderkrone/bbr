@@ -66,11 +66,15 @@ Code layout moves these numbers. Adding the throwaway benchmark to the branch bi
 
 ## Known limits
 
-- A ReviewCard Segment edge from Markdown can fall inside a Hidden Run. The tail of the run then shows as text. Paint and measurement still agree, because both read the Segment alone.
-- The diff painter's no-memory fallback splits a Line at each TAB. An OSC payload that holds a TAB then shows its tail.
-- Like hunk, the 7-bit DCS, SOS, PM, and APC forms do not end at BEL, but their C1 forms do.
+- A Markdown delimiter inside a Hidden Run payload, such as `*` or `[` in an OSC title, can still split the run into two ReviewCard Segments. The tail of the run then shows as text. No control byte reaches the terminal. Prose word breaks no longer split a run, and a run takes no cell in a ReviewCard.
 - U+200E, U+200F, and U+061C are not hidden. The operator rule names only the bidi embedding, override, and isolate controls.
-- The opt-in External Edit PTY smoke message now paints on one row, so a terminal narrower than 66 columns cuts it.
+
+## PR review fixes
+
+- The diff painter's no-memory fallback finds TAB stops with `terminal_text.nextVisibleTab`, so a TAB inside an OSC payload no longer splits the run.
+- Only OSC ends at BEL, in both the 7-bit and the C1 form. DCS, SOS, PM, and APC end only at ST. hunk lets the C1 forms end at BEL, and this branch does not follow it there.
+- `CellMetrics.Measurement` has a `hidden` flag. ReviewCard projection keeps a hidden run at zero cells, so code TAB stops and wrap match the paint. Prose word splitting keeps a hidden run in one word.
+- The External Edit PTY smoke check paints its two sentences on two rows, so a narrow terminal still shows the quit key.
 
 ## Acceptance criteria
 
