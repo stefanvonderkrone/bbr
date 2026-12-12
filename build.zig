@@ -20,6 +20,10 @@ pub fn build(b: *std.Build) void {
         null;
     const optimize = b.standardOptimizeOption(.{});
     const version = resolveVersion(b);
+    const version_line = b.fmt("bbr {s}\n", .{version});
+    // tests/version_identity_test.sh reads this file instead of compiling bbr for each scenario.
+    const version_file = b.addWriteFiles().add("version", version_line);
+    b.step("version", "Install the resolved version line as zig-out/version").dependOn(&b.addInstallFile(version_file, "version").step);
     const test_step = b.step("test", "Run tests");
     const facts = b.addExecutable(.{
         .name = "zig_facts",
@@ -241,7 +245,7 @@ pub fn build(b: *std.Build) void {
     inline for (.{ "BITBUCKET_USERNAME", "BITBUCKET_TOKEN", "BITBUCKET_WORKSPACE", "HOME", "XDG_CONFIG_HOME" }) |name| {
         version_command.removeEnvironmentVariable(name);
     }
-    version_command.expectStdOutEqual(b.fmt("bbr {s}\n", .{version}));
+    version_command.expectStdOutEqual(version_line);
     const xdg_reads = b.addSystemCommand(&.{"python3"});
     xdg_reads.addFileArg(b.path("tools/check_xdg_reads.py"));
     xdg_reads.addDirectoryArg(b.path("."));
