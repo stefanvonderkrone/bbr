@@ -20,6 +20,10 @@ pub fn build(b: *std.Build) void {
         null;
     const optimize = b.standardOptimizeOption(.{});
     const version = resolveVersion(b);
+    const version_line = b.fmt("bbr {s}\n", .{version});
+    // tests/version_identity_test.sh reads this file instead of compiling bbr for each scenario.
+    const version_file = b.addWriteFiles().add("version", version_line);
+    b.step("version", "Install the resolved version line as zig-out/version").dependOn(&b.addInstallFile(version_file, "version").step);
     const test_step = b.step("test", "Run tests");
     const facts = b.addExecutable(.{
         .name = "zig_facts",
@@ -75,7 +79,8 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run bbr");
     run_step.dependOn(&run_cmd.step);
 
-    addNotices(b, test_step, target, optimize);
+    const source_tree = sourceTreeDigest(b);
+    addNotices(b, test_step, source_tree, target, optimize);
 
     const bench_optimize: std.builtin.OptimizeMode = if (optimize == .Debug) .ReleaseFast else optimize;
     const bench_core_mod = b.createModule(.{
@@ -112,9 +117,11 @@ pub fn build(b: *std.Build) void {
     addTreeSitter(b, bench_highlight_mod);
     addRe2(b, bench_highlight_mod, target, macos_sdk);
     bench_mod.addImport("benchmark_highlight", bench_highlight_mod);
-    const bench_exe = addBenchmark(b, test_step, "bbr-bench", bench_mod);
+    const benchmarks_step = b.step("build-benchmarks", "Compile and link every benchmark executable without running it");
+    const bench_exe = addBenchmark(b, test_step, benchmarks_step, "bbr-bench", bench_mod);
     const install_bench = b.addInstallArtifact(bench_exe, .{});
-    b.getInstallStep().dependOn(&install_bench.step);
+    // A Debug install skips the ReleaseFast benchmark. `zig build bench` and release builds install it.
+    if (optimize != .Debug) b.getInstallStep().dependOn(&install_bench.step);
     const run_bench = b.addRunArtifact(bench_exe);
     if (b.args) |args| run_bench.addArgs(args);
     const bench_step = b.step("bench", "Run deterministic ReleaseFast benchmarks");
@@ -130,7 +137,7 @@ pub fn build(b: *std.Build) void {
     });
     addTreeSitter(b, capture_dump_mod);
     addRe2(b, capture_dump_mod, target, macos_sdk);
-    const capture_dump = addBenchmark(b, test_step, "bbr-capture-dump", capture_dump_mod);
+    const capture_dump = addBenchmark(b, test_step, benchmarks_step, "bbr-capture-dump", capture_dump_mod);
     const run_capture_dump = b.addRunArtifact(capture_dump);
     if (b.args) |args| run_capture_dump.addArgs(args);
     const capture_dump_step = b.step("capture-dump", "Print the bbr Capture roles of Files for a comparison with Neovim");
@@ -151,7 +158,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "file_enrichment", .module = file_enrichment_bench_mod },
         },
     });
-    const file_acquisition_bench = addBenchmark(b, test_step, "bbr-file-acquisition-bench", file_acquisition_bench_mod);
+    const file_acquisition_bench = addBenchmark(b, test_step, benchmarks_step, "bbr-file-acquisition-bench", file_acquisition_bench_mod);
     const run_file_acquisition_bench = b.addRunArtifact(file_acquisition_bench);
     if (b.args) |args| run_file_acquisition_bench.addArgs(args);
     const file_acquisition_bench_step = b.step("bench-file-acquisition", "Run the opt-in File Enrichment concurrency benchmark");
@@ -167,7 +174,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "vaxis", .module = vaxis.module("vaxis") },
         },
     });
-    const buffer_search_bench = addBenchmark(b, test_step, "bbr-buffer-search-bench", buffer_search_bench_mod);
+    const buffer_search_bench = addBenchmark(b, test_step, benchmarks_step, "bbr-buffer-search-bench", buffer_search_bench_mod);
     const buffer_search_bench_step = b.step("bench-buffer-search", "Run the deterministic large Buffer Search benchmark");
     const run_buffer_search_bench = b.addRunArtifact(buffer_search_bench);
     if (b.args) |args| run_buffer_search_bench.addArgs(args);
@@ -243,29 +250,7 @@ pub fn build(b: *std.Build) void {
     inline for (.{ "BITBUCKET_USERNAME", "BITBUCKET_TOKEN", "BITBUCKET_WORKSPACE", "HOME", "XDG_CONFIG_HOME" }) |name| {
         version_command.removeEnvironmentVariable(name);
     }
-    version_command.expectStdOutEqual(b.fmt("bbr {s}\n", .{version}));
-    const xdg_reads = b.addSystemCommand(&.{"python3"});
-    xdg_reads.addFileArg(b.path("tools/check_xdg_reads.py"));
-    xdg_reads.addDirectoryArg(b.path("."));
-    const box_glyphs = b.addSystemCommand(&.{"python3"});
-    box_glyphs.addFileArg(b.path("tools/check_box_glyphs.py"));
-    box_glyphs.addDirectoryArg(b.path("."));
-    const vendored_grammars = b.addSystemCommand(&.{"python3"});
-    vendored_grammars.addFileArg(b.path("tools/check_vendored_grammars.py"));
-    vendored_grammars.addDirectoryArg(b.path("."));
-    const benchmark_metrics = b.addSystemCommand(&.{"python3"});
-    benchmark_metrics.addFileArg(b.path("tools/check_benchmark_metrics.py"));
-    benchmark_metrics.addDirectoryArg(b.path("."));
-    const benchmark_builds = b.addSystemCommand(&.{"python3"});
-    benchmark_builds.addFileArg(b.path("tools/check_benchmark_builds.py"));
-    benchmark_builds.addDirectoryArg(b.path("."));
-    test_step.dependOn(&benchmark_builds.step);
-    const doc_symbols = b.addSystemCommand(&.{"python3"});
-    doc_symbols.addFileArg(b.path("tools/check_doc_symbols.py"));
-    doc_symbols.addDirectoryArg(b.path("."));
-    const stdio_writers = b.addSystemCommand(&.{"python3"});
-    stdio_writers.addFileArg(b.path("tools/check_stdio_writers.py"));
-    stdio_writers.addDirectoryArg(b.path("."));
+    version_command.expectStdOutEqual(version_line);
     // The core module is C-free. A macOS build links libc implicitly, so a libc call in
     // core compiles there and fails only in the Linux CI jobs. Every host also compiles
     // the core tests for Linux, so that mistake fails in a local `zig build test`.
@@ -275,50 +260,16 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     }) });
     test_step.dependOn(&core_linux_tests.step);
-    const diagnostic_check = b.addSystemCommand(&.{"python3"});
-    diagnostic_check.addFileArg(b.path("tools/check_diagnostics.py"));
-    diagnostic_check.addDirectoryArg(b.path("."));
+    const diagnostic_check = addToolCheck(b, "tools/check_diagnostics.py", install_facts, source_tree);
     test_step.dependOn(&diagnostic_check.step);
-    const error_comparisons = b.addSystemCommand(&.{"python3"});
-    error_comparisons.addFileArg(b.path("tools/check_error_comparisons.py"));
-    error_comparisons.addDirectoryArg(b.path("."));
-    test_step.dependOn(&error_comparisons.step);
-    const search_index = b.addSystemCommand(&.{"python3"});
-    search_index.addFileArg(b.path("tools/check_search_index.py"));
-    search_index.addDirectoryArg(b.path("."));
-    test_step.dependOn(&search_index.step);
-    const row_scans = b.addSystemCommand(&.{"python3"});
-    row_scans.addFileArg(b.path("tools/check_row_scans.py"));
-    row_scans.addDirectoryArg(b.path("."));
-    test_step.dependOn(&row_scans.step);
-    const navigation_fields = b.addSystemCommand(&.{"python3"});
-    navigation_fields.addFileArg(b.path("tools/check_navigation_fields.py"));
-    navigation_fields.addDirectoryArg(b.path("."));
-    test_step.dependOn(&navigation_fields.step);
-    const action_errors = b.addSystemCommand(&.{"python3"});
-    action_errors.addFileArg(b.path("tools/check_action_errors.py"));
-    action_errors.addDirectoryArg(b.path("."));
-    test_step.dependOn(&action_errors.step);
-    const tui_boundaries = b.addSystemCommand(&.{"python3"});
-    tui_boundaries.addFileArg(b.path("tools/check_tui_boundaries.py"));
-    tui_boundaries.addDirectoryArg(b.path("."));
-    test_step.dependOn(&tui_boundaries.step);
-    const task_spawns = b.addSystemCommand(&.{"python3"});
-    task_spawns.addFileArg(b.path("tools/check_task_spawns.py"));
-    task_spawns.addDirectoryArg(b.path("."));
-    test_step.dependOn(&task_spawns.step);
     for ([_][]const u8{
-        "tools/check_read_limits.py",
-        "tools/check_dependency_pins.py",
-        "tools/check_test_reach.py",
-        "tools/check_review_rules.py",
-    }) |path| {
-        const check = b.addSystemCommand(&.{"python3"});
-        useZigFacts(b, check, install_facts);
-        check.addFileArg(b.path(path));
-        check.addDirectoryArg(b.path("."));
-        test_step.dependOn(&check.step);
-    }
+        "tools/check_xdg_reads.py",         "tools/check_box_glyphs.py",        "tools/check_vendored_grammars.py",
+        "tools/check_benchmark_metrics.py", "tools/check_benchmark_builds.py",  "tools/check_doc_symbols.py",
+        "tools/check_stdio_writers.py",     "tools/check_error_comparisons.py", "tools/check_search_index.py",
+        "tools/check_row_scans.py",         "tools/check_navigation_fields.py", "tools/check_action_errors.py",
+        "tools/check_tui_boundaries.py",    "tools/check_task_spawns.py",       "tools/check_read_limits.py",
+        "tools/check_dependency_pins.py",   "tools/check_test_reach.py",        "tools/check_review_rules.py",
+    }) |path| test_step.dependOn(&addToolCheck(b, path, install_facts, source_tree).step);
     const diagnostic_tests = b.addTest(.{ .root_module = exe.root_module, .filters = &.{"diagnostics"} });
     const diagnostic_core_tests = b.addTest(.{ .root_module = mod, .filters = &.{"diagnostics"} });
     const diagnostic_step = b.step("test-diagnostics", "Run diagnostic logging checks");
@@ -331,15 +282,11 @@ pub fn build(b: *std.Build) void {
         run.addFileArg(b.path(path));
         run.setCwd(b.path("."));
         run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+        expectSuccess(run, source_tree);
         diagnostic_step.dependOn(&run.step);
     }
     const cli_test_step = b.step("test-cli", "Run hermetic Python CLI checks (requires python3)");
-    addTestScripts(b, exe, install_facts, test_step, cli_test_step);
-    for ([_]*std.Build.Step.Run{
-        xdg_reads,         box_glyphs,       benchmark_metrics, benchmark_builds, doc_symbols,
-        stdio_writers,     diagnostic_check, error_comparisons, search_index,     row_scans,
-        navigation_fields, action_errors,    tui_boundaries,    task_spawns,
-    }) |check| useZigFacts(b, check, install_facts);
+    addTestScripts(b, exe, install_facts, source_tree, test_step, cli_test_step);
 
     const re2_tests = b.addTest(.{
         .name = "re2-wrapper-tests",
@@ -506,12 +453,14 @@ pub fn build(b: *std.Build) void {
     run_user_grammar_load_test.addArtifactArg(grammar_fixture);
     run_user_grammar_load_test.addArtifactArg(lifecycle_test);
     run_user_grammar_load_test.addArg("load-smoke");
+    expectSuccess(run_user_grammar_load_test, source_tree);
     const user_grammar_load_test_step = b.step("test-user-grammar-load", "Run the native UserGrammar fixture load smoke test");
     user_grammar_load_test_step.dependOn(&run_user_grammar_load_test.step);
     const run_lifecycle_test = b.addRunArtifact(lifecycle_test);
     run_lifecycle_test.addArtifactArg(exe);
     run_lifecycle_test.addArtifactArg(grammar_fixture);
     run_lifecycle_test.addArtifactArg(lifecycle_test);
+    expectSuccess(run_lifecycle_test, source_tree);
     const user_grammar_test_step = b.step("test-user-grammar", "Run the native UserGrammar load and CLI lifecycle fixture");
     user_grammar_test_step.dependOn(&run_lifecycle_test.step);
 
@@ -519,21 +468,51 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_exe_tests.step);
     test_step.dependOn(&run_version_tests.step);
     test_step.dependOn(&version_command.step);
-    test_step.dependOn(&xdg_reads.step);
-    test_step.dependOn(&box_glyphs.step);
-    test_step.dependOn(&vendored_grammars.step);
-    test_step.dependOn(&stdio_writers.step);
-    test_step.dependOn(&benchmark_metrics.step);
-    test_step.dependOn(&doc_symbols.step);
     test_step.dependOn(&b.addFmt(.{ .paths = &.{ "build.zig", "src", "tests" }, .check = true }).step);
     test_step.dependOn(&run_lifecycle_test.step);
     test_step.dependOn(cli_test_step);
 }
 
-fn addBenchmark(b: *std.Build, test_step: *std.Build.Step, name: []const u8, root_module: *std.Build.Module) *std.Build.Step.Compile {
+/// The test step gets its own Compile step. Nothing asks for its binary, so it checks the
+/// benchmark with -fno-emit-bin and skips code generation and the link. `build-benchmarks`
+/// builds the binary, so CI also catches code generation and link errors.
+fn addBenchmark(b: *std.Build, test_step: *std.Build.Step, build_step: *std.Build.Step, name: []const u8, root_module: *std.Build.Module) *std.Build.Step.Compile {
+    test_step.dependOn(&b.addExecutable(.{ .name = name, .root_module = root_module }).step);
     const exe = b.addExecutable(.{ .name = name, .root_module = root_module });
-    test_step.dependOn(&exe.step);
+    _ = exe.getEmittedBin();
+    build_step.dependOn(&exe.step);
     return exe;
+}
+
+/// Captures the output of `run` and caches it until the source tree digest changes.
+/// A Run step that inherits the terminal holds a global lock while it runs, so such steps
+/// never run in parallel. A check that reads state the digest does not cover, such as the
+/// HEAD commit of the checkout, must not use this.
+fn expectSuccess(run: *std.Build.Step.Run, source_tree: std.Build.LazyPath) void {
+    run.expectExitCode(0);
+    run.addFileInput(source_tree);
+}
+
+/// Hashes every source file and the tool versions on each build. Checks depend on the digest
+/// file, so a no-op build gets them from the cache.
+fn sourceTreeDigest(b: *std.Build) std.Build.LazyPath {
+    const digest = b.addSystemCommand(&.{"python3"});
+    digest.addFileArg(b.path("tools/source_tree_digest.py"));
+    digest.addDirectoryArg(b.path("."));
+    digest.has_side_effects = true;
+    const output = digest.addOutputFileArg("source-tree.digest");
+    digest.addArg(@import("builtin").zig_version_string);
+    return output;
+}
+
+/// Runs a tools/ check over the whole source tree.
+fn addToolCheck(b: *std.Build, path: []const u8, facts: *std.Build.Step.InstallArtifact, source_tree: std.Build.LazyPath) *std.Build.Step.Run {
+    const check = b.addSystemCommand(&.{"python3"});
+    useZigFacts(b, check, facts);
+    check.addFileArg(b.path(path));
+    check.addDirectoryArg(b.path("."));
+    expectSuccess(check, source_tree);
+    return check;
 }
 
 /// A Zig package that bbr links: its name in the build.zig.zon of `parent` (bbr when null) and its licence file.
@@ -571,14 +550,15 @@ const licence_file_count = count: {
 /// `zig build notices` writes zig-out/THIRD_PARTY_NOTICES for a release archive.
 /// The test step checks that the file holds each licence file of zig_packages once,
 /// and that each vendored licence file matches its checksum.
-fn addNotices(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+fn addNotices(b: *std.Build, test_step: *std.Build.Step, source_tree: std.Build.LazyPath, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
     const notices_step = b.step("notices", "Write THIRD_PARTY_NOTICES for a release archive");
     const generate = b.addSystemCommand(&.{"python3"});
     generate.addFileArg(b.path("tools/third_party_notices.py"));
     generate.setCwd(b.path("."));
     generate.addArg(".");
-    // The script also reads the vendored licences, which are no inputs of this step.
-    generate.has_side_effects = true;
+    // The script also reads the vendored manifests and licences. The source tree digest covers them,
+    // and each Zig package licence is a file argument.
+    expectSuccess(generate, source_tree);
     const notices = generate.addOutputFileArg("THIRD_PARTY_NOTICES");
     const check = b.addTest(.{
         .name = "third-party-notices-tests",
@@ -683,11 +663,12 @@ const test_support_files = [_][]const u8{
 fn useZigFacts(b: *std.Build, run: *std.Build.Step.Run, install: *std.Build.Step.InstallArtifact) void {
     run.setEnvironmentVariable("BBR_ZIG_FACTS", b.getInstallPath(.bin, "zig_facts"));
     run.step.dependOn(&install.step);
+    run.addFileInput(install.artifact.getEmittedBin());
 }
 
 /// Runs each tests/ script by the suffix of its name, so a new test needs no registration.
 /// The `test` step fails on a file that fits no suffix and is not a support file.
-fn addTestScripts(b: *std.Build, exe: *std.Build.Step.Compile, facts: *std.Build.Step.InstallArtifact, test_step: *std.Build.Step, cli_test_step: *std.Build.Step) void {
+fn addTestScripts(b: *std.Build, exe: *std.Build.Step.Compile, facts: *std.Build.Step.InstallArtifact, source_tree: std.Build.LazyPath, test_step: *std.Build.Step, cli_test_step: *std.Build.Step) void {
     const io = b.graph.io;
     var dir = b.build_root.handle.openDir(io, "tests", .{ .iterate = true }) catch |err|
         std.process.fatal("cannot open tests/: {s}", .{@errorName(err)});
@@ -715,6 +696,7 @@ fn addTestScripts(b: *std.Build, exe: *std.Build.Step.Compile, facts: *std.Build
         };
         run.addFileArg(b.path(path));
         run.setCwd(b.path("."));
+        expectSuccess(run, source_tree);
         if (script != .cli) {
             useZigFacts(b, run, facts);
             // A test that compiles Zig uses the compiler of this build, also when PATH has none.
