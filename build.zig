@@ -536,6 +536,11 @@ const test_support_files = [_][]const u8{
     "user_grammar_fixture.zig",
 };
 
+/// Files in tests/ that read the Git metadata of the checkout, which the source tree digest
+/// leaves out. They run on every build. The version identity test lists files through Git,
+/// but the source tree decides that list, so it is not here.
+const git_metadata_readers = [_][]const u8{"release_validation_test.sh"};
+
 /// Builds the host parser before Python reads its executable path.
 fn useZigFacts(b: *std.Build, run: *std.Build.Step.Run, install: *std.Build.Step.InstallArtifact) void {
     run.setEnvironmentVariable("BBR_ZIG_FACTS", b.getInstallPath(.bin, "zig_facts"));
@@ -573,8 +578,10 @@ fn addTestScripts(b: *std.Build, exe: *std.Build.Step.Compile, facts: *std.Build
         };
         run.addFileArg(b.path(path));
         run.setCwd(b.path("."));
-        // The shell tests read the Git metadata of the checkout.
-        expectSuccess(run, if (script == .shell) .outside_source_tree else .{ .source_tree = source_tree });
+        const reads_git_metadata = for (git_metadata_readers) |name| {
+            if (std.mem.eql(u8, entry.name, name)) break true;
+        } else false;
+        expectSuccess(run, if (reads_git_metadata) .outside_source_tree else .{ .source_tree = source_tree });
         if (script != .cli) {
             useZigFacts(b, run, facts);
             // A test that compiles Zig uses the compiler of this build, also when PATH has none.
