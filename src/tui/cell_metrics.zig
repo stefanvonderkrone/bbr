@@ -5,6 +5,9 @@ const std = @import("std");
 pub const Measurement = struct {
     byte_len: usize,
     cell_width: usize,
+    /// The bytes paint nothing, such as an escape sequence. A projection
+    /// keeps them at zero cells instead of reserving a cell for them.
+    hidden: bool = false,
 };
 
 pub const CellMetrics = struct {
@@ -32,6 +35,7 @@ pub const CellMetrics = struct {
         return .{
             .byte_len = if (measured.byte_len == 0 or measured.byte_len > text.len) 1 else measured.byte_len,
             .cell_width = measured.cell_width,
+            .hidden = measured.hidden,
         };
     }
 

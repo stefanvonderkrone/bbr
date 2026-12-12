@@ -895,7 +895,7 @@ fn printTabbed(win: Canvas, r: u16, col: u16, text: []const u8, column: usize, s
     var logical = column;
     var at: usize = 0;
     while (at < text.len) {
-        const tab = std.mem.indexOfScalarPos(u8, text, at, '\t') orelse text.len;
+        const tab = terminal_text.nextVisibleTab(text, at);
         if (tab > at) {
             const printed = win.printSegment(.{ .text = text[at..tab], .style = style }, .{ .row_offset = r, .col_offset = cell });
             logical += printed.col - cell;
@@ -3088,6 +3088,58 @@ test "File text paints no terminal control and keeps its source bytes" {
     }
     try testing.expectEqualStrings(" ", win.readCell(body_x + expected.len, 2).?.char.grapheme);
     try testing.expectEqualStrings(body, diff.files[0].hunks[0].lines[0].text);
+}
+
+test "diff tabs keep a Hidden Run whole when frame scratch is exhausted" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const diff = try bbr.diff.parse(a, "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1 @@\n+a\x1b]0;x\ty\x07b\tc\n");
+    const line = &diff.files[0].hunks[0].lines[0];
+    const runs = [_]bbr.highlight.DecorationRun{.{ .text = line.text }};
+    var failing: std.testing.FailingAllocator = .init(a, .{ .fail_index = 0 });
+    var screen = try vaxis.Screen.init(a, .{ .rows = 1, .cols = 12, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    drawLineBodyText(failing.allocator(), win, 0, 0, line, line.text, 0, .{ .runs = &runs }, theme_dark, theme_dark.lineStyle(line.kind));
+    for ("ab  c       ", 0..) |byte, col| {
+        try testing.expectEqualStrings(&.{byte}, win.readCell(@intCast(col), 0).?.char.grapheme);
+    }
+}
+
+test "ReviewCards keep a Hidden Run whole and give it no cell" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const card_mod = @import("review_card.zig");
+    // Prose splits words at spaces, and code expands tabs from the cell column.
+    for ([_]struct { raw: []const u8, painted: []const u8 }{
+        .{ .raw = "a\x1b]0;hello world\x07b", .painted = "ab" },
+        .{ .raw = "```\na\x1b[31m\tb\n```", .painted = "a   b" },
+    }) |case| {
+        const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = case.raw };
+        const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, case.raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 40, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
+        var found = false;
+        for (rows) |row| {
+            if (row.part != .body and row.part != .code_body) continue;
+            var screen = try vaxis.Screen.init(a, .{ .rows = 1, .cols = 40, .x_pixel = 0, .y_pixel = 0 });
+            defer screen.deinit(a);
+            const win = headlessWindow(&screen);
+            const segments = try a.alloc(vaxis.Segment, row.segments.len);
+            for (row.segments, segments) |segment, *out| out.* = .{ .text = segment.text };
+            const printed = win.print(segments, .{});
+            var text: std.ArrayList(u8) = .empty;
+            for (0..printed.col) |col| try text.appendSlice(a, win.readCell(@intCast(col), 0).?.char.grapheme);
+            const trimmed = std.mem.trim(u8, text.items, " ");
+            if (trimmed.len == 0) continue;
+            try testing.expectEqualStrings(case.painted, trimmed);
+            var cells: usize = 0;
+            for (row.segments) |segment| cells += terminal_text.width(segment.text);
+            try testing.expectEqual(@as(usize, printed.col), cells);
+            found = true;
+        }
+        try testing.expect(found);
+    }
 }
 
 test "diff tabs keep the line body when frame scratch is exhausted" {

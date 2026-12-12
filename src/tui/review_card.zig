@@ -631,7 +631,10 @@ const Writer = struct {
                 continue;
             }
             const start = pos;
-            while (pos < text.len and !std.ascii.isWhitespace(text[pos])) : (pos += 1) {}
+            while (pos < text.len and !std.ascii.isWhitespace(text[pos])) {
+                // A hidden escape sequence stays in one word, also across its spaces.
+                pos += if (text[pos] >= 0x20 and text[pos] < 0x7f) 1 else self.options.metrics.next(text[pos..]).byte_len;
+            }
             const token_range = SourceRange{ .start = range.start + start, .end = range.start + pos };
             const token_width = measuredWidth(self.options.metrics, text[start..pos]);
             try self.addPrefix(validMeasurement(self.options.metrics, text[start..pos]).cell_width);
@@ -786,7 +789,7 @@ fn validMeasurement(metrics: CellMetrics, text: []const u8) ValidMeasurement {
     if (expected_len > text.len or !std.unicode.utf8ValidateSlice(text[0..expected_len])) return .{ .byte_len = 1, .cell_width = 1, .valid = false };
     const measured = metrics.next(text);
     if (measured.byte_len > text.len or !std.unicode.utf8ValidateSlice(text[0..measured.byte_len])) return .{ .byte_len = expected_len, .cell_width = 1, .valid = true };
-    return .{ .byte_len = measured.byte_len, .cell_width = @max(measured.cell_width, 1), .valid = true };
+    return .{ .byte_len = measured.byte_len, .cell_width = if (measured.hidden) 0 else @max(measured.cell_width, 1), .valid = true };
 }
 
 fn measuredWidth(metrics: CellMetrics, text: []const u8) usize {

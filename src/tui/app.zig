@@ -763,6 +763,13 @@ pub fn run(ctx: RunCtx, initial: ?*Session, initial_key: presentation.OwnedRevie
 /// cannot establish. The controlled editor validates inherited streams,
 /// canonical input, echo, and exact bytes while the handoff exercises the same
 /// suspend/restore sequence used by External Edit in the TUI.
+/// Each sentence has its own row, so a narrow terminal still shows the key to press.
+fn drawSmokePassed(win: Canvas) void {
+    win.clear();
+    _ = win.printSegment(.{ .text = "External Edit PTY smoke passed." }, .{});
+    _ = win.printSegment(.{ .text = "Press q to verify recreated input." }, .{ .row_offset = 1 });
+}
+
 pub fn externalEditSmoke(io: std.Io, gpa: std.mem.Allocator, environment: *const std.process.Environ.Map) !void {
     var env = try environment.clone(gpa);
     defer env.deinit();
@@ -802,9 +809,7 @@ pub fn externalEditSmoke(io: std.Io, gpa: std.mem.Allocator, environment: *const
     if (completed.outcome != .changed or !std.mem.eql(u8, completed.outcome.changed, "bbr-pty-after"))
         return error.ExternalEditPtySmokeFailed;
 
-    const win = Canvas.init(vx.window());
-    win.clear();
-    _ = win.printSegment(.{ .text = "External Edit PTY smoke passed. Press q to verify recreated input.", .style = .{} }, .{});
+    drawSmokePassed(Canvas.init(vx.window()));
     try vx.render(tty.writer());
     while (true) switch (try loop.nextEvent()) {
         .key_press => |key| if (key.matches('q', .{})) break,
@@ -2428,4 +2433,13 @@ test "a stalled Session load times out and its load is canceled" {
 test "a Session load that finishes before its timeout returns the Session" {
     const loaded = try loadSessionWithin(std.testing.io, std.Io.Duration.fromSeconds(60), testQuickLoad, .{});
     loaded.destroy();
+}
+
+test "the External Edit smoke message shows the quit key in a narrow terminal" {
+    var screen = try vaxis.Screen.init(std.testing.allocator, .{ .rows = 2, .cols = 36, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(std.testing.allocator);
+    drawSmokePassed(Canvas.init(.{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = &screen }));
+    var row: [36]u8 = undefined;
+    for (&row, 0..) |*byte, col| byte.* = screen.readCell(@intCast(col), 1).?.char.grapheme[0];
+    try std.testing.expectStringStartsWith(&row, "Press q to verify recreated input.");
 }

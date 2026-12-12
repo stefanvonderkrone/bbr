@@ -13,7 +13,7 @@ const vtable: cell_metrics.CellMetrics.VTable = .{ .next = nextGrapheme, .width 
 
 fn nextGrapheme(_: *const anyopaque, text: []const u8) cell_metrics.Measurement {
     const hidden = terminal_text.hiddenLen(text);
-    if (hidden > 0) return .{ .byte_len = hidden, .cell_width = 0 };
+    if (hidden > 0) return .{ .byte_len = hidden, .cell_width = 0, .hidden = true };
     // Buffer wrap calls this once per grapheme. Inlining the iterator keeps
     // its cost at the level before the Hidden Run check.
     var iterator = @call(.always_inline, vaxis.unicode.graphemeIterator, .{text});
@@ -38,7 +38,7 @@ test "vaxis measures each printable ASCII byte before ASCII or the end as one gr
 }
 
 test "a Hidden Run is one measurement of no cells" {
-    try std.testing.expectEqual(cell_metrics.Measurement{ .byte_len = 4, .cell_width = 0 }, nextGrapheme(&context, "\x1b[2Jafter"));
-    try std.testing.expectEqual(cell_metrics.Measurement{ .byte_len = 3, .cell_width = 0 }, nextGrapheme(&context, "\xe2\x80\xaeevil"));
+    try std.testing.expectEqual(cell_metrics.Measurement{ .byte_len = 4, .cell_width = 0, .hidden = true }, nextGrapheme(&context, "\x1b[2Jafter"));
+    try std.testing.expectEqual(cell_metrics.Measurement{ .byte_len = 3, .cell_width = 0, .hidden = true }, nextGrapheme(&context, "\xe2\x80\xaeevil"));
     try std.testing.expectEqual(@as(usize, 11), metrics.width("BIDI\xe2\x80\xaeevil\xe2\x80\xacend"));
 }

@@ -48,7 +48,8 @@ fn hiddenRun(text: []const u8) usize {
             const code = byteAt(text, 1);
             return switch (code) {
                 0x9b => csi(text, 2),
-                0x90, 0x98, 0x9d, 0x9e, 0x9f => string(text, 2, true),
+                0x9d => string(text, 2, true),
+                0x90, 0x98, 0x9e, 0x9f => string(text, 2, false),
                 0x80...0x8f, 0x91...0x97, 0x99...0x9a, 0x9c => 2,
                 else => 0,
             };
@@ -207,6 +208,21 @@ pub const Boundaries = struct {
     }
 };
 
+/// The offset of the first TAB at or after `from` that no Hidden Run holds,
+/// or `text.len`.
+pub fn nextVisibleTab(text: []const u8, from: usize) usize {
+    var at = from;
+    while (at < text.len) {
+        const hidden = hiddenLen(text[at..]);
+        if (hidden > 0) {
+            at += hidden;
+        } else if (text[at] == '\t') {
+            return at;
+        } else at += scalarLen(text[at..]);
+    }
+    return text.len;
+}
+
 /// The single-call form of `Boundaries.snap`, walking from `from`.
 pub fn snap(text: []const u8, from: usize, offset: usize) usize {
     var boundaries = Boundaries.initAt(text, from, text.len);
@@ -305,6 +321,7 @@ test "hiddenLen covers whole sequences and single controls" {
         .{ "\x1b]0;\xe2\x80\x9ct\xe2\x80\x9d\x07x", 12 },
         .{ "\x1b]0;a\x1b]0;b\x07", 1 },
         .{ "\x1bPa\x07b\x1b\\", 7 },
+        .{ "\xc2\x90a\x07b\x1b\\", 7 },
         .{ "\x9dx\x07", 1 },
         .{ "\xc2\x9b31mred", 5 },
         .{ "\x9b31mred", 4 },
@@ -341,6 +358,13 @@ test "width skips Hidden Runs and keeps visible text" {
     try testing.expectEqual(@as(usize, 8), width("OSC]0;pw\x1b"));
     try testing.expectEqual(@as(usize, 4), width("界e\xcc\x81!"));
     try testing.expectEqual(vaxis.gwidth.gwidth("plain ‘quote’ ©", .unicode), width("plain ‘quote’ ©"));
+}
+
+test "nextVisibleTab skips a TAB inside a Hidden Run" {
+    const text = "a\x1b]0;x\ty\x07b\tc";
+    try testing.expectEqual(@as(usize, 10), nextVisibleTab(text, 0));
+    try testing.expectEqual(text.len, nextVisibleTab(text, 11));
+    try testing.expectEqual(@as(usize, 0), nextVisibleTab("\tx", 0));
 }
 
 test "Boundaries move split offsets out of Hidden Runs" {
