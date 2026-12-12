@@ -25,6 +25,23 @@ jobs:
       - name: Check agent documents and tracker
         run: python3 tools/check_agent_docs.py
 
+  guard-mutations:
+    name: guard mutations (linux-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No saved cache. Each run adds about 11 test binaries, so a saved cache soon passes the
+      # size limit and takes quota from the test jobs.
+      - uses: step-security/setup-zig@1e9fbd457bcc3587b58845344a267f12f151709c # v2.2.2
+        with:
+          version: 0.16.0
+          use-cache: false
+      - name: Guard tests catch guard removal
+        run: python3 tools/check_guard_mutations.py --jobs 2
+
   test:
     name: test (${{ matrix.target }})
     strategy:
@@ -74,9 +91,10 @@ jobs:
         run: zig build test-user-grammar --summary all
       - name: Complete hermetic suite
         run: zig build test --summary all
-      - name: Guard tests catch guard removal
-        if: matrix.target == 'linux-x86_64'
-        run: python3 tools/check_guard_mutations.py
+      # The test step checks the benchmarks without code generation. One job per linker builds them.
+      - name: Build benchmarks
+        if: matrix.target == 'linux-x86_64' || matrix.target == 'macos-aarch64'
+        run: zig build build-benchmarks --summary all
       - name: Install External Edit test tools
         if: matrix.target == 'linux-x86_64'
         run: |
