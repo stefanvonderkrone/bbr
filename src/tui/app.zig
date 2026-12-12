@@ -7,6 +7,8 @@
 
 const std = @import("std");
 const vaxis = @import("vaxis");
+const terminal_text = @import("terminal_text.zig");
+const Canvas = terminal_text.Canvas;
 const bbr = @import("bbr");
 
 const render = @import("render.zig");
@@ -174,7 +176,7 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
     var painted_revision: ?presentation.PaintRevision = null;
     var sent_geometry: ?presentation.FrameGeometry = null;
 
-    _ = try syncContentGeometry(&state, &frame_arena, vx.window(), &sent_geometry);
+    _ = try syncContentGeometry(&state, &frame_arena, Canvas.init(vx.window()), &sent_geometry);
     try drainPresentationCommands(&state, ctx, &loop, &futures, &next_work_id, &vx, &tty, &tty_active, &write_buf);
     try syncPickerTick(&state, ctx, &loop, &futures, &next_work_id, &picker_tick_work);
     while (true) {
@@ -210,7 +212,7 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
             if (!std.meta.eql(actual, state.projection().diagnostic_state))
                 try state.dispatch(.{ .diagnostics_changed = .{ .state = actual } });
         }
-        if (try syncContentGeometry(&state, &frame_arena, vx.window(), &sent_geometry)) {
+        if (try syncContentGeometry(&state, &frame_arena, Canvas.init(vx.window()), &sent_geometry)) {
             // A taller DiffPane can expose Files outside the old Enrichment Range.
             if (state.projection().review != null) try state.dispatch(.ensure_focused_enrichment);
             try drainPresentationCommands(&state, ctx, &loop, &futures, &next_work_id, &vx, &tty, &tty_active, &write_buf);
@@ -223,7 +225,7 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
         const projection = state.projection();
         if (painted_revision) |revision| if (std.meta.eql(revision, projection.revision)) continue;
         const active_theme = theme.value(projection.theme);
-        const win = vx.window();
+        const win = Canvas.init(vx.window());
         const frame = frame_arena.allocator();
         const status_items = projectionStatusItems(frame, projection);
         const regions = windowRegions(win, statusRows(&status_items, win));
@@ -312,23 +314,23 @@ fn syncPickerTick(
 
 const vaxis_cell_metrics = render.terminal_cell_metrics;
 
-fn windowRegions(win: vaxis.Window, status_rows: u16) view.Rects(layouts.AppSlot) {
+fn windowRegions(win: Canvas, status_rows: u16) view.Rects(layouts.AppSlot) {
     return view.solve(layouts.AppSlot, layouts.app, status_rows, .{ .width = win.width, .height = win.height });
 }
 
-fn childRect(win: vaxis.Window, rect: view.Rect) vaxis.Window {
+fn childRect(win: Canvas, rect: view.Rect) Canvas {
     return win.child(.{ .x_off = rect.x, .y_off = rect.y, .width = rect.width, .height = rect.height });
 }
 
 /// Presentation lays out the content region. It keeps at least one row.
-fn contentGeometry(win: vaxis.Window, status_rows: u16) presentation.FrameGeometry {
+fn contentGeometry(win: Canvas, status_rows: u16) presentation.FrameGeometry {
     const content = windowRegions(win, status_rows).get(.content).content;
     return .{ .cols = content.width, .rows = @max(content.height, 1) };
 }
 
 /// The rows the status needs at the window width, leaving the content at
 /// least one row.
-fn statusRows(items: *const StatusItems, win: vaxis.Window) u16 {
+fn statusRows(items: *const StatusItems, win: Canvas) u16 {
     return @min(layouts.statusHeight(items.params(), win.width), win.height -| 1);
 }
 
@@ -341,7 +343,7 @@ fn statusRows(items: *const StatusItems, win: vaxis.Window) u16 {
 fn syncContentGeometry(
     state: *presentation.Presentation,
     frame_arena: *std.heap.ArenaAllocator,
-    win: vaxis.Window,
+    win: Canvas,
     sent: *?presentation.FrameGeometry,
 ) !bool {
     defer _ = frame_arena.reset(.{ .retain_with_limit = frame_arena_retained_limit });
@@ -512,14 +514,14 @@ fn formatBufferSearchStatus(frame: std.mem.Allocator, width: u16, action_error: 
     const verbose_suffix = std.fmt.allocPrint(frame, "{s}{s}", .{ count, message }) catch |err| switch (err) {
         error.OutOfMemory => count,
     };
-    const suffix = if (vaxis.gwidth.gwidth(verbose_suffix, .unicode) + 2 <= width)
+    const suffix = if (terminal_text.width(verbose_suffix) + 2 <= width)
         verbose_suffix
     else
         count;
-    const fixed_width = vaxis.gwidth.gwidth(suffix, .unicode) + 2;
+    const fixed_width = terminal_text.width(suffix) + 2;
     const available = @as(usize, width) -| fixed_width;
     var query_start: usize = 0;
-    while (query_start < search_projection.query.len and vaxis.gwidth.gwidth(search_projection.query[query_start..], .unicode) > available) {
+    while (query_start < search_projection.query.len and terminal_text.width(search_projection.query[query_start..]) > available) {
         const length = std.unicode.utf8ByteSequenceLength(search_projection.query[query_start]) catch |err| switch (err) {
             error.Utf8InvalidStartByte => 1,
         };
@@ -800,9 +802,9 @@ pub fn externalEditSmoke(io: std.Io, gpa: std.mem.Allocator, environment: *const
     if (completed.outcome != .changed or !std.mem.eql(u8, completed.outcome.changed, "bbr-pty-after"))
         return error.ExternalEditPtySmokeFailed;
 
-    const win = vx.window();
+    const win = Canvas.init(vx.window());
     win.clear();
-    _ = win.printSegment(.{ .text = "External Edit PTY smoke passed. Press q to verify recreated input.", .style = .{} }, .{ .wrap = .word });
+    _ = win.printSegment(.{ .text = "External Edit PTY smoke passed. Press q to verify recreated input.", .style = .{} }, .{});
     try vx.render(tty.writer());
     while (true) switch (try loop.nextEvent()) {
         .key_press => |key| if (key.matches('q', .{})) break,
@@ -1528,7 +1530,7 @@ fn loadingStatusItems(active_theme: theme.Theme, status_msg: ?[]const u8, diagno
 /// The status in its own window: each item in its rect from
 /// `layouts.statusRects`, and a separator in the gap between two items on
 /// one row.
-fn drawStatus(win: vaxis.Window, items: *const StatusItems) void {
+fn drawStatus(win: Canvas, items: *const StatusItems) void {
     if (win.height == 0) return;
     win.fill(.{ .char = .{ .grapheme = " ", .width = 1 }, .style = items.theme.statusStyle(.bar) });
     const rects = layouts.statusRects(items.params(), .{ .width = win.width, .height = win.height });
@@ -1540,9 +1542,9 @@ fn drawStatus(win: vaxis.Window, items: *const StatusItems) void {
         if (segments.len == 0 or rect.isEmpty()) continue;
         if (previous) |before| if (before.y == rect.y) {
             const x = before.x + before.width;
-            _ = childRect(win, .{ .x = x, .y = rect.y, .width = rect.x -| x, .height = 1 }).print(&separator, .{ .wrap = .none });
+            _ = childRect(win, .{ .x = x, .y = rect.y, .width = rect.x -| x, .height = 1 }).print(&separator, .{});
         };
-        _ = childRect(win, rect).print(segments, .{ .wrap = .none });
+        _ = childRect(win, rect).print(segments, .{});
         previous = rect;
     }
 }
@@ -1601,7 +1603,7 @@ const StatusLine = struct {
 };
 
 fn cellWidth(text: []const u8) u16 {
-    return @intCast(@min(vaxis.gwidth.gwidth(text, .unicode), std.math.maxInt(u16)));
+    return @intCast(@min(terminal_text.width(text), std.math.maxInt(u16)));
 }
 
 fn reviewerVerdictLabel(verdict: ?bbr.bitbucket.ReviewerVerdict) []const u8 {
@@ -1616,6 +1618,7 @@ fn reviewerVerdictLabel(verdict: ?bbr.bitbucket.ReviewerVerdict) []const u8 {
 test {
     _ = @import("cell_metrics.zig");
     _ = @import("terminal_cell_metrics.zig");
+    _ = @import("terminal_text.zig");
     _ = @import("buffer.zig");
     _ = @import("frame.zig");
     _ = @import("key_lists.zig");
@@ -2041,21 +2044,21 @@ fn testStatusItems(arena: std.mem.Allocator, active_theme: theme.Theme, case: Te
 }
 
 /// The status drawn in a window `cols` wide and as tall as the status needs.
-fn testDrawStatusAt(arena: std.mem.Allocator, active_theme: theme.Theme, case: TestStatus, cols: u16) !vaxis.Window {
+fn testDrawStatusAt(arena: std.mem.Allocator, active_theme: theme.Theme, case: TestStatus, cols: u16) !Canvas {
     const items = testStatusItems(arena, active_theme, case);
     const screen = try arena.create(vaxis.Screen);
     screen.* = try vaxis.Screen.init(arena, .{ .rows = layouts.statusHeight(items.params(), cols), .cols = cols, .x_pixel = 0, .y_pixel = 0 });
-    const win: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = screen };
+    const win = Canvas.init(.{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = screen });
     drawStatus(win, &items);
     return win;
 }
 
-fn testDrawStatus(arena: std.mem.Allocator, active_theme: theme.Theme, case: TestStatus) !vaxis.Window {
+fn testDrawStatus(arena: std.mem.Allocator, active_theme: theme.Theme, case: TestStatus) !Canvas {
     return testDrawStatusAt(arena, active_theme, case, 200);
 }
 
 /// The text of each status row without its side padding.
-fn testStatusRows(arena: std.mem.Allocator, win: vaxis.Window) ![]const []const u8 {
+fn testStatusRows(arena: std.mem.Allocator, win: Canvas) ![]const []const u8 {
     const rows = try arena.alloc([]const u8, win.height);
     for (rows, 0..) |*row, index| {
         var text: std.ArrayList(u8) = .empty;
@@ -2124,7 +2127,7 @@ test "content geometry leaves the rows the status needs" {
     const items = testStatusItems(arena.allocator(), theme.dark, .{});
     for ([_][2]u16{ .{ 200, 40 }, .{ 50, 40 }, .{ 20, 3 }, .{ 4, 1 }, .{ 4, 0 } }) |size| {
         var screen = try vaxis.Screen.init(arena.allocator(), .{ .cols = size[0], .rows = size[1], .x_pixel = 0, .y_pixel = 0 });
-        const win: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = &screen };
+        const win = Canvas.init(.{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = &screen });
         const status_rows = statusRows(&items, win);
         const geometry = contentGeometry(win, status_rows);
         try std.testing.expect(geometry.rows >= 1);
@@ -2138,7 +2141,7 @@ test "content geometry leaves the rows the status needs" {
 }
 
 /// The first cell where a row's cells spell `needle`.
-fn testStatusCell(win: vaxis.Window, needle: []const u8) !struct { col: u16, row: u16 } {
+fn testStatusCell(win: Canvas, needle: []const u8) !struct { col: u16, row: u16 } {
     for (0..win.height) |row| for (0..win.width) |start| {
         var offset: usize = 0;
         var col: u16 = @intCast(start);
@@ -2152,7 +2155,7 @@ fn testStatusCell(win: vaxis.Window, needle: []const u8) !struct { col: u16, row
     return error.TestUnexpectedResult;
 }
 
-fn testStatusStyle(win: vaxis.Window, needle: []const u8, skip: u16) !vaxis.Style {
+fn testStatusStyle(win: Canvas, needle: []const u8, skip: u16) !vaxis.Style {
     const cell = try testStatusCell(win, needle);
     return win.readCell(cell.col + skip, cell.row).?.style;
 }
@@ -2229,7 +2232,7 @@ test "M21 narrow Buffer Search status keeps the Query end before the count" {
     try std.testing.expect(std.mem.startsWith(u8, status, "/"));
     try std.testing.expect(std.mem.indexOf(u8, status, "hij") != null);
     try std.testing.expect(std.mem.endsWith(u8, status, " 2/3"));
-    try std.testing.expect(vaxis.gwidth.gwidth(status, .unicode) <= 12);
+    try std.testing.expect(terminal_text.width(status) <= 12);
 
     const inactive = formatBufferSearchStatus(arena.allocator(), 12, null, .{
         .query = "abc",

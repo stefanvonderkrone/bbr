@@ -11,6 +11,8 @@
 
 const std = @import("std");
 const vaxis = @import("vaxis");
+const terminal_text = @import("terminal_text.zig");
+const Canvas = terminal_text.Canvas;
 const bbr = @import("bbr");
 
 const Theme = @import("theme.zig").Theme;
@@ -41,7 +43,7 @@ pub const sidebar_width: u16 = 28;
 /// `threads` and `drafts` feed the per-file comment / pending-draft counts.
 pub fn draw(
     scratch: std.mem.Allocator,
-    win: vaxis.Window,
+    win: Canvas,
     diff: bbr.diff.Diff,
     buf: Buffer,
     theme: Theme,
@@ -63,7 +65,7 @@ pub fn draw(
 
 fn drawProjected(
     scratch: std.mem.Allocator,
-    win: vaxis.Window,
+    win: Canvas,
     diff: bbr.diff.Diff,
     buf: Buffer,
     theme: Theme,
@@ -84,7 +86,7 @@ fn drawProjected(
 /// selects only the sidebar focus; it cannot reach the owned mutable review.
 pub fn drawReview(
     scratch: std.mem.Allocator,
-    win: vaxis.Window,
+    win: Canvas,
     review: ReviewProjection,
     theme: Theme,
     selected_file: usize,
@@ -116,7 +118,7 @@ pub fn drawReview(
     joinSectionRules(win, panes.get(.diff).border, panes.get(.diff).content, review.frame.visual_rows, review.frame.navigation);
 }
 
-fn drawCodeHighlights(win: vaxis.Window, frame: @import("frame.zig").Projection, theme: Theme) void {
+fn drawCodeHighlights(win: Canvas, frame: @import("frame.zig").Projection, theme: Theme) void {
     const first = @min(frame.navigation.scroll, frame.visual_rows.len);
     const last = @min(first +| win.height, frame.visual_rows.len);
     for (frame.visual_rows[first..last], first..) |visual, index| {
@@ -134,11 +136,11 @@ fn drawCodeHighlights(win: vaxis.Window, frame: @import("frame.zig").Projection,
     }
 }
 
-fn drawReviewCardSyntax(win: vaxis.Window, row: u16, card: buffer_mod.ReviewCardRow, spans: []const @import("code_highlighting.zig").SourceSpan, theme: Theme) void {
+fn drawReviewCardSyntax(win: Canvas, row: u16, card: buffer_mod.ReviewCardRow, spans: []const @import("code_highlighting.zig").SourceSpan, theme: Theme) void {
     drawReviewCardSyntaxAt(win, row, card, card.contentColumn(), spans, theme);
 }
 
-fn drawReviewCardSyntaxAt(win: vaxis.Window, row: u16, card: buffer_mod.ReviewCardRow, start_column: usize, spans: []const @import("code_highlighting.zig").SourceSpan, theme: Theme) void {
+fn drawReviewCardSyntaxAt(win: Canvas, row: u16, card: buffer_mod.ReviewCardRow, start_column: usize, spans: []const @import("code_highlighting.zig").SourceSpan, theme: Theme) void {
     var col = start_column;
     for (card.segments) |segment| {
         if (segment.authored) for (spans) |span| {
@@ -157,11 +159,11 @@ fn drawReviewCardSyntaxAt(win: vaxis.Window, row: u16, card: buffer_mod.ReviewCa
                 win.writeCell(@intCast(column), row, cell);
             }
         };
-        col += vaxis.gwidth.gwidth(segment.text, .unicode);
+        col += terminal_text.width(segment.text);
     }
 }
 
-fn drawSearchRanges(win: vaxis.Window, frame: @import("frame.zig").Projection, theme: Theme) void {
+fn drawSearchRanges(win: Canvas, frame: @import("frame.zig").Projection, theme: Theme) void {
     var ranges = frame.search_ranges;
     if (frame.search_ranges_sorted) {
         var low: usize = 0;
@@ -200,9 +202,13 @@ fn drawSearchRanges(win: vaxis.Window, frame: @import("frame.zig").Projection, t
                     .new => halves.right.?.tab_column,
                     .neutral => visual.tab_column,
                 } else visual.tab_column;
-                const before = diff_text.width(terminal_cell_metrics, text[row_start..range.source.start], column);
+                // A match edge inside a Hidden Run moves to the run's end, as the run paints no cell.
+                var boundaries = terminal_text.Boundaries.initAt(text, row_start, range.source.end);
+                const match_start = boundaries.snap(range.source.start);
+                const match_end = boundaries.snap(range.source.end);
+                const before = diff_text.width(terminal_cell_metrics, text[row_start..match_start], column);
                 const start = base + before;
-                const width = diff_text.width(terminal_cell_metrics, text[range.source.start..range.source.end], column + before);
+                const width = diff_text.width(terminal_cell_metrics, text[match_start..match_end], column + before);
                 const limit = if (visual.halves != null and range.relation == .old) win.width / 2 else win.width;
                 paintSearchCells(win, @intCast(screen_row), start, @min(width, limit -| start), active, theme);
             },
@@ -225,11 +231,11 @@ fn searchSourceText(row: Row, visual: @import("frame.zig").VisualRow, relation: 
     };
 }
 
-fn drawReviewCardSearchRange(win: vaxis.Window, row: u16, card: buffer_mod.ReviewCardRow, range: @import("frame.zig").ProjectedSourceRange, active: bool, theme: Theme) void {
+fn drawReviewCardSearchRange(win: Canvas, row: u16, card: buffer_mod.ReviewCardRow, range: @import("frame.zig").ProjectedSourceRange, active: bool, theme: Theme) void {
     drawReviewCardSearchRangeAt(win, row, card, card.contentColumn(), range, active, theme);
 }
 
-fn drawReviewCardSearchRangeAt(win: vaxis.Window, row: u16, card: buffer_mod.ReviewCardRow, column: usize, range: @import("frame.zig").ProjectedSourceRange, active: bool, theme: Theme) void {
+fn drawReviewCardSearchRangeAt(win: Canvas, row: u16, card: buffer_mod.ReviewCardRow, column: usize, range: @import("frame.zig").ProjectedSourceRange, active: bool, theme: Theme) void {
     var col = column;
     for (card.segments) |segment| {
         const source = segment.definition_source orelse segment.source;
@@ -240,19 +246,20 @@ fn drawReviewCardSearchRangeAt(win: vaxis.Window, row: u16, card: buffer_mod.Rev
         if (segment.authored and start < end) {
             if (mappedSegmentCells(segment, source, start, end)) |cells| paintSearchCells(win, row, col + cells.start, cells.width, active, theme);
         }
-        col += vaxis.gwidth.gwidth(segment.text, .unicode);
+        col += terminal_text.width(segment.text);
     }
 }
 
 fn mappedSegmentCells(segment: @import("review_card.zig").Segment, source: @import("review_card.zig").SourceRange, start: usize, end: usize) ?struct { start: usize, width: usize } {
     const equal_length = !segment.atomic and source.end - source.start == segment.text.len;
-    const lo = if (equal_length) start - source.start else 0;
-    const hi = if (equal_length) end - source.start else segment.text.len;
-    if (hi > segment.text.len) return null;
-    return .{ .start = vaxis.gwidth.gwidth(segment.text[0..lo], .unicode), .width = vaxis.gwidth.gwidth(segment.text[lo..hi], .unicode) };
+    if (equal_length and end - source.start > segment.text.len) return null;
+    var boundaries = terminal_text.Boundaries.init(segment.text);
+    const lo = if (equal_length) boundaries.snap(start - source.start) else 0;
+    const hi = if (equal_length) boundaries.snap(end - source.start) else segment.text.len;
+    return .{ .start = terminal_text.width(segment.text[0..lo]), .width = terminal_text.width(segment.text[lo..hi]) };
 }
 
-fn paintSearchCells(win: vaxis.Window, row: u16, start: usize, width: usize, active: bool, theme: Theme) void {
+fn paintSearchCells(win: Canvas, row: u16, start: usize, width: usize, active: bool, theme: Theme) void {
     if (start >= win.width) return;
     const end = start + @min(width, win.width - start);
     for (start..end) |column| {
@@ -267,7 +274,7 @@ fn paintSearchCells(win: vaxis.Window, row: u16, start: usize, width: usize, act
 /// The DiffPane title is a control strip: the path and Scope, then the
 /// published Selected Version targets. It sits on the top border that
 /// view_paint.zig paints.
-fn drawDiffPaneTitle(scratch: std.mem.Allocator, win: vaxis.Window, frame: @import("frame.zig").Projection, path: []const u8, scope: presentation.Scope, theme: Theme) void {
+fn drawDiffPaneTitle(scratch: std.mem.Allocator, win: Canvas, frame: @import("frame.zig").Projection, path: []const u8, scope: presentation.Scope, theme: Theme) void {
     const focused = frame.focus == .diff;
     const title_x = frame.panes.diff.x +| @min(frame.panes.diff.width, 2);
     const control_x = (if (frame.version_title_targets.old) |old| old.x else if (frame.version_title_targets.new) |new| new.x else frame.panes.diff.x +| frame.panes.diff.width -| 1) -| 1;
@@ -302,7 +309,7 @@ fn scopeLabel(scope: presentation.Scope) []const u8 {
     };
 }
 
-fn drawVersionTitleSegment(win: vaxis.Window, target: ?@import("frame.zig").Rect, text: []const u8, selected: bool, available: bool, theme: Theme, focused: bool) void {
+fn drawVersionTitleSegment(win: Canvas, target: ?@import("frame.zig").Rect, text: []const u8, selected: bool, available: bool, theme: Theme, focused: bool) void {
     const rect = target orelse return;
     var style = if (focused) theme.pane_border_focused else theme.pane_border;
     if (!available) style = theme.gutter;
@@ -310,10 +317,10 @@ fn drawVersionTitleSegment(win: vaxis.Window, target: ?@import("frame.zig").Rect
         style.fg = theme.accent;
         style.bold = true;
     }
-    _ = childRect(win, rect).printSegment(.{ .text = text, .style = style }, .{ .wrap = .none });
+    _ = childRect(win, rect).printSegment(.{ .text = text, .style = style }, .{});
 }
 
-fn joinSectionRules(win: vaxis.Window, outer: @import("frame.zig").Rect, content: @import("frame.zig").Rect, visual_rows: []const @import("frame.zig").VisualRow, nav: Nav) void {
+fn joinSectionRules(win: Canvas, outer: @import("frame.zig").Rect, content: @import("frame.zig").Rect, visual_rows: []const @import("frame.zig").VisualRow, nav: Nav) void {
     if (outer.width == 0) return;
     var screen_row: u16 = 0;
     while (screen_row < content.height) : (screen_row += 1) {
@@ -330,11 +337,11 @@ fn joinSectionRules(win: vaxis.Window, outer: @import("frame.zig").Rect, content
     }
 }
 
-fn childRect(win: vaxis.Window, rect: @import("frame.zig").Rect) vaxis.Window {
+fn childRect(win: Canvas, rect: @import("frame.zig").Rect) Canvas {
     return win.child(.{ .x_off = rect.x, .y_off = rect.y, .width = rect.width, .height = rect.height });
 }
 
-fn drawFileTree(win: vaxis.Window, tree: @import("file_tree.zig").Projection, theme: Theme) void {
+fn drawFileTree(win: Canvas, tree: @import("file_tree.zig").Projection, theme: Theme) void {
     var screen_row: u16 = 0;
     while (screen_row < win.height) : (screen_row += 1) {
         const index = tree.scroll + screen_row;
@@ -358,9 +365,9 @@ fn drawFileTree(win: vaxis.Window, tree: @import("file_tree.zig").Projection, th
             col +|= 1;
         }
         col +|= 1;
-        if (col < win.width) _ = win.printSegment(.{ .text = entry.label, .style = style }, .{ .row_offset = screen_row, .col_offset = col, .wrap = .none });
+        if (col < win.width) _ = win.printSegment(.{ .text = entry.label, .style = style }, .{ .row_offset = screen_row, .col_offset = col });
         const tally_width: u16 = @intCast(@min(entry.tally_width, win.width));
-        if (tally_width > 0) _ = win.printSegment(.{ .text = entry.tally, .style = style }, .{ .row_offset = screen_row, .col_offset = win.width - tally_width, .wrap = .none });
+        if (tally_width > 0) _ = win.printSegment(.{ .text = entry.tally, .style = style }, .{ .row_offset = screen_row, .col_offset = win.width - tally_width });
     }
 }
 
@@ -375,7 +382,7 @@ fn statusChar(status: FileStatus) []const u8 {
     };
 }
 
-fn drawSidebar(scratch: std.mem.Allocator, win: vaxis.Window, diff: bbr.diff.Diff, theme: Theme, selected_file: usize, threads: []const Thread, drafts: []const Draft) void {
+fn drawSidebar(scratch: std.mem.Allocator, win: Canvas, diff: bbr.diff.Diff, theme: Theme, selected_file: usize, threads: []const Thread, drafts: []const Draft) void {
     var row: u16 = 0;
     for (diff.files, 0..) |file, i| {
         if (row >= win.height) break;
@@ -390,7 +397,7 @@ fn drawSidebar(scratch: std.mem.Allocator, win: vaxis.Window, diff: bbr.diff.Dif
         // Prefix cells use static graphemes so nothing is borrowed from the stack.
         win.writeCell(0, row, .{ .char = .{ .grapheme = if (selected) ">" else " ", .width = 1 }, .style = style });
         win.writeCell(2, row, .{ .char = .{ .grapheme = statusChar(file.status), .width = 1 }, .style = name_style });
-        var res = win.printSegment(.{ .text = file.displayPath(), .style = name_style }, .{ .row_offset = row, .col_offset = 4, .wrap = .none });
+        var res = win.printSegment(.{ .text = file.displayPath(), .style = name_style }, .{ .row_offset = row, .col_offset = 4 });
 
         // Tallies trail the name, each hidden at zero: 🗨 published comments,
         // ✎ the reviewer's own pending drafts on this file.
@@ -398,13 +405,13 @@ fn drawSidebar(scratch: std.mem.Allocator, win: vaxis.Window, diff: bbr.diff.Dif
         if (comments > 0) {
             const s: vaxis.Style = .{ .fg = theme.comment.fg, .bg = style.bg };
             const t = formatLabel(scratch, " 🗨 {d}", .{comments}, " 🗨");
-            res = win.printSegment(.{ .text = t, .style = s }, .{ .row_offset = row, .col_offset = res.col, .wrap = .none });
+            res = win.printSegment(.{ .text = t, .style = s }, .{ .row_offset = row, .col_offset = res.col });
         }
         const draft_n = fileAnchoredCount(Draft, drafts, file);
         if (draft_n > 0) {
             const s: vaxis.Style = .{ .fg = theme.draft.fg, .bg = style.bg };
             const t = formatLabel(scratch, " ✎ {d}", .{draft_n}, " ✎");
-            _ = win.printSegment(.{ .text = t, .style = s }, .{ .row_offset = row, .col_offset = res.col, .wrap = .none });
+            _ = win.printSegment(.{ .text = t, .style = s }, .{ .row_offset = row, .col_offset = res.col });
         }
         row += 1;
     }
@@ -423,13 +430,13 @@ fn fileAnchoredCount(comptime T: type, items: []const T, file: bbr.diff.File) us
     return n;
 }
 
-fn drawPane(scratch: std.mem.Allocator, win: vaxis.Window, buf: Buffer, theme: Theme, nav: Nav) void {
+fn drawPane(scratch: std.mem.Allocator, win: Canvas, buf: Buffer, theme: Theme, nav: Nav) void {
     drawProjectedRows(scratch, win, buf, theme, nav);
 }
 
 fn drawVisualPane(
     scratch: std.mem.Allocator,
-    win: vaxis.Window,
+    win: Canvas,
     buf: Buffer,
     visual_rows: []const @import("frame.zig").VisualRow,
     theme: Theme,
@@ -468,7 +475,7 @@ const CardChrome = struct {
     row: usize = 0,
 };
 
-fn drawProjectedRows(scratch: std.mem.Allocator, win: vaxis.Window, buf: Buffer, theme: Theme, nav: Nav) void {
+fn drawProjectedRows(scratch: std.mem.Allocator, win: Canvas, buf: Buffer, theme: Theme, nav: Nav) void {
     const rows = buf.rows;
     const sel = nav.selection();
     var screen_row: u16 = 0;
@@ -504,7 +511,7 @@ fn visualRowSelected(rows: []const @import("frame.zig").VisualRow, selection: [2
     return false;
 }
 
-fn drawVisualRow(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, layout: buffer_mod.Layout, selected_column: ?buffer_mod.SelectedColumn, row: Row, visual_row: @import("frame.zig").VisualRow, base_theme: Theme, highlighted_version: ?buffer_mod.SelectedVersion, chrome: CardChrome) void {
+fn drawVisualRow(scratch: std.mem.Allocator, win: Canvas, r: u16, layout: buffer_mod.Layout, selected_column: ?buffer_mod.SelectedColumn, row: Row, visual_row: @import("frame.zig").VisualRow, base_theme: Theme, highlighted_version: ?buffer_mod.SelectedVersion, chrome: CardChrome) void {
     if (layout == .side_by_side and visual_row.halves != null) {
         drawVisualLinePair(scratch, win, r, visual_row.halves.?, row.line_pair, base_theme, highlighted_version);
         drawSelectedColumnEdge(win, r, selected_column, base_theme);
@@ -575,7 +582,7 @@ fn gutterStyle(theme: Theme, band: vaxis.Style) vaxis.Style {
 /// Gutter is two 4-wide line-number columns; body text starts after it.
 const gutter_cols: u16 = @intCast(@import("frame.zig").unified_gutter_cols);
 
-fn drawRow(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, layout: buffer_mod.Layout, selected_column: ?buffer_mod.SelectedColumn, row: Row, theme: Theme, chrome: CardChrome) void {
+fn drawRow(scratch: std.mem.Allocator, win: Canvas, r: u16, layout: buffer_mod.Layout, selected_column: ?buffer_mod.SelectedColumn, row: Row, theme: Theme, chrome: CardChrome) void {
     switch (row) {
         .file_header => |header| {
             if (selected_column) |selected| {
@@ -583,12 +590,12 @@ fn drawRow(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, layout: buffer
             } else {
                 fillRuleRow(win, r, theme.section_rule);
                 const text = formatLabel(scratch, "─ {s} {s} ", .{ statusChar(header.file.status), header.path }, header.path);
-                _ = win.printSegment(.{ .text = text, .style = theme.file_header }, .{ .row_offset = r, .wrap = .none });
+                _ = win.printSegment(.{ .text = text, .style = theme.file_header }, .{ .row_offset = r });
             }
         },
         .hunk_header => |hunk| {
             fillRow(win, r, theme.hunk_header);
-            _ = win.printSegment(.{ .text = hunk.header, .style = theme.hunk_header }, .{ .row_offset = r, .col_offset = if (layout == .side_by_side) anchor_cols else 0, .wrap = .none });
+            _ = win.printSegment(.{ .text = hunk.header, .style = theme.hunk_header }, .{ .row_offset = r, .col_offset = if (layout == .side_by_side) anchor_cols else 0 });
         },
         .status_placeholder => |value| drawStatusPlaceholder(scratch, win, r, layout, value, theme),
         .line => |lr| {
@@ -609,7 +616,7 @@ fn drawRow(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, layout: buffer
     if (layout == .side_by_side and row != .comment and row != .draft) drawSelectedColumnEdge(win, r, selected_column, theme);
 }
 
-fn drawSideFileHeader(scratch: std.mem.Allocator, win: vaxis.Window, row: u16, header: buffer_mod.FileHeader, selected: buffer_mod.SelectedColumn, theme: Theme) void {
+fn drawSideFileHeader(scratch: std.mem.Allocator, win: Canvas, row: u16, header: buffer_mod.FileHeader, selected: buffer_mod.SelectedColumn, theme: Theme) void {
     fillRuleRow(win, row, theme.section_rule);
     const half = win.width / 2;
     const right_x = half + 1;
@@ -624,13 +631,13 @@ fn drawSideFileHeader(scratch: std.mem.Allocator, win: vaxis.Window, row: u16, h
     }
     const old = formatLabel(scratch, "OLD {s}", .{header.file.old_path}, "OLD");
     const new = formatLabel(scratch, "NEW {s}", .{header.file.new_path}, "NEW");
-    if (half > 0) _ = win.child(.{ .x_off = anchor_cols, .y_off = row, .width = half - anchor_cols, .height = 1 }).printSegment(.{ .text = old, .style = theme.resolveStyle(old_style) }, .{ .wrap = .none });
-    if (right_x < win.width) _ = win.child(.{ .x_off = right_x, .y_off = row, .width = win.width - right_x, .height = 1 }).printSegment(.{ .text = new, .style = theme.resolveStyle(new_style) }, .{ .wrap = .none });
+    if (half > 0) _ = win.child(.{ .x_off = anchor_cols, .y_off = row, .width = half - anchor_cols, .height = 1 }).printSegment(.{ .text = old, .style = theme.resolveStyle(old_style) }, .{});
+    if (right_x < win.width) _ = win.child(.{ .x_off = right_x, .y_off = row, .width = win.width - right_x, .height = 1 }).printSegment(.{ .text = new, .style = theme.resolveStyle(new_style) }, .{});
 }
 
 /// The new version marker on the divider. The old version marker sits in the
 /// Selected Version marker column, which `drawVersionMarkerColumn` paints.
-fn drawSelectedColumnEdge(win: vaxis.Window, row: u16, selected: ?buffer_mod.SelectedColumn, theme: Theme) void {
+fn drawSelectedColumnEdge(win: Canvas, row: u16, selected: ?buffer_mod.SelectedColumn, theme: Theme) void {
     const column = selected orelse return;
     if (column.version == .old) return;
     drawSelectedVersionMarker(win, win.width / 2, row, column, theme);
@@ -640,7 +647,7 @@ fn drawSelectedColumnEdge(win: vaxis.Window, row: u16, selected: ?buffer_mod.Sel
 /// body. It continues the rule of a rule row and the background of every
 /// other row. With the old version selected in SideBySide, it holds the old
 /// version marker on each row outside a ReviewCard.
-fn drawVersionMarkerColumn(marker: vaxis.Window, body: vaxis.Window, buf: Buffer, visual_rows: []const @import("frame.zig").VisualRow, nav: Nav, theme: Theme) void {
+fn drawVersionMarkerColumn(marker: Canvas, body: Canvas, buf: Buffer, visual_rows: []const @import("frame.zig").VisualRow, nav: Nav, theme: Theme) void {
     if (marker.width == 0) return;
     const old_column: ?buffer_mod.SelectedColumn = blk: {
         const column = buf.selected_column orelse break :blk null;
@@ -662,7 +669,7 @@ fn drawVersionMarkerColumn(marker: vaxis.Window, body: vaxis.Window, buf: Buffer
     }
 }
 
-fn drawSelectedVersionMarker(win: vaxis.Window, edge: u16, row: u16, column: buffer_mod.SelectedColumn, theme: Theme) void {
+fn drawSelectedVersionMarker(win: Canvas, edge: u16, row: u16, column: buffer_mod.SelectedColumn, theme: Theme) void {
     const current = win.readCell(edge, row) orelse return;
     win.writeCell(edge, row, .{
         .char = .{ .grapheme = if (column.inner_gutter_edge == .right) "▐" else "▌", .width = 1 },
@@ -672,7 +679,7 @@ fn drawSelectedVersionMarker(win: vaxis.Window, edge: u16, row: u16, column: buf
 
 fn drawStatusPlaceholder(
     scratch: std.mem.Allocator,
-    win: vaxis.Window,
+    win: Canvas,
     row: u16,
     layout: buffer_mod.Layout,
     value: buffer_mod.StatusPlaceholder,
@@ -686,7 +693,7 @@ fn drawStatusPlaceholder(
             statusPlaceholderText(scratch, .new, status)
         else
             return;
-        _ = win.printSegment(.{ .text = text, .style = theme.section }, .{ .row_offset = row, .wrap = .none });
+        _ = win.printSegment(.{ .text = text, .style = theme.section }, .{ .row_offset = row });
         return;
     }
 
@@ -694,20 +701,20 @@ fn drawStatusPlaceholder(
     if (half == 0) return;
     if (value.old) |status| {
         const left = win.child(.{ .x_off = anchor_cols, .y_off = row, .width = half - anchor_cols, .height = 1 });
-        _ = left.printSegment(.{ .text = statusPlaceholderText(scratch, .old, status), .style = theme.section }, .{ .wrap = .none });
+        _ = left.printSegment(.{ .text = statusPlaceholderText(scratch, .old, status), .style = theme.section }, .{});
     } else if (value.file.status == .added) {
         const left = win.child(.{ .x_off = anchor_cols, .y_off = row, .width = half - anchor_cols, .height = 1 });
-        _ = left.printSegment(.{ .text = "Old content absent", .style = theme.section }, .{ .wrap = .none });
+        _ = left.printSegment(.{ .text = "Old content absent", .style = theme.section }, .{});
     }
     const right_x = half + 1;
     if (value.new) |status| {
         if (right_x < win.width) {
             const right = win.child(.{ .x_off = right_x, .y_off = row, .width = win.width - right_x, .height = 1 });
-            _ = right.printSegment(.{ .text = statusPlaceholderText(scratch, .new, status), .style = theme.section }, .{ .wrap = .none });
+            _ = right.printSegment(.{ .text = statusPlaceholderText(scratch, .new, status), .style = theme.section }, .{});
         }
     } else if (value.file.status == .removed and right_x < win.width) {
         const right = win.child(.{ .x_off = right_x, .y_off = row, .width = win.width - right_x, .height = 1 });
-        _ = right.printSegment(.{ .text = "New content absent", .style = theme.section }, .{ .wrap = .none });
+        _ = right.printSegment(.{ .text = "New content absent", .style = theme.section }, .{});
     }
 }
 
@@ -734,15 +741,15 @@ fn statusPlaceholderDetail(scratch: std.mem.Allocator, side: []const u8, state: 
     return formatLabel(scratch, "{s} content {s}, size unavailable", .{ side, state }, "Content unavailable");
 }
 
-fn fillRuleRow(win: vaxis.Window, row: u16, style: vaxis.Style) void {
+fn fillRuleRow(win: Canvas, row: u16, style: vaxis.Style) void {
     var col: u16 = 0;
     while (col < win.width) : (col += 1) win.writeCell(col, row, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = style });
 }
 
-fn drawSnapshot(win: vaxis.Window, row: u16, snapshot: buffer_mod.SnapshotRow, theme: Theme) void {
+fn drawSnapshot(win: Canvas, row: u16, snapshot: buffer_mod.SnapshotRow, theme: Theme) void {
     const style = if (snapshot.selected) theme.section else theme.gutter;
     fillRow(win, row, style);
-    _ = win.printSegment(.{ .text = snapshot.line, .style = style }, .{ .row_offset = row, .col_offset = gutter_cols, .wrap = .none });
+    _ = win.printSegment(.{ .text = snapshot.line, .style = style }, .{ .row_offset = row, .col_offset = gutter_cols });
 }
 
 /// Side-by-side gutter: one 4-wide line-number column plus a trailing space.
@@ -752,7 +759,7 @@ const side_gutter: u16 = @intCast(@import("frame.zig").side_gutter_cols);
 /// right half, split by a one-column divider. Each half is a 1-row child window
 /// so a long line is clipped at the divider instead of bleeding into the other
 /// pane. An absent side is drawn as a neutral empty half.
-fn drawLinePair(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, pair: buffer_mod.LinePair, theme: Theme, highlighted_version: ?buffer_mod.SelectedVersion) void {
+fn drawLinePair(scratch: std.mem.Allocator, win: Canvas, r: u16, pair: buffer_mod.LinePair, theme: Theme, highlighted_version: ?buffer_mod.SelectedVersion) void {
     const half = win.width / 2;
     if (half == 0) return;
     const right_x = half + 1; // divider column sits at `half`
@@ -767,7 +774,7 @@ fn drawLinePair(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, pair: buf
     }
 }
 
-fn drawVisualLinePair(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, halves: @import("frame.zig").Halves, pair: LinePair, theme: Theme, highlighted_version: ?buffer_mod.SelectedVersion) void {
+fn drawVisualLinePair(scratch: std.mem.Allocator, win: Canvas, r: u16, halves: @import("frame.zig").Halves, pair: LinePair, theme: Theme, highlighted_version: ?buffer_mod.SelectedVersion) void {
     const half = win.width / 2;
     if (half == 0) return;
     const right_x = half + @as(u16, @intCast(@import("frame.zig").side_divider_cols));
@@ -777,7 +784,7 @@ fn drawVisualLinePair(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, hal
     if (right_w > 0) drawVisualHalf(scratch, win.child(.{ .x_off = right_x, .y_off = r, .width = right_w, .height = 1 }), halves.right, pair.right, if (highlighted_version == .new and halves.right != null) cursorRowTheme(theme) else theme, .new);
 }
 
-fn drawVisualHalf(scratch: std.mem.Allocator, win: vaxis.Window, half: ?@import("frame.zig").VisualHalf, line_row: ?LineRow, theme: Theme, side: Side) void {
+fn drawVisualHalf(scratch: std.mem.Allocator, win: Canvas, half: ?@import("frame.zig").VisualHalf, line_row: ?LineRow, theme: Theme, side: Side) void {
     const value = half orelse {
         fillRow(win, 0, theme.context);
         return;
@@ -809,7 +816,7 @@ const Side = enum { old, new };
 /// Draw one half of a side-by-side row into its 1-row child window: band fill,
 /// a single line-number gutter, then the (optionally emphasized) body. A null
 /// side leaves a neutral empty half.
-fn drawHalf(scratch: std.mem.Allocator, win: vaxis.Window, side_row: ?LineRow, theme: Theme, side: Side) void {
+fn drawHalf(scratch: std.mem.Allocator, win: Canvas, side_row: ?LineRow, theme: Theme, side: Side) void {
     const lr = side_row orelse {
         fillRow(win, 0, theme.context);
         return;
@@ -827,11 +834,11 @@ fn drawHalf(scratch: std.mem.Allocator, win: vaxis.Window, side_row: ?LineRow, t
 /// Draw a diff line's body after the gutter. Without intra-line emphasis the
 /// whole line prints in its band `style`; with emphasis, the line is drawn as a
 /// run of styled segments so only the changed runs get the brighter band.
-fn drawLineBody(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_col: u16, lr: LineRow, theme: Theme, style: vaxis.Style) void {
+fn drawLineBody(scratch: std.mem.Allocator, win: Canvas, r: u16, body_col: u16, lr: LineRow, theme: Theme, style: vaxis.Style) void {
     drawLineBodyText(scratch, win, r, body_col, lr.line, lr.line.text, 0, lr.decoration, theme, style);
 }
 
-fn drawLineBodyText(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_col: u16, line: *const bbr.diff.Line, text: []const u8, tab_column: usize, decoration: bbr.highlight.LineDecoration, theme: Theme, style: vaxis.Style) void {
+fn drawLineBodyText(scratch: std.mem.Allocator, win: Canvas, r: u16, body_col: u16, line: *const bbr.diff.Line, text: []const u8, tab_column: usize, decoration: bbr.highlight.LineDecoration, theme: Theme, style: vaxis.Style) void {
     const diff_text = @import("diff_text.zig");
     const emph = theme.emphasisStyle(line.kind);
     const source_start = @intFromPtr(text.ptr) - @intFromPtr(line.text.ptr);
@@ -852,35 +859,37 @@ fn drawLineBodyText(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_
     };
     offset = 0;
     var index: usize = 0;
+    // A syntax span can end inside a Hidden Run. The run then joins the span
+    // before it, so paint and measurement see the whole Hidden Run.
+    var boundaries = terminal_text.Boundaries.initAt(line.text, source_start, source_end);
+    var painted = source_start;
     for (decoration.runs) |run| {
         const run_end = offset + run.text.len;
-        const overlap_start = @max(offset, source_start);
-        const overlap_end = @min(run_end, source_end);
-        if (overlap_start >= overlap_end) {
-            offset = run_end;
-            continue;
-        }
+        const overlap_start = @max(offset, painted);
+        offset = run_end;
+        if (overlap_start >= @min(run_end, source_end)) continue;
+        const overlap_end = @min(boundaries.snap(@min(run_end, source_end)), source_end);
+        painted = overlap_end;
         var run_style = if (run.emphasis) emph else style;
         if (run.capture) |capture| {
             if (theme.captureColor(capture)) |fg| run_style.fg = fg;
         }
         const run_column = column;
-        const display = diff_text.expand(scratch, terminal_cell_metrics, run.text[overlap_start - offset .. overlap_end - offset], &column) catch |err| switch (err) {
+        const display = diff_text.expand(scratch, terminal_cell_metrics, line.text[overlap_start..overlap_end], &column) catch |err| switch (err) {
             error.OutOfMemory => {
-                const printed = win.print(segs[0..index], .{ .row_offset = r, .col_offset = body_col, .wrap = .none });
+                const printed = win.print(segs[0..index], .{ .row_offset = r, .col_offset = body_col });
                 _ = printTabbed(win, r, if (index == 0) body_col else printed.col, text[overlap_start - source_start ..], run_column, style);
                 return;
             },
         };
         segs[index] = .{ .text = display, .style = theme.resolveStyle(run_style) };
         index += 1;
-        offset = run_end;
     }
-    _ = win.print(segs, .{ .row_offset = r, .col_offset = body_col, .wrap = .none });
+    _ = win.print(segs[0..index], .{ .row_offset = r, .col_offset = body_col });
 }
 
 /// Paints `text` with spaces at the tab stops after `column`, without allocating, for an exhausted frame scratch.
-fn printTabbed(win: vaxis.Window, r: u16, col: u16, text: []const u8, column: usize, style: vaxis.Style) u16 {
+fn printTabbed(win: Canvas, r: u16, col: u16, text: []const u8, column: usize, style: vaxis.Style) u16 {
     const diff_text = @import("diff_text.zig");
     var cell = col;
     var logical = column;
@@ -888,13 +897,13 @@ fn printTabbed(win: vaxis.Window, r: u16, col: u16, text: []const u8, column: us
     while (at < text.len) {
         const tab = std.mem.indexOfScalarPos(u8, text, at, '\t') orelse text.len;
         if (tab > at) {
-            const printed = win.printSegment(.{ .text = text[at..tab], .style = style }, .{ .row_offset = r, .col_offset = cell, .wrap = .none });
+            const printed = win.printSegment(.{ .text = text[at..tab], .style = style }, .{ .row_offset = r, .col_offset = cell });
             logical += printed.col - cell;
             cell = printed.col;
         }
         if (tab == text.len) break;
         const spaces = diff_text.next(terminal_cell_metrics, text[tab..], logical).cell_width;
-        const printed = win.printSegment(.{ .text = "    "[0..spaces], .style = style }, .{ .row_offset = r, .col_offset = cell, .wrap = .none });
+        const printed = win.printSegment(.{ .text = "    "[0..spaces], .style = style }, .{ .row_offset = r, .col_offset = cell });
         logical += spaces;
         cell = printed.col;
         at = tab + 1;
@@ -906,7 +915,7 @@ fn printTabbed(win: vaxis.Window, r: u16, col: u16, text: []const u8, column: us
 /// Theme base background. view_paint.cardEdge paints the border and Titles. A
 /// card on the Active Path takes the border style of its role, every other
 /// card the dim one.
-fn drawReviewCard(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, card: buffer_mod.ReviewCardRow, theme: Theme, chrome: CardChrome) void {
+fn drawReviewCard(scratch: std.mem.Allocator, win: Canvas, r: u16, card: buffer_mod.ReviewCardRow, theme: Theme, chrome: CardChrome) void {
     var base = theme.reviewCardStyle(card.role, card.part, .{});
     if (card.block_kind == .heading) base.bold = true;
     const dim = theme.resolveStyle(theme.card_border_dim);
@@ -957,10 +966,10 @@ fn drawReviewCard(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, card: b
         };
         column += terminal_cell_metrics.width(segment.text);
     }
-    _ = win.print(segments, .{ .row_offset = r, .col_offset = col, .wrap = .none });
+    _ = win.print(segments, .{ .row_offset = r, .col_offset = col });
 }
 
-fn fillCells(win: vaxis.Window, row: u16, start: usize, end: usize, style: vaxis.Style) void {
+fn fillCells(win: Canvas, row: u16, start: usize, end: usize, style: vaxis.Style) void {
     const first = @min(start, win.width);
     const last = @min(end, win.width);
     if (last <= first) return;
@@ -970,7 +979,7 @@ fn fillCells(win: vaxis.Window, row: u16, start: usize, end: usize, style: vaxis
     });
 }
 
-fn fillReviewCardBackground(win: vaxis.Window, row: u16, card: buffer_mod.ReviewCardRow, column: usize, normal: vaxis.Style, code: vaxis.Style) void {
+fn fillReviewCardBackground(win: Canvas, row: u16, card: buffer_mod.ReviewCardRow, column: usize, normal: vaxis.Style, code: vaxis.Style) void {
     fillRow(win, row, normal);
     const area = card.code_area orelse return;
     const start = @min(column + area.column, win.width);
@@ -994,6 +1003,12 @@ const TerminalLinks = struct {
         self.start = link.start;
         self.link = .{};
         for (link.destination) |byte| if (byte <= 0x20 or byte == 0x7f) return .{};
+        // A C1 ST or a bidi control in the URI could end or reorder the OSC 8 sequence.
+        if (!std.unicode.utf8ValidateSlice(link.destination)) return .{};
+        var codepoints = std.unicode.Utf8View.initUnchecked(link.destination).iterator();
+        while (codepoints.i < link.destination.len) : (_ = codepoints.nextCodepointSlice()) {
+            if (terminal_text.hiddenLen(link.destination[codepoints.i..]) > 0) return .{};
+        }
         // Relative destinations stay visible without guessing a Repository base URL.
         _ = std.Uri.parse(link.destination) catch return .{};
         const id = switch (self.owner) {
@@ -1008,7 +1023,7 @@ const TerminalLinks = struct {
     }
 };
 
-fn drawDisclosure(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, value: buffer_mod.Disclosure, theme: Theme) void {
+fn drawDisclosure(scratch: std.mem.Allocator, win: Canvas, r: u16, value: buffer_mod.Disclosure, theme: Theme) void {
     const style = switch (value.kind) {
         .resolved_thread => theme.resolvedThreadStyle(),
         .fold => theme.fold,
@@ -1029,12 +1044,12 @@ fn drawDisclosure(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, value: 
     if (value.kind == .resolved_thread) {
         view_paint.titledRule(win, r, anchor_cols, win.width -| 1, text, style);
     } else {
-        _ = win.printSegment(.{ .text = text, .style = style }, .{ .row_offset = r, .col_offset = gutter_cols, .wrap = .none });
+        _ = win.printSegment(.{ .text = text, .style = style }, .{ .row_offset = r, .col_offset = gutter_cols });
     }
 }
 
 /// A section divider: "── PR comments (N)" or "── Outdated · path (N)".
-fn drawSection(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, sec: Section, theme: Theme) void {
+fn drawSection(scratch: std.mem.Allocator, win: Canvas, r: u16, sec: Section, theme: Theme) void {
     fillRuleRow(win, r, theme.section_rule);
     const text = switch (sec.kind) {
         .pr_comments => formatLabel(scratch, "── PR comments ({d}) ", .{sec.count}, "── PR comments "),
@@ -1046,7 +1061,7 @@ fn drawSection(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, sec: Secti
         .unavailable => formatLabel(scratch, "── Anchor unavailable ({d}) ", .{sec.count}, "── Anchor unavailable "),
     };
     const style = if (sec.kind == .pr_comments) theme.file_header else theme.section;
-    _ = win.printSegment(.{ .text = text, .style = style }, .{ .row_offset = r, .wrap = .none });
+    _ = win.printSegment(.{ .text = text, .style = style }, .{ .row_offset = r });
 }
 
 /// Draw the open List Overlay as a centered modal: a query row, then one row
@@ -1055,7 +1070,7 @@ fn drawSection(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, sec: Secti
 /// is greyed.
 pub fn drawListOverlay(
     scratch: std.mem.Allocator,
-    win: vaxis.Window,
+    win: Canvas,
     overlay: *const ListOverlay,
     availability: presentation.ActionAvailability,
     configured_theme: ThemeId,
@@ -1069,10 +1084,10 @@ pub fn drawListOverlay(
     const list = overlay.list();
 
     const prompt = formatLabel(scratch, "› {s}", .{list.query()}, "›");
-    _ = query.printSegment(.{ .text = prompt, .style = theme.picker }, .{ .wrap = .none });
+    _ = query.printSegment(.{ .text = prompt, .style = theme.picker }, .{});
 
     if (listPlaceholder(scratch, overlay, files)) |message| {
-        _ = entries.printSegment(.{ .text = message, .style = theme.picker }, .{ .wrap = .none });
+        _ = entries.printSegment(.{ .text = message, .style = theme.picker }, .{});
         return;
     }
 
@@ -1085,7 +1100,7 @@ pub fn drawListOverlay(
         const selected = match_index == list.selected;
         const style = if (selected) theme.picker_selected else theme.picker;
         fillRow(entries, row, style);
-        _ = entries.print(listRow(scratch, overlay, matches[match_index], selected, style, availability, configured_theme, files, theme), .{ .row_offset = row, .wrap = .none });
+        _ = entries.print(listRow(scratch, overlay, matches[match_index], selected, style, availability, configured_theme, files, theme), .{ .row_offset = row });
     }
 }
 
@@ -1157,7 +1172,7 @@ fn listRow(
 
 /// Draw only the immutable Review Search projection. The same rectangles give
 /// Presentation its list and Preview pointer targets.
-pub fn drawReviewSearch(scratch: std.mem.Allocator, win: vaxis.Window, projection: presentation.ReviewSearchProjection, theme: Theme) void {
+pub fn drawReviewSearch(scratch: std.mem.Allocator, win: Canvas, projection: presentation.ReviewSearchProjection, theme: Theme) void {
     const geometry = projection.geometry;
     // A terminal shrink can precede publication of the replacement geometry.
     // Keep the shared paint and pointer geometry intact until it fits again.
@@ -1179,7 +1194,7 @@ pub fn drawReviewSearch(scratch: std.mem.Allocator, win: vaxis.Window, projectio
     }, win, theme);
     const input = childRect(win, rects.get(.query).content);
     const query = formatLabel(scratch, "> {s}", .{projection.query}, "> ");
-    _ = input.printSegment(.{ .text = query, .style = theme.picker }, .{ .wrap = .none });
+    _ = input.printSegment(.{ .text = query, .style = theme.picker }, .{});
     const list = childRect(win, rects.get(.list).content);
     const preview = childRect(win, rects.get(.preview).content);
     const header = childRect(win, rects.get(.header).content);
@@ -1195,10 +1210,10 @@ pub fn drawReviewSearch(scratch: std.mem.Allocator, win: vaxis.Window, projectio
                 sourceContentLabel(scratch, content.old, status.old),
                 sourceContentLabel(scratch, content.new, status.new),
             }, file.displayPath());
-            _ = list.printSegment(.{ .text = label, .style = theme.picker }, .{ .row_offset = @intCast(row), .wrap = .none });
+            _ = list.printSegment(.{ .text = label, .style = theme.picker }, .{ .row_offset = @intCast(row) });
         }
         if (projection.files.len == 0)
-            _ = list.printSegment(.{ .text = if (projection.pending) "Searching ReviewBodies…" else "No matching occurrence", .style = theme.picker }, .{ .wrap = .none });
+            _ = list.printSegment(.{ .text = if (projection.pending) "Searching ReviewBodies…" else "No matching occurrence", .style = theme.picker }, .{});
     }
     for (0..list.height) |row_index| {
         const index = projection.list_scroll + row_index;
@@ -1225,19 +1240,19 @@ pub fn drawReviewSearch(scratch: std.mem.Allocator, win: vaxis.Window, projectio
         const location = shortSearchPath(scratch, path, available -| (if (show_position) position.len else @as(usize, 0)));
         const suffix = if (show_position) position else "";
         const row_text = formatLabel(scratch, "{s}{s}{s}", .{ if (selected) "▸ " else "  ", location, suffix }, location);
-        _ = list.printSegment(.{ .text = row_text, .style = style }, .{ .row_offset = @intCast(row_index), .wrap = .none });
+        _ = list.printSegment(.{ .text = row_text, .style = style }, .{ .row_offset = @intCast(row_index) });
     }
     const selected = projection.selected orelse {
         if (projection.status_preview) |view| {
             if (projection.list_scroll < projection.files.len) {
                 const path = projection.files[projection.list_scroll].displayPath();
-                if (header.height > 0) _ = header.printSegment(.{ .text = path, .style = theme.picker }, .{ .wrap = .none });
+                if (header.height > 0) _ = header.printSegment(.{ .text = path, .style = theme.picker }, .{});
                 const old = formatLabel(scratch, "old: {s}", .{sourceSideState(scratch, view.old)}, "old");
                 const new = formatLabel(scratch, "new: {s}", .{sourceSideState(scratch, view.new)}, "new");
-                if (preview.height > 0) _ = preview.printSegment(.{ .text = old, .style = theme.picker }, .{ .wrap = .none });
-                if (preview.height > 1) _ = preview.printSegment(.{ .text = new, .style = theme.picker }, .{ .row_offset = 1, .wrap = .none });
+                if (preview.height > 0) _ = preview.printSegment(.{ .text = old, .style = theme.picker }, .{});
+                if (preview.height > 1) _ = preview.printSegment(.{ .text = new, .style = theme.picker }, .{ .row_offset = 1 });
             }
-        } else if (preview.height > 0) _ = preview.printSegment(.{ .text = "No preview", .style = theme.picker }, .{ .wrap = .none });
+        } else if (preview.height > 0) _ = preview.printSegment(.{ .text = "No preview", .style = theme.picker }, .{});
         return;
     };
     if (selected >= projection.results.len) return;
@@ -1266,7 +1281,7 @@ fn sourceContentLabel(scratch: std.mem.Allocator, content: ?@import("bbr").diff.
     };
 }
 
-fn drawReviewSourcePreview(scratch: std.mem.Allocator, header: vaxis.Window, preview: vaxis.Window, result: presentation.ReviewSearchResult, file_view: ?@import("file_enrichment.zig").FileView, scroll: usize, horizontal: usize, theme: Theme) void {
+fn drawReviewSourcePreview(scratch: std.mem.Allocator, header: Canvas, preview: Canvas, result: presentation.ReviewSearchResult, file_view: ?@import("file_enrichment.zig").FileView, scroll: usize, horizontal: usize, theme: Theme) void {
     const source = result.occurrence.location.source;
     const path = if (source.relation == .old) source.old_path else source.new_path;
     const version = if (source.relation == .old) "old" else if (source.relation == .new) "new" else "old + new";
@@ -1275,16 +1290,16 @@ fn drawReviewSourcePreview(scratch: std.mem.Allocator, header: vaxis.Window, pre
         const old_state = if (file_view) |view| sourceSideState(scratch, view.old) else "loading";
         const new_state = if (file_view) |view| sourceSideState(scratch, view.new) else "loading";
         const label = formatLabel(scratch, "{s} · {s} · L{d}:C{d} · old {s} · new {s}", .{ path, version, source.new_line orelse source.old_line orelse 0, result.occurrence.column, old_state, new_state }, path);
-        _ = header.printSegment(.{ .text = label, .style = theme.picker }, .{ .wrap = .none });
+        _ = header.printSegment(.{ .text = label, .style = theme.picker }, .{});
     }
     if (preview.height == 0) return;
     const view = file_view orelse {
-        _ = preview.printSegment(.{ .text = "Reacquiring File content…", .style = theme.picker }, .{ .wrap = .none });
+        _ = preview.printSegment(.{ .text = "Reacquiring File content…", .style = theme.picker }, .{});
         return;
     };
     const side = if (source.relation == .old) view.old else view.new;
     if (side != .content) {
-        _ = preview.printSegment(.{ .text = "Reacquiring File content…", .style = theme.picker }, .{ .wrap = .none });
+        _ = preview.printSegment(.{ .text = "Reacquiring File content…", .style = theme.picker }, .{});
         return;
     }
     const text = side.content.blob;
@@ -1301,10 +1316,13 @@ fn drawReviewSourcePreview(scratch: std.mem.Allocator, header: vaxis.Window, pre
             var offset: usize = 0;
             var skipped: usize = 0;
             while (offset < line.len and skipped < horizontal) {
-                const scalar_length = std.unicode.utf8ByteSequenceLength(line[offset]) catch |err| switch (err) {
-                    error.Utf8InvalidStartByte => 1,
-                };
-                offset += @min(scalar_length, line.len - offset);
+                // A Hidden Run paints no cell, so the scroll skips it without counting it.
+                const hidden = terminal_text.hiddenLen(line[offset..]);
+                if (hidden > 0) {
+                    offset += hidden;
+                    continue;
+                }
+                offset += terminal_text.scalarLen(line[offset..]);
                 skipped += 1;
             }
             const style = theme.picker;
@@ -1315,10 +1333,12 @@ fn drawReviewSourcePreview(scratch: std.mem.Allocator, header: vaxis.Window, pre
                 error.InvalidEmphasis, error.InvalidSpan, error.OutOfMemory => bbr.highlight.LineDecoration{ .runs = &.{.{ .text = line }} },
             };
             var segments: std.ArrayList(vaxis.Segment) = .empty;
+            var boundaries = terminal_text.Boundaries.initAt(line, offset, line.len);
+            var painted = offset;
             var run_start: usize = 0;
             for (decorated.runs) |run| {
                 const run_end = run_start + run.text.len;
-                var cursor = @max(run_start, offset);
+                var cursor = @max(run_start, painted);
                 if (cursor >= run_end) {
                     run_start = run_end;
                     continue;
@@ -1343,17 +1363,20 @@ fn drawReviewSourcePreview(scratch: std.mem.Allocator, header: vaxis.Window, pre
                         segment_style.bg = theme.search_active;
                         segment_style.bold = true;
                     }
+                    // A span or match edge inside a Hidden Run moves to the run's end.
+                    segment_end = boundaries.snap(segment_end);
                     segments.append(scratch, .{ .text = line[cursor..segment_end], .style = theme.resolveStyle(segment_style) }) catch |err| switch (err) {
                         error.OutOfMemory => return,
                     };
                     cursor = segment_end;
+                    painted = segment_end;
                 }
                 run_start = run_end;
             }
             if (segments.items.len == 0) segments.append(scratch, .{ .text = "", .style = style }) catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
-            _ = preview.print(segments.items, .{ .row_offset = row, .wrap = .none });
+            _ = preview.print(segments.items, .{ .row_offset = row });
             if (line_number == matched_line) tintReviewSearchPreviewRow(preview, row, theme);
             row += 1;
         }
@@ -1361,7 +1384,7 @@ fn drawReviewSourcePreview(scratch: std.mem.Allocator, header: vaxis.Window, pre
     }
 }
 
-fn tintReviewSearchPreviewRow(win: vaxis.Window, row: u16, theme: Theme) void {
+fn tintReviewSearchPreviewRow(win: Canvas, row: u16, theme: Theme) void {
     for (0..win.width) |column| {
         var cell = win.readCell(@intCast(column), row) orelse continue;
         if (std.meta.eql(cell.style.bg, theme.search_active)) continue;
@@ -1390,7 +1413,7 @@ fn sourceSideState(scratch: std.mem.Allocator, side: @import("file_enrichment.zi
 }
 
 fn searchCellWidth(text: []const u8) usize {
-    return vaxis.gwidth.gwidth(text, .unicode);
+    return terminal_text.width(text);
 }
 
 fn shortSearchPath(scratch: std.mem.Allocator, path: []const u8, width: usize) []const u8 {
@@ -1435,7 +1458,7 @@ fn shortSearchPath(scratch: std.mem.Allocator, path: []const u8, width: usize) [
     return formatLabel(scratch, "…{s}", .{filename[start..]}, filename[start..]);
 }
 
-fn drawReviewSearchHeader(scratch: std.mem.Allocator, win: vaxis.Window, result: presentation.ReviewSearchResult, theme: Theme) void {
+fn drawReviewSearchHeader(scratch: std.mem.Allocator, win: Canvas, result: presentation.ReviewSearchResult, theme: Theme) void {
     if (win.height == 0) return;
     const owner = result.occurrence.location.review_body;
     const id = switch (owner.owner) {
@@ -1450,7 +1473,7 @@ fn drawReviewSearchHeader(scratch: std.mem.Allocator, win: vaxis.Window, result:
     };
     const label = formatLabel(scratch, "{s}{s} · L{d}:C{d}", .{ prefix, scope, owner.logical_line, result.occurrence.column }, prefix);
     fillRow(win, 0, theme.picker);
-    _ = win.printSegment(.{ .text = label, .style = theme.picker }, .{ .wrap = .none });
+    _ = win.printSegment(.{ .text = label, .style = theme.picker }, .{});
 }
 
 test "mention labels and filtered emoji paint in Review Search previews" {
@@ -1490,7 +1513,7 @@ test "mention labels and filtered emoji paint in Review Search previews" {
     }
 }
 
-fn drawReviewSearchPreview(scratch: std.mem.Allocator, win: vaxis.Window, result: presentation.ReviewSearchResult, scroll: usize, theme: Theme, metrics: @import("cell_metrics.zig").CellMetrics) void {
+fn drawReviewSearchPreview(scratch: std.mem.Allocator, win: Canvas, result: presentation.ReviewSearchResult, scroll: usize, theme: Theme, metrics: @import("cell_metrics.zig").CellMetrics) void {
     const owner = result.occurrence.location.review_body;
     const card_mod = @import("review_card.zig");
     const body = card_mod.ReviewBody.parseWithMentions(scratch, result.body, result.mention_names) catch |err| switch (err) {
@@ -1537,7 +1560,7 @@ fn drawReviewSearchPreview(scratch: std.mem.Allocator, win: vaxis.Window, result
             segments[index] = .{ .text = segment.text, .style = theme.resolveStyle(style), .link = links.get(segment.link) };
             column += metrics.width(segment.text);
         }
-        _ = win.print(segments, .{ .row_offset = row, .wrap = .none });
+        _ = win.print(segments, .{ .row_offset = row });
         if (card.part == .code_body or card.part == .suggestion_body) for (result.code_highlights) |view| {
             if (std.meta.eql(view.owner, card.owner) and view.block == card.block_ordinal and std.mem.eql(u8, view.body, result.body)) {
                 drawReviewCardSyntaxAt(win, row, card, 0, view.spans, theme);
@@ -1819,7 +1842,7 @@ test "M23 links terminal targets exclude relative destinations controls and unre
     defer arena.deinit();
     const a = arena.allocator();
     var links: TerminalLinks = .{ .scratch = a, .owner = .{ .draft = 1 } };
-    for ([_][]const u8{ "../relative", "#fragment", "https://example.invalid/\x1b]52;", "https://example.invalid/\x07", "https://example.invalid/\n", "https://example.invalid/\x7f", "https://example.invalid/space here" }, 0..) |destination, start| {
+    for ([_][]const u8{ "../relative", "#fragment", "https://example.invalid/\x1b]52;", "https://example.invalid/\x07", "https://example.invalid/\n", "https://example.invalid/\x7f", "https://example.invalid/\xc2\x9c", "https://example.invalid/\xe2\x80\xae", "https://example.invalid/\xf0A\x9cB", "https://example.invalid/space here" }, 0..) |destination, start| {
         try testing.expectEqualStrings("", links.get(.{ .destination = destination, .start = start }).uri);
     }
     const target: @import("review_body.zig").LinkTarget = .{ .destination = "https://example.invalid/path", .start = 99 };
@@ -2077,18 +2100,18 @@ test "M23 inline Review Search Preview shares Markdown styles, literal code, and
 /// the body typed so far (scrolled to the tail with a cursor block), and a hint
 /// line. Borrowed text (the label, the body) outlives render via the composer's
 /// own arena. `scratch` outlives render for the synthesized header/hint.
-pub fn drawComposerProjection(scratch: std.mem.Allocator, win: vaxis.Window, composer: presentation.ComposerProjection, theme: Theme) void {
+pub fn drawComposerProjection(scratch: std.mem.Allocator, win: Canvas, composer: presentation.ComposerProjection, theme: Theme) void {
     drawComposerText(scratch, win, composer.label, composer.body, composer.footer, composer.pending_external_edit, theme);
 }
 
-fn drawComposerText(scratch: std.mem.Allocator, win: vaxis.Window, label: []const u8, body: []const u8, footer: ?[]const u8, pending: bool, theme: Theme) void {
+fn drawComposerText(scratch: std.mem.Allocator, win: Canvas, label: []const u8, body: []const u8, footer: ?[]const u8, pending: bool, theme: Theme) void {
     const rects = view_paint.paint(layouts.DialogSlot, layouts.dialog, layouts.composer, win, theme);
     if (rects.get(.surface).border.isEmpty()) return;
     const header = formatLabel(scratch, "✎ {s}", .{label}, "✎ compose");
-    _ = childRect(win, rects.get(.header).content).printSegment(.{ .text = header, .style = theme.picker_query }, .{ .wrap = .none });
+    _ = childRect(win, rects.get(.header).content).printSegment(.{ .text = header, .style = theme.picker_query }, .{});
     _ = childRect(win, rects.get(.hint).content).printSegment(
         .{ .text = footer orelse if (pending) "External Edit in progress…" else "^D submit · ^E external · ^W del word · ^U del line · esc cancel", .style = theme.picker_query },
-        .{ .wrap = .none },
+        .{},
     );
 
     // Split the body into lines, scroll so the tail (where the cursor is)
@@ -2113,7 +2136,7 @@ fn drawComposerText(scratch: std.mem.Allocator, win: vaxis.Window, label: []cons
             formatLabel(scratch, "{s}▌", .{line}, line)
         else
             line;
-        _ = body_win.printSegment(.{ .text = text, .style = theme.picker }, .{ .row_offset = out_row, .wrap = .none });
+        _ = body_win.printSegment(.{ .text = text, .style = theme.picker }, .{ .row_offset = out_row });
         out_row += 1;
     }
 }
@@ -2121,12 +2144,12 @@ fn drawComposerText(scratch: std.mem.Allocator, win: vaxis.Window, label: []cons
 /// Draw the "Submitting review" progress modal over the viewer while a batch
 /// runs (M10b). A small centered box: a title, an `n / total posted` line, and
 /// a note that it can't be interrupted. `scratch` outlives render.
-pub fn drawSubmit(scratch: std.mem.Allocator, win: vaxis.Window, theme: Theme, seen: usize, total: usize) void {
+pub fn drawSubmit(scratch: std.mem.Allocator, win: Canvas, theme: Theme, seen: usize, total: usize) void {
     const rects = view_paint.paint(layouts.DialogSlot, layouts.dialog, layouts.submit_progress, win, theme);
-    _ = childRect(win, rects.get(.header).content).printSegment(.{ .text = " Submitting review", .style = theme.picker_query }, .{ .wrap = .none });
+    _ = childRect(win, rects.get(.header).content).printSegment(.{ .text = " Submitting review", .style = theme.picker_query }, .{});
     const line = formatLabel(scratch, "  {d} / {d} items", .{ seen, total }, "  submitting…");
-    _ = childRect(win, rects.get(.body).content).printSegment(.{ .text = line, .style = theme.picker }, .{ .wrap = .none });
-    _ = childRect(win, rects.get(.hint).content).printSegment(.{ .text = " publishing to Bitbucket…", .style = theme.picker_query }, .{ .wrap = .none });
+    _ = childRect(win, rects.get(.body).content).printSegment(.{ .text = line, .style = theme.picker }, .{});
+    _ = childRect(win, rects.get(.hint).content).printSegment(.{ .text = " publishing to Bitbucket…", .style = theme.picker_query }, .{});
 }
 
 /// Draw the finished-Submission result dialog (M10b): a title reflecting the
@@ -2134,7 +2157,7 @@ pub fn drawSubmit(scratch: std.mem.Allocator, win: vaxis.Window, theme: Theme, s
 /// the reviewer dismisses it. Takes over from `drawSubmit` when the batch ends.
 pub fn drawSubmitResult(
     scratch: std.mem.Allocator,
-    win: vaxis.Window,
+    win: Canvas,
     theme: Theme,
     posted: usize,
     failed: usize,
@@ -2151,15 +2174,15 @@ pub fn drawSubmitResult(
         " Submission completed with issues"
     else
         " Review submitted";
-    _ = childRect(win, rects.get(.header).content).printSegment(.{ .text = title, .style = theme.picker_query }, .{ .wrap = .none });
+    _ = childRect(win, rects.get(.header).content).printSegment(.{ .text = title, .style = theme.picker_query }, .{});
     const line: []const u8 = if (stale)
         "  reopen the PR before submitting"
     else if (aborted) |name|
         formatLabel(scratch, "  {s} — all kept pending", .{name}, "  aborted")
     else
         formatLabel(scratch, "  {d} posted · {d} failed · {d} skipped", .{ posted, failed, skipped }, "  done");
-    _ = childRect(win, rects.get(.body).content).printSegment(.{ .text = line, .style = theme.picker }, .{ .wrap = .none });
-    _ = childRect(win, rects.get(.hint).content).printSegment(.{ .text = " press any key to dismiss", .style = theme.picker_query }, .{ .wrap = .none });
+    _ = childRect(win, rects.get(.body).content).printSegment(.{ .text = line, .style = theme.picker }, .{});
+    _ = childRect(win, rects.get(.hint).content).printSegment(.{ .text = " press any key to dismiss", .style = theme.picker_query }, .{});
 }
 
 /// Draw one dependency-tree Overlay for both live progress and terminal
@@ -2167,20 +2190,20 @@ pub fn drawSubmitResult(
 /// information already present in the row and detail region.
 pub fn drawSubmissionTree(
     scratch: std.mem.Allocator,
-    win: vaxis.Window,
+    win: Canvas,
     theme: Theme,
     tree: @import("presentation.zig").SubmissionTreeProjection,
 ) void {
     const rects = view_paint.paint(layouts.SubmissionSlot, layouts.submission, {}, win, theme);
     const title = formatLabel(scratch, " Submission for {s}#{d}", .{ tree.key.repository(), tree.key.pull_request_id }, " Submission");
-    _ = childRect(win, rects.get(.title).content).printSegment(.{ .text = title, .style = theme.picker_query }, .{ .wrap = .none });
+    _ = childRect(win, rects.get(.title).content).printSegment(.{ .text = title, .style = theme.picker_query }, .{});
     const summary = formatLabel(scratch, " {d} posted | {d} failed | {d} skipped | {d} outcome unknown", .{
         tree.posted,
         tree.failed,
         tree.skipped,
         tree.outcome_unknown,
     }, " Submission progress");
-    _ = childRect(win, rects.get(.summary).content).printSegment(.{ .text = summary, .style = theme.picker }, .{ .wrap = .none });
+    _ = childRect(win, rects.get(.summary).content).printSegment(.{ .text = summary, .style = theme.picker }, .{});
 
     const items = childRect(win, rects.get(.items).content);
     const list_height = items.height;
@@ -2206,7 +2229,7 @@ pub fn drawSubmissionTree(
         }, "Draft");
         const style = if (index == tree.selected) theme.picker_selected else if (item.state == .outcome_unknown) theme.outcome_unknown else theme.picker;
         fillRow(items, item_row, style);
-        _ = items.printSegment(.{ .text = text, .style = style }, .{ .row_offset = item_row, .wrap = .none });
+        _ = items.printSegment(.{ .text = text, .style = style }, .{ .row_offset = item_row });
     }
 
     if (tree.selectedItem()) |item| drawSubmissionDetail(scratch, childRect(win, rects.get(.detail).content), theme, tree, item);
@@ -2237,7 +2260,7 @@ fn submissionStateText(state: @import("presentation.zig").SubmissionItemState) [
 
 fn drawSubmissionDetail(
     scratch: std.mem.Allocator,
-    detail: vaxis.Window,
+    detail: Canvas,
     theme: Theme,
     tree: @import("presentation.zig").SubmissionTreeProjection,
     item: @import("presentation.zig").SubmissionItemProjection,
@@ -2245,7 +2268,7 @@ fn drawSubmissionDetail(
     if (detail.height == 0) return;
     fillRow(detail, 0, theme.picker_query);
     const identity = formatLabel(scratch, " Draft #{d}: {s}; {d} Reply descendant(s)", .{ item.temp_id, item.context, item.reply_descendants }, " Draft detail");
-    _ = detail.printSegment(.{ .text = identity, .style = theme.picker_query }, .{ .wrap = .none });
+    _ = detail.printSegment(.{ .text = identity, .style = theme.picker_query }, .{});
     var row: u16 = 1;
     if (tree.stale_repair) |stale| if (row < detail.height) {
         const source = formatLabel(scratch, " Stale repair: loaded {s}; observed {s}; {s}", .{
@@ -2253,7 +2276,7 @@ fn drawSubmissionDetail(
             stale.observed_source_commit,
             if (stale.reloaded) "reloaded - repair this scope before retry" else "R reload PullRequest; no submit-anyway",
         }, " Stale repair required");
-        _ = detail.printSegment(.{ .text = source, .style = theme.outcome_unknown }, .{ .row_offset = row, .wrap = .none });
+        _ = detail.printSegment(.{ .text = source, .style = theme.outcome_unknown }, .{ .row_offset = row });
         row += 1;
     };
     if (row < detail.height) {
@@ -2265,7 +2288,7 @@ fn drawSubmissionDetail(
             " outcome unknown - resolve before editing"
         else
             " Reason: none";
-        _ = detail.printSegment(.{ .text = reason, .style = if (item.state == .outcome_unknown) theme.outcome_unknown else theme.picker }, .{ .row_offset = row, .wrap = .none });
+        _ = detail.printSegment(.{ .text = reason, .style = if (item.state == .outcome_unknown) theme.outcome_unknown else theme.picker }, .{ .row_offset = row });
         row += 1;
     }
     if (row < detail.height) {
@@ -2275,7 +2298,7 @@ fn drawSubmissionDetail(
             item.publication_checks,
             bbr.review.submission.max_attempts,
         }, " Attempts unavailable");
-        _ = detail.printSegment(.{ .text = attempts, .style = theme.picker }, .{ .row_offset = row, .wrap = .none });
+        _ = detail.printSegment(.{ .text = attempts, .style = theme.picker }, .{ .row_offset = row });
         row += 1;
     }
     if (row < detail.height) {
@@ -2284,7 +2307,7 @@ fn drawSubmissionDetail(
             if (retry.server_delay_ms) |server| formatLabel(scratch, "{d}ms", .{server}, "set") else "none",
             retry.effective_delay_ms,
         }, " Static delay unavailable") else " Static delay: none";
-        _ = detail.printSegment(.{ .text = delay, .style = theme.picker }, .{ .row_offset = row, .wrap = .none });
+        _ = detail.printSegment(.{ .text = delay, .style = theme.picker }, .{ .row_offset = row });
         row += 1;
     }
     if (row < detail.height) {
@@ -2303,7 +2326,7 @@ fn drawSubmissionDetail(
             " ⏎ jump | Repair or retry its blocking ancestor | Esc dismiss"
         else
             " j/k select | ⏎ jump | Esc dismiss";
-        _ = detail.printSegment(.{ .text = footer, .style = theme.picker_query }, .{ .row_offset = row, .wrap = .none });
+        _ = detail.printSegment(.{ .text = footer, .style = theme.picker_query }, .{ .row_offset = row });
     }
 }
 
@@ -2353,7 +2376,7 @@ const help_key_column_max: u16 = help_mod.key_column_max;
 /// more lines, so only one chord wider than the column ends in `…`. Its
 /// description keeps the shared column.
 fn fitHelpKeys(scratch: std.mem.Allocator, keys: []const u8, width: u16) []const u8 {
-    if (vaxis.gwidth.gwidth(keys, .unicode) <= width) return keys;
+    if (terminal_text.width(keys) <= width) return keys;
     var end: usize = 0;
     var cells: usize = 0;
     while (end < keys.len) {
@@ -2365,7 +2388,7 @@ fn fitHelpKeys(scratch: std.mem.Allocator, keys: []const u8, width: u16) []const
     return formatLabel(scratch, "{s}…", .{keys[0..end]}, keys[0..end]);
 }
 
-pub fn drawHelp(scratch: std.mem.Allocator, win: vaxis.Window, theme: Theme, help: help_mod.View, availability: presentation.ActionAvailability) void {
+pub fn drawHelp(scratch: std.mem.Allocator, win: Canvas, theme: Theme, help: help_mod.View, availability: presentation.ActionAvailability) void {
     const rows = help.lines;
     var params = help.layout();
     const body_rows = view_mod.solve(layouts.HelpSlot, layouts.help, params, .{ .width = win.width, .height = win.height }).get(.body).content.height;
@@ -2380,14 +2403,14 @@ pub fn drawHelp(scratch: std.mem.Allocator, win: vaxis.Window, theme: Theme, hel
             const query_win = childRect(win, rects.get(.query).content);
             const query = formatLabel(scratch, "/{s}{s}", .{ text, if (help.query == .input) "▏" else "" }, text);
             var start: usize = 0;
-            while (start < query.len and query_win.gwidth(query[start..]) > query_win.width) start += terminal_cell_metrics.next(query[start..]).byte_len;
-            _ = query_win.printSegment(.{ .text = query[start..], .style = theme.picker_query }, .{ .wrap = .none });
+            while (start < query.len and query_win.textWidth(query[start..]) > query_win.width) start += terminal_cell_metrics.next(query[start..]).byte_len;
+            _ = query_win.printSegment(.{ .text = query[start..], .style = theme.picker_query }, .{});
         },
     }
 
     var key_column: u16 = 0;
     for (rows) |line| if (line == .entry) {
-        key_column = @max(key_column, @as(u16, @intCast(@min(vaxis.gwidth.gwidth(line.entry.keys, .unicode), help_key_column_max))));
+        key_column = @max(key_column, @as(u16, @intCast(@min(terminal_text.width(line.entry.keys), help_key_column_max))));
     };
     const indent: u16 = 1;
     const body = childRect(win, rects.get(.body).content);
@@ -2396,17 +2419,17 @@ pub fn drawHelp(scratch: std.mem.Allocator, win: vaxis.Window, theme: Theme, hel
         const line_row: u16 = @intCast(index);
         switch (line) {
             .blank => {},
-            .no_matches => _ = body.printSegment(.{ .text = "No matches", .style = theme.gutter }, .{ .row_offset = line_row, .wrap = .none }),
-            .heading => |title| _ = body.printSegment(.{ .text = title, .style = theme.picker_query }, .{ .row_offset = line_row, .wrap = .none }),
+            .no_matches => _ = body.printSegment(.{ .text = "No matches", .style = theme.gutter }, .{ .row_offset = line_row }),
+            .heading => |title| _ = body.printSegment(.{ .text = title, .style = theme.picker_query }, .{ .row_offset = line_row }),
             .entry => |entry| {
                 const row = helpEntry(scratch, entry, availability);
                 var key_style = if (row.available) theme.helpKeyStyle() else theme.gutter;
                 key_style.bold = true;
                 const keys = fitHelpKeys(scratch, entry.keys, key_column);
-                _ = body.printSegment(.{ .text = keys, .style = key_style }, .{ .row_offset = line_row, .col_offset = indent, .wrap = .none });
+                _ = body.printSegment(.{ .text = keys, .style = key_style }, .{ .row_offset = line_row, .col_offset = indent });
                 if (entry.continued) continue;
                 const description_column = indent + key_column + help_key_gap;
-                _ = body.printSegment(.{ .text = row.text, .style = if (row.available) theme.picker else theme.gutter }, .{ .row_offset = line_row, .col_offset = description_column, .wrap = .none });
+                _ = body.printSegment(.{ .text = row.text, .style = if (row.available) theme.picker else theme.gutter }, .{ .row_offset = line_row, .col_offset = description_column });
             },
         }
     }
@@ -2415,13 +2438,13 @@ pub fn drawHelp(scratch: std.mem.Allocator, win: vaxis.Window, theme: Theme, hel
         .kept => " / search · Esc clears filter · j k scroll · g G top / bottom",
         .none => " / search · j k scroll · ctrl-d ctrl-u half page · other key closes",
     };
-    _ = childRect(win, rects.get(.hint).content).printSegment(.{ .text = hint, .style = theme.picker_query }, .{ .wrap = .none });
+    _ = childRect(win, rects.get(.hint).content).printSegment(.{ .text = hint, .style = theme.picker_query }, .{});
 }
 
 /// The boot/switch frame shown until a Session arrives: a centered floating
 /// "Loading PR #N…" dialog (or the error, if the fetch failed), over a cleared
 /// backdrop. `scratch` outlives render for the synthesized text.
-pub fn drawLoading(scratch: std.mem.Allocator, win: vaxis.Window, id: ?u64, theme: Theme, status_msg: ?[]const u8) void {
+pub fn drawLoading(scratch: std.mem.Allocator, win: Canvas, id: ?u64, theme: Theme, status_msg: ?[]const u8) void {
     if (win.height == 0 or win.width == 0) return;
     // Blank the whole window first: on a switch the previous viewer frame is
     // still in the screen buffer behind the dialog.
@@ -2433,10 +2456,10 @@ pub fn drawLoading(scratch: std.mem.Allocator, win: vaxis.Window, id: ?u64, them
         formatLabel(scratch, " Loading PR #{d}…", .{pr_id}, "Loading…")
     else
         " Loading local review…";
-    _ = childRect(win, rects.get(.line).content).printSegment(.{ .text = text, .style = theme.picker_query }, .{ .wrap = .none });
+    _ = childRect(win, rects.get(.line).content).printSegment(.{ .text = text, .style = theme.picker_query }, .{});
 }
 
-fn drawUnifiedGutter(win: vaxis.Window, row: u16, old_no: ?u32, new_no: ?u32, style: vaxis.Style) void {
+fn drawUnifiedGutter(win: Canvas, row: u16, old_no: ?u32, new_no: ?u32, style: vaxis.Style) void {
     var text: [32]u8 = undefined;
     var length = formatNumCol(&text, old_no);
     text[length] = ' ';
@@ -2448,7 +2471,7 @@ fn drawUnifiedGutter(win: vaxis.Window, row: u16, old_no: ?u32, new_no: ?u32, st
 
 const anchor_cols: u16 = @intCast(@import("frame.zig").anchor_cols);
 
-fn drawSideGutter(win: vaxis.Window, row: u16, no: ?u32, style: vaxis.Style) void {
+fn drawSideGutter(win: Canvas, row: u16, no: ?u32, style: vaxis.Style) void {
     var text: [16]u8 = undefined;
     const length = formatNumCol(&text, no);
     paintStaticDigits(win, row, text[0..length], style);
@@ -2462,7 +2485,7 @@ fn formatNumCol(output: []u8, no: ?u32) usize {
     return 4;
 }
 
-fn paintStaticDigits(win: vaxis.Window, row: u16, text: []const u8, style: vaxis.Style) void {
+fn paintStaticDigits(win: Canvas, row: u16, text: []const u8, style: vaxis.Style) void {
     for (text, anchor_cols..) |byte, column| {
         if (column >= win.width) break;
         win.writeCell(@intCast(column), row, .{ .char = .{ .grapheme = digitGlyph(byte), .width = 1 }, .style = style });
@@ -2485,7 +2508,7 @@ fn digitGlyph(byte: u8) []const u8 {
     };
 }
 
-fn fillRow(win: vaxis.Window, row: u16, style: vaxis.Style) void {
+fn fillRow(win: Canvas, row: u16, style: vaxis.Style) void {
     win.child(.{ .y_off = row, .height = 1 }).fill(.{ .char = .{ .grapheme = " ", .width = 1 }, .style = style });
 }
 
@@ -2497,8 +2520,8 @@ const testing = std.testing;
 const Screen = @import("vaxis").Screen;
 
 /// Build a detached root Window over an allocated Screen — no tty required.
-fn headlessWindow(screen: *vaxis.Screen) vaxis.Window {
-    return .{
+fn headlessWindow(screen: *vaxis.Screen) Canvas {
+    return Canvas.init(.{
         .x_off = 0,
         .y_off = 0,
         .parent_x_off = 0,
@@ -2506,10 +2529,10 @@ fn headlessWindow(screen: *vaxis.Screen) vaxis.Window {
         .width = screen.width,
         .height = screen.height,
         .screen = screen,
-    };
+    });
 }
 
-fn expectScreenText(win: vaxis.Window, row: u16, expected: []const u8) !void {
+fn expectScreenText(win: Canvas, row: u16, expected: []const u8) !void {
     for (expected, 0..) |char, col| {
         const cell = win.readCell(@intCast(col), row) orelse return error.MissingCell;
         try testing.expectEqualStrings(&.{char}, cell.char.grapheme);
@@ -3036,6 +3059,35 @@ test "diff tabs paint four-column stops and keep source syntax spans" {
         try testing.expectEqual(theme_dark.syntax_keyword, win.readCell(body + 12, 2).?.style.fg);
         try testing.expectEqualStrings("\t\tx\tnew", diff.files[0].hunks[0].lines[0].text);
     }
+}
+
+test "File text paints no terminal control and keeps its source bytes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = "p\xe2\x80\xaeath.txt";
+    const body = "CLR\x1b[2Jafter OSC\x1b]0;pwned\x07x BIDI\xe2\x80\xaeevil\xe2\x80\xacend C1\xc2\x9b31mred DEL\x7fx";
+    const diff = try bbr.diff.parse(a, "diff --git a/" ++ path ++ " b/" ++ path ++ "\n--- a/" ++ path ++ "\n+++ b/" ++ path ++ "\n@@ -0,0 +1 @@\n+" ++ body ++ "\n");
+    // A syntax span that starts inside the CSI sequence splits it across two Segments.
+    const spans = [_]bbr.highlight.Span{.{ .line = 1, .start = 5, .end = 12, .capture = bbr.highlight.Capture.init(0, "keyword") }};
+    const highlights = [_]bbr.highlight.FileHighlights{.{ .new = .{ .spans = &spans } }};
+    const buf = try buffer_mod.buildWithComments(a, diff, .unified, &.{}, .{ .highlights = &highlights });
+    var screen = try vaxis.Screen.init(a, .{ .rows = 12, .cols = 100, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    draw(a, win, diff, buf, theme_dark, Nav.init(buf.rows.len, 12), 0, &.{}, &.{});
+    for (screen.buf) |cell| {
+        errdefer std.debug.print("cell {any}\n", .{cell.char.grapheme});
+        try testing.expectEqual(@as(usize, 0), terminal_text.hiddenLen(cell.char.grapheme));
+        for (cell.char.grapheme) |byte| try testing.expect(byte >= 0x20 and byte != 0x7f);
+    }
+    const expected = "CLRafter OSCx BIDIevilend C1red DELx";
+    const body_x = sidebar_width + 1 + gutter_cols;
+    for (expected, 0..) |byte, col| {
+        try testing.expectEqualStrings(&.{byte}, win.readCell(body_x + @as(u16, @intCast(col)), 2).?.char.grapheme);
+    }
+    try testing.expectEqualStrings(" ", win.readCell(body_x + expected.len, 2).?.char.grapheme);
+    try testing.expectEqualStrings(body, diff.files[0].hunks[0].lines[0].text);
 }
 
 test "diff tabs keep the line body when frame scratch is exhausted" {
@@ -3839,7 +3891,7 @@ test "the sidebar tallies comments per file and hides a zero count" {
 }
 
 /// True if any cell in sidebar-width row `r` renders `g`.
-fn rowHasGrapheme(win: vaxis.Window, r: u16, g: []const u8) bool {
+fn rowHasGrapheme(win: Canvas, r: u16, g: []const u8) bool {
     var c: u16 = 0;
     while (c < sidebar_width) : (c += 1) {
         if (win.readCell(c, r)) |cell| {
@@ -4033,7 +4085,7 @@ test "the Theme Overlay marks the Configured Theme and the screen repaints in th
     try expectScreenText(win.child(.{ .x_off = files_at.x + 2, .y_off = files_at.y }), 0, "a.zig");
 }
 
-fn screenHasBackground(win: vaxis.Window, bg: vaxis.Cell.Color) bool {
+fn screenHasBackground(win: Canvas, bg: vaxis.Cell.Color) bool {
     for (0..win.height) |row| for (0..win.width) |col| {
         if (std.meta.eql(win.readCell(@intCast(col), @intCast(row)).?.style.bg, bg)) return true;
     };
@@ -4066,7 +4118,7 @@ test "every Overlay surface has a rounded border" {
     defer arena.deinit();
     const a = arena.allocator();
     const Check = struct {
-        fn corners(win: vaxis.Window, rect: @import("frame.zig").Rect) !void {
+        fn corners(win: Canvas, rect: @import("frame.zig").Rect) !void {
             try testing.expect(!rect.isEmpty());
             const right = rect.x + rect.width - 1;
             const bottom = rect.y + rect.height - 1;
@@ -4095,7 +4147,7 @@ test "an input Overlay is a bordered input box above a bordered result list" {
     const a = arena.allocator();
     const frame = @import("frame.zig");
     const Check = struct {
-        fn shape(win: vaxis.Window, surface: frame.Rect, query: frame.Rect, title: []const u8) !void {
+        fn shape(win: Canvas, surface: frame.Rect, query: frame.Rect, title: []const u8) !void {
             try testing.expect(!surface.isEmpty());
             const bottom = surface.y + surface.height - 1;
             try testing.expectEqualStrings("╭", win.readCell(surface.x, surface.y).?.char.grapheme);
@@ -4147,7 +4199,7 @@ test "every Overlay paints the Theme base background" {
     const area: view.Rect = .{ .width = geometry.cols, .height = geometry.rows };
     const backdrop: vaxis.Cell.Color = .{ .rgb = .{ 1, 2, 3 } };
     const Check = struct {
-        fn surface(win: vaxis.Window, rect: frame.Rect, base: vaxis.Cell.Color, highlight: frame.Rect) !void {
+        fn surface(win: Canvas, rect: frame.Rect, base: vaxis.Cell.Color, highlight: frame.Rect) !void {
             try testing.expect(!rect.isEmpty());
             for (rect.y..rect.y + rect.height) |row| for (rect.x..rect.x + rect.width) |col| {
                 const inside_highlight = row >= highlight.y and row < highlight.y + highlight.height and col >= highlight.x and col < highlight.x + highlight.width;
@@ -5090,15 +5142,15 @@ test "the old version marker and the Anchor Indicator keep separate columns" {
     for (top..corner) |row| try testing.expectEqualStrings("▐", pane.marker.readCell(0, @intCast(row)).?.char.grapheme);
 }
 
-const MarkedDiffPane = struct { marker: vaxis.Window, body: vaxis.Window };
+const MarkedDiffPane = struct { marker: Canvas, body: Canvas };
 
 /// The Selected Version marker column and the DiffPane body, side by side
 /// as `layouts.panes` places them, painted as `drawReview` paints them.
-fn drawMarkedDiffPane(a: std.mem.Allocator, win: vaxis.Window, buf: Buffer, visual_rows: []const @import("frame.zig").VisualRow, theme: Theme) MarkedDiffPane {
+fn drawMarkedDiffPane(a: std.mem.Allocator, win: Canvas, buf: Buffer, visual_rows: []const @import("frame.zig").VisualRow, theme: Theme) MarkedDiffPane {
     return drawMarkedDiffPaneAt(a, win, buf, visual_rows, theme, Nav.init(visual_rows.len, win.height));
 }
 
-fn drawMarkedDiffPaneAt(a: std.mem.Allocator, win: vaxis.Window, buf: Buffer, visual_rows: []const @import("frame.zig").VisualRow, theme: Theme, nav: Nav) MarkedDiffPane {
+fn drawMarkedDiffPaneAt(a: std.mem.Allocator, win: Canvas, buf: Buffer, visual_rows: []const @import("frame.zig").VisualRow, theme: Theme, nav: Nav) MarkedDiffPane {
     const pane: MarkedDiffPane = .{
         .marker = win.child(.{ .width = 1, .height = win.height }),
         .body = win.child(.{ .x_off = 1, .width = win.width - 1, .height = win.height }),
@@ -5195,7 +5247,7 @@ test "M23 ancestry woven Comment and Suggestion retain distinct markers and styl
 const CardTestCursor = enum { plain_line, reply_draft };
 
 const CardTestPane = struct {
-    win: vaxis.Window,
+    win: Canvas,
     buf: Buffer,
     visual_rows: []const @import("frame.zig").VisualRow,
 

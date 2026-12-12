@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const vaxis = @import("vaxis");
+const terminal_text = @import("terminal_text.zig");
 const keymap = @import("keymap.zig");
 const search = @import("search.zig");
 const layouts = @import("layouts.zig");
@@ -291,7 +292,7 @@ fn build(scratch: std.mem.Allocator, km: keymap.Keymap) ![]Line {
             for (km.bindings) |other| {
                 if (other.action != binding.action) continue;
                 const label = try chordLabel(scratch, other.chord);
-                if (keys.items.len > 0 and vaxis.gwidth.gwidth(keys.items, .unicode) + 1 + vaxis.gwidth.gwidth(label, .unicode) > key_column_max) {
+                if (keys.items.len > 0 and terminal_text.width(keys.items) + 1 + terminal_text.width(label) > key_column_max) {
                     try lines.append(scratch, .{ .entry = .{ .keys = keys.items, .description = if (continued) "" else binding.help, .action = binding.action, .continued = continued } });
                     keys = .empty;
                     continued = true;
@@ -428,7 +429,7 @@ test "help continues a long chord list on more lines and keeps it whole in a sea
     var keys: std.ArrayList(u8) = .empty;
     var entries: usize = 0;
     for (lines) |line| if (line == .entry and line.entry.action == .down) {
-        try testing.expect(vaxis.gwidth.gwidth(line.entry.keys, .unicode) <= key_column_max);
+        try testing.expect(terminal_text.width(line.entry.keys) <= key_column_max);
         try testing.expectEqual(entries > 0, line.entry.continued);
         try testing.expectEqualStrings(if (entries > 0) "" else "needle motion", line.entry.description);
         if (keys.items.len > 0) try keys.append(a, ' ');
