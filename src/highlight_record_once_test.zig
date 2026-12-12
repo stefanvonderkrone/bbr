@@ -16,9 +16,10 @@ test "diagnostics a failed BuiltInGrammar keeps its error and has one File Enric
     var sink = bbr.diagnostics.Sink.init(testing.allocator, testing.io, &env);
     defer sink.deinit();
     try testing.expect(sink.setEnabled(true) == .on);
-    var highlighter = try TreeSitterHighlighter.init(testing.allocator, null, sink.handle(.highlighting, .{}));
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, sink.handle(.highlighting, .{}));
     defer highlighter.deinit();
-    const package = &highlighter.packages[@intFromEnum(grammar_match.BuiltInGrammar.javascript)];
+    testing.allocator.free((try highlighter.highlighter().highlight(testing.allocator, "prepare.js", "0;\n")).spans);
+    const package = &highlighter.packages.slots[@intFromEnum(grammar_match.BuiltInGrammar.javascript)].?;
     const captures = package.captures;
     package.captures = captures[0..0];
     defer package.captures = captures;

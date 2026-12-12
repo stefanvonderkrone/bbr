@@ -405,7 +405,7 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
         try grammar_data_store.validateOverrideNames(grammar_overrides);
         grammar_registry = try @import("highlight/user_grammar.zig").Registry.init(gpa, init.io, grammar_entries, grammar_overrides, grammar_cli.bbr_identity, diagnostic.forContext(.grammar, .{}));
     }
-    var tree_sitter_highlighter = try TreeSitterHighlighter.init(gpa, if (grammar_registry) |*registry| registry else null, diagnostic.forContext(.highlighting, .{}));
+    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, diagnostic.forContext(.highlighting, .{}));
     defer tree_sitter_highlighter.deinit();
 
     try app.run(.{
@@ -520,7 +520,7 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
         try grammar_data_store.validateOverrideNames(grammar_overrides);
         grammar_registry = try @import("highlight/user_grammar.zig").Registry.init(gpa, init.io, grammar_entries, grammar_overrides, grammar_cli.bbr_identity, diagnostic.forContext(.grammar, .{}));
     }
-    var tree_sitter_highlighter = try TreeSitterHighlighter.init(gpa, if (grammar_registry) |*registry| registry else null, diagnostic.forContext(.highlighting, .{}));
+    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, diagnostic.forContext(.highlighting, .{}));
     defer tree_sitter_highlighter.deinit();
     try app.run(.{
         .diagnostic = diagnostic,
@@ -1583,6 +1583,8 @@ test {
     _ = @import("api/branches.zig");
     _ = @import("api/users.zig");
     _ = @import("highlight/tree_sitter_highlighter.zig");
+    _ = @import("highlight/query_predicates.zig");
+    _ = @import("highlight/grammar_match.zig");
     _ = @import("highlight_record_once_test.zig");
     _ = @import("highlight/query_regex.zig");
     _ = @import("highlight/user_grammar.zig");
