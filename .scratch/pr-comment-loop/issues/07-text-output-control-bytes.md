@@ -137,4 +137,4 @@ The review of PR 77 found two gaps on 2026-12-12:
 
 Each fix has a test that fails with the old code.
 
-`src/main.zig` still prints the first Comment of a thread raw to stderr in the `check` command. It is outside `bbr api`, so this ticket does not change it.
+`src/main.zig` still prints text from Bitbucket raw to stderr in `bbr check` and `bbr detect`. It is outside `bbr api`, so ticket 09 covers it.
