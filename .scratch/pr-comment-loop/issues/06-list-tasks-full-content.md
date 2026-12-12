@@ -46,7 +46,7 @@ Triaged on 2026-12-08 as `ready-for-agent`. The user decided the output format. 
 Tests in `src/api/cli.zig`:
 
 - `list-tasks text output joins Task content lines with one space`
-- `list-tasks text output shows control bytes as escapes`
+- `list-tasks text output deletes control sequences and control bytes`, first named `list-tasks text output shows control bytes as escapes`
 - `list-tasks JSON output keeps raw Task content line breaks`
 
 The tests use the stdout capture of `src/api/cli.zig`. So `src/api/tasks.zig` needs no fourth copy of it. With `firstLine` in `runList`, the text test fails. It expects `a b` and gets `a` on the first Task.
@@ -78,3 +78,5 @@ On 2026-12-09 the review of the PullRequest found a defect. `joinLines` copied e
 - `--json` does not change.
 - The test `list-tasks text output shows control bytes as escapes` fails without the escape. It expects `\x1b` and gets the ESC byte. Without the C1 escape, it expects `\u009b` and gets the raw U+009B.
 - Ticket 07 covers the other text outputs that print raw content.
+
+On 2026-12-12 ticket 07 replaced the escapes above. The text output is now aligned with hunk. `joinLines` now deletes escape sequences and control bytes. It does not show them as `\xNN` or `\u00NN`. A TAB stays. A lone CR goes, so it no longer splits a line. Ticket 07 has the rules.

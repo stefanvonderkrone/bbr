@@ -33,9 +33,9 @@ pub fn runGet(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []
     const user = try bb.getUser(init.gpa, user_id);
     defer bbr.bitbucket.deinitUser(init.gpa, user);
     if (json) return out.printJson(init, user);
-    try out.printLine(init, "{s} {s}", .{ user.uuid, user.display_name });
-    try out.printLine(init, "account_id: {s}", .{user.account_id});
-    try out.printLine(init, "nickname: {s}", .{user.nickname});
+    try out.printLine(init, "{f} {f}", .{ out.line(user.uuid), out.line(user.display_name) });
+    try out.printLine(init, "account_id: {f}", .{out.line(user.account_id)});
+    try out.printLine(init, "nickname: {f}", .{out.line(user.nickname)});
 }
 
 test "get-user accepts account IDs and UUIDs and rejects incomplete or conflicting options" {

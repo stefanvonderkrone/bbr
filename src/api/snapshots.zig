@@ -324,15 +324,15 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
         const changes = hasChanges(pr);
         if (changes) changed += 1;
         if (!changes and count == 0) {
-            try out.printLine(init, "{s}/{d}: no changes", .{ pr.repository, pr.id });
+            try out.printLine(init, "{f}/{d}: no changes", .{ out.line(pr.repository), pr.id });
             continue;
         }
-        try out.printLine(init, "{s}/{d}{s}", .{ pr.repository, pr.id, if (pr.saved) @as([]const u8, "") else ": not in the saved snapshot" });
+        try out.printLine(init, "{f}/{d}{s}", .{ out.line(pr.repository), pr.id, if (pr.saved) @as([]const u8, "") else ": not in the saved snapshot" });
         if (pr.details == .compared) {
             const details = pr.details.compared;
-            if (details.state) |state| try out.printLine(init, "state {s} -> {s}", .{ state.old orelse "none", state.new });
-            if (details.source_commit) |source| try out.printLine(init, "source {s} -> {s}", .{ source.old orelse "none", source.new });
-            for (details.reviewer_verdicts) |verdict| try out.printLine(init, "verdict {s} {s} -> {s}", .{ verdict.account_uuid, @tagName(verdict.old), @tagName(verdict.new) });
+            if (details.state) |state| try out.printLine(init, "state {f} -> {f}", .{ out.line(state.old orelse "none"), out.line(state.new) });
+            if (details.source_commit) |source| try out.printLine(init, "source {f} -> {f}", .{ out.line(source.old orelse "none"), out.line(source.new) });
+            for (details.reviewer_verdicts) |verdict| try out.printLine(init, "verdict {f} {s} -> {s}", .{ out.line(verdict.account_uuid), @tagName(verdict.old), @tagName(verdict.new) });
         }
         if (pr.threads == .compared) {
             const list = pr.threads.compared;
@@ -347,7 +347,7 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
                 try printBody(init, edit.new_body, "  + ");
             }
             for (list.thread_states) |state| try out.printLine(init, "thread #{d} {s} -> {s}", .{ state.root_id, @tagName(state.old), @tagName(state.new) });
-            for (list.deleted) |comment| try out.printLine(init, "deleted #{d} {s}", .{ comment.id, comment.author });
+            for (list.deleted) |comment| try out.printLine(init, "deleted #{d} {f}", .{ comment.id, out.line(comment.author) });
             for (list.scope_states) |state| try out.printLine(init, "scope #{d} {s} -> {s}", .{ state.id, @tagName(state.old), @tagName(state.new) });
         }
         if (pr.tasks == .compared) {
@@ -400,7 +400,7 @@ fn printBody(init: std.process.Init, raw: []const u8, prefix: []const u8) !void 
     const body = std.mem.trimEnd(u8, raw, "\r\n");
     if (body.len == 0) return;
     var lines = std.mem.splitScalar(u8, body, '\n');
-    while (lines.next()) |line| try out.printLine(init, "{s}{s}", .{ prefix, std.mem.trimEnd(u8, line, "\r") });
+    while (lines.next()) |line| try out.printLine(init, "{s}{f}", .{ prefix, out.block(std.mem.trimEnd(u8, line, "\r")) });
 }
 
 fn printTaskBlock(init: std.process.Init, label: []const u8, task: Task) !void {
@@ -410,18 +410,18 @@ fn printTaskBlock(init: std.process.Init, label: []const u8, task: Task) !void {
 
 fn printNotCompared(init: std.process.Init, name: []const u8, failure: NotCompared) !void {
     if (failure.saved) |saved| {
-        try out.printLine(init, "not compared: {s} (saved {s}, new {s})", .{ name, saved, failure.new });
-    } else try out.printLine(init, "not compared: {s} (new {s})", .{ name, failure.new });
+        try out.printLine(init, "not compared: {s} (saved {f}, new {f})", .{ name, out.line(saved), out.line(failure.new) });
+    } else try out.printLine(init, "not compared: {s} (new {f})", .{ name, out.line(failure.new) });
 }
 
 fn printCurrentHeader(init: std.process.Init, name: []const u8, saved: []const u8) !void {
-    try out.printLine(init, "not compared: {s} (saved {s}), current content:", .{ name, saved });
+    try out.printLine(init, "not compared: {s} (saved {f}), current content:", .{ name, out.line(saved) });
 }
 
 fn printDetails(init: std.process.Init, details: Details) !void {
-    try out.printLine(init, "state {s}", .{details.state});
-    try out.printLine(init, "source {s}", .{details.source_commit});
-    for (details.reviewer_verdicts) |entry| try out.printLine(init, "verdict {s} {s}", .{ entry.account_uuid, @tagName(entry.verdict) });
+    try out.printLine(init, "state {f}", .{out.line(details.state)});
+    try out.printLine(init, "source {f}", .{out.line(details.source_commit)});
+    for (details.reviewer_verdicts) |entry| try out.printLine(init, "verdict {f} {s}", .{ out.line(entry.account_uuid), @tagName(entry.verdict) });
 }
 
 fn printThreads(init: std.process.Init, a: std.mem.Allocator, list: []const Thread) !void {
@@ -634,21 +634,21 @@ fn printText(init: std.process.Init, a: std.mem.Allocator, snapshot: Snapshot, i
         if (index != 0) try out.printLine(init, "", .{});
         switch (pr.details) {
             .complete => |details| {
-                try out.printLine(init, "{s}/{d} [{s}] source {s}", .{ pr.repository, pr.id, details.state, details.source_commit });
-                for (details.reviewer_verdicts) |entry| try out.printLine(init, "verdict {s} {s}", .{ entry.account_uuid, @tagName(entry.verdict) });
+                try out.printLine(init, "{f}/{d} [{f}] source {f}", .{ out.line(pr.repository), pr.id, out.line(details.state), out.line(details.source_commit) });
+                for (details.reviewer_verdicts) |entry| try out.printLine(init, "verdict {f} {s}", .{ out.line(entry.account_uuid), @tagName(entry.verdict) });
             },
             .incomplete => |failure| {
-                try out.printLine(init, "{s}/{d}", .{ pr.repository, pr.id });
-                try out.printLine(init, "incomplete: details ({s})", .{failure.@"error"});
+                try out.printLine(init, "{f}/{d}", .{ out.line(pr.repository), pr.id });
+                try out.printLine(init, "incomplete: details ({f})", .{out.line(failure.@"error")});
             },
         }
         switch (pr.threads) {
             .complete => |list| try printThreads(init, a, list),
-            .incomplete => |failure| try out.printLine(init, "incomplete: threads ({s})", .{failure.@"error"}),
+            .incomplete => |failure| try out.printLine(init, "incomplete: threads ({f})", .{out.line(failure.@"error")}),
         }
         switch (pr.tasks) {
             .complete => |list| try printTasks(init, list),
-            .incomplete => |failure| try out.printLine(init, "incomplete: tasks ({s})", .{failure.@"error"}),
+            .incomplete => |failure| try out.printLine(init, "incomplete: tasks ({f})", .{out.line(failure.@"error")}),
         }
     }
     if (incomplete == 0) {
@@ -1664,6 +1664,64 @@ test "get-pull-request-snapshot --since prints every line of each Task in the re
             "task #3 [resolved]\n  Rename it.\n  Use the glossary.\n" ++
             "task #4 [unresolved]\n  Log it.\n  With the id.\n" ++
             "incomplete: 2 pull request(s), 1 with changes, 1 part(s) not compared\n",
+        output.bytes(),
+    );
+}
+
+test "get-pull-request-snapshot text output deletes control sequences" {
+    const responses = [_]bbr.http.Canned{
+        .{ .body =
+        \\{"id":42,"title":"Title","state":"OPEN\u001b[2J\u202e\n","author":{"display_name":"Author","uuid":"{author}"},"source":{"branch":{"name":"feature"},"commit":{"hash":"source\u001b[2J\u202e\n"}},"destination":{"branch":{"name":"main"},"commit":{"hash":"base"}},"participants":[{"user":{"uuid":"reviewer\u001b[2J\u202e\n"},"approved":true}]}
+        },
+        .{ .body =
+        \\{"values":[{"id":7,"user":{"display_name":"author\u001b[2J\u202e\n"},"inline":{"path":"path\u001b[2J\u202e\n","to":8},"content":{"raw":"body\u001b[2J\rlone\nnext"}}]}
+        },
+        .{ .body =
+        \\{"values":[{"id":3,"state":"UNRESOLVED","content":{"raw":"task\u001b[2J\rlone\nnext"}}]}
+        },
+    };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var output: TestOutput = .{};
+    defer output.context.deinit();
+    try run(output.init(), testClient(&fake), output.lookup(), &.{"--pull-request=sample\x1b[2J\u{202e}\n/42"}, false);
+    try std.testing.expectEqualStrings(
+        "sample/42 [OPEN] source source\n" ++
+            "verdict reviewer approved\n" ++
+            "#7 author [path:new:8 current]\n  bodylone\n  next\n" ++
+            "task #3 [unresolved]\n  tasklone\n  next\nok: 1 pull request(s)\n",
+        output.bytes(),
+    );
+}
+
+test "get-pull-request-snapshot --since text output deletes control sequences in saved Comment authors and Task lines" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmpPath(tmp, "snapshot.json");
+    defer std.testing.allocator.free(path);
+    const saved =
+        \\{"format_version":1,"workspace":"test-workspace","pull_requests":[{"repository":"sample","id":42,
+        \\"details":{"complete":{"state":"OPEN","source_commit":"abc123","destination_commit":"base","reviewer_verdicts":[]}},
+        \\"threads":{"complete":[{"state":"unresolved","root":{"id":7,"author":"saved\u001b[2J\u202e\n","body":"old"},"replies":[]}]},
+        \\"tasks":{"complete":[{"id":1,"state":"unresolved","content":"deleted\u001b[2J\rlone\nnext","creator_uuid":""},{"id":2,"state":"unresolved","content":"old\u001b[2J\rlone\nnext","creator_uuid":""}]}}]}
+    ;
+    try out.writeFile(std.testing.io, saved, path);
+    const responses = [_]bbr.http.Canned{
+        .{ .body = testPullRequest("42", "abc123", "[]") },
+        .{ .body = empty_page },
+        .{ .body =
+        \\{"values":[{"id":2,"state":"RESOLVED","content":{"raw":"new\u001b[2J\rlone\nnext"}},{"id":3,"state":"UNRESOLVED","content":{"raw":"added\u001b[2J\rlone\nnext"}}]}
+        },
+    };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var output: TestOutput = .{};
+    defer output.context.deinit();
+    try run(output.init(), testClient(&fake), output.lookup(), &.{ "--since", path }, false);
+    try std.testing.expectEqualStrings(
+        "sample/42\ndeleted #7 saved\n" ++
+            "new task #3 [unresolved]\n  addedlone\n  next\n" ++
+            "deleted task #1 [unresolved]\n  deletedlone\n  next\n" ++
+            "changed task #2 [unresolved] -> [resolved]\n  - oldlone\n  - next\n  + newlone\n  + next\n" ++
+            "ok: 1 pull request(s), 1 with changes\n",
         output.bytes(),
     );
 }
