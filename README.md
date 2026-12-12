@@ -65,6 +65,7 @@ Full breakdown with dependencies in `docs/design.html` §14 and `TODO.md`.
 zig build                        # build the bbr executable
 zig build run -- --version       # print the reproducible source identity
 zig build test                   # unit tests — hermetic, no network/disk (seams are faked)
+zig build test --seed 0          # local loop: unchanged unit tests come from the cache
 zig build check -- <repo> <id>   # live smoke check against real Bitbucket (needs creds)
 BBR_ALLOW_PTY_SMOKE=1 zig build check-external-edit
 BBR_ALLOW_LIVE_ACQUISITION_GATE=1 zig build check-acquisition -- <repo> <id>...
@@ -72,6 +73,11 @@ BBR_ALLOW_LIVE_MUTATION=1 zig build check-mutation -- <repo> <id>
 BBR_ALLOW_LIVE_MUTATION=1 zig build check-verdict -- <repo> <id>
 zig build run -- local [base-ref] [source-ref]  # committed local review (no creds)
 ```
+
+`zig build` passes a new random `--seed` to each unit test run, so a plain `zig build test` runs
+every unit test again. With a fixed seed, a unit test binary that did not change comes from the
+cache. No bbr test reads the seed. CI keeps the random seed. The Python and shell checks come from
+the cache until a file in the source tree changes, so a passing check prints nothing on a later run.
 
 `zig build test` is hermetic and CI-safe. The four required native CI jobs receive no Bitbucket
 Credential. The `check*` commands are explicit local opt-ins and are never part of `test`.
