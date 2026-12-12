@@ -646,6 +646,7 @@ const Writer = struct {
 
     fn addToken(self: *Writer, text: []const u8, range: SourceRange, marks: Marks, authored: bool) !void {
         var pos: usize = 0;
+        var hidden_tail = false;
         var code_column: usize = 0;
         const literal = marks.inline_code or self.kind == .code or self.kind == .suggestion or self.kind == .literal;
         while (pos < text.len) {
@@ -689,8 +690,12 @@ const Writer = struct {
             pos += measured.byte_len;
             code_column += measured.cell_width;
             // Hidden runs at the end of the token stay on the full row instead of starting a row alone.
-            const hidden_tail = pos < text.len and measuredWidth(self.options.metrics, text[pos..]) == 0;
-            if (self.current_width >= self.width and !hidden_tail) try self.flush();
+            // The scan runs only on a full row and stops at the first visible unit. Once it finds
+            // only hidden runs left, it stays true, so the token costs linear time.
+            if (self.current_width >= self.width) {
+                if (!hidden_tail) hidden_tail = onlyHidden(self.options.metrics, text[pos..]);
+                if (!hidden_tail) try self.flush();
+            }
         }
     }
 
@@ -795,6 +800,18 @@ fn validMeasurement(metrics: CellMetrics, text: []const u8) ValidMeasurement {
     if (measured.hidden) return .{ .byte_len = measured.byte_len, .cell_width = 0, .valid = true };
     if (measured.byte_len > text.len or !std.unicode.utf8ValidateSlice(text[0..measured.byte_len])) return .{ .byte_len = expected_len, .cell_width = 1, .valid = true };
     return .{ .byte_len = measured.byte_len, .cell_width = @max(measured.cell_width, 1), .valid = true };
+}
+
+/// True when `text` is not empty and holds only zero-cell hidden runs.
+fn onlyHidden(metrics: CellMetrics, text: []const u8) bool {
+    if (text.len == 0) return false;
+    var pos: usize = 0;
+    while (pos < text.len) {
+        const measured = validMeasurement(metrics, text[pos..]);
+        if (measured.cell_width != 0) return false;
+        pos += measured.byte_len;
+    }
+    return true;
 }
 
 fn measuredWidth(metrics: CellMetrics, text: []const u8) usize {
@@ -1264,6 +1281,33 @@ const TestMetrics = struct {
     const vtable: CellMetrics.VTable = .{ .next = next };
     const value: CellMetrics = .{ .ptr = &context, .vtable = &vtable };
 };
+
+test "ReviewCard projection measures a long code block in linear time" {
+    const Counting = struct {
+        var calls: usize = 0;
+        fn next(_: *const anyopaque, text: []const u8) @import("cell_metrics.zig").Measurement {
+            calls += 1;
+            if (text[0] == 0x1b) return .{ .byte_len = 1, .cell_width = 0, .hidden = true };
+            return .{ .byte_len = 1, .cell_width = 1 };
+        }
+        const context: u8 = 0;
+        const vtable: CellMetrics.VTable = .{ .next = next };
+        const value: CellMetrics = .{ .ptr = &context, .vtable = &vtable };
+    };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const count = 4096;
+    // A long visible line, and a full row followed by many hidden runs.
+    for ([_][]const u8{ "x" ** count, "x" ** 40 ++ "\x1b" ** count }) |line| {
+        const raw = try std.mem.concat(a, u8, &.{ "```\n", line, "\n```" });
+        const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
+        Counting.calls = 0;
+        _ = try project(a, try ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 40, .metrics = Counting.value, .collapsed_rows = 0 });
+        errdefer std.debug.print("calls {d} for {d} bytes\n", .{ Counting.calls, line.len });
+        try testing.expect(Counting.calls <= 8 * line.len);
+    }
+}
 
 test "ReviewCard wraps only at complete graphemes and keeps links visible" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
