@@ -113,24 +113,22 @@ pub const Client = struct {
             const api_error = parsed.value.@"error" orelse return;
             var scope_buffer: [1024]u8 = undefined;
             const missing = missingTokenScopes(api_error.detail, &scope_buffer);
-            const original: []const u8 = api_error.message orelse "";
-            const expanded = if (missing.len == 0) null else std.fmt.allocPrint(
-                self.allocator,
-                "{s}{s}Missing token scopes: {s}",
-                .{ original, if (original.len == 0) "" else " ", missing },
-            ) catch |err| switch (err) {
-                error.OutOfMemory => return,
-            };
-            defer if (expanded) |text| self.allocator.free(text);
-            const raw: []const u8 = if (expanded) |text| text else api_error.message orelse return;
-            // Redact the raw text first, because the filter can delete the
-            // first bytes of a credential, as in `ESC [ A`. Then redact each
-            // filtered run, because a deleted sequence can join a credential.
             var out: std.Io.Writer.Allocating = .init(self.allocator);
             defer out.deinit();
-            redact(self.allocator, &out.writer, raw, token, headers, true) catch |err| switch (err) {
+            redact(self.allocator, &out.writer, api_error.message orelse "", token, headers) catch |err| switch (err) {
                 error.OutOfMemory, error.WriteFailed => return,
             };
+            if (missing.len != 0) {
+                // Filter the hint on its own, so an open sequence at the end
+                // of the message cannot take its first bytes.
+                const hint = std.fmt.allocPrint(self.allocator, " Missing token scopes: {s}", .{missing}) catch |err| switch (err) {
+                    error.OutOfMemory => return,
+                };
+                defer self.allocator.free(hint);
+                redact(self.allocator, &out.writer, hint, token, headers) catch |err| switch (err) {
+                    error.OutOfMemory, error.WriteFailed => return,
+                };
+            }
             const message = std.mem.trim(u8, out.written(), " ");
             if (message.len == 0) return;
             self.message = self.allocator.dupe(u8, message) catch |err| switch (err) {
@@ -138,35 +136,51 @@ pub const Client = struct {
             };
         }
 
-        /// Write `text` with each credential replaced by `[redacted]`. With
-        /// `filter`, filter each run between two credentials, join its lines
-        /// with one space, and redact it again. No pass reads a marker, so a short credential cannot match
-        /// inside one.
-        fn redact(allocator: Allocator, writer: *std.Io.Writer, text: []const u8, token: []const u8, headers: []const httpc.Header, filter: bool) error{ OutOfMemory, WriteFailed }!void {
-            var start: usize = 0;
+        /// One private-use code point stands for each raw credential while
+        /// the filter runs. The filter keeps it, or deletes it with the
+        /// sequence around it.
+        const placeholder = "\u{f0000}";
+
+        /// Write `text` filtered, with each credential replaced by
+        /// `[redacted]`. Each raw credential becomes `placeholder` first, so
+        /// the filter sees the whole text and cannot cut a credential or a
+        /// sequence. Then each run between two placeholders has its lines
+        /// joined and is redacted again, for a credential that a deleted
+        /// sequence or a line break joins. No pass reads a marker, so a short
+        /// credential cannot match inside one.
+        fn redact(allocator: Allocator, writer: *std.Io.Writer, text: []const u8, token: []const u8, headers: []const httpc.Header) error{ OutOfMemory, WriteFailed }!void {
+            var protected: std.Io.Writer.Allocating = .init(allocator);
+            defer protected.deinit();
             var position: usize = 0;
             while (position < text.len) {
-                const len = secretLen(text[position..], token, headers);
-                if (len == 0) {
-                    position += 1;
+                if (std.mem.startsWith(u8, text[position..], placeholder)) {
+                    position += placeholder.len;
                     continue;
                 }
-                try writeRun(allocator, writer, text[start..position], token, headers, filter);
-                try writer.writeAll("[redacted]");
-                position += len;
-                start = position;
+                const len = secretLen(text[position..], token, headers);
+                if (len != 0) {
+                    try protected.writer.writeAll(placeholder);
+                    position += len;
+                } else {
+                    try protected.writer.writeByte(text[position]);
+                    position += 1;
+                }
             }
-            try writeRun(allocator, writer, text[start..], token, headers, filter);
-        }
-
-        fn writeRun(allocator: Allocator, writer: *std.Io.Writer, run: []const u8, token: []const u8, headers: []const httpc.Header, filter: bool) error{ OutOfMemory, WriteFailed }!void {
-            if (!filter) return writer.writeAll(run);
             var filtered: std.Io.Writer.Allocating = .init(allocator);
             defer filtered.deinit();
-            try terminal_text.writeBlock(run, &filtered.writer);
-            // Join the lines here, not at output, so a credential that holds
-            // a space cannot form after redaction.
-            const text = filtered.written();
+            try terminal_text.writeBlock(protected.written(), &filtered.writer);
+            const result = filtered.written();
+            var start: usize = 0;
+            while (true) {
+                const end = std.mem.indexOfPos(u8, result, start, placeholder) orelse result.len;
+                try redactRun(writer, joinLines(result[start..end]), token, headers);
+                if (end == result.len) return;
+                try writer.writeAll("[redacted]");
+                start = end + placeholder.len;
+            }
+        }
+
+        fn joinLines(text: []u8) []u8 {
             var end: usize = 0;
             var after_line_break = false;
             for (text) |byte| {
@@ -175,7 +189,24 @@ pub const Client = struct {
                 text[end] = if (after_line_break) ' ' else byte;
                 end += 1;
             }
-            try redact(allocator, writer, text[0..end], token, headers, false);
+            return text[0..end];
+        }
+
+        fn redactRun(writer: *std.Io.Writer, run: []const u8, token: []const u8, headers: []const httpc.Header) std.Io.Writer.Error!void {
+            var start: usize = 0;
+            var position: usize = 0;
+            while (position < run.len) {
+                const len = secretLen(run[position..], token, headers);
+                if (len == 0) {
+                    position += 1;
+                    continue;
+                }
+                try writer.writeAll(run[start..position]);
+                try writer.writeAll("[redacted]");
+                position += len;
+                start = position;
+            }
+            try writer.writeAll(run[start..]);
         }
 
         fn secretLen(remaining: []const u8, token: []const u8, headers: []const httpc.Header) usize {
