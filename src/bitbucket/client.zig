@@ -123,42 +123,58 @@ pub const Client = struct {
             };
             defer if (expanded) |text| self.allocator.free(text);
             const raw: []const u8 = if (expanded) |text| text else api_error.message orelse return;
-            // Filter before redaction. A control sequence inside a credential
-            // would hide it from the search and vanish later in the output.
-            var filtered: std.Io.Writer.Allocating = .init(self.allocator);
-            defer filtered.deinit();
-            terminal_text.writeJoinedLines(raw, &filtered.writer) catch |err| switch (err) {
-                error.WriteFailed => return,
+            // Redact the raw text first, because the filter can delete the
+            // first bytes of a credential, as in `ESC [ A`. Then redact each
+            // filtered run, because a deleted sequence can join a credential.
+            var out: std.Io.Writer.Allocating = .init(self.allocator);
+            defer out.deinit();
+            redact(self.allocator, &out.writer, raw, token, headers, true) catch |err| switch (err) {
+                error.OutOfMemory, error.WriteFailed => return,
             };
-            const message = filtered.written();
-            if (message.len == 0) return;
-            var redacted: std.ArrayList(u8) = .empty;
-            defer redacted.deinit(self.allocator);
-            var position: usize = 0;
-            while (position < message.len) {
-                const remaining = message[position..];
-                var secret_len: usize = if (std.mem.startsWith(u8, remaining, token)) token.len else 0;
-                for (headers) |header| {
-                    if (!std.mem.eql(u8, header.name, "authorization") and !std.mem.eql(u8, header.name, "proxy-authorization")) continue;
-                    const start = if (std.mem.indexOfScalar(u8, header.value, ' ')) |space| space + 1 else 0;
-                    const value = header.value[start..];
-                    if (std.mem.startsWith(u8, remaining, value)) secret_len = @max(secret_len, value.len);
-                }
-                if (secret_len != 0) {
-                    redacted.appendSlice(self.allocator, "[redacted]") catch |err| switch (err) {
-                        error.OutOfMemory => return,
-                    };
-                    position += secret_len;
-                } else {
-                    redacted.append(self.allocator, message[position]) catch |err| switch (err) {
-                        error.OutOfMemory => return,
-                    };
-                    position += 1;
-                }
-            }
-            self.message = redacted.toOwnedSlice(self.allocator) catch |err| switch (err) {
+            if (out.written().len == 0) return;
+            self.message = out.toOwnedSlice() catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
+        }
+
+        /// Write `text` with each credential replaced by `[redacted]`. With
+        /// `filter`, filter each run between two credentials and redact it
+        /// again. No pass reads a marker, so a short credential cannot match
+        /// inside one.
+        fn redact(allocator: Allocator, writer: *std.Io.Writer, text: []const u8, token: []const u8, headers: []const httpc.Header, filter: bool) error{ OutOfMemory, WriteFailed }!void {
+            var start: usize = 0;
+            var position: usize = 0;
+            while (position < text.len) {
+                const len = secretLen(text[position..], token, headers);
+                if (len == 0) {
+                    position += 1;
+                    continue;
+                }
+                try writeRun(allocator, writer, text[start..position], token, headers, filter);
+                try writer.writeAll("[redacted]");
+                position += len;
+                start = position;
+            }
+            try writeRun(allocator, writer, text[start..], token, headers, filter);
+        }
+
+        fn writeRun(allocator: Allocator, writer: *std.Io.Writer, run: []const u8, token: []const u8, headers: []const httpc.Header, filter: bool) error{ OutOfMemory, WriteFailed }!void {
+            if (!filter) return writer.writeAll(run);
+            var filtered: std.Io.Writer.Allocating = .init(allocator);
+            defer filtered.deinit();
+            try terminal_text.writeBlock(run, &filtered.writer);
+            try redact(allocator, writer, filtered.written(), token, headers, false);
+        }
+
+        fn secretLen(remaining: []const u8, token: []const u8, headers: []const httpc.Header) usize {
+            var len: usize = if (std.mem.startsWith(u8, remaining, token)) token.len else 0;
+            for (headers) |header| {
+                if (!std.mem.eql(u8, header.name, "authorization") and !std.mem.eql(u8, header.name, "proxy-authorization")) continue;
+                const start = if (std.mem.indexOfScalar(u8, header.value, ' ')) |space| space + 1 else 0;
+                const value = header.value[start..];
+                if (std.mem.startsWith(u8, remaining, value)) len = @max(len, value.len);
+            }
+            return len;
         }
     };
 
