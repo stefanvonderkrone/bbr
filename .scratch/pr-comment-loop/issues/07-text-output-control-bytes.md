@@ -133,6 +133,7 @@ The review of PR 77 found two gaps on 2026-12-12:
 - `printCommentBlock`, the snapshot Task and edit lines, and `list-commits` split the text before they filtered it. So a sequence that crossed a line break printed its payload. `out.printIndented` and `out.firstLine` now filter the whole text first, as hunk does.
 
 - The review of those fixes found that a control sequence inside a credential hid it from the redaction. The formatter then deleted the sequence and printed the credential. The sanitizer moved to `src/terminal_text.zig`, so `record` now filters the message before it redacts. A message of only control bytes now gives no message.
+- A second review found that filtering first also leaked. The filter deleted the first bytes of a credential after `ESC [` or U+009B, as in `ESC [ A`. So `bad ESC[test-token` printed `bad est-token`. `record` now redacts the raw message, filters each run between two credentials, and redacts each run again. A credential splits the filter, so a sequence around a credential can leave its introducer visible, as in `a]x [redacted]b`. No credential shows.
 - `list-commits` shows the first line after it deletes CR, as the 2026-12-12 decision says. So `Fix bug\rDetails` shows as `Fix bugDetails`. A test pins this.
 
 Each fix has a test that fails with the old code.
