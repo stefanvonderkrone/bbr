@@ -207,8 +207,15 @@ const RemoteCommand = union(enum) {
     open: bbr.startup.Input,
 };
 
-/// Parses the arguments of a command that reads the Credential. Bad usage prints the usage text and fails the command.
+/// Parses the arguments of a command that reads the Credential. Bad usage, also an argument
+/// after the known ones, prints the usage text and fails the command.
 fn parseRemoteCommand(io: std.Io, arena: std.mem.Allocator, first: ?[]const u8, it: *ArgSlice, diagnostic: bbr.diagnostics.Handle) error{ Reported, OutOfMemory }!RemoteCommand {
+    const command = try parseRemoteArguments(io, arena, first, it, diagnostic);
+    if (it.next() != null) return invalidUsage(io, diagnostic, error.UnexpectedArgument, @src());
+    return command;
+}
+
+fn parseRemoteArguments(io: std.Io, arena: std.mem.Allocator, first: ?[]const u8, it: *ArgSlice, diagnostic: bbr.diagnostics.Handle) error{ Reported, OutOfMemory }!RemoteCommand {
     const Name = enum { @"raw-comments", @"raw-comment", check, @"check-acquisition", @"check-mutation", @"check-verdict", @"check-blobs", detect };
     const f = first orelse return .{ .open = .{} };
     const name = std.meta.stringToEnum(Name, f) orelse {
@@ -230,8 +237,8 @@ fn parseRemoteCommand(io: std.Io, arena: std.mem.Allocator, first: ?[]const u8, 
             if (ids.items.len == 0) return invalidUsage(io, diagnostic, error.MissingRequired, @src());
             return .{ .check_acquisition = .{ .repo = repo, .ids = ids.items } };
         },
-        .@"check-mutation" => .{ .check_mutation = try parseOnlyPullRequest(io, it, diagnostic) },
-        .@"check-verdict" => .{ .check_verdict = try parseOnlyPullRequest(io, it, diagnostic) },
+        .@"check-mutation" => .{ .check_mutation = try parsePullRequest(io, it, diagnostic) },
+        .@"check-verdict" => .{ .check_verdict = try parsePullRequest(io, it, diagnostic) },
         .@"check-blobs" => .{ .check_blobs = .{
             .pull_request = try parsePullRequest(io, it, diagnostic),
             .fixtures = try parseBlobFixtures(io, arena, it, diagnostic),
@@ -251,12 +258,6 @@ fn parseId(io: std.Io, argument: []const u8, diagnostic: bbr.diagnostics.Handle)
 fn parsePullRequest(io: std.Io, it: *ArgSlice, diagnostic: bbr.diagnostics.Handle) error{Reported}!PullRequestArguments {
     const repo = try nextArgument(io, it, diagnostic);
     return .{ .repo = repo, .id = try parseId(io, try nextArgument(io, it, diagnostic), diagnostic) };
-}
-
-fn parseOnlyPullRequest(io: std.Io, it: *ArgSlice, diagnostic: bbr.diagnostics.Handle) error{Reported}!PullRequestArguments {
-    const pull_request = try parsePullRequest(io, it, diagnostic);
-    if (it.next() != null) return invalidUsage(io, diagnostic, error.UnexpectedArgument, @src());
-    return pull_request;
 }
 
 /// Parses each `<class> <old|new> <path> <attrs|->` group of `check-blobs`.

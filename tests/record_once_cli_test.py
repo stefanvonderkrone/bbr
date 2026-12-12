@@ -44,6 +44,20 @@ usage_cases = (
     (["check-verdict", "record-once"], mutation_gate, usage, "arguments", "MissingRequired"),
     (["check-blobs", "record-once", "record-once-id"], {}, usage, "arguments", "InvalidCharacter"),
 )
+# An argument after the known ones is bad usage.
+extra = "record-once-extra"
+usage_cases += tuple(
+    (args + [extra], gate, usage, "arguments", "UnexpectedArgument")
+    for args, gate in (
+        (["record-once", "7"], {}),
+        (["https://bitbucket.org/record-once/record-once/pull-requests/7"], {}),
+        (["check", "record-once", "7"], {}),
+        (["raw-comments", "record-once", "7"], {}),
+        (["raw-comment", "record-once", "7", "8"], {}),
+        (["detect", "record-once"], {}),
+        (["check-verdict", "record-once", "7"], mutation_gate),
+    )
+)
 # A missing Credential fails the command after its arguments are valid.
 missing_credential = b"bbr: missing credential: MissingUsername\nRun `bbr auth login`"
 credential_cases = (

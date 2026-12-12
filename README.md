@@ -79,9 +79,9 @@ The remote checks use a stored Profile, `--profile <name>`, `BBR_PROFILE`, or th
 environment variables. The `BBR_ALLOW_*` variable of a command is its gate. Without it, the command
 refuses to run before it reads a Credential, and exits with status 1. The `check*`, `raw-comment`,
 `raw-comments`, and `detect` commands and `bbr <repo> <id>` validate their arguments before they
-read a Credential. A bad argument prints the usage text and exits with status 1, also when no
-Credential exists. A missing or unreadable Credential then prints the cause
-and exits with status 1. `check-blobs` also exits with status 1 without a Credential, and it
+read a Credential. A bad or missing argument, or an argument after the known ones, prints the
+usage text and exits with status 1, also when no Credential exists. A missing or unreadable
+Credential then prints the cause and exits with status 1. `check-blobs` also exits with status 1 without a Credential, and it
 validates every fixture group before its first request. Run a destructive check
 only on a disposable PullRequest. `check-verdict` refuses a PullRequest that the Authenticated
 Account opened. Before running `check-verdict`, record the initial Reviewer Verdict.
