@@ -1,10 +1,13 @@
 """The guard mutation table stays in step with the source."""
 
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +37,49 @@ class GuardMutationSlotsTest(unittest.TestCase):
             other = list(checker.claim_slots(Path(temp), 2, second))
         self.assertEqual([path.name for path in held], ["0", "1"])
         self.assertEqual([path.name for path in other], ["2", "3"])
+
+
+class GuardMutationBuildsTest(unittest.TestCase):
+    """A build that is stopped must not leave a child that writes into a reused slot."""
+
+    def start_build_with_a_child(self, builds, temp):
+        pid_file = Path(temp, "child.pid")
+        script = f"sleep 60 & echo $! > {pid_file}; wait"
+        return pid_file, lambda: builds.run(["sh", "-c", script], temp, dict(os.environ))
+
+    def assert_gone(self, pid_file):
+        pid = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        self.fail(f"child {pid} still runs")
+
+    def test_a_timeout_stops_the_build_and_its_children(self):
+        with tempfile.TemporaryDirectory() as temp:
+            pid_file, build = self.start_build_with_a_child(checker.Builds(timeout=1), temp)
+            code, output = build()
+            self.assertIsNone(code)
+            self.assertIn("timed out after 1 s", output)
+            self.assertEqual(checker.verdict(checker.MUTATIONS[0], code, output), "BROKEN")
+            self.assert_gone(pid_file)
+
+    def test_stop_all_stops_a_running_build_and_refuses_new_ones(self):
+        builds = checker.Builds()
+        with tempfile.TemporaryDirectory() as temp:
+            pid_file, build = self.start_build_with_a_child(builds, temp)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                running = pool.submit(build)
+                while not pid_file.exists() or not pid_file.read_text().strip():
+                    time.sleep(0.05)
+                builds.stop_all()
+                code, _ = running.result(timeout=10)
+            self.assertNotEqual(code, 0)
+            self.assert_gone(pid_file)
+            self.assertEqual(builds.run(["true"], temp, dict(os.environ)), (None, "stopped before the start"))
 
 
 if __name__ == "__main__":

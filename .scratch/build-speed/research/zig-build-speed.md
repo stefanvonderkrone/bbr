@@ -165,7 +165,7 @@ Risks:
 The Zig cache keys each C and C++ object by its source path.
 `tools/check_guard_mutations.py` created each scratch copy in a new temporary directory, so each of the 11 builds compiled SQLite, tree-sitter, RE2, and Abseil again.
 After one scratch build, 155 cache manifests named the scratch path of `vendors/`.
-Each worker now reuses one scratch path under `.zig-cache/guard-mutations/<slot>`. `--jobs` sets the number of workers (default 2). A lock file for each slot keeps a second run of the tool on other slots. Each build has a 30-minute timeout.
+Each worker now reuses one scratch path under `.zig-cache/guard-mutations/<slot>`. `--jobs` sets the number of workers (default 2). A lock file for each slot keeps a second run of the tool on other slots. Each build runs in its own process group with a 30-minute timeout. A timeout or an interrupt stops the group, so no build runner keeps writing into a slot.
 
 | Run (local) | Wall time | User CPU |
 | --- | --- | --- |

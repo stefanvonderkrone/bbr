@@ -23,6 +23,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 Mutation = namedtuple("Mutation", "id file original mutated step")
@@ -96,19 +97,52 @@ def scratch_copy(root, scratch, mutation):
         path.write_text(path.read_text().replace(mutation.original, mutation.mutated))
 
 
-def run_step(scratch, cache, step):
+class Builds:
+    """Runs each build in its own process group, so a timeout or an interrupt also stops the
+    build runner that `zig build` starts. A build that kept running would write into a slot
+    that the next run of the tool deletes."""
+
+    def __init__(self, timeout=BUILD_TIMEOUT):
+        self.timeout = timeout
+        self.live = set()
+        self.stopping = False
+        self.lock = threading.Lock()
+
+    def run(self, argv, cwd, env):
+        with self.lock:
+            if self.stopping:
+                return None, "stopped before the start"
+            process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       text=True, start_new_session=True)
+            self.live.add(process)
+        try:
+            output, _ = process.communicate(timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            kill_group(process)
+            output, _ = process.communicate()
+            return None, output + f"\ntimed out after {self.timeout} s"
+        finally:
+            with self.lock:
+                self.live.discard(process)
+        return process.returncode, output
+
+    def stop_all(self):
+        with self.lock:
+            self.stopping = True
+            for process in self.live:
+                kill_group(process)
+
+
+def kill_group(process):
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def run_step(builds, scratch, cache, step):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BITBUCKET_")} | VERSION
     started = time.monotonic()
-    # The build runner is a child of `zig build`. A new session lets a timeout stop both.
-    process = subprocess.Popen(["zig", "build", step, "--cache-dir", str(cache)], cwd=scratch, env=env,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
-    try:
-        output, _ = process.communicate(timeout=BUILD_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        output, _ = process.communicate()
-        return None, output + f"\ntimed out after {BUILD_TIMEOUT} s", time.monotonic() - started
-    return process.returncode, output, time.monotonic() - started
+    code, output = builds.run(["zig", "build", step, "--cache-dir", str(cache)], scratch, env)
+    return code, output, time.monotonic() - started
 
 
 def verdict(mutation, code, output):
@@ -176,16 +210,19 @@ def claim_slots(directory, count, locks):
 
 
 def report(runs, slots, root, cache, problems):
+    builds = Builds()
+
     def run(index):
         mutation, step = runs[index]
         scratch = slots.get()
         try:
             scratch_copy(root, scratch, mutation)
-            return run_step(scratch, cache, step)
+            return run_step(builds, scratch, cache, step)
         finally:
             slots.put(scratch)
 
-    with ThreadPoolExecutor(max_workers=slots.qsize()) as pool:
+    pool = ThreadPoolExecutor(max_workers=slots.qsize())
+    try:
         for (mutation, step), (code, output, seconds) in zip(runs, pool.map(run, range(len(runs)))):
             name = mutation.id if mutation else f"baseline {step}"
             result = verdict(mutation, code, output)
@@ -196,6 +233,12 @@ def report(runs, slots, root, cache, problems):
                 print(f"  `zig build {step}` does not reach the tests. Fix the entry or the tree:\n{output[-3000:]}")
             if result in ("SURVIVED", "BROKEN"):
                 problems.append(name)
+    except BaseException:
+        pool.shutdown(wait=False, cancel_futures=True)
+        builds.stop_all()
+        raise
+    finally:
+        pool.shutdown()
 
 
 if __name__ == "__main__":
