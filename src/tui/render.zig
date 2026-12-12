@@ -846,10 +846,7 @@ fn drawLineBodyText(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_
     }
     const segs = scratch.alloc(vaxis.Segment, count) catch |err| switch (err) {
         error.OutOfMemory => {
-            const display = diff_text.expand(scratch, terminal_cell_metrics, text, &column) catch |expand_err| switch (expand_err) {
-                error.OutOfMemory => return,
-            };
-            _ = win.printSegment(.{ .text = display, .style = style }, .{ .row_offset = r, .col_offset = body_col, .wrap = .none });
+            _ = printTabbed(win, r, body_col, text, column, style);
             return;
         },
     };
@@ -867,14 +864,42 @@ fn drawLineBodyText(scratch: std.mem.Allocator, win: vaxis.Window, r: u16, body_
         if (run.capture) |capture| {
             if (theme.captureColor(capture)) |fg| run_style.fg = fg;
         }
+        const run_column = column;
         const display = diff_text.expand(scratch, terminal_cell_metrics, run.text[overlap_start - offset .. overlap_end - offset], &column) catch |err| switch (err) {
-            error.OutOfMemory => return,
+            error.OutOfMemory => {
+                const printed = win.print(segs[0..index], .{ .row_offset = r, .col_offset = body_col, .wrap = .none });
+                _ = printTabbed(win, r, if (index == 0) body_col else printed.col, text[overlap_start - source_start ..], run_column, style);
+                return;
+            },
         };
         segs[index] = .{ .text = display, .style = theme.resolveStyle(run_style) };
         index += 1;
         offset = run_end;
     }
     _ = win.print(segs, .{ .row_offset = r, .col_offset = body_col, .wrap = .none });
+}
+
+/// Paints `text` with spaces at the tab stops after `column`, without allocating, for an exhausted frame scratch.
+fn printTabbed(win: vaxis.Window, r: u16, col: u16, text: []const u8, column: usize, style: vaxis.Style) u16 {
+    const diff_text = @import("diff_text.zig");
+    var cell = col;
+    var logical = column;
+    var at: usize = 0;
+    while (at < text.len) {
+        const tab = std.mem.indexOfScalarPos(u8, text, at, '\t') orelse text.len;
+        if (tab > at) {
+            const printed = win.printSegment(.{ .text = text[at..tab], .style = style }, .{ .row_offset = r, .col_offset = cell, .wrap = .none });
+            logical += printed.col - cell;
+            cell = printed.col;
+        }
+        if (tab == text.len) break;
+        const spaces = diff_text.next(terminal_cell_metrics, text[tab..], logical).cell_width;
+        const printed = win.printSegment(.{ .text = "    "[0..spaces], .style = style }, .{ .row_offset = r, .col_offset = cell, .wrap = .none });
+        logical += spaces;
+        cell = printed.col;
+        at = tab + 1;
+    }
+    return cell;
 }
 
 /// One row of a bordered ReviewCard. The cells left of its left border keep the
@@ -3010,6 +3035,27 @@ test "diff tabs paint four-column stops and keep source syntax spans" {
         }
         try testing.expectEqual(theme_dark.syntax_keyword, win.readCell(body + 12, 2).?.style.fg);
         try testing.expectEqualStrings("\t\tx\tnew", diff.files[0].hunks[0].lines[0].text);
+    }
+}
+
+test "diff tabs keep the line body when frame scratch is exhausted" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const diff = try bbr.diff.parse(a, "diff --git a/a.php b/a.php\n--- a/a.php\n+++ b/a.php\n@@ -0,0 +1 @@\n+\tx\tneedle\n");
+    const line = &diff.files[0].hunks[0].lines[0];
+    const runs = [_]bbr.highlight.DecorationRun{ .{ .text = line.text[0..2] }, .{ .text = line.text[2..] } };
+    // Index 0 fails the Segment list. Later indexes fail the expansion of a run.
+    for (0..6) |fail_index| {
+        var failing: std.testing.FailingAllocator = .init(a, .{ .fail_index = fail_index });
+        var screen = try vaxis.Screen.init(a, .{ .rows = 1, .cols = 40, .x_pixel = 0, .y_pixel = 0 });
+        defer screen.deinit(a);
+        const win = headlessWindow(&screen);
+        drawLineBodyText(failing.allocator(), win, 0, 0, line, line.text, 0, .{ .runs = &runs }, theme_dark, theme_dark.lineStyle(line.kind));
+        const expected = "    x   needle";
+        for (expected, 0..) |byte, col| {
+            try testing.expectEqualStrings(&.{byte}, win.readCell(@intCast(col), 0).?.char.grapheme);
+        }
     }
 }
 

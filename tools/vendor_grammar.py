@@ -8,6 +8,7 @@ entry for vendors/tree-sitter/manifest.zig.zon. A rerun with the same inputs wri
 """
 
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
@@ -45,11 +46,30 @@ def parsers_entry(nvim_root, name):
     return fields
 
 
+# A caller such as a Git hook can set these, and they would override `git -C`.
+GIT_LOCATION = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                          "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX"})
+
+
+def checkout_env():
+    return {key: value for key, value in os.environ.items() if key not in GIT_LOCATION}
+
+
 def git(checkout, *arguments):
-    result = subprocess.run(["git", "-C", str(checkout), *arguments], capture_output=True, text=True)
+    result = subprocess.run(["git", "-C", str(checkout), *arguments], capture_output=True, encoding="utf-8", timeout=60, env=checkout_env())
     if result.returncode != 0:
         raise VendorError(f"git {' '.join(arguments)} in {checkout} failed: {result.stderr.strip()}")
     return result.stdout.strip()
+
+
+def require_clean(checkout, *paths):
+    """Refuse tracked changes in the paths that the tool copies, because the recorded commit would not reproduce them.
+
+    Other changes, such as a package-lock.json that npm rewrote before a generation, do not count.
+    """
+    changed = git(checkout, "status", "--porcelain", "--untracked-files=no", "--", *paths)
+    if changed:
+        raise VendorError(f"{checkout} has uncommitted changes to tracked files:\n{changed}")
 
 
 def pinned_commit(checkout, revision):
@@ -103,9 +123,15 @@ def copy(source, target):
 
 
 def vendor(nvim_root, repository, name, repo_root, *, display_name, matches, injections, cli):
+    with tempfile.TemporaryDirectory() as scratch:
+        return vendor_in(Path(scratch), nvim_root, repository, name, repo_root, display_name=display_name, matches=matches, injections=injections, cli=cli)
+
+
+def vendor_in(scratch, nvim_root, repository, name, repo_root, *, display_name, matches, injections, cli):
     vendor_root = repo_root / check.VENDOR
     manifest = check.load_manifest(repo_root)
     nvim_commit = git(nvim_root, "rev-parse", "HEAD")
+    require_clean(nvim_root, "runtime/queries", "lua/nvim-treesitter/parsers.lua")
     if nvim_commit != manifest["nvim_treesitter"]["commit"]:
         raise VendorError(f"nvim-treesitter is at {nvim_commit}, but the manifest pins {manifest['nvim_treesitter']['commit']}")
     previous = manifest["grammars"].get(name)
@@ -120,15 +146,16 @@ def vendor(nvim_root, repository, name, repo_root, *, display_name, matches, inj
 
     info = parsers_entry(nvim_root, name)
     commit = pinned_commit(repository, info["revision"])
+    location_path = Path(info["location"]) if info.get("location") else Path(".")
+    require_clean(repository, "LICENSE", (location_path / "src").as_posix())
     location = info.get("location")
     grammar_root = repository / location if location else repository
     if not (repository / "LICENSE").is_file():
         raise VendorError(f"{repository} has no LICENSE file at {commit}")
     generated = None
-    scratch = tempfile.TemporaryDirectory()
     if info.get("generate") is True or not (grammar_root / "src/parser.c").is_file():
         # Generation writes into src/, so it runs in a copy and leaves the given checkout unchanged.
-        copy_root = Path(scratch.name) / "repository"
+        copy_root = scratch / "repository"
         shutil.copytree(repository, copy_root, symlinks=True, ignore=shutil.ignore_patterns(".git"))
         repository = copy_root
         grammar_root = repository / location if location else repository
@@ -136,30 +163,41 @@ def vendor(nvim_root, repository, name, repo_root, *, display_name, matches, inj
     sources = [grammar_root / "src/parser.c"] + [path for path in [grammar_root / "src/scanner.c"] if path.is_file()]
     copied = include_closure(repository, sources + sorted((grammar_root / "src/tree_sitter").glob("*.h")), [grammar_root / "src"])
 
-    target = vendor_root / name
-    if target.exists():
-        shutil.rmtree(target)
-    copy(repository / "LICENSE", target / "LICENSE")
+    # Build the replacement in a stage. A failed adaptation or check then leaves the vendored tree unchanged.
+    stage = scratch / "stage"
+    staged = stage / name
+    copy(repository / "LICENSE", staged / "LICENSE")
     for path in copied:
-        copy(repository / path, target / path)
+        copy(repository / path, staged / path)
 
     raw_root = vendor_root / check.RAW_QUERIES
+    # Only the upstream queries go to the stage, so a stale local base never joins the adaptation.
+    staged_raw = stage / "raw"
     kinds = [adapt_queries.HIGHLIGHTS] + ([adapt_queries.INJECTIONS] if injections else [])
     builtin_names = frozenset(manifest["grammars"]) | {name}
-    raw_paths = []
+    raw_paths, raw_sources = [], []
     for kind in kinds:
         for source, _ in adapt_queries.sources(name, kind, nvim_root / "runtime/queries"):
-            copy(nvim_root / "runtime/queries" / source / f"{kind}.scm", raw_root / source / f"{kind}.scm")
-        raw_paths += check.raw_query_paths(name, kind, raw_root)
-        adapted = adapt_queries.adapt(name, kind, raw_root, nvim_commit, builtin_names)
-        (target / "queries").mkdir(exist_ok=True)
-        (target / "queries" / f"{kind}.scm").write_bytes(adapted.encode("utf-8"))
+            copy(nvim_root / "runtime/queries" / source / f"{kind}.scm", staged_raw / source / f"{kind}.scm")
+            raw_sources.append(Path(source) / f"{kind}.scm")
+        raw_paths += check.raw_query_paths(name, kind, staged_raw)
+        adapted = adapt_queries.adapt(name, kind, staged_raw, nvim_commit, builtin_names)
+        (staged / "queries").mkdir(exist_ok=True)
+        (staged / "queries" / f"{kind}.scm").write_bytes(adapted.encode("utf-8"))
 
-    parser_text = (target / sources[0].relative_to(repository)).read_text(encoding="utf-8", errors="replace")
+    parser_text = (staged / sources[0].relative_to(repository)).read_text(encoding="utf-8", errors="replace")
     symbol = LANGUAGE_FUNCTION.search(parser_text)
     abi = LANGUAGE_VERSION.search(parser_text)
     if symbol is None or abi is None:
         raise VendorError(f"{sources[0]} has no tree_sitter_* language function or LANGUAGE_VERSION")
+
+    target = vendor_root / name
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(staged, target)
+    for source in raw_sources:
+        copy(staged_raw / source, raw_root / source)
+    remove_orphaned_raw_queries(vendor_root, manifest, name, previous, raw_paths)
     files = sorted(path.relative_to(vendor_root).as_posix() for path in target.rglob("*") if path.is_file())
     files += sorted(set(raw_paths))
     return {
@@ -179,6 +217,20 @@ def vendor(nvim_root, repository, name, repo_root, *, display_name, matches, inj
         "files": [{"path": path, "sha256": check.sha256(vendor_root / path)} for path in files],
         "matches": matches,
     }
+
+
+def remove_orphaned_raw_queries(vendor_root, manifest, name, previous, raw_paths):
+    """Delete each raw query that only the previous entry of name listed, because the check rejects an unowned file."""
+    if previous is None:
+        return
+    prefix = check.RAW_QUERIES + "/"
+    owned = set(raw_paths)
+    for other, entry in manifest["grammars"].items():
+        if other != name:
+            owned.update(file["path"] for file in entry.get("files", []))
+    for file in previous["files"]:
+        if file["path"].startswith(prefix) and file["path"] not in owned:
+            (vendor_root / file["path"]).unlink(missing_ok=True)
 
 
 def zon(value):

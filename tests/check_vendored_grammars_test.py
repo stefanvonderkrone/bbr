@@ -1,6 +1,9 @@
 """Regression checks for the vendored Grammar check."""
 
 import hashlib
+import os
+import re
+from unittest import mock
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -228,6 +231,92 @@ class VendorGrammarManifestTest(unittest.TestCase):
             self.assertEqual(entry, {"generate": True, "location": "demo", "revision": "v1.0.0", "url": "https://example.invalid/demo", "requires": ["demo_only"]})
             with self.assertRaises(vendor_grammar.VendorError):
                 vendor_grammar.parsers_entry(root, "missing")
+
+
+def run_git(directory, *arguments):
+    identity = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    return subprocess.run(["git", "-C", str(directory), "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *arguments], check=True, capture_output=True, encoding="utf-8", timeout=60,
+                          env={**vendor_grammar.checkout_env(), **identity}).stdout.strip()
+
+
+class VendorTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name)
+        self.repo, self.grammar, self.nvim = base / "bbr", base / "grammar", base / "nvim"
+        self.commit_files(self.grammar, {"LICENSE": "MIT\n", "package-lock.json": "{}\n", "src/parser.c": "#define LANGUAGE_VERSION 15\nconst TSLanguage *tree_sitter_demo(void) {\n"})
+        revision = run_git(self.grammar, "rev-parse", "HEAD")
+        self.commit_files(self.nvim, {
+            "lua/nvim-treesitter/parsers.lua": "return {\n  demo = {\n    install_info = {\n"
+            f"      revision = '{revision}',\n      url = 'https://example.invalid/demo',\n    }},\n  }},\n}}\n".replace("}}", "}"),
+            "runtime/queries/demo/highlights.scm": "(identifier) @variable\n",
+        })
+
+    def commit_files(self, directory, files):
+        for path, text in files.items():
+            (directory / path).parent.mkdir(parents=True, exist_ok=True)
+            (directory / path).write_text(text, encoding="utf-8")
+        if not (directory / ".git").exists():
+            run_git(directory.parent, "init", "-q", str(directory))
+        run_git(directory, "add", "-A")
+        run_git(directory, "commit", "-q", "-m", "files")
+        commit = run_git(directory, "rev-parse", "HEAD")
+        manifest = self.repo / checker.MANIFEST
+        if directory == getattr(self, "nvim", None) and manifest.is_file():
+            text = re.sub(r'\.commit = "[0-9a-f]+"', f'.commit = "{commit}"', manifest.read_text(encoding="utf-8"), count=1)
+            manifest.write_text(text, encoding="utf-8")
+        elif directory == getattr(self, "nvim", None):
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text(f'.{{\n    .nvim_treesitter = .{{ .commit = "{commit}" }},\n    .tree_sitter_cli = .{{ .version = "0.26.9" }},\n'
+                                '    .grammars = .{\n        .other = .{ .name = "Other" },\n' + vendor_grammar.MANIFEST_END, encoding="utf-8")
+
+    def vendor(self):
+        return vendor_grammar.vendor(self.nvim, self.grammar, "demo", self.repo, display_name="Demo",
+                                     matches={"filenames": None, "extensions": None, "shebangs": None}, injections=False, cli="tree-sitter")
+
+    def test_a_tracked_change_in_a_checkout_stops_the_tool(self):
+        (self.grammar / "src/parser.c").write_text("#define LANGUAGE_VERSION 14\n", encoding="utf-8")
+        with self.assertRaisesRegex(vendor_grammar.VendorError, "uncommitted changes"):
+            self.vendor()
+
+    def test_a_change_outside_the_copied_files_does_not_stop_the_tool(self):
+        (self.grammar / "package-lock.json").write_text("{ }\n", encoding="utf-8")
+        self.vendor()
+
+    def test_git_location_variables_of_the_caller_do_not_redirect_the_checkout(self):
+        other = Path(self.temp.name) / "other"
+        run_git(Path(self.temp.name), "init", "-q", str(other))
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}):
+            self.vendor()
+
+    def test_the_adaptation_reads_only_the_upstream_queries(self):
+        stale = self.repo / checker.VENDOR / "nvim-treesitter/queries/base/highlights.scm"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("(comment) @stale\n", encoding="utf-8")
+        self.commit_files(self.nvim, {"runtime/queries/demo/highlights.scm": "; inherits: (base)\n(identifier) @variable\n"})
+        self.vendor()
+        self.assertNotIn("@stale", (self.repo / checker.VENDOR / "demo/queries/highlights.scm").read_text(encoding="utf-8"))
+
+    def test_a_raw_base_query_without_an_owner_goes(self):
+        self.commit_files(self.nvim, {"runtime/queries/base/highlights.scm": "(comment) @comment\n",
+                                      "runtime/queries/demo/highlights.scm": "; inherits: base\n(identifier) @variable\n"})
+        vendor_grammar.update_manifest(self.repo, "demo", vendor_grammar.render_entry("demo", self.vendor()))
+        base = self.repo / checker.VENDOR / "nvim-treesitter/queries/base/highlights.scm"
+        self.assertTrue(base.is_file())
+        self.commit_files(self.nvim, {"runtime/queries/demo/highlights.scm": "(identifier) @variable\n"})
+        self.vendor()
+        self.assertFalse(base.exists())
+
+    def test_a_failed_adaptation_keeps_the_vendored_grammar(self):
+        self.vendor()
+        query = self.repo / checker.VENDOR / "demo/queries/highlights.scm"
+        before = query.read_bytes()
+        self.commit_files(self.nvim, {"runtime/queries/demo/highlights.scm": "((identifier) @variable (#unknown-predicate? @variable))\n"})
+        with self.assertRaises(adapt_queries.AdaptError):
+            self.vendor()
+        self.assertEqual(query.read_bytes(), before)
+        self.assertEqual((self.repo / checker.VENDOR / "nvim-treesitter/queries/demo/highlights.scm").read_text(encoding="utf-8"), "(identifier) @variable\n")
 
 
 if __name__ == "__main__":

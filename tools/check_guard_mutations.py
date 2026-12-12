@@ -52,8 +52,8 @@ MUTATIONS = [
              "if (false) return &slot.*.?;",
              "test-builtin-grammars"),
     Mutation("m27-lazy-init", HIGHLIGHTER,
-             "return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle } };",
-             "var self: TreeSitterHighlighter = .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle } }; "
+             "return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null) } };",
+             "var self: TreeSitterHighlighter = .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null) } }; "
              "for (std.meta.tags(BuiltInGrammar)) |grammar| _ = self.packages.get(grammar) catch {}; return self;",
              "test-builtin-grammars"),
     Mutation("m27-predicate-negation", PREDICATES,
@@ -104,6 +104,15 @@ def verdict(mutation, code, output):
     return "BROKEN" if "compilation error" in output else "caught"
 
 
+def snippet_problems(root, mutations):
+    """`zig build test` runs this through tests/check_guard_mutations_test.py, so a stale entry fails before CI."""
+    for mutation in mutations:
+        count = (root / mutation.file).read_text(encoding="utf-8").count(mutation.original)
+        if count != 1:
+            yield (f"{mutation.id}: the original snippet matches {count} times in {mutation.file}, not once. "
+                   "Update the entry in tools/check_guard_mutations.py.")
+
+
 def main():
     root = Path(__file__).resolve().parent.parent
     selected = MUTATIONS
@@ -111,11 +120,7 @@ def main():
         selected = [m for m in MUTATIONS if m.id == sys.argv[2]]
         if not selected:
             sys.exit(f"no mutation with id {sys.argv[2]}. Known ids: {', '.join(m.id for m in MUTATIONS)}")
-    problems = []
-    for mutation in selected:
-        count = (root / mutation.file).read_text().count(mutation.original)
-        if count != 1:
-            problems.append(f"{mutation.id}: the original snippet matches {count} times in {mutation.file}, not once. Update the entry in tools/check_guard_mutations.py.")
+    problems = list(snippet_problems(root, selected))
     if problems:
         sys.exit("\n".join(problems))
 
