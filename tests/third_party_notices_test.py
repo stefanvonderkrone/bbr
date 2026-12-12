@@ -20,9 +20,9 @@ FIXED_LICENSES = (
 )
 
 
-def generate(root, output):
+def generate(root, output, *arguments):
     return subprocess.run(
-        [sys.executable, str(TOOL), str(root), str(output)],
+        [sys.executable, str(TOOL), str(root), str(output), *arguments],
         capture_output=True,
         text=True,
         check=False,
@@ -83,9 +83,9 @@ class FixtureNoticesTest(unittest.TestCase):
             f' .commit = "d", .files = .{{ {files} }} }} }} }}\n',
         )
 
-    def assertFails(self, fragment):
+    def assertFails(self, fragment, *arguments):
         output = self.root / "THIRD_PARTY_NOTICES"
-        result = generate(self.root, output)
+        result = generate(self.root, output, *arguments)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(fragment, result.stderr)
         self.assertFalse(output.exists())
@@ -97,6 +97,41 @@ class FixtureNoticesTest(unittest.TestCase):
         notices = output.read_text(encoding="utf-8")
         for text in ("MIT demo", *(f"licence of {path}" for path in FIXED_LICENSES)):
             self.assertEqual(notices.count(text), 1, text)
+
+    def test_zig_package_licence_follows_the_vendored_licences(self):
+        self.write("package/LICENSE.md", "MIT package\n")
+        output = self.root / "THIRD_PARTY_NOTICES"
+        result = generate(self.root, output, "--zig-package", "demo", "demo-1.0.0-h", "LICENSE.md", str(self.root / "package/LICENSE.md"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        notices = output.read_text(encoding="utf-8")
+        self.assertIn("\ndemo Zig package\nSource: build.zig.zon hash demo-1.0.0-h\n", notices)
+        self.assertIn("File: LICENSE.md\n\nMIT package\n", notices)
+        self.assertEqual(notices.count("MIT package"), 1)
+        self.assertGreater(notices.index("MIT package"), notices.index("MIT demo"))
+        self.assertNotIn(str(self.root), notices)
+
+    def test_zig_package_files_share_one_section(self):
+        self.write("package/LICENSE", "MIT package\n")
+        self.write("extra/LICENSE_extra", "extra licence\n")
+        output = self.root / "THIRD_PARTY_NOTICES"
+        result = generate(
+            self.root, output,
+            "--zig-package", "demo", "h", "LICENSE", str(self.root / "package/LICENSE"),
+            "--zig-package", "demo", "h", "licenses/LICENSE_extra", str(self.root / "extra/LICENSE_extra"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        notices = output.read_text(encoding="utf-8")
+        self.assertEqual(notices.count("demo Zig package"), 1)
+        self.assertIn("File: LICENSE\n\nMIT package\n\nFile: licenses/LICENSE_extra\n\nextra licence\n", notices)
+
+    def test_two_hashes_for_one_zig_package_fail(self):
+        self.write("package/LICENSE", "MIT package\n")
+        file = str(self.root / "package/LICENSE")
+        self.assertFails("Zig package demo: two hashes", "--zig-package", "demo", "a", "LICENSE", file, "--zig-package", "demo", "b", "COPYING", file)
+
+    def test_missing_zig_package_licence_fails(self):
+        missing = str(self.root / "package/LICENSE")
+        self.assertFails("Zig package demo: LICENSE: licence file is missing", "--zig-package", "demo", "h", "LICENSE", missing)
 
     def test_missing_grammar_licence_file_fails(self):
         (self.root / "vendors/tree-sitter/demo/LICENSE").unlink()
