@@ -3,9 +3,9 @@
 
 Usage: third_party_notices.py <repository root> <output file> [--zig-package NAME HASH LICENCE LICENCE_FILE]...
 
-Run it through `zig build notices`. The build passes one --zig-package for each entry of
-zig_packages in build.zig: the package name, its hash, the licence path in the package, and
-the licence file in the fetched package.
+Run it through `zig build notices`. The build passes one --zig-package for each licence file
+of each entry of zig_packages in build.zig: the package name, its hash, the label of the
+licence, and the licence file. The files of one package form one section, in the given order.
 The vendored manifests are the source of truth for the vendored components.
 Every BuiltInGrammar must list one LICENSE file.
 A missing licence stops the script and writes no output.
@@ -67,9 +67,14 @@ def render(root, zig_packages=()):
     sections = [HEADER]
     for component, source, path in notices(root):
         sections.append(_section(component, source, path, _licence(root / path, path)))
-    for name, package_hash, licence, file in zig_packages:
-        text = _licence(Path(file), f"Zig package {name}: {licence}")
-        sections.append(_section(f"{name} Zig package", f"build.zig.zon hash {package_hash}", licence, text))
+    packages = {}
+    for name, package_hash, label, file in zig_packages:
+        hash_seen, files = packages.setdefault(name, (package_hash, []))
+        if hash_seen != package_hash:
+            raise NoticeError(f"Zig package {name}: two hashes {hash_seen} and {package_hash}")
+        files.append(f"File: {label}\n\n{_licence(Path(file), f'Zig package {name}: {label}')}\n")
+    for name, (package_hash, files) in packages.items():
+        sections.append(f"{RULE}\n{name} Zig package\nSource: build.zig.zon hash {package_hash}\n{RULE}\n\n" + "\n".join(files))
     return "\n".join(sections)
 
 

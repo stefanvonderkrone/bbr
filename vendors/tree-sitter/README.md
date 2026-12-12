@@ -78,8 +78,10 @@ Each release archive has a `THIRD_PARTY_NOTICES` file next to `bbr`.
 `zig build notices` writes it to `zig-out/THIRD_PARTY_NOTICES` through `tools/third_party_notices.py`.
 The file holds every Grammar `LICENSE`, `nvim-treesitter/LICENSE`, `runtime/LICENSE`, and the RE2 and Abseil licences.
 It also holds the licence of each Zig package in `zig_packages` in `build.zig`, with the package hash from `build.zig.zon`.
+`vendors/uucode/` holds 2 licence files that uucode names but does not ship in its package. `vendors/uucode/manifest.zig.zon` pins them to a commit and a package hash, with a checksum for each file.
 A Grammar without exactly one `LICENSE` entry in `.files` stops the release.
 A Zig package without its licence file, or a Zig dependency that `zig_packages` does not list, stops the release.
+A uucode package hash other than the manifest `.package_hash`, or a vendored file that does not match its checksum, also stops it.
 
 ## Generated parser.c
 
