@@ -30,22 +30,61 @@ cases = (
     (["auth", "status"], dict(credentials, https_proxy="socks5://record-once.invalid"), b"bbr: status failed: transport (InvalidProxyConfiguration)\n", "auth", "InvalidProxyConfiguration"),
 )
 # Bad usage and a closed live-check switch fail the command before any request.
-# The bad-usage cases have a Credential, because the main CLI resolves it before it parses the arguments.
-# A closed switch refuses before the Credential, so those cases have none.
+# Each command validates its arguments before it reads the Credential, so these cases have none.
+usage = b"usage:\n  bbr "
+acquisition_gate = {"BBR_ALLOW_LIVE_ACQUISITION_GATE": "1"}
+mutation_gate = {"BBR_ALLOW_LIVE_MUTATION": "1"}
 usage_cases = (
-    (["record-once", "record-once-id"], credentials, b"usage:\n  bbr ", "arguments", "InvalidCharacter"),
-    (["check-acquisition", "record-once", "7", "record-once-id"], dict(credentials, BBR_ALLOW_LIVE_ACQUISITION_GATE="1"), b"usage:\n  bbr ", "arguments", "InvalidCharacter"),
+    (["record-once", "record-once-id"], {}, usage, "arguments", "InvalidCharacter"),
+    (["check", "record-once", "record-once-id"], {}, usage, "arguments", "InvalidCharacter"),
+    (["raw-comments", "record-once"], {}, usage, "arguments", "MissingRequired"),
+    (["raw-comment", "record-once", "7", "record-once-id"], {}, usage, "arguments", "InvalidCharacter"),
+    (["check-acquisition", "record-once", "7", "record-once-id"], acquisition_gate, usage, "arguments", "InvalidCharacter"),
+    (["check-mutation", "record-once", "7", "record-once-extra"], mutation_gate, usage, "arguments", "UnexpectedArgument"),
+    (["check-verdict", "record-once"], mutation_gate, usage, "arguments", "MissingRequired"),
+    (["check-blobs", "record-once", "record-once-id"], {}, usage, "arguments", "InvalidCharacter"),
+)
+# An argument after the known ones is bad usage.
+extra = "record-once-extra"
+usage_cases += tuple(
+    (args + [extra], gate, usage, "arguments", "UnexpectedArgument")
+    for args, gate in (
+        (["record-once", "7"], {}),
+        (["https://bitbucket.org/record-once/record-once/pull-requests/7"], {}),
+        (["check", "record-once", "7"], {}),
+        (["raw-comments", "record-once", "7"], {}),
+        (["raw-comment", "record-once", "7", "8"], {}),
+        (["detect", "record-once"], {}),
+        (["check-verdict", "record-once", "7"], mutation_gate),
+    )
+)
+# A missing Credential fails the command after its arguments are valid.
+missing_credential = b"bbr: missing credential: MissingUsername\nRun `bbr auth login`"
+credential_cases = (
+    (["record-once", "7"], {}, missing_credential, "auth", "MissingUsername"),
+    (["check", "record-once", "7"], {}, missing_credential, "auth", "MissingUsername"),
+    (["detect"], {}, missing_credential, "auth", "MissingUsername"),
+    (["check-blobs", "record-once", "7"], {}, missing_credential, "auth", "MissingUsername"),
 )
 gate_cases = (
     (["check-acquisition", "record-once", "7"], {}, b"bbr: refusing live acquisition gate without BBR_ALLOW_LIVE_ACQUISITION_GATE=1\n", "arguments", "LiveGateClosed"),
     (["check-mutation", "record-once", "7"], {}, b"bbr: refusing destructive check without BBR_ALLOW_LIVE_MUTATION=1\n", "arguments", "LiveGateClosed"),
     (["check-verdict", "record-once", "7"], {}, b"bbr: refusing destructive check without BBR_ALLOW_LIVE_MUTATION=1\n", "arguments", "LiveGateClosed"),
 )
-cases += usage_cases + gate_cases
 # A proxy on a closed local port refuses the connection, so the transport fails without network access.
 with socket.socket() as probe:
     probe.bind(("127.0.0.1", 0))
     refused_proxy = dict(credentials, https_proxy=f"http://127.0.0.1:{probe.getsockname()[1]}")
+# check-blobs validates every fixture group before its first request. A request would add a ConnectionRefused record.
+blob_args = ["check-blobs", "record-once", "7"]
+usage_cases += (
+    (blob_args + ["record-once-class", "old", "record-once-path", "-"], refused_proxy, usage, "arguments", "UnknownBlobFixtureClass"),
+    (blob_args + ["text", "record-once-side", "record-once-path", "-"], refused_proxy, usage, "arguments", "InvalidBlobFixtureSide"),
+    (blob_args + ["text", "old", "record-once-path", "a,,b"], refused_proxy, usage, "arguments", "InvalidBlobFixtureAttributes"),
+    (blob_args + ["text", "old", "record-once-path"], refused_proxy, usage, "arguments", "MissingRequired"),
+    (blob_args + ["text", "old", "record-once-path", "-", "text", "new", "record-once-path", "-"], refused_proxy, usage, "arguments", "DuplicateBlobFixtureClass"),
+)
+cases += usage_cases + gate_cases + credential_cases
 cases += (
     (["api", "whoami"], refused_proxy, b"bbr api whoami: ConnectionRefused\n", "api", "ConnectionRefused"),
     (
@@ -58,6 +97,8 @@ cases += (
 invalid_auth_cases = (
     (["completion", "--list-profiles"], {}, b"bbr completion: InvalidAuthFile\n", "completion", "InvalidAuthFile"),
     (["api", "whoami"], {}, b"bbr api whoami: InvalidAuthFile\n", "api", "InvalidAuthFile"),
+    (["record-once", "7"], {}, b"/bbr/auth.toml:1:1: invalid auth file\n", "auth", "InvalidAuthFile"),
+    (["check-blobs", "record-once", "7"], {}, b"/bbr/auth.toml:1:1: invalid auth file\n", "auth", "InvalidAuthFile"),
 )
 
 
@@ -97,6 +138,8 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
         check(*case, evidence=" phase=decode ")
     for case in gate_cases:
         check(*case, evidence=" phase=validate ")
+    for case in credential_cases:
+        check(*case, evidence=" phase=read ")
     for args, extra, _, operation, cause in cases:
         before = logs(env)
         with config.open("rb") as refused_stderr:
@@ -145,5 +188,9 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
     auth_file.chmod(0o600)
     for case in invalid_auth_cases:
         check(*case)
+    # The message names the cause that stopped the Credential read.
+    auth_file.unlink()
+    auth_file.mkdir()
+    check(["record-once", "7"], {}, b"bbr: cannot read the credential: UnsafeAuthTarget\n", "auth", "UnsafeAuthTarget", evidence=" phase=read ")
 
 print("Record-once CLI checks passed. Each failure prints its message and has one diagnostic record.")

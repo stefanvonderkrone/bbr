@@ -1,6 +1,6 @@
 # Show control bytes as escapes in every text output of bbr api
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 
 ## Problem
@@ -50,3 +50,20 @@ One path prints a Bitbucket message to stderr:
 - [ ] Each test fails before the change.
 - [ ] A test checks that `--json` keeps the raw value.
 - [ ] `zig build test` passes.
+
+## Triage
+
+The operator decided on 2026-12-11:
+
+- A TAB stays as it is, in a block and in a one-line field. It cannot drive the terminal.
+- A block, such as a Comment body or a PullRequest description, keeps LF and escapes a lone CR as `\x0d`. A CR before an LF stays.
+- A one-line field, such as a title, a branch name, or a path, escapes both LF and CR.
+- Bidi controls (U+202A to U+202E and U+2066 to U+2069) show as `\u202e` and so on.
+- One shared formatter in `src/api/output.zig` serves every path. No wrapper type and no lint rule.
+
+Triage answered the open questions:
+
+- Every path in the list reads its text through `std.json`, so the text is valid UTF-8.
+- `writeError` already maps C0 and DEL to a space in `ErrorDetail.record` in `src/bitbucket/client.zig`. Only C1 controls and bidi controls pass through. It uses the same formatter.
+
+Each acceptance test also covers a lone CR in a block and a bidi control in a one-line field.
