@@ -67,9 +67,19 @@ Code layout moves these numbers. Adding the throwaway benchmark to the branch bi
 ## Known limits
 
 - A Markdown delimiter inside a Hidden Run payload, such as `*` or `[` in an OSC title, can still split the run into two ReviewCard Segments. The tail of the run then shows as text. No control byte reaches the terminal. Prose word breaks no longer split a run, and a run takes no cell in a ReviewCard.
+- A collapsed ReviewCard and the Review Search Preview project the whole Comment body before they cut it to the shown rows. This was so before this branch, and this branch does not change it.
 - U+200E, U+200F, and U+061C are not hidden. The operator rule names only the bidi embedding, override, and isolate controls.
 
 ## PR review fixes
+
+- `addToken` kept trailing Hidden Runs on a full row by measuring the whole rest of the token after every unit. That cost quadratic time. It now scans only on a full row, stops at the first visible unit, and remembers a hidden tail once it finds one. Measurement calls for one 32 KiB fenced code line at width 40, counted with a test adapter:
+
+  | Line | Before | After |
+  | --- | --- | --- |
+  | 32,768 visible bytes | 536,920,064 | 33,587 |
+  | 40 visible bytes, then 32,768 hidden bytes | 538,231,644 | 65,577 |
+
+  The test `ReviewCard projection measures a long code block in linear time` bounds the calls at 8 per byte for 4096-byte lines. It fails before the fix.
 
 - The diff painter's no-memory fallback finds TAB stops with `terminal_text.nextVisibleTab`, so a TAB inside an OSC payload no longer splits the run.
 - Only OSC ends at BEL, in both the 7-bit and the C1 form. DCS, SOS, PM, and APC end only at ST. hunk lets the C1 forms end at BEL, and this branch does not follow it there.
