@@ -5,14 +5,6 @@
 const std = @import("std");
 const bbr = @import("bbr");
 
-/// Return the text before the first CR or LF.
-pub fn firstLine(text: []const u8) []const u8 {
-    for (text, 0..) |byte, i| {
-        if (byte == '\r' or byte == '\n') return text[0..i];
-    }
-    return text;
-}
-
 /// Format a one-line field, such as a title, a branch name, or a path, for
 /// `{f}`. It deletes what `Text` deletes, and LF too.
 pub fn line(text: []const u8) std.fmt.Alt([]const u8, writeLine) {
@@ -28,6 +20,33 @@ pub fn block(text: []const u8) std.fmt.Alt([]const u8, writeBlock) {
 /// Format the nonempty lines of a block joined with one space, for `{f}`.
 pub fn joinLines(text: []const u8) std.fmt.Alt([]const u8, writeJoinedLines) {
     return .{ .data = text };
+}
+
+/// Format the first line of a block, for `{f}`. It filters the text as a
+/// block before it stops at the first LF, so a sequence that crosses the line
+/// break goes whole.
+pub fn firstLine(text: []const u8) std.fmt.Alt([]const u8, writeFirstLine) {
+    return .{ .data = text };
+}
+
+/// Print each line of a block after `prefix`. It filters the whole block
+/// first, so a sequence that crosses a line break goes whole. Trailing line
+/// breaks go, and an empty block prints nothing.
+pub fn printIndented(init: std.process.Init, prefix: []const u8, text: []const u8) !void {
+    const filtered = try std.fmt.allocPrint(init.gpa, "{f}", .{block(text)});
+    defer init.gpa.free(filtered);
+    const body = std.mem.trimEnd(u8, filtered, "\n");
+    if (body.len == 0) return;
+    var lines = std.mem.splitScalar(u8, body, '\n');
+    while (lines.next()) |part| try printLine(init, "{s}{s}", .{ prefix, part });
+}
+
+fn writeFirstLine(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    var it: Text = .init(text);
+    while (it.next()) |c| {
+        if (c == '\n') return;
+        try writer.printUnicodeCodepoint(c);
+    }
 }
 
 fn writeLine(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -280,18 +299,18 @@ test "JSON file creation failure emits no success result" {
     try std.testing.expectEqual(@as(usize, 0), writer.buffered().len);
 }
 
-test "firstLine stops at the first CR or LF" {
+test "firstLine stops at the first LF after it filters the whole text" {
     for ([_]struct { text: []const u8, expected: []const u8 }{
         .{ .text = "", .expected = "" },
         .{ .text = "one line", .expected = "one line" },
-        .{ .text = "first\nsecond", .expected = "first" },
-        .{ .text = "first\rsecond", .expected = "first" },
         .{ .text = "first\r\nsecond", .expected = "first" },
-        .{ .text = "first\nsecond\rthird", .expected = "first" },
-        .{ .text = "\rfirst", .expected = "" },
         .{ .text = "\nfirst", .expected = "" },
+        .{ .text = "a\x1b]title\nhidden\x07b\nsecond", .expected = "ab" },
     }) |case| {
-        try std.testing.expectEqualStrings(case.expected, firstLine(case.text));
+        var buf: [64]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buf);
+        try writer.print("{f}", .{firstLine(case.text)});
+        try std.testing.expectEqualStrings(case.expected, writer.buffered());
     }
 }
 

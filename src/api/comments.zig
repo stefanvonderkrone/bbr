@@ -296,11 +296,7 @@ pub fn printCommentBlock(init: std.process.Init, a: std.mem.Allocator, c: bbr.re
         },
         if (c.deleted) " deleted" else "",
     });
-    const body = std.mem.trimEnd(u8, c.body, "\r\n");
-    if (body.len != 0) {
-        var lines = std.mem.splitScalar(u8, body, '\n');
-        while (lines.next()) |line| try out.printLine(init, "  {f}", .{out.block(std.mem.trimEnd(u8, line, "\r"))});
-    }
+    try out.printIndented(init, "  ", c.body);
 }
 
 pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent.Lookup, args: []const []const u8, json: bool) !void {

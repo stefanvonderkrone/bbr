@@ -2338,6 +2338,18 @@ test "check-blob text output deletes control sequences" {
     }, "ok: path size=3\n");
 }
 
+test "list-comments text output deletes a sequence that crosses a line break" {
+    try expectTextOutput("list-comments", &.{ "--repository=sample", "--pull-request-id=42", "--no-head" }, &.{.{ .body =
+        \\{"values":[{"id":7,"user":{"display_name":"Ada"},"content":{"raw":"before\u001b]52;c;payload\nafter\u0007visible\nnext"}}]}
+    }}, "#7 Ada [review current]\n  beforevisible\n  next\nok: 1 comment(s)\n");
+}
+
+test "list-commits text output deletes a sequence that crosses a line break" {
+    try expectTextOutput("list-commits", &.{ "--repository=sample", "--revision=main" }, &.{.{ .body =
+        \\{"values":[{"hash":"abc123","author":{"raw":"Ada"},"message":"before\u001b]title\nhidden\u0007after\nsecond"}]}
+    }}, "abc123 Ada beforeafter\nok: 1 commit(s)\n");
+}
+
 test "list-commits text output deletes control sequences" {
     try expectTextOutput("list-commits", &.{ "--repository=sample", "--revision=main" }, &.{.{ .body =
         \\{"values":[{"hash":"hash\u001b[2J\u202e\n","author":{"raw":"author\u001b[2J\u202e\nignored"},"message":"message\u001b[2J\u202e\r\nignored"}]}

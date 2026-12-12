@@ -343,8 +343,8 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
             }
             for (list.edited) |edit| {
                 try out.printLine(init, "edited #{d}", .{edit.id});
-                try printBody(init, edit.old_body, "  - ");
-                try printBody(init, edit.new_body, "  + ");
+                try out.printIndented(init, "  - ", edit.old_body);
+                try out.printIndented(init, "  + ", edit.new_body);
             }
             for (list.thread_states) |state| try out.printLine(init, "thread #{d} {s} -> {s}", .{ state.root_id, @tagName(state.old), @tagName(state.new) });
             for (list.deleted) |comment| try out.printLine(init, "deleted #{d} {f}", .{ comment.id, out.line(comment.author) });
@@ -357,10 +357,10 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
             for (list.changed) |task| {
                 try out.printLine(init, "changed task #{d} [{s}] -> [{s}]", .{ task.new.id, @tagName(task.old.state), @tagName(task.new.state) });
                 if (std.mem.eql(u8, task.old.content, task.new.content)) {
-                    try printBody(init, task.new.content, "  ");
+                    try out.printIndented(init, "  ", task.new.content);
                 } else {
-                    try printBody(init, task.old.content, "  - ");
-                    try printBody(init, task.new.content, "  + ");
+                    try out.printIndented(init, "  - ", task.old.content);
+                    try out.printIndented(init, "  + ", task.new.content);
                 }
             }
         }
@@ -396,16 +396,9 @@ fn printDelta(init: std.process.Init, a: std.mem.Allocator, delta: Delta) !void 
     }
 }
 
-fn printBody(init: std.process.Init, raw: []const u8, prefix: []const u8) !void {
-    const body = std.mem.trimEnd(u8, raw, "\r\n");
-    if (body.len == 0) return;
-    var lines = std.mem.splitScalar(u8, body, '\n');
-    while (lines.next()) |line| try out.printLine(init, "{s}{f}", .{ prefix, out.block(std.mem.trimEnd(u8, line, "\r")) });
-}
-
 fn printTaskBlock(init: std.process.Init, label: []const u8, task: Task) !void {
     try out.printLine(init, "{s} #{d} [{s}]", .{ label, task.id, @tagName(task.state) });
-    try printBody(init, task.content, "  ");
+    try out.printIndented(init, "  ", task.content);
 }
 
 fn printNotCompared(init: std.process.Init, name: []const u8, failure: NotCompared) !void {
@@ -1689,6 +1682,28 @@ test "get-pull-request-snapshot text output deletes control sequences" {
             "verdict reviewer approved\n" ++
             "#7 author [path:new:8 current]\n  bodylone\n  next\n" ++
             "task #3 [unresolved]\n  tasklone\n  next\nok: 1 pull request(s)\n",
+        output.bytes(),
+    );
+}
+
+test "get-pull-request-snapshot text output deletes a sequence that crosses a line break" {
+    const responses = [_]bbr.http.Canned{
+        .{ .body = testPullRequest("42", "abc123", "[]") },
+        .{ .body =
+        \\{"values":[{"id":7,"user":{"display_name":"Ada"},"content":{"raw":"before\u001b]52;c;payload\nafter\u0007visible\nnext"}}]}
+        },
+        .{ .body =
+        \\{"values":[{"id":3,"state":"UNRESOLVED","content":{"raw":"before\u001b]title\nhidden\u0007after\nnext"}}]}
+        },
+    };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var output: TestOutput = .{};
+    defer output.context.deinit();
+    try run(output.init(), testClient(&fake), output.lookup(), &.{"--pull-request=sample/42"}, false);
+    try std.testing.expectEqualStrings(
+        "sample/42 [OPEN] source abc123\n" ++
+            "#7 Ada [review current]\n  beforevisible\n  next\n" ++
+            "task #3 [unresolved]\n  beforeafter\n  next\nok: 1 pull request(s)\n",
         output.bytes(),
     );
 }
