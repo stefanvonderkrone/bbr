@@ -18,6 +18,7 @@ const commits = @import("commits.zig");
 const branches = @import("branches.zig");
 const users = @import("users.zig");
 const snapshots = @import("snapshots.zig");
+const out = @import("output.zig");
 
 pub const Verb = struct {
     name: []const u8,
@@ -250,19 +251,19 @@ fn writeError(writer: *std.Io.Writer, verb: ?Verb, err: anyerror, detail: ?*cons
     const api_error = if (detail) |d| d.reason else null;
     if (api_error != null and api_error.? == err) {
         try writer.print(": Bitbucket rejected request ({s})", .{@errorName(api_error.?)});
-        if (detail.?.message) |message| try writer.print(": {s}", .{message});
+        if (detail.?.message) |message| try writer.print(": {f}", .{out.joinLines(message)});
         try writer.writeAll("\n");
     } else if (isOptionError(err)) {
         try writer.print(": bad options ({s})\n", .{@errorName(err)});
         try writeHelp(writer, if (verb) |v| v.name else null);
     } else switch (err) {
         error.NoAdjacentPullRequest => try writer.print(
-            ": No open PullRequest matches the Branch '{s}'. Use --repository and --pull-request-id to select a PullRequest.\n",
-            .{if (context) |c| c.branch orelse "unknown" else "unknown"},
+            ": No open PullRequest matches the Branch '{f}'. Use --repository and --pull-request-id to select a PullRequest.\n",
+            .{out.line(if (context) |c| c.branch orelse "unknown" else "unknown")},
         ),
         error.SeveralAdjacentPullRequests => try writer.print(
-            ": Several open PullRequests match the Branch '{s}'. Use --repository and --pull-request-id to select a PullRequest.\n",
-            .{if (context) |c| c.branch orelse "unknown" else "unknown"},
+            ": Several open PullRequests match the Branch '{f}'. Use --repository and --pull-request-id to select a PullRequest.\n",
+            .{out.line(if (context) |c| c.branch orelse "unknown" else "unknown")},
         ),
         error.DetachedHead => try writer.writeAll(": HEAD is detached. Use --repository and --pull-request-id to select a PullRequest.\n"),
         error.NotAGitRepo => try writer.writeAll(": NotAGitRepo. bbr cannot read the current Branch. Use --repository and --pull-request-id to select a PullRequest.\n"),
@@ -273,11 +274,11 @@ fn writeError(writer: *std.Io.Writer, verb: ?Verb, err: anyerror, detail: ?*cons
         error.WorkspaceMismatch => {
             const source: adjacent.WorkspaceSource = if (context) |c| c.found_in else .remote;
             try writer.print(
-                ": {s} Workspace '{s}' differs from selected Workspace '{s}'. {s}\n",
+                ": {s} Workspace '{f}' differs from selected Workspace '{f}'. {s}\n",
                 .{
                     if (source == .saved_snapshot) "Saved snapshot" else "Remote",
-                    if (context) |c| c.found_workspace orelse "unknown" else "unknown",
-                    if (context) |c| c.selected_workspace orelse "unknown" else "unknown",
+                    out.line(if (context) |c| c.found_workspace orelse "unknown" else "unknown"),
+                    out.line(if (context) |c| c.selected_workspace orelse "unknown" else "unknown"),
                     if (source == .saved_snapshot)
                         "Use --workspace to select the saved snapshot Workspace, or name another --since file."
                     else
@@ -1173,7 +1174,7 @@ test "AdjacentPullRequest errors name the branch or Workspace and show explicit 
     );
 }
 
-test "Bitbucket rejection messages survive response cleanup and stay on stderr" {
+test "terminal text: Bitbucket rejection messages survive response cleanup and stay on stderr" {
     var test_lookup: TestLookup = .{};
     defer test_lookup.deinit();
     const a = std.testing.allocator;
@@ -1202,7 +1203,7 @@ test "Bitbucket rejection messages survive response cleanup and stay on stderr" 
         },
         .{
             .body = "{\"error\":{\"message\":\"Unsupported\\nfilter\\u001b\"}}",
-            .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Unsupported filter \n",
+            .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Unsupported filter\n",
         },
         .{ .body = "not JSON", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
         .{ .body = "{}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
@@ -1210,6 +1211,25 @@ test "Bitbucket rejection messages survive response cleanup and stay on stderr" 
         .{ .body = "{\"error\":{\"message\":42}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
         .{ .body = "{\"error\":{\"message\":\"\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
         .{ .body = "{\"error\":{\"message\":\"test-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"te\\u001b[2Jst-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"\\u001btest-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"\\u001b[2J\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
+        .{ .body = "{\"error\":{\"message\":\"bad \\u001b[test-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): bad [[redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"bad \\u009btest-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): bad [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"bad \\u001b[dTp0\"}}", .username = "u", .token = "t", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): bad [[redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u001b]x test-token\\u0007b\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u001b]x test-token\\u001b\\\\b\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u001b]x test-token\\u009cb\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u001bPx test-token\\u001b\\\\b\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u009dx test-token\\u0007b\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u009bx test-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): a [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"te\\u001b]x\\u0007st-token te\\u001bPx\\u001b\\\\st-token te\\u0090x\\u009cst-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted] [redacted] [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"test\\u001b]dTp0ZXN0LXRva2Vu\\u0007-token\"}}", .username = "u", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\udb80\\udc00b\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"x ababab y\"}}", .token = "abab", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): x [redacted] y\n" },
+        .{ .body = "{\"error\":{\"message\":\"red\"}}", .token = "red", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"x a\\r\\nb y\"}}", .token = "a b", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): x [redacted] y\n" },
+        .{ .body = "{\"error\":{\"message\":\"Unsupported\\n\\n\\nfilter\\n\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Unsupported filter\n" },
         .{ .body = "{\"error\":{\"message\":\"Basic dTp0\"}}", .username = "u", .token = "t", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Basic [redacted]\n" },
         .{ .body = "{\"error\":{\"message\":\"dTp0\"}}", .username = "u", .token = "t", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
         .{ .body = "{\"error\":{\"message\":\"Invalid test-token, test-token. Retry.\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Invalid [redacted], [redacted]. Retry.\n" },
@@ -1268,6 +1288,7 @@ test "scope rejections name only missing token scopes on stderr" {
         .{ .body = envelope ++ "{\"required\":[\"" ++ scope ++ "\"],\"granted\":[\"" ++ scope ++ "\"]}}}", .expected = prefix ++ message ++ "\n" },
         .{ .body = envelope ++ "{\"required\":[],\"granted\":[]}}}", .expected = prefix ++ message ++ "\n" },
         .{ .body = envelope ++ "{\"required\":[\"test-token\"],\"granted\":[]}}}", .expected = prefix ++ message ++ " Missing token scopes: [redacted]\n" },
+        .{ .body = "{\"type\":\"error\",\"error\":{\"message\":\"Denied\\u001b[\",\"detail\":{\"required\":[\"" ++ scope ++ "\"],\"granted\":[]}}}", .expected = prefix ++ "Denied[ Missing token scopes: " ++ scope ++ "\n" },
         .{ .body = envelope ++ "{\"required\":[\"write\\nsecret\"],\"granted\":[]}}}", .expected = prefix ++ message ++ "\n" },
         .{ .body = envelope ++ "{\"required\":[\"" ++ "a" ** 1025 ++ "\"],\"granted\":[]}}}", .expected = prefix ++ message ++ "\n" },
         .{ .body = envelope ++ "{\"required\":[" ++ "\"scope\"," ** 64 ++ "\"scope\"],\"granted\":[]}}}", .expected = prefix ++ message ++ "\n" },
@@ -2140,7 +2161,7 @@ test "list-tasks text output joins Task content lines with one space" {
     try std.testing.expectEqualStrings(
         "#1 [unresolved] a b\n" ++
             "#2 [unresolved] a b\n" ++
-            "#3 [unresolved] a b\n" ++
+            "#3 [unresolved] ab\n" ++
             "#4 [unresolved] a b\n" ++
             "#5 [unresolved] x\n" ++
             "#6 [unresolved] a  b c\n" ++
@@ -2150,7 +2171,7 @@ test "list-tasks text output joins Task content lines with one space" {
     );
 }
 
-test "list-tasks text output shows control bytes as escapes" {
+test "list-tasks text output deletes control sequences and control bytes" {
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -2169,10 +2190,10 @@ test "list-tasks text output shows control bytes as escapes" {
     const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
     try tasks.runList(output.init(&env, &arena), bb, &.{ "--repository=sample", "--pull-request-id=42" }, false);
     try std.testing.expectEqualStrings(
-        "#1 [unresolved] normal \\x1b[2Jhidden\n" ++
-            "#2 [unresolved] tab\\x09here\\x00nul\\x7fdel\\x07bell\n" ++
+        "#1 [unresolved] normal hidden\n" ++
+            "#2 [unresolved] tab\therenuldelbell\n" ++
             "#3 [unresolved] caf\u{e9} \\x1b\n" ++
-            "#4 [unresolved] x\\u009b2Jy\\u0080a\\u0085#9 [resolved] fake\n" ++
+            "#4 [unresolved] xya#9 [resolved] fake\n" ++
             "#5 [unresolved] nbsp\u{a0}euro\u{20ac}\n" ++
             "ok: 5 task(s)\n",
         output.stdoutBytes(),
@@ -2192,6 +2213,207 @@ test "list-tasks JSON output keeps raw Task content line breaks" {
     const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
     try tasks.runList(output.init(&env, &arena), bb, &.{ "--repository=sample", "--pull-request-id=42" }, true);
     try std.testing.expect(std.mem.indexOf(u8, output.stdoutBytes(), "\"content\":\"a\\nb\"") != null);
+}
+
+fn expectTextOutput(verb: []const u8, args: []const []const u8, responses: []const bbr.http.Canned, expected: []const u8) !void {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var fake: bbr.http.FakeHttpClient = .{ .responses = responses };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "user", .token = "token", .workspace = "demo" });
+    var output: TestOutput = .{};
+    try findVerb(verb).?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), args, false);
+    try std.testing.expectEqualStrings(expected, output.stdoutBytes());
+    try std.testing.expectEqualStrings("", output.stderrBytes());
+}
+
+test "get-task text output deletes control sequences" {
+    try expectTextOutput("get-task", &.{ "--repository=sample", "--pull-request-id=42", "--task-id=3" }, &.{.{ .body =
+        \\{"id":3,"state":"UNRESOLVED","creator":{"uuid":"creator\u001b[2J\u202e\n"},"content":{"raw":"body\u001b[2J\rlone\nnext"}}
+    }}, "#3 [unresolved]\ncreator uuid: creator\ncontent:\nbodylone\nnext\n");
+}
+
+test "update-task text output deletes control sequences" {
+    try expectTextOutput("update-task", &.{ "--repository=sample", "--pull-request-id=42", "--task-id=3", "--state=RESOLVED" }, &.{.{ .body =
+        \\{"id":3,"state":"RESOLVED","content":{"raw":"body\u001b[2J\rlone\nnext"}}
+    }}, "#3 [resolved] bodylone\nnext\n");
+}
+
+test "list-comments text output deletes control sequences" {
+    try expectTextOutput("list-comments", &.{ "--repository=sample", "--pull-request-id=42", "--no-head" }, &.{.{ .body =
+        \\{"values":[{"id":7,"user":{"display_name":"author\u001b[2J\u202e\n"},"inline":{"path":"path\u001b[2J\u202e\n","to":8},"content":{"raw":"body\u001b[2J\rlone\nnext"}},{"id":8,"user":{"display_name":"author\u001b[2J\u202e\n"},"inline":{"path":"file\u001b[2J\u202e\n"},"content":{"raw":"file body\u001b[2J\rlone\nnext"}}]}
+    }}, "#7 author [path:new:8 current]\n  bodylone\n  next\n" ++
+        "#8 author [file current]\n  file bodylone\n  next\nok: 2 comment(s)\n");
+}
+
+test "get-comment text output deletes control sequences" {
+    try expectTextOutput("get-comment", &.{ "--repository=sample", "--pull-request-id=42", "--comment-id=7" }, &.{.{ .body =
+        \\{"id":7,"user":{"display_name":"author\u001b[2J\u202e\n","uuid":"uuid\u001b[2J\u202e\n"},"inline":{"path":"path\u001b[2J\u202e\n","to":8},"content":{"raw":"body\u001b[2J\rlone\nnext"}}
+    }}, "#7 author\nauthor uuid: uuid\nscope: inline\npath: path\nto: 8\nstate: current\nresolved: false\ndeleted: false\nbody:\nbodylone\nnext\n");
+}
+
+const escaped_summary_json =
+    \\{"id":42,"title":"title\u001b[2J\u202e\n","state":"OPEN\u001b[2J\u202e\n","source":{"branch":{"name":"source\u001b[2J\u202e\n"}},"destination":{"branch":{"name":"destination\u001b[2J\u202e\n"},"repository":{"full_name":"demo/sample\u001b[2J\u202e\n"}}}
+;
+const escaped_summary_text = "#42 [OPEN] title (source -> destination)\nok: 1 pull request(s)\n";
+
+test "list-pull-requests text output deletes control sequences" {
+    try expectTextOutput("list-pull-requests", &.{"--repository=sample"}, &.{.{ .body = "{\"values\":[" ++ escaped_summary_json ++ "]}" }}, escaped_summary_text);
+}
+
+test "list-workspace-pull-requests text output deletes control sequences" {
+    try expectTextOutput("list-workspace-pull-requests", &.{ "--reviewer={reviewer}", "--repository=sample" }, &.{.{ .body = "{\"values\":[" ++ escaped_summary_json ++ "]}" }}, "demo/sample" ++ escaped_summary_text);
+}
+
+test "list-commit-pull-requests text output deletes control sequences" {
+    try expectTextOutput("list-commit-pull-requests", &.{ "--repository=sample", "--commit=abc123" }, &.{.{ .body = "{\"values\":[" ++ escaped_summary_json ++ "]}" }}, escaped_summary_text);
+}
+
+const escaped_pull_request_json =
+    \\{"id":42,"title":"title\u001b[2J\u202e\n","state":"OPEN\u001b[2J\u202e\n","description":"body\u001b[2J\rlone\nnext","author":{"display_name":"author\u001b[2J\u202e\n","uuid":"author-id\u001b[2J\u202e\n"},
+    \\"source":{"branch":{"name":"source\u001b[2J\u202e\n"},"commit":{"hash":"source-hash\u001b[2J\u202e\n"},"repository":{"full_name":"source-repo\u001b[2J\u202e\n"}},
+    \\"destination":{"branch":{"name":"destination\u001b[2J\u202e\n"},"commit":{"hash":"destination-hash\u001b[2J\u202e\n"},"repository":{"full_name":"destination-repo\u001b[2J\u202e\n"}},
+    \\"links":{"html":{"href":"url\u001b[2J\u202e\n"}},"reviewers":[{"uuid":"reviewer-id\u001b[2J\u202e\n","display_name":"reviewer\u001b[2J\u202e\n"}],
+    \\"participants":[{"user":{"uuid":"participant\u001b[2J\u202e\n"},"approved":true}]}
+;
+
+test "get-pull-request text output deletes control sequences" {
+    try expectTextOutput("get-pull-request", &.{ "--repository=sample", "--pull-request-id=42" }, &.{.{ .body = escaped_pull_request_json }}, "#42 [OPEN] title\n" ++
+        "draft: false\nurl: url\n" ++
+        "author: author\nauthor uuid: author-id\n" ++
+        "source -> destination\n" ++
+        "source: source-hash destination: destination-hash\n" ++
+        "source repository: source-repo\ndestination repository: destination-repo\n" ++
+        "close source branch: false\ndescription: bodylone\nnext\n" ++
+        "reviewers: 1\n  reviewer-id: reviewer\n" ++
+        "reviewer verdicts: 1\n  participant: approved\n");
+}
+
+test "get-pull-request JSON output keeps raw control characters" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var fake: bbr.http.FakeHttpClient = .{ .body = escaped_pull_request_json };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "user", .token = "token", .workspace = "demo" });
+    var output: TestOutput = .{};
+    try findVerb("get-pull-request").?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), &.{ "--repository=sample", "--pull-request-id=42" }, true);
+    const decoded = try std.json.parseFromSlice(std.json.Value, a, output.stdoutBytes(), .{});
+    defer decoded.deinit();
+    try std.testing.expectEqualStrings("title\x1b[2J\u{202e}\n", decoded.value.object.get("title").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, output.stdoutBytes(), "\\u001b") != null);
+}
+
+const escaped_branch_json =
+    \\{"name":"branch\u001b[2J\u202e\n","target":{"hash":"hash\u001b[2J\u202e\n","author":{"raw":"author\u001b[2J\u202e\n"},"date":"date\u001b[2J\u202e\n","message":"body\u001b[2J\rlone\nnext"},"links":{"html":{"href":"url\u001b[2J\u202e\n"}},"default_merge_strategy":"default\u001b[2J\u202e\n","merge_strategies":["strategy\u001b[2J\u202e\n"]}
+;
+
+test "get-branch text output deletes control sequences" {
+    try expectTextOutput("get-branch", &.{ "--repository=sample", "--name=feature" }, &.{.{ .body = escaped_branch_json }}, "branch hash\nurl: url\n" ++
+        "author: author\ndate: date\nmessage: bodylone\nnext\n" ++
+        "default merge strategy: default\nmerge strategy: strategy\n");
+}
+
+test "list-branches text output deletes control sequences" {
+    try expectTextOutput("list-branches", &.{"--repository=sample"}, &.{.{ .body = "{\"values\":[" ++ escaped_branch_json ++ "]}" }}, "branch hash\nok: 1 branch(es)\n");
+}
+
+const escaped_repository_json =
+    \\{"slug":"slug\u001b[2J\u202e\n","full_name":"full\u001b[2J\u202e\n","name":"name\u001b[2J\u202e\n","uuid":"uuid\u001b[2J\u202e\n"}
+;
+
+test "list-repositories text output deletes control sequences" {
+    try expectTextOutput("list-repositories", &.{}, &.{.{ .body = "{\"values\":[" ++ escaped_repository_json ++ "]}" }}, "slug (full)\nok: 1 repositor(ies)\n");
+}
+
+test "get-repository text output deletes control sequences" {
+    try expectTextOutput("get-repository", &.{"--repository=sample"}, &.{.{ .body = escaped_repository_json }}, "slug (full) private=false\nname: name\nuuid: uuid\n");
+}
+
+const escaped_workspace_json =
+    \\{"slug":"slug\u001b[2J\u202e\n","name":"name\u001b[2J\u202e\n","uuid":"uuid\u001b[2J\u202e\n"}
+;
+
+test "get-workspace text output deletes control sequences" {
+    try expectTextOutput("get-workspace", &.{}, &.{.{ .body = escaped_workspace_json }}, "slug (name)\nuuid: uuid\n");
+}
+
+test "list-workspaces text output deletes control sequences" {
+    try expectTextOutput("list-workspaces", &.{}, &.{.{ .body = "{\"values\":[{\"workspace\":" ++ escaped_workspace_json ++ "}]}" }}, "slug\nok: 1 workspace(s)\n");
+}
+
+test "check-blob text output deletes control sequences" {
+    try expectTextOutput("check-blob", &.{ "--repository=sample", "--commit=abc123", "--path=path\x1b[2J\u{202e}\n" }, &.{
+        .{ .body =
+        \\{"type":"commit_file","path":"path\u001b[2J\u202e\n","commit":{"hash":"abc123"},"size":3}
+        },
+        .{ .body = "raw" },
+    }, "ok: path size=3\n");
+}
+
+test "terminal text: list-comments text output deletes a sequence that crosses a line break" {
+    try expectTextOutput("list-comments", &.{ "--repository=sample", "--pull-request-id=42", "--no-head" }, &.{.{ .body =
+        \\{"values":[{"id":7,"user":{"display_name":"Ada"},"content":{"raw":"before\u001b]52;c;payload\nafter\u0007visible\nnext"}}]}
+    }}, "#7 Ada [review current]\n  beforevisible\n  next\nok: 1 comment(s)\n");
+}
+
+test "terminal text: list-commits text output deletes a sequence that crosses a line break" {
+    try expectTextOutput("list-commits", &.{ "--repository=sample", "--revision=main" }, &.{.{ .body =
+        \\{"values":[{"hash":"abc123","author":{"raw":"Ada"},"message":"before\u001b]title\nhidden\u0007after\nsecond"}]}
+    }}, "abc123 Ada beforeafter\nok: 1 commit(s)\n");
+}
+
+test "list-commits text output deletes control sequences" {
+    try expectTextOutput("list-commits", &.{ "--repository=sample", "--revision=main" }, &.{.{ .body =
+        \\{"values":[{"hash":"hash\u001b[2J\u202e\n","author":{"raw":"author\u001b[2J\u202e\nignored"},"message":"message\u001b[2J\u202e\r\nignored"}]}
+    }}, "hash author message\nok: 1 commit(s)\n");
+}
+
+test "get-user text output deletes control sequences" {
+    try expectTextOutput("get-user", &.{"--user-id=sample"}, &.{.{ .body =
+        \\{"uuid":"uuid\u001b[2J\u202e\n","account_id":"account\u001b[2J\u202e\n","display_name":"display\u001b[2J\u202e\n","nickname":"nickname\u001b[2J\u202e\n"}
+    }}, "uuid display\naccount_id: account\nnickname: nickname\n");
+}
+
+const escaped_member_page =
+    \\{"values":[{"user":{"uuid":"uuid\u001b[2J\u202e\n","display_name":"sample\u001b[2J\u202e\n","nickname":"nickname\u001b[2J\u202e\n"}}]}
+;
+
+test "list-workspace-members text output deletes control sequences" {
+    try expectTextOutput("list-workspace-members", &.{}, &.{.{ .body = escaped_member_page }}, "uuid sample nickname: nickname\nok: 1 Workspace Member(s)\n");
+}
+
+test "search-workspace-members text output deletes control sequences" {
+    try expectTextOutput("search-workspace-members", &.{"--name=sample"}, &.{.{ .body = escaped_member_page }}, "name: sample\nuuid sample nickname: nickname\nok: 1 shown\n");
+}
+
+test "list-default-reviewers text output deletes control sequences" {
+    try expectTextOutput("list-default-reviewers", &.{"--repository=sample"}, &.{.{ .body =
+        \\{"values":[{"uuid":"uuid\u001b[2J\u202e\n","display_name":"display\u001b[2J\u202e\n"}]}
+    }}, "uuid display (repository)\nok: 1 Default Reviewer(s)\n");
+}
+
+test "writeError text output deletes Bitbucket control sequences" {
+    const a = std.testing.allocator;
+    var detail: bbr.bitbucket.Client.ErrorDetail = .{ .allocator = a, .io = std.testing.io };
+    defer detail.deinit();
+    var fake: bbr.http.FakeHttpClient = .{ .status = 403, .body =
+        \\{"error":{"message":"denied\u001b[2J\u009b2J\u202e\nend"}}
+    };
+    var bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "user", .token = "token", .workspace = "demo" });
+    bb.error_detail = &detail;
+    try std.testing.expectError(error.Forbidden, bb.getUser(a, "sample"));
+    var buffer: [1024]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writeError(&writer, findVerb("get-user"), error.Forbidden, &detail, null);
+    try std.testing.expectEqualStrings("bbr api get-user: Bitbucket rejected request (Forbidden): denied end\n", writer.buffered());
 }
 
 const TestLookup = struct {

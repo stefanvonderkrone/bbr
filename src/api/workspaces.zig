@@ -168,9 +168,9 @@ pub fn runSearchMembers(init: std.process.Init, bb: bbr.bitbucket.Client, args: 
 }
 
 fn printSearchGroup(init: std.process.Init, result: SearchGroup) !void {
-    try out.printLine(init, "name: {s}", .{result.name});
+    try out.printLine(init, "name: {f}", .{out.line(result.name)});
     for (result.matches) |match| {
-        try out.printLine(init, "{s} {s} nickname: {s}", .{ match.uuid, match.display_name, match.nickname });
+        try out.printLine(init, "{f} {f} nickname: {f}", .{ out.line(match.uuid), out.line(match.display_name), out.line(match.nickname) });
     }
     try out.printLine(init, "ok: {d} shown", .{result.matches.len});
 }
@@ -218,7 +218,7 @@ pub fn runListMembers(init: std.process.Init, bb: bbr.bitbucket.Client, args: []
     defer arena.deinit();
     const members = try bb.listWorkspaceMembers(arena.allocator(), opts);
     if (json) return out.printJson(init, members);
-    for (members) |member| try out.printLine(init, "{s} {s} nickname: {s}", .{ member.uuid, member.display_name, member.nickname });
+    for (members) |member| try out.printLine(init, "{f} {f} nickname: {f}", .{ out.line(member.uuid), out.line(member.display_name), out.line(member.nickname) });
     try out.printLine(init, "ok: {d} Workspace Member(s)", .{members.len});
 }
 
@@ -284,7 +284,7 @@ pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const [
     if (json) {
         try out.printJson(init, items);
     } else {
-        for (items) |w| try out.printLine(init, "{s}", .{w.slug});
+        for (items) |w| try out.printLine(init, "{f}", .{out.line(w.slug)});
         try out.printLine(init, "ok: {d} workspace(s)", .{items.len});
     }
 }
@@ -308,8 +308,8 @@ pub fn runGet(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []
     if (json) {
         try out.printJson(init, w);
     } else {
-        try out.printLine(init, "{s} ({s})", .{ w.slug, w.name });
-        try out.printLine(init, "uuid: {s}", .{w.uuid});
+        try out.printLine(init, "{f} ({f})", .{ out.line(w.slug), out.line(w.name) });
+        try out.printLine(init, "uuid: {f}", .{out.line(w.uuid)});
     }
 }
 

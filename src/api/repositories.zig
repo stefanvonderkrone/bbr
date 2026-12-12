@@ -72,7 +72,7 @@ pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const [
     if (json) {
         try out.printJson(init, items);
     } else {
-        for (items) |r| try out.printLine(init, "{s} ({s})", .{ r.slug, r.full_name });
+        for (items) |r| try out.printLine(init, "{f} ({f})", .{ out.line(r.slug), out.line(r.full_name) });
         try out.printLine(init, "ok: {d} repositor(ies)", .{items.len});
     }
 }
@@ -134,7 +134,7 @@ pub fn runListDefaultReviewers(init: std.process.Init, bb: bbr.bitbucket.Client,
     const concurrency = ws.effectiveConcurrency(parsed.concurrency, std.Thread.getCpuCount());
     const reviewers = try bb.listDefaultReviewers(init.io, arena.allocator(), parsed.repository, parsed.effective, parsed.page, concurrency);
     if (json) return out.printJson(init, reviewers);
-    for (reviewers) |reviewer| try out.printLine(init, "{s} {s} ({s})", .{ reviewer.uuid, reviewer.display_name, @tagName(reviewer.reviewer_type) });
+    for (reviewers) |reviewer| try out.printLine(init, "{f} {f} ({s})", .{ out.line(reviewer.uuid), out.line(reviewer.display_name), @tagName(reviewer.reviewer_type) });
     try out.printLine(init, "ok: {d} Default Reviewer(s)", .{reviewers.len});
 }
 
@@ -166,8 +166,8 @@ pub fn runGet(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []
     if (json) {
         try out.printJson(init, r);
     } else {
-        try out.printLine(init, "{s} ({s}) private={}", .{ r.slug, r.full_name, r.is_private });
-        try out.printLine(init, "name: {s}", .{r.name});
-        try out.printLine(init, "uuid: {s}", .{r.uuid});
+        try out.printLine(init, "{f} ({f}) private={}", .{ out.line(r.slug), out.line(r.full_name), r.is_private });
+        try out.printLine(init, "name: {f}", .{out.line(r.name)});
+        try out.printLine(init, "uuid: {f}", .{out.line(r.uuid)});
     }
 }

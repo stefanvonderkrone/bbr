@@ -5,36 +5,41 @@
 const std = @import("std");
 const bbr = @import("bbr");
 
-/// Return the text before the first CR or LF.
-pub fn firstLine(text: []const u8) []const u8 {
-    for (text, 0..) |byte, i| {
-        if (byte == '\r' or byte == '\n') return text[0..i];
-    }
-    return text;
+/// Format a one-line field, such as a title, a branch name, or a path, for
+/// `{f}`. It deletes what `bbr.terminal_text.Text` deletes, and LF too.
+pub fn line(text: []const u8) std.fmt.Alt([]const u8, bbr.terminal_text.writeLine) {
+    return .{ .data = text };
 }
 
-/// Join nonempty CR/LF-delimited lines with one space. Show every other C0
-/// control byte and DEL as `\xNN`, and each UTF-8 C1 control as `\u00NN`, so
-/// the text cannot drive the terminal. `std.json` rejects invalid UTF-8, so a
-/// C1 control arrives only as the pair 0xC2 0x80..0x9F.
-pub fn joinLines(a: std.mem.Allocator, text: []const u8) ![]const u8 {
-    var joined: std.ArrayList(u8) = .empty;
-    errdefer joined.deinit(a);
-    var lines = std.mem.tokenizeAny(u8, text, "\r\n");
-    while (lines.next()) |line| {
-        if (joined.items.len > 0) try joined.append(a, ' ');
-        var i: usize = 0;
-        while (i < line.len) : (i += 1) {
-            const byte = line[i];
-            if (byte < 0x20 or byte == 0x7f) {
-                try joined.print(a, "\\x{x:0>2}", .{byte});
-            } else if (byte == 0xc2 and i + 1 < line.len and line[i + 1] >= 0x80 and line[i + 1] <= 0x9f) {
-                i += 1;
-                try joined.print(a, "\\u00{x:0>2}", .{line[i]});
-            } else try joined.append(a, byte);
-        }
-    }
-    return joined.toOwnedSlice(a);
+/// Format a block, such as a Comment body or a PullRequest description, for
+/// `{f}`. It keeps LF and deletes what `bbr.terminal_text.Text`
+/// deletes.
+pub fn block(text: []const u8) std.fmt.Alt([]const u8, bbr.terminal_text.writeBlock) {
+    return .{ .data = text };
+}
+
+/// Format the nonempty lines of a block joined with one space, for `{f}`.
+pub fn joinLines(text: []const u8) std.fmt.Alt([]const u8, bbr.terminal_text.writeJoinedLines) {
+    return .{ .data = text };
+}
+
+/// Format the first line of a block, for `{f}`. It filters the text as a
+/// block before it stops at the first LF, so a sequence that crosses the line
+/// break goes whole.
+pub fn firstLine(text: []const u8) std.fmt.Alt([]const u8, bbr.terminal_text.writeFirstLine) {
+    return .{ .data = text };
+}
+
+/// Print each line of a block after `prefix`. It filters the whole block
+/// first, so a sequence that crosses a line break goes whole. Trailing line
+/// breaks go, and an empty block prints nothing.
+pub fn printIndented(init: std.process.Init, prefix: []const u8, text: []const u8) !void {
+    const filtered = try std.fmt.allocPrint(init.gpa, "{f}", .{block(text)});
+    defer init.gpa.free(filtered);
+    const body = std.mem.trimEnd(u8, filtered, "\n");
+    if (body.len == 0) return;
+    var lines = std.mem.splitScalar(u8, body, '\n');
+    while (lines.next()) |part| try printLine(init, "{s}{s}", .{ prefix, part });
 }
 
 /// Print a value as JSON to stdout. `init.io` drives the writer.
@@ -131,17 +136,54 @@ test "JSON file creation failure emits no success result" {
     try std.testing.expectEqual(@as(usize, 0), writer.buffered().len);
 }
 
-test "firstLine stops at the first CR or LF" {
+test "terminal text: firstLine stops at the first LF after it filters the whole text" {
     for ([_]struct { text: []const u8, expected: []const u8 }{
         .{ .text = "", .expected = "" },
         .{ .text = "one line", .expected = "one line" },
-        .{ .text = "first\nsecond", .expected = "first" },
-        .{ .text = "first\rsecond", .expected = "first" },
         .{ .text = "first\r\nsecond", .expected = "first" },
-        .{ .text = "first\nsecond\rthird", .expected = "first" },
-        .{ .text = "\rfirst", .expected = "" },
+        .{ .text = "first\rsecond", .expected = "firstsecond" },
+        .{ .text = "\rfirst", .expected = "first" },
         .{ .text = "\nfirst", .expected = "" },
+        .{ .text = "a\x1b]title\nhidden\x07b\nsecond", .expected = "ab" },
     }) |case| {
-        try std.testing.expectEqualStrings(case.expected, firstLine(case.text));
+        var buf: [64]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buf);
+        try writer.print("{f}", .{firstLine(case.text)});
+        try std.testing.expectEqualStrings(case.expected, writer.buffered());
     }
+}
+
+test "terminal text: text formatter deletes control sequences and control bytes by shape" {
+    for ([_]struct { text: []const u8, line: []const u8, block: []const u8 }{
+        .{ .text = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b", .line = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b", .block = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b" },
+        .{ .text = "a\tb", .line = "a\tb", .block = "a\tb" },
+        .{ .text = "a\x1b[2Jb\x1b[?25;1 qc", .line = "abc", .block = "abc" },
+        .{ .text = "a\x1b]52;c;SGVsbG8=\x07b\x1b]8;;u\x1b\\c\x1b]x\u{9c}d", .line = "abcd", .block = "abcd" },
+        .{ .text = "a\x1bPq\x07x\x1b\\b\x1bXs\u{9c}c\x1b^p\x1b\\d\x1b_a\x1b\\e", .line = "abcde", .block = "abcde" },
+        .{ .text = "a\u{9d}52;c\x07b\u{90}p\u{9c}c\u{98}s\x1b\\d\u{9e}p\x07e\u{9f}a\x07f", .line = "abcdef", .block = "abcdef" },
+        .{ .text = "a\u{9b}2Jb\u{9b}?25lc", .line = "abc", .block = "abc" },
+        .{ .text = "\u{90}a\x1b]b\x07\\c\u{9d}x\x1b]y\x07z", .line = "a\\cxz", .block = "a\\cxz" },
+        .{ .text = "a\x1b]title\nb", .line = "a]titleb", .block = "a]title\nb" },
+        .{ .text = "a\x1bPno end\u{9d}x\x1b[\u{e9}", .line = "aPno endx[\u{e9}", .block = "aPno endx[\u{e9}" },
+        .{ .text = "\x00\x07\x08\x0b\x0c\x7f\u{80}\u{85}x\x1b", .line = "x", .block = "x" },
+        .{ .text = "a\nb", .line = "ab", .block = "a\nb" },
+        .{ .text = "a\r\nb\rc\r", .line = "abc", .block = "a\nbc" },
+        .{ .text = "\u{2029}\u{202a}\u{202e}\u{202f}\u{2065}\u{2066}\u{2069}\u{206a}", .line = "\u{2029}\u{202f}\u{2065}\u{206a}", .block = "\u{2029}\u{202f}\u{2065}\u{206a}" },
+        .{ .text = "cut\xe2\x80 \x9b\xc0\xaf", .line = "cut ", .block = "cut " },
+    }) |case| {
+        var buf: [128]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buf);
+        try writer.print("{f}", .{line(case.text)});
+        try std.testing.expectEqualStrings(case.line, writer.buffered());
+        writer = std.Io.Writer.fixed(&buf);
+        try writer.print("{f}", .{block(case.text)});
+        try std.testing.expectEqualStrings(case.block, writer.buffered());
+    }
+}
+
+test "terminal text: joinLines joins nonempty lines with one space after it deletes controls" {
+    var buf: [128]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buf);
+    try writer.print("{f}", .{joinLines("\r\na\tb\r\n\nc\x1b[2J\rd\n\x1b\u{202e}\n\x1b]t\ne")});
+    try std.testing.expectEqualStrings("a\tb cd ]t e", writer.buffered());
 }

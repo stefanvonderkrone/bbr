@@ -10,7 +10,7 @@ const ws = @import("workspaces.zig");
 pub const list_help =
     \\usage: bbr api list-tasks --repository SLUG --pull-request-id N [--state-filter RESOLVED|UNRESOLVED] [--pagelen N] [--page N] [--query Q] [--sort S] [--no-follow] [--limit N] [--json]
     \\
-    \\Text output prints one line per Task. It joins the content lines with one space. It shows each other control byte as \xNN, such as \x1b. It shows a C1 control as \u00NN, such as \u009b. --json keeps the raw content.
+    \\Text output prints one line per Task. It joins the content lines with one space. It deletes terminal control sequences and control bytes, but a TAB stays. --json keeps the raw content.
     \\
 ++ ws.pagelenHelp(bbr.bitbucket.max_pagelen.tasks);
 
@@ -118,7 +118,7 @@ pub fn runList(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const [
         try out.printJson(init, all);
     } else {
         for (all) |t| {
-            try out.printLine(init, "#{d} [{s}] {s}", .{ t.id, @tagName(t.state), try out.joinLines(arena.allocator(), t.content) });
+            try out.printLine(init, "#{d} [{s}] {f}", .{ t.id, @tagName(t.state), out.joinLines(t.content) });
         }
         try out.printLine(init, "ok: {d} task(s)", .{all.len});
     }
@@ -134,9 +134,9 @@ pub fn runGet(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const []
         try out.printJson(init, t);
     } else {
         try out.printLine(init, "#{d} [{s}]", .{ t.id, @tagName(t.state) });
-        try out.printLine(init, "creator uuid: {s}", .{t.creator_uuid});
+        try out.printLine(init, "creator uuid: {f}", .{out.line(t.creator_uuid)});
         if (t.comment_id) |id| try out.printLine(init, "comment: #{d}", .{id});
-        try out.printLine(init, "content:\n{s}", .{t.content});
+        try out.printLine(init, "content:\n{f}", .{out.block(t.content)});
     }
 }
 
@@ -167,7 +167,7 @@ pub fn runUpdate(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const
     if (json) {
         try out.printJson(init, t);
     } else {
-        try out.printLine(init, "#{d} [{s}] {s}", .{ t.id, @tagName(t.state), t.content });
+        try out.printLine(init, "#{d} [{s}] {f}", .{ t.id, @tagName(t.state), out.block(t.content) });
     }
 }
 
