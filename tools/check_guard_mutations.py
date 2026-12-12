@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """Fail when a guard's tests still pass after the guard is removed.
 
-Each mutation removes or weakens one guard in its own scratch copy of the tree.
+Each mutation removes or weakens one guard in a scratch copy of the tree.
 The named `zig build` step must then fail with a test failure.
 Add an entry for each guard that a ticket adds.
-The scratch copies share the `.zig-cache` of the checkout. CI runs this tool after `zig build test`.
-Usage: check_guard_mutations.py [--only ID]
+Each worker reuses one scratch path under `.zig-cache/guard-mutations/`. The Zig cache keys the
+C and C++ objects by source path, so a fixed path lets each mutation reuse them.
+All scratch builds share the `.zig-cache` of the checkout. CI runs this tool in its own job.
+Usage: check_guard_mutations.py [--only ID] [--jobs N]
 """
 
+import argparse
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import queue
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
 Mutation = namedtuple("Mutation", "id file original mutated step")
@@ -73,7 +76,8 @@ SKIP = {".git", ".zig-cache", "zig-out"}
 
 def scratch_copy(root, scratch, mutation):
     """Copies the top-level entry that holds the mutated file and links the rest."""
-    scratch.mkdir()
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir(parents=True)
     copied = Path(mutation.file).parts[0] if mutation else None
     for entry in root.iterdir():
         if entry.name in SKIP:
@@ -115,11 +119,15 @@ def snippet_problems(root, mutations):
 
 def main():
     root = Path(__file__).resolve().parent.parent
+    parser = argparse.ArgumentParser(description="Fail when a guard's tests still pass after the guard is removed.")
+    parser.add_argument("--only", metavar="ID", help="run one mutation and its baseline")
+    parser.add_argument("--jobs", type=int, default=2, help="concurrent zig builds (default 2). Each build uses all cores.")
+    arguments = parser.parse_args()
     selected = MUTATIONS
-    if sys.argv[1:2] == ["--only"]:
-        selected = [m for m in MUTATIONS if m.id == sys.argv[2]]
+    if arguments.only:
+        selected = [m for m in MUTATIONS if m.id == arguments.only]
         if not selected:
-            sys.exit(f"no mutation with id {sys.argv[2]}. Known ids: {', '.join(m.id for m in MUTATIONS)}")
+            sys.exit(f"no mutation with id {arguments.only}. Known ids: {', '.join(m.id for m in MUTATIONS)}")
     problems = list(snippet_problems(root, selected))
     if problems:
         sys.exit("\n".join(problems))
@@ -127,25 +135,31 @@ def main():
     # The baseline proves each step passes unmutated, so a failure under a mutation comes from the mutation.
     runs = [(None, step) for step in sorted({m.step for m in selected})] + [(m, m.step) for m in selected]
     cache = root / ".zig-cache"
+    slots = queue.Queue()
+    for slot in range(max(1, arguments.jobs)):
+        slots.put(cache / "guard-mutations" / str(slot))
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="bbr-guard-mutations-") as directory:
-        def run(index):
-            mutation, step = runs[index]
-            scratch = Path(directory) / str(index)
+
+    def run(index):
+        mutation, step = runs[index]
+        scratch = slots.get()
+        try:
             scratch_copy(root, scratch, mutation)
             return run_step(scratch, cache, step)
+        finally:
+            slots.put(scratch)
 
-        with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
-            for (mutation, step), (code, output, seconds) in zip(runs, pool.map(run, range(len(runs)))):
-                name = mutation.id if mutation else f"baseline {step}"
-                result = verdict(mutation, code, output)
-                print(f"{result:<9} {name} ({seconds:.1f}s)")
-                if result == "SURVIVED":
-                    print(f"  `zig build {step}` passes without the guard in {mutation.file}. Add a test that fails without it.")
-                elif result == "BROKEN":
-                    print(f"  `zig build {step}` does not reach the tests. Fix the entry or the tree:\n{output[-3000:]}")
-                if result in ("SURVIVED", "BROKEN"):
-                    problems.append(name)
+    with ThreadPoolExecutor(max_workers=slots.qsize()) as pool:
+        for (mutation, step), (code, output, seconds) in zip(runs, pool.map(run, range(len(runs)))):
+            name = mutation.id if mutation else f"baseline {step}"
+            result = verdict(mutation, code, output)
+            print(f"{result:<9} {name} ({seconds:.1f}s)", flush=True)
+            if result == "SURVIVED":
+                print(f"  `zig build {step}` passes without the guard in {mutation.file}. Add a test that fails without it.")
+            elif result == "BROKEN":
+                print(f"  `zig build {step}` does not reach the tests. Fix the entry or the tree:\n{output[-3000:]}")
+            if result in ("SURVIVED", "BROKEN"):
+                problems.append(name)
     print(f"total {time.monotonic() - started:.1f}s")
     sys.exit(1 if problems else 0)
 
