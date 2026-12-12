@@ -193,6 +193,23 @@ These are estimates from the step times above, not measurements. The pull reques
 
 `macos-x86_64` stays the longest job. Its runner is the slowest, and its cache often starts cold.
 
+### CI after the changes
+
+Pull request 79, run 48977324483 at commit `6a9beaf4`. All jobs passed. Times are in seconds.
+
+| Job | Before (run 48958436696) | Total | RE2 wrapper | UserGrammar load | Hermetic suite | Build benchmarks | Guard mutations |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `linux-x86_64` | 2085 | 662 | 104 | 76 | 283 | 160 | |
+| `macos-x86_64` | 2589 | 730 | 31 | 65 | 530 | | |
+| `linux-aarch64` | 952 | 756 | 199 | 131 | 399 | | |
+| `macos-aarch64` | 1200 | 777 | 25 | 41 | 660 | 2 | |
+| `guard mutations (linux-x86_64)` | inside `linux-x86_64` | 740 | | | | | 724 |
+
+Each job now takes 11 to 13 minutes. `macos-x86_64` dropped from 43 to 12 minutes.
+The estimates above were close for the Linux jobs. They were too high for `macos-x86_64` (18 to 24 minutes estimated) because its cache started warm in this run.
+`macos-aarch64` took 2 s to build the benchmarks. Its restored cache probably already held the benchmark binaries from an earlier run. I did not check this.
+`linux-aarch64` probably started with a cold cache. Its RE2 wrapper step took 199 s, against 17 s in the warm rerun of PR 76.
+
 ### Open questions from 2026-12-12
 
 1. A `-fno-emit-bin` compile still compiles the C and C++ sources of its module. On a cold cache, the `bbr-bench` check took 35 s and the `bbr-capture-dump` check 25 s, against 2 to 7 s for the benchmarks without C sources. Check modules without C sources would remove that cost. They need a second module graph for the benchmarks.
