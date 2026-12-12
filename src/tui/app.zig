@@ -759,10 +759,6 @@ pub fn run(ctx: RunCtx, initial: ?*Session, initial_key: presentation.OwnedRevie
     return runPresentation(ctx, initial, initial_key);
 }
 
-/// Opt-in interactive PTY check for the terminal behavior deterministic fakes
-/// cannot establish. The controlled editor validates inherited streams,
-/// canonical input, echo, and exact bytes while the handoff exercises the same
-/// suspend/restore sequence used by External Edit in the TUI.
 /// Each sentence has its own row, so a narrow terminal still shows the key to press.
 fn drawSmokePassed(win: Canvas) void {
     win.clear();
@@ -770,6 +766,10 @@ fn drawSmokePassed(win: Canvas) void {
     _ = win.printSegment(.{ .text = "Press q to verify recreated input." }, .{ .row_offset = 1 });
 }
 
+/// Opt-in interactive PTY check for the terminal behavior deterministic fakes
+/// cannot establish. The controlled editor validates inherited streams,
+/// canonical input, echo, and exact bytes while the handoff exercises the same
+/// suspend/restore sequence used by External Edit in the TUI.
 pub fn externalEditSmoke(io: std.Io, gpa: std.mem.Allocator, environment: *const std.process.Environ.Map) !void {
     var env = try environment.clone(gpa);
     defer env.deinit();

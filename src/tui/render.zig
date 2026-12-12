@@ -3140,6 +3140,22 @@ test "ReviewCards keep a Hidden Run whole and give it no cell" {
         }
         try testing.expect(found);
     }
+    // A hidden run in a narrow list or quote makes no row wider than the same text without it.
+    for ([_][2][]const u8{ .{ "- \x1b[31mab", "- ab" }, .{ "- a\x1b[31m", "- a" }, .{ "> \x1b[31mab cd", "> ab cd" } }) |pair| for (1..6) |width| {
+        var widest: [2]usize = .{ 0, 0 };
+        for (pair, &widest) |raw, *cells_max| {
+            const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
+            const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = width, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
+            for (rows) |row| {
+                if (row.part != .body) continue;
+                var cells: usize = 0;
+                for (row.segments) |segment| cells += terminal_text.width(segment.text);
+                cells_max.* = @max(cells_max.*, cells);
+            }
+        }
+        errdefer std.debug.print("raw {any} width {d} widest {any}\n", .{ pair[0], width, widest });
+        try testing.expect(widest[0] <= widest[1]);
+    };
 }
 
 test "diff tabs keep the line body when frame scratch is exhausted" {
