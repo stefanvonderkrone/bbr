@@ -203,6 +203,7 @@ pub const config_source = @import("config_source.zig");
 pub const logging_config = @import("logging_config.zig");
 pub const xdg = @import("xdg.zig");
 pub const stdout = @import("stdout.zig");
+pub const terminal_text = @import("terminal_text.zig");
 
 test {
     _ = @import("diagnostics.zig");

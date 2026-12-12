@@ -18,6 +18,7 @@ const Anchor = review.Anchor;
 const CommentId = review.CommentId;
 const git_path = @import("../diff/path.zig");
 const diagnostics = @import("../diagnostics.zig");
+const terminal_text = @import("../terminal_text.zig");
 
 pub const base_url = "https://api.bitbucket.org/2.0";
 
@@ -121,7 +122,15 @@ pub const Client = struct {
                 error.OutOfMemory => return,
             };
             defer if (expanded) |text| self.allocator.free(text);
-            const message: []const u8 = if (expanded) |text| text else api_error.message orelse return;
+            const raw: []const u8 = if (expanded) |text| text else api_error.message orelse return;
+            // Filter before redaction. A control sequence inside a credential
+            // would hide it from the search and vanish later in the output.
+            var filtered: std.Io.Writer.Allocating = .init(self.allocator);
+            defer filtered.deinit();
+            terminal_text.writeJoinedLines(raw, &filtered.writer) catch |err| switch (err) {
+                error.WriteFailed => return,
+            };
+            const message = filtered.written();
             if (message.len == 0) return;
             var redacted: std.ArrayList(u8) = .empty;
             defer redacted.deinit(self.allocator);
