@@ -116,7 +116,8 @@ pub fn build(b: *std.Build) void {
     bench_mod.addImport("benchmark_highlight", bench_highlight_mod);
     const bench_exe = addBenchmark(b, test_step, "bbr-bench", bench_mod);
     const install_bench = b.addInstallArtifact(bench_exe, .{});
-    b.getInstallStep().dependOn(&install_bench.step);
+    // A Debug install skips the ReleaseFast benchmark. `zig build bench` and release builds install it.
+    if (optimize != .Debug) b.getInstallStep().dependOn(&install_bench.step);
     const run_bench = b.addRunArtifact(bench_exe);
     if (b.args) |args| run_bench.addArgs(args);
     const bench_step = b.step("bench", "Run deterministic ReleaseFast benchmarks");
@@ -532,10 +533,11 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(cli_test_step);
 }
 
+/// The test step gets its own Compile step. Nothing asks for its binary, so it checks the
+/// benchmark with -fno-emit-bin and skips code generation and the link.
 fn addBenchmark(b: *std.Build, test_step: *std.Build.Step, name: []const u8, root_module: *std.Build.Module) *std.Build.Step.Compile {
-    const exe = b.addExecutable(.{ .name = name, .root_module = root_module });
-    test_step.dependOn(&exe.step);
-    return exe;
+    test_step.dependOn(&b.addExecutable(.{ .name = name, .root_module = root_module }).step);
+    return b.addExecutable(.{ .name = name, .root_module = root_module });
 }
 
 const TestScript = enum { python, shell, cli, ci };
