@@ -671,7 +671,14 @@ const Writer = struct {
                 pos += 1;
                 continue;
             }
-            const measured = validMeasurement(self.options.metrics, text[pos..]);
+            var measured = validMeasurement(self.options.metrics, text[pos..]);
+            // Consecutive hidden runs become one Segment, so a row holds at most a few Segments
+            // per visible cell however many hidden runs follow its last visible cell.
+            if (measured.valid and measured.cell_width == 0) while (pos + measured.byte_len < text.len) {
+                const following = validMeasurement(self.options.metrics, text[pos + measured.byte_len ..]);
+                if (!following.valid or following.cell_width != 0) break;
+                measured.byte_len += following.byte_len;
+            };
             const display = if (measured.valid) text[pos .. pos + measured.byte_len] else "�";
             try self.addPrefix(@max(measured.cell_width, 1));
             if (self.current_width > self.prefix_width and self.current_width + measured.cell_width > self.width) {
@@ -1303,9 +1310,11 @@ test "ReviewCard projection measures a long code block in linear time" {
         const raw = try std.mem.concat(a, u8, &.{ "```\n", line, "\n```" });
         const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
         Counting.calls = 0;
-        _ = try project(a, try ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 40, .metrics = Counting.value, .collapsed_rows = 0 });
+        const rows = try project(a, try ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 40, .metrics = Counting.value, .collapsed_rows = 0 });
         errdefer std.debug.print("calls {d} for {d} bytes\n", .{ Counting.calls, line.len });
-        try testing.expect(Counting.calls <= 8 * line.len);
+        try testing.expect(Counting.calls <= 4 * line.len);
+        // Hidden runs after the last visible cell share one Segment.
+        for (rows) |row| try testing.expect(row.segments.len <= 2 * 40 + 4);
     }
 }
 
