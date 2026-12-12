@@ -131,15 +131,16 @@ pub const Client = struct {
             redact(self.allocator, &out.writer, raw, token, headers, true) catch |err| switch (err) {
                 error.OutOfMemory, error.WriteFailed => return,
             };
-            if (out.written().len == 0) return;
-            self.message = out.toOwnedSlice() catch |err| switch (err) {
+            const message = std.mem.trim(u8, out.written(), " ");
+            if (message.len == 0) return;
+            self.message = self.allocator.dupe(u8, message) catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
         }
 
         /// Write `text` with each credential replaced by `[redacted]`. With
-        /// `filter`, filter each run between two credentials and redact it
-        /// again. No pass reads a marker, so a short credential cannot match
+        /// `filter`, filter each run between two credentials, join its lines
+        /// with one space, and redact it again. No pass reads a marker, so a short credential cannot match
         /// inside one.
         fn redact(allocator: Allocator, writer: *std.Io.Writer, text: []const u8, token: []const u8, headers: []const httpc.Header, filter: bool) error{ OutOfMemory, WriteFailed }!void {
             var start: usize = 0;
@@ -163,7 +164,18 @@ pub const Client = struct {
             var filtered: std.Io.Writer.Allocating = .init(allocator);
             defer filtered.deinit();
             try terminal_text.writeBlock(run, &filtered.writer);
-            try redact(allocator, writer, filtered.written(), token, headers, false);
+            // Join the lines here, not at output, so a credential that holds
+            // a space cannot form after redaction.
+            const text = filtered.written();
+            var end: usize = 0;
+            var after_line_break = false;
+            for (text) |byte| {
+                if (byte == '\n' and after_line_break) continue;
+                after_line_break = byte == '\n';
+                text[end] = if (after_line_break) ' ' else byte;
+                end += 1;
+            }
+            try redact(allocator, writer, text[0..end], token, headers, false);
         }
 
         fn secretLen(remaining: []const u8, token: []const u8, headers: []const httpc.Header) usize {
@@ -6781,5 +6793,65 @@ test "diagnostics coordinator allocation failures keep every joined page failure
             return error.TestUnexpectedResult;
         }
         if (concurrency > 1) try testing.expect(failed_with_requests);
+    }
+}
+
+test "a rejection message never shows a credential next to, inside, or around a control sequence" {
+    const token = "WQZKWQ";
+    const basic = "ZKQWZQ";
+    const bearer = "KWZQKW";
+    const headers = [_]httpc.Header{
+        .{ .name = "authorization", .value = "Basic " ++ basic },
+        .{ .name = "proxy-authorization", .value = "Bearer " ++ bearer },
+    };
+    const credentials = [_][]const u8{ token, basic, bearer };
+    const pieces = [_][]const u8{
+        "\x1b",         "[",      "]",            "P",        "X",             "^",      "_",        "\\",   "\x07",    "\u{9c}",
+        "\u{90}",       "\u{98}", "\u{9d}",       "\u{9e}",   "\u{9f}",        "\u{9b}", "0",        ";",    "?",       " ",
+        "/",            "a",      "m",            "\n",       "\r",            "\t",     "\u{202e}", "\x7f", "\x1b[2J", "\x1b]x\x07",
+        "\x1b]x\x1b\\", "\x1bPx", "\x1bPx\x1b\\", "\u{9b}2J", "\u{9d}x\u{9c}",
+    };
+    const splitters = [_][]const u8{ "\x1b[2J", "\x1b]x\x07", "\x1b]x\x1b\\", "\x1b]x\u{9c}", "\x1bPx\x1b\\", "\x1b_x\u{9c}", "\u{9b}2J", "\u{90}x\u{9c}", "\u{9d}x\x07" };
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const random = prng.random();
+    var message: std.ArrayList(u8) = .empty;
+    defer message.deinit(testing.allocator);
+    for (0..20000) |_| {
+        message.clearRetainingCapacity();
+        // A credential split by a sequence can lose a part to an earlier
+        // unterminated string, so only the whole credential must stay hidden.
+        var split: ?[]const u8 = null;
+        const want_split = random.boolean();
+        for (0..random.uintLessThan(usize, 24)) |_| {
+            if (random.uintLessThan(u8, 4) != 0) {
+                try message.appendSlice(testing.allocator, pieces[random.uintLessThan(usize, pieces.len)]);
+                continue;
+            }
+            const credential = credentials[random.uintLessThan(usize, credentials.len)];
+            if (want_split and split == null) {
+                const cut = 1 + random.uintLessThan(usize, credential.len - 1);
+                try message.appendSlice(testing.allocator, credential[0..cut]);
+                try message.appendSlice(testing.allocator, splitters[random.uintLessThan(usize, splitters.len)]);
+                try message.appendSlice(testing.allocator, credential[cut..]);
+                split = credential;
+            } else try message.appendSlice(testing.allocator, credential);
+        }
+        const body = try std.json.Stringify.valueAlloc(testing.allocator, .{ .@"error" = .{ .message = message.items } }, .{});
+        defer testing.allocator.free(body);
+        var detail: Client.ErrorDetail = .{ .allocator = testing.allocator, .io = testing.io };
+        defer detail.deinit();
+        detail.record(error.BadRequest, body, token, &headers);
+        var buffer: [1024]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buffer);
+        if (detail.message) |stored| try terminal_text.writeJoinedLines(stored, &writer);
+        const shown = writer.buffered();
+        const leaked = if (split) |credential|
+            std.mem.indexOf(u8, shown, credential) != null
+        else
+            std.mem.indexOfAny(u8, shown, "WQZK") != null;
+        if (leaked) {
+            std.debug.print("message {any}\nshown {s}\n", .{ message.items, shown });
+            return error.TestUnexpectedResult;
+        }
     }
 }
