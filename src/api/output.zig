@@ -14,84 +14,176 @@ pub fn firstLine(text: []const u8) []const u8 {
 }
 
 /// Format a one-line field, such as a title, a branch name, or a path, for
-/// `{f}`. See `writeText` for the escapes.
+/// `{f}`. It deletes what `Text` deletes, and LF too.
 pub fn line(text: []const u8) std.fmt.Alt([]const u8, writeLine) {
     return .{ .data = text };
 }
 
 /// Format a block, such as a Comment body or a PullRequest description, for
-/// `{f}`. It keeps each LF and each CR before an LF. See `writeText`.
+/// `{f}`. It keeps LF and deletes what `Text` deletes.
 pub fn block(text: []const u8) std.fmt.Alt([]const u8, writeBlock) {
     return .{ .data = text };
 }
 
-/// Format the nonempty CR/LF-delimited lines of `text` joined with one space,
-/// for `{f}`. Each line is a one-line field.
+/// Format the nonempty lines of a block joined with one space, for `{f}`.
 pub fn joinLines(text: []const u8) std.fmt.Alt([]const u8, writeJoinedLines) {
     return .{ .data = text };
 }
 
 fn writeLine(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    try writeText(writer, text, .line);
+    var it: Text = .init(text);
+    while (it.next()) |c| if (c != '\n') try writer.printUnicodeCodepoint(c);
 }
 
 fn writeBlock(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    try writeText(writer, text, .block);
+    var it: Text = .init(text);
+    while (it.next()) |c| try writer.printUnicodeCodepoint(c);
 }
 
 fn writeJoinedLines(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    var lines = std.mem.tokenizeAny(u8, text, "\r\n");
-    var first = true;
-    while (lines.next()) |part| {
-        if (!first) try writer.writeByte(' ');
-        first = false;
-        try writeText(writer, part, .line);
+    var it: Text = .init(text);
+    var started = false;
+    var space = false;
+    while (it.next()) |c| {
+        if (c == '\n') {
+            space = started;
+            continue;
+        }
+        if (space) try writer.writeByte(' ');
+        space = false;
+        started = true;
+        try writer.printUnicodeCodepoint(c);
     }
 }
 
-const Shape = enum { line, block };
+/// The code points of text from Bitbucket that cannot drive the terminal.
+/// It follows `sanitizeTerminalText` of hunk (modem-dev/hunk) in the same
+/// order: delete 7-bit CSI, OSC, DCS, SOS, PM, and APC sequences, then C1
+/// string sequences, then C1 CSI sequences, then each other C0 control, DEL,
+/// and C1 control. TAB and LF stay. CR goes, so CRLF becomes LF. An
+/// unterminated sequence loses only its control code. Unlike hunk, it also
+/// deletes bidi controls and each byte outside valid UTF-8.
+const Text = struct {
+    src: C1Csi,
 
-/// Write text from Bitbucket so it cannot drive the terminal. TAB stays. A
-/// block keeps LF and a CR before an LF. Every other C0 control byte and DEL
-/// shows as `\xNN`. A C1 control and a bidi control show as `\uNNNN`. A
-/// byte outside valid UTF-8 shows as `\xNN`. A backslash stays, so only
-/// `--json` tells an escape from the same literal text.
-fn writeText(writer: *std.Io.Writer, text: []const u8, shape: Shape) std.Io.Writer.Error!void {
-    var i: usize = 0;
-    while (i < text.len) {
-        const byte = text[i];
-        if (byte < 0x80) {
-            const kept = byte == '\t' or (byte >= 0x20 and byte != 0x7f) or
-                (shape == .block and (byte == '\n' or (byte == '\r' and i + 1 < text.len and text[i + 1] == '\n')));
-            if (kept) try writer.writeByte(byte) else try writer.print("\\x{x:0>2}", .{byte});
-            i += 1;
-            continue;
-        }
-        const len = std.unicode.utf8ByteSequenceLength(byte) catch |err| switch (err) {
+    fn init(text: []const u8) Text {
+        return .{ .src = .{ .src = .{ .src = .{ .src = .{ .text = text } } } } };
+    }
+
+    fn next(self: *Text) ?u21 {
+        while (self.src.next()) |c| switch (c) {
+            '\t', '\n' => return c,
+            0...0x08, 0x0b...0x1f, 0x7f...0x9f, 0x202a...0x202e, 0x2066...0x2069, invalid_byte => {},
+            else => return c,
+        };
+        return null;
+    }
+};
+
+const esc = 0x1b;
+const bel = 0x07;
+const string_terminator = 0x9c;
+const invalid_byte: u21 = 0x110000;
+
+const Decoder = struct {
+    text: []const u8,
+    i: usize = 0,
+
+    fn next(self: *Decoder) ?u21 {
+        if (self.i >= self.text.len) return null;
+        const len = std.unicode.utf8ByteSequenceLength(self.text[self.i]) catch |err| switch (err) {
             error.Utf8InvalidStartByte => 0,
         };
-        const codepoint: ?u21 = if (len == 0 or i + len > text.len) null else std.unicode.utf8Decode(text[i..][0..len]) catch |err| switch (err) {
+        const codepoint: ?u21 = if (len == 0 or self.i + len > self.text.len) null else std.unicode.utf8Decode(self.text[self.i..][0..len]) catch |err| switch (err) {
             error.Utf8ExpectedContinuation,
             error.Utf8OverlongEncoding,
             error.Utf8EncodesSurrogateHalf,
             error.Utf8CodepointTooLarge,
             => null,
         };
-        if (codepoint) |cp| {
-            if (isEscaped(cp)) try writer.print("\\u{x:0>4}", .{cp}) else try writer.writeAll(text[i..][0..len]);
-            i += len;
-        } else {
-            try writer.print("\\x{x:0>2}", .{byte});
-            i += 1;
+        self.i += if (codepoint != null) len else 1;
+        return codepoint orelse invalid_byte;
+    }
+};
+
+const SevenBit = struct {
+    src: Decoder,
+    no_bel_or_st: bool = false,
+    no_st: bool = false,
+
+    fn next(self: *SevenBit) ?u21 {
+        while (self.src.next()) |c| {
+            if (c != esc) return c;
+            var look = self.src;
+            const matched = switch (look.next() orelse return c) {
+                ']' => skipString(Decoder, &look, true, &self.no_bel_or_st),
+                'P', 'X', '^', '_' => skipString(Decoder, &look, false, &self.no_st),
+                '[' => skipCsi(Decoder, &look),
+                else => false,
+            };
+            if (!matched) return c;
+            self.src = look;
+        }
+        return null;
+    }
+};
+
+const C1Strings = struct {
+    src: SevenBit,
+    no_bel_or_st: bool = false,
+
+    fn next(self: *C1Strings) ?u21 {
+        while (self.src.next()) |c| {
+            switch (c) {
+                0x90, 0x98, 0x9d, 0x9e, 0x9f => {},
+                else => return c,
+            }
+            var look = self.src;
+            if (!skipString(SevenBit, &look, true, &self.no_bel_or_st)) return c;
+            self.src = look;
+        }
+        return null;
+    }
+};
+
+const C1Csi = struct {
+    src: C1Strings,
+
+    fn next(self: *C1Csi) ?u21 {
+        while (self.src.next()) |c| {
+            if (c != 0x9b) return c;
+            var look = self.src;
+            if (!skipCsi(C1Strings, &look)) return c;
+            self.src = look;
+        }
+        return null;
+    }
+};
+
+/// Move `src` past the first string terminator, as hunk's lazy match does.
+/// Once a scan reaches the end, no later start can find a terminator, so
+/// `unterminated` keeps each scan linear.
+fn skipString(comptime Source: type, src: *Source, with_bel: bool, unterminated: *bool) bool {
+    if (unterminated.*) return false;
+    while (src.next()) |c| {
+        if (c == string_terminator or (with_bel and c == bel)) return true;
+        if (c == esc) {
+            var look = src.*;
+            if (look.next() == '\\') {
+                src.* = look;
+                return true;
+            }
         }
     }
+    unterminated.* = true;
+    return false;
 }
 
-fn isEscaped(codepoint: u21) bool {
-    return switch (codepoint) {
-        0x80...0x9f, 0x202a...0x202e, 0x2066...0x2069 => true,
-        else => false,
-    };
+fn skipCsi(comptime Source: type, src: *Source) bool {
+    var c = src.next() orelse return false;
+    while (c >= 0x30 and c <= 0x3f) c = src.next() orelse return false;
+    while (c >= 0x20 and c <= 0x2f) c = src.next() orelse return false;
+    return c >= 0x40 and c <= 0x7e;
 }
 
 /// Print a value as JSON to stdout. `init.io` drives the writer.
@@ -203,17 +295,23 @@ test "firstLine stops at the first CR or LF" {
     }
 }
 
-test "text formatter escapes control bytes by shape and keeps other text" {
+test "text formatter deletes control sequences and control bytes by shape" {
     for ([_]struct { text: []const u8, line: []const u8, block: []const u8 }{
         .{ .text = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b", .line = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b", .block = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b" },
         .{ .text = "a\tb", .line = "a\tb", .block = "a\tb" },
-        .{ .text = "\x1b[2J\x00\x07\x7f", .line = "\\x1b[2J\\x00\\x07\\x7f", .block = "\\x1b[2J\\x00\\x07\\x7f" },
-        .{ .text = "a\nb", .line = "a\\x0ab", .block = "a\nb" },
-        .{ .text = "a\r\nb", .line = "a\\x0d\\x0ab", .block = "a\r\nb" },
-        .{ .text = "a\rb\r", .line = "a\\x0db\\x0d", .block = "a\\x0db\\x0d" },
-        .{ .text = "x\u{9b}2J\u{80}\u{85}\u{9f}", .line = "x\\u009b2J\\u0080\\u0085\\u009f", .block = "x\\u009b2J\\u0080\\u0085\\u009f" },
-        .{ .text = "\u{2029}\u{202a}\u{202e}\u{202f}\u{2065}\u{2066}\u{2069}\u{206a}", .line = "\u{2029}\\u202a\\u202e\u{202f}\u{2065}\\u2066\\u2069\u{206a}", .block = "\u{2029}\\u202a\\u202e\u{202f}\u{2065}\\u2066\\u2069\u{206a}" },
-        .{ .text = "cut\xe2\x80 \x9b", .line = "cut\\xe2\\x80 \\x9b", .block = "cut\\xe2\\x80 \\x9b" },
+        .{ .text = "a\x1b[2Jb\x1b[?25;1 qc", .line = "abc", .block = "abc" },
+        .{ .text = "a\x1b]52;c;SGVsbG8=\x07b\x1b]8;;u\x1b\\c\x1b]x\u{9c}d", .line = "abcd", .block = "abcd" },
+        .{ .text = "a\x1bPq\x07x\x1b\\b\x1bXs\u{9c}c\x1b^p\x1b\\d\x1b_a\x1b\\e", .line = "abcde", .block = "abcde" },
+        .{ .text = "a\u{9d}52;c\x07b\u{90}p\u{9c}c\u{98}s\x1b\\d\u{9e}p\x07e\u{9f}a\x07f", .line = "abcdef", .block = "abcdef" },
+        .{ .text = "a\u{9b}2Jb\u{9b}?25lc", .line = "abc", .block = "abc" },
+        .{ .text = "\u{90}a\x1b]b\x07\\c\u{9d}x\x1b]y\x07z", .line = "a\\cxz", .block = "a\\cxz" },
+        .{ .text = "a\x1b]title\nb", .line = "a]titleb", .block = "a]title\nb" },
+        .{ .text = "a\x1bPno end\u{9d}x\x1b[\u{e9}", .line = "aPno endx[\u{e9}", .block = "aPno endx[\u{e9}" },
+        .{ .text = "\x00\x07\x08\x0b\x0c\x7f\u{80}\u{85}x\x1b", .line = "x", .block = "x" },
+        .{ .text = "a\nb", .line = "ab", .block = "a\nb" },
+        .{ .text = "a\r\nb\rc\r", .line = "abc", .block = "a\nbc" },
+        .{ .text = "\u{2029}\u{202a}\u{202e}\u{202f}\u{2065}\u{2066}\u{2069}\u{206a}", .line = "\u{2029}\u{202f}\u{2065}\u{206a}", .block = "\u{2029}\u{202f}\u{2065}\u{206a}" },
+        .{ .text = "cut\xe2\x80 \x9b\xc0\xaf", .line = "cut ", .block = "cut " },
     }) |case| {
         var buf: [128]u8 = undefined;
         var writer = std.Io.Writer.fixed(&buf);
@@ -225,9 +323,9 @@ test "text formatter escapes control bytes by shape and keeps other text" {
     }
 }
 
-test "joinLines joins nonempty lines with one space and escapes each line" {
+test "joinLines joins nonempty lines with one space after it deletes controls" {
     var buf: [128]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buf);
-    try writer.print("{f}", .{joinLines("\r\na\tb\r\rc\n\x1b\u{202e}\n")});
-    try std.testing.expectEqualStrings("a\tb c \\x1b\\u202e", writer.buffered());
+    try writer.print("{f}", .{joinLines("\r\na\tb\r\n\nc\x1b[2J\rd\n\x1b\u{202e}\n\x1b]t\ne")});
+    try std.testing.expectEqualStrings("a\tb cd ]t e", writer.buffered());
 }

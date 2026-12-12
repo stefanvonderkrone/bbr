@@ -1668,32 +1668,32 @@ test "get-pull-request-snapshot --since prints every line of each Task in the re
     );
 }
 
-test "get-pull-request-snapshot text output shows control bytes as escapes" {
+test "get-pull-request-snapshot text output deletes control sequences" {
     const responses = [_]bbr.http.Canned{
         .{ .body =
-        \\{"id":42,"title":"Title","state":"OPEN\u001b\u202e\n","author":{"display_name":"Author","uuid":"{author}"},"source":{"branch":{"name":"feature"},"commit":{"hash":"source\u001b\u202e\n"}},"destination":{"branch":{"name":"main"},"commit":{"hash":"base"}},"participants":[{"user":{"uuid":"reviewer\u001b\u202e\n"},"approved":true}]}
+        \\{"id":42,"title":"Title","state":"OPEN\u001b[2J\u202e\n","author":{"display_name":"Author","uuid":"{author}"},"source":{"branch":{"name":"feature"},"commit":{"hash":"source\u001b[2J\u202e\n"}},"destination":{"branch":{"name":"main"},"commit":{"hash":"base"}},"participants":[{"user":{"uuid":"reviewer\u001b[2J\u202e\n"},"approved":true}]}
         },
         .{ .body =
-        \\{"values":[{"id":7,"user":{"display_name":"author\u001b\u202e\n"},"inline":{"path":"path\u001b\u202e\n","to":8},"content":{"raw":"body\u001b\rlone\nnext"}}]}
+        \\{"values":[{"id":7,"user":{"display_name":"author\u001b[2J\u202e\n"},"inline":{"path":"path\u001b[2J\u202e\n","to":8},"content":{"raw":"body\u001b[2J\rlone\nnext"}}]}
         },
         .{ .body =
-        \\{"values":[{"id":3,"state":"UNRESOLVED","content":{"raw":"task\u001b\rlone\nnext"}}]}
+        \\{"values":[{"id":3,"state":"UNRESOLVED","content":{"raw":"task\u001b[2J\rlone\nnext"}}]}
         },
     };
     var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
     var output: TestOutput = .{};
     defer output.context.deinit();
-    try run(output.init(), testClient(&fake), output.lookup(), &.{"--pull-request=sample\x1b\u{202e}\n/42"}, false);
+    try run(output.init(), testClient(&fake), output.lookup(), &.{"--pull-request=sample\x1b[2J\u{202e}\n/42"}, false);
     try std.testing.expectEqualStrings(
-        "sample\\x1b\\u202e\\x0a/42 [OPEN\\x1b\\u202e\\x0a] source source\\x1b\\u202e\\x0a\n" ++
-            "verdict reviewer\\x1b\\u202e\\x0a approved\n" ++
-            "#7 author\\x1b\\u202e\\x0a [path\\x1b\\u202e\\x0a:new:8 current]\n  body\\x1b\\x0dlone\n  next\n" ++
-            "task #3 [unresolved]\n  task\\x1b\\x0dlone\n  next\nok: 1 pull request(s)\n",
+        "sample/42 [OPEN] source source\n" ++
+            "verdict reviewer approved\n" ++
+            "#7 author [path:new:8 current]\n  bodylone\n  next\n" ++
+            "task #3 [unresolved]\n  tasklone\n  next\nok: 1 pull request(s)\n",
         output.bytes(),
     );
 }
 
-test "get-pull-request-snapshot --since text output escapes saved Comment authors and Task lines" {
+test "get-pull-request-snapshot --since text output deletes control sequences in saved Comment authors and Task lines" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const path = try tmpPath(tmp, "snapshot.json");
@@ -1701,15 +1701,15 @@ test "get-pull-request-snapshot --since text output escapes saved Comment author
     const saved =
         \\{"format_version":1,"workspace":"test-workspace","pull_requests":[{"repository":"sample","id":42,
         \\"details":{"complete":{"state":"OPEN","source_commit":"abc123","destination_commit":"base","reviewer_verdicts":[]}},
-        \\"threads":{"complete":[{"state":"unresolved","root":{"id":7,"author":"saved\u001b\u202e\n","body":"old"},"replies":[]}]},
-        \\"tasks":{"complete":[{"id":1,"state":"unresolved","content":"deleted\u001b\rlone\nnext","creator_uuid":""},{"id":2,"state":"unresolved","content":"old\u001b\rlone\nnext","creator_uuid":""}]}}]}
+        \\"threads":{"complete":[{"state":"unresolved","root":{"id":7,"author":"saved\u001b[2J\u202e\n","body":"old"},"replies":[]}]},
+        \\"tasks":{"complete":[{"id":1,"state":"unresolved","content":"deleted\u001b[2J\rlone\nnext","creator_uuid":""},{"id":2,"state":"unresolved","content":"old\u001b[2J\rlone\nnext","creator_uuid":""}]}}]}
     ;
     try out.writeFile(std.testing.io, saved, path);
     const responses = [_]bbr.http.Canned{
         .{ .body = testPullRequest("42", "abc123", "[]") },
         .{ .body = empty_page },
         .{ .body =
-        \\{"values":[{"id":2,"state":"RESOLVED","content":{"raw":"new\u001b\rlone\nnext"}},{"id":3,"state":"UNRESOLVED","content":{"raw":"added\u001b\rlone\nnext"}}]}
+        \\{"values":[{"id":2,"state":"RESOLVED","content":{"raw":"new\u001b[2J\rlone\nnext"}},{"id":3,"state":"UNRESOLVED","content":{"raw":"added\u001b[2J\rlone\nnext"}}]}
         },
     };
     var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
@@ -1717,10 +1717,10 @@ test "get-pull-request-snapshot --since text output escapes saved Comment author
     defer output.context.deinit();
     try run(output.init(), testClient(&fake), output.lookup(), &.{ "--since", path }, false);
     try std.testing.expectEqualStrings(
-        "sample/42\ndeleted #7 saved\\x1b\\u202e\\x0a\n" ++
-            "new task #3 [unresolved]\n  added\\x1b\\x0dlone\n  next\n" ++
-            "deleted task #1 [unresolved]\n  deleted\\x1b\\x0dlone\n  next\n" ++
-            "changed task #2 [unresolved] -> [resolved]\n  - old\\x1b\\x0dlone\n  - next\n  + new\\x1b\\x0dlone\n  + next\n" ++
+        "sample/42\ndeleted #7 saved\n" ++
+            "new task #3 [unresolved]\n  addedlone\n  next\n" ++
+            "deleted task #1 [unresolved]\n  deletedlone\n  next\n" ++
+            "changed task #2 [unresolved] -> [resolved]\n  - oldlone\n  - next\n  + newlone\n  + next\n" ++
             "ok: 1 pull request(s), 1 with changes\n",
         output.bytes(),
     );
