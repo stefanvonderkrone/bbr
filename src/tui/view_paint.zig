@@ -4,12 +4,14 @@
 
 const std = @import("std");
 const vaxis = @import("vaxis");
+const terminal_text = @import("terminal_text.zig");
+const Canvas = terminal_text.Canvas;
 const view = @import("view.zig");
 const Theme = @import("theme.zig").Theme;
 
 /// Walk the layout `tree` over all of `win`, paint the decoration of every
 /// View in tree order, and return the rects of its Slots.
-pub fn paint(comptime Slot: type, comptime tree: anytype, params: anytype, win: vaxis.Window, theme: Theme) view.Rects(Slot) {
+pub fn paint(comptime Slot: type, comptime tree: anytype, params: anytype, win: Canvas, theme: Theme) view.Rects(Slot) {
     var painter: Painter(Slot) = .{ .win = win, .theme = theme };
     tree(params, .{ .width = win.width, .height = win.height }, &painter);
     return painter.solver.finish();
@@ -19,7 +21,7 @@ fn Painter(comptime Slot: type) type {
     return struct {
         const Self = @This();
 
-        win: vaxis.Window,
+        win: Canvas,
         theme: Theme,
         solver: view.Solver(Slot) = .{},
 
@@ -41,16 +43,16 @@ pub fn strokeStyle(theme: Theme, stroke: view.Stroke) vaxis.Style {
     };
 }
 
-fn fillRect(win: vaxis.Window, rect: view.Rect, style: vaxis.Style) void {
+fn fillRect(win: Canvas, rect: view.Rect, style: vaxis.Style) void {
     for (rect.y..rect.y +| rect.height) |row| for (rect.x..rect.x +| rect.width) |col|
         win.writeCell(@intCast(col), @intCast(row), .{ .char = .{ .grapheme = " ", .width = 1 }, .style = style });
 }
 
-fn writeGlyph(win: vaxis.Window, col: usize, row: usize, grapheme: []const u8, style: vaxis.Style) void {
+fn writeGlyph(win: Canvas, col: usize, row: usize, grapheme: []const u8, style: vaxis.Style) void {
     win.writeCell(@intCast(col), @intCast(row), .{ .char = .{ .grapheme = grapheme, .width = 1 }, .style = style });
 }
 
-fn drawBorder(win: vaxis.Window, rect: view.Rect, style: vaxis.Style) void {
+fn drawBorder(win: Canvas, rect: view.Rect, style: vaxis.Style) void {
     if (rect.isEmpty()) return;
     const corners = [4][]const u8{ "╭", "╮", "╰", "╯" };
     const left: usize = rect.x;
@@ -68,7 +70,7 @@ fn drawBorder(win: vaxis.Window, rect: view.Rect, style: vaxis.Style) void {
 }
 
 /// A rule runs along the long side of its rect and joins the lines at both ends.
-fn drawRule(win: vaxis.Window, rect: view.Rect, style: vaxis.Style) void {
+fn drawRule(win: Canvas, rect: view.Rect, style: vaxis.Style) void {
     if (rect.isEmpty()) return;
     if (rect.width >= rect.height) {
         for (rect.x..rect.x + rect.width) |col| writeGlyph(win, col, rect.y, "─", style);
@@ -81,7 +83,7 @@ fn drawRule(win: vaxis.Window, rect: view.Rect, style: vaxis.Style) void {
     }
 }
 
-fn drawTitle(win: vaxis.Window, node: anytype, placed: view.Placed, title: view.Title) void {
+fn drawTitle(win: Canvas, node: anytype, placed: view.Placed, title: view.Title) void {
     if (title.text.len == 0) return;
     const line: struct { row: u32, start: u32, width: u32 } = if (node.border != null) .{
         .row = if (title.edge == .top) placed.border.y else @as(u32, placed.border.y) + placed.border.height -| 1,
@@ -98,7 +100,7 @@ fn drawTitle(win: vaxis.Window, node: anytype, placed: view.Placed, title: view.
     };
     if (line.row >= win.height or line.width == 0) return;
     const end = @min(line.start + line.width, win.width);
-    const text_width: u32 = @as(u32, @intCast(vaxis.gwidth.gwidth(title.text, .unicode))) + 2;
+    const text_width: u32 = @as(u32, @intCast(terminal_text.width(title.text))) + 2;
     const margin = 2 * @as(u32, title.inset);
     const col: u32 = switch (title.@"align") {
         .start => line.start + title.inset,
@@ -114,17 +116,17 @@ fn drawTitle(win: vaxis.Window, node: anytype, placed: view.Placed, title: view.
 /// Paint a Title into a border row with one blank cell on each side, so the
 /// text never touches the line. Text that does not fit is cut inside the
 /// blank cells, which stay within `rect`.
-pub fn titleText(win: vaxis.Window, rect: view.Rect, text: []const u8, style: vaxis.Style) void {
+pub fn titleText(win: Canvas, rect: view.Rect, text: []const u8, style: vaxis.Style) void {
     if (rect.width < 3 or rect.height == 0) return;
-    const width: u16 = @intCast(@min(vaxis.gwidth.gwidth(text, .unicode), rect.width - 2));
+    const width: u16 = @intCast(@min(terminal_text.width(text), rect.width - 2));
     const span: view.Rect = .{ .x = rect.x + 1, .y = rect.y, .width = width, .height = 1 };
-    _ = win.child(.{ .x_off = span.x, .y_off = span.y, .width = span.width, .height = 1 }).printSegment(.{ .text = text, .style = style }, .{ .wrap = .none });
+    _ = win.child(.{ .x_off = span.x, .y_off = span.y, .width = span.width, .height = 1 }).printSegment(.{ .text = text, .style = style }, .{});
     titleGaps(win, span, style);
 }
 
 /// Blank the cell before and after a Title span that its owner painted, such
 /// as the DiffPane's Selected Version control.
-pub fn titleGaps(win: vaxis.Window, span: view.Rect, style: vaxis.Style) void {
+pub fn titleGaps(win: Canvas, span: view.Rect, style: vaxis.Style) void {
     if (span.x > 0) writeGlyph(win, span.x - 1, span.y, " ", style);
     writeGlyph(win, span.x +| span.width, span.y, " ", style);
 }
@@ -142,7 +144,7 @@ pub const CardEdge = union(enum) {
 
 /// Paint the `edge` of a ReviewCard whose borders sit in columns `left` and
 /// `right` of `row`. The Title gets one blank cell on each side.
-pub fn cardEdge(win: vaxis.Window, row: u16, left: usize, right: usize, edge: CardEdge, border: vaxis.Style, title: vaxis.Style) void {
+pub fn cardEdge(win: Canvas, row: u16, left: usize, right: usize, edge: CardEdge, border: vaxis.Style, title: vaxis.Style) void {
     if (right <= left) return;
     switch (edge) {
         .side => {
@@ -156,18 +158,18 @@ pub fn cardEdge(win: vaxis.Window, row: u16, left: usize, right: usize, edge: Ca
         .bottom => |text| {
             cardRule(win, row, left, right, "╰", "╯", border);
             if (text.len == 0) return;
-            const x = @max(left + 2, (right - 1) -| (vaxis.gwidth.gwidth(text, .unicode) + 2));
+            const x = @max(left + 2, (right - 1) -| (terminal_text.width(text) + 2));
             titleText(win, .{ .x = @intCast(x), .y = row, .width = @intCast((right - 1) -| x), .height = 1 }, text, title);
         },
     }
 }
 
-fn cardRule(win: vaxis.Window, row: u16, left: usize, right: usize, start: []const u8, end: []const u8, style: vaxis.Style) void {
+fn cardRule(win: Canvas, row: u16, left: usize, right: usize, start: []const u8, end: []const u8, style: vaxis.Style) void {
     for (left..right + 1) |col| writeGlyph(win, col, row, if (col == left) start else if (col == right) end else "─", style);
 }
 
 /// A horizontal rule with a Title at the same inset as a ReviewCard header.
-pub fn titledRule(win: vaxis.Window, row: u16, left: usize, right: usize, text: []const u8, style: vaxis.Style) void {
+pub fn titledRule(win: Canvas, row: u16, left: usize, right: usize, text: []const u8, style: vaxis.Style) void {
     if (right <= left) return;
     cardRule(win, row, left, right, "─", "─", style);
     titleText(win, .{ .x = @intCast(left + 2), .y = row, .width = @intCast((right - left) -| 3), .height = 1 }, text, style);
@@ -175,7 +177,7 @@ pub fn titledRule(win: vaxis.Window, row: u16, left: usize, right: usize, text: 
 
 /// The line that runs past one row down to a later sibling card. It paints
 /// `│` only in a blank cell, so it never covers a border or text.
-pub fn rail(win: vaxis.Window, col: usize, row: u16, style: vaxis.Style) void {
+pub fn rail(win: Canvas, col: usize, row: u16, style: vaxis.Style) void {
     if (col >= win.width or row >= win.height) return;
     const cell = win.readCell(@intCast(col), row) orelse return;
     if (!std.mem.eql(u8, cell.char.grapheme, " ")) return;
@@ -184,18 +186,18 @@ pub fn rail(win: vaxis.Window, col: usize, row: u16, style: vaxis.Style) void {
 
 /// The piece of an Anchor Indicator in column 0 of a row above the root card:
 /// `╭` on the top anchored Diff Line and `│` on every row below it.
-pub fn anchorIndicator(win: vaxis.Window, row: u16, top: bool, style: vaxis.Style) void {
+pub fn anchorIndicator(win: Canvas, row: u16, top: bool, style: vaxis.Style) void {
     writeGlyph(win, 0, row, if (top) "╭" else "│", style);
 }
 
 /// The end of an Anchor Indicator on the root card's top border row: `╰` in
 /// column 0, which joins the card's top-left corner in column 1.
-pub fn anchorCorner(win: vaxis.Window, row: u16, style: vaxis.Style) void {
+pub fn anchorCorner(win: Canvas, row: u16, style: vaxis.Style) void {
     writeGlyph(win, 0, row, "╰", style);
     join(win, 1, row, .{ .left = true });
 }
 
-fn drawScrollbar(win: vaxis.Window, track: view.Rect, bar: view.Scrollbar, style: vaxis.Style) void {
+fn drawScrollbar(win: Canvas, track: view.Rect, bar: view.Scrollbar, style: vaxis.Style) void {
     const extent = if (bar.axis == .vertical) track.height else track.width;
     const range = view.thumb(extent, bar.total, bar.offset) orelse return;
     const grapheme: []const u8 = switch (bar.axis) {
@@ -251,7 +253,7 @@ fn glyphOf(arms: Arms) []const u8 {
 /// Add `arms` to the line glyph at one cell. A changed cell takes `style`, or
 /// keeps its own when `style` is null. A cell that holds no line glyph, such
 /// as a scroll bar thumb or text, does not change.
-pub fn join(win: vaxis.Window, col: usize, row: usize, arms: Arms) void {
+pub fn join(win: Canvas, col: usize, row: usize, arms: Arms) void {
     if (col >= win.width or row >= win.height) return;
     const cell = win.readCell(@intCast(col), @intCast(row)) orelse return;
     const have = armsOf(cell.char.grapheme) orelse return;
@@ -262,11 +264,11 @@ pub fn join(win: vaxis.Window, col: usize, row: usize, arms: Arms) void {
 
 const testing = std.testing;
 
-fn headless(screen: *vaxis.Screen) vaxis.Window {
-    return .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = screen };
+fn headless(screen: *vaxis.Screen) Canvas {
+    return Canvas.init(.{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = screen });
 }
 
-fn rowText(win: vaxis.Window, row: u16, buffer: []u8) []const u8 {
+fn rowText(win: Canvas, row: u16, buffer: []u8) []const u8 {
     var len: usize = 0;
     for (0..win.width) |col| {
         const grapheme = win.readCell(@intCast(col), row).?.char.grapheme;
