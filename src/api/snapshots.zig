@@ -1686,7 +1686,7 @@ test "get-pull-request-snapshot text output deletes control sequences" {
     );
 }
 
-test "get-pull-request-snapshot text output deletes a sequence that crosses a line break" {
+test "terminal text: get-pull-request-snapshot text output deletes a sequence that crosses a line break" {
     const responses = [_]bbr.http.Canned{
         .{ .body = testPullRequest("42", "abc123", "[]") },
         .{ .body =

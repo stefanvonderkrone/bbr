@@ -136,7 +136,7 @@ test "JSON file creation failure emits no success result" {
     try std.testing.expectEqual(@as(usize, 0), writer.buffered().len);
 }
 
-test "firstLine stops at the first LF after it filters the whole text" {
+test "terminal text: firstLine stops at the first LF after it filters the whole text" {
     for ([_]struct { text: []const u8, expected: []const u8 }{
         .{ .text = "", .expected = "" },
         .{ .text = "one line", .expected = "one line" },
@@ -153,7 +153,7 @@ test "firstLine stops at the first LF after it filters the whole text" {
     }
 }
 
-test "text formatter deletes control sequences and control bytes by shape" {
+test "terminal text: text formatter deletes control sequences and control bytes by shape" {
     for ([_]struct { text: []const u8, line: []const u8, block: []const u8 }{
         .{ .text = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b", .line = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b", .block = "plain caf\u{e9} \u{a0}\u{20ac} \\x1b" },
         .{ .text = "a\tb", .line = "a\tb", .block = "a\tb" },
@@ -181,7 +181,7 @@ test "text formatter deletes control sequences and control bytes by shape" {
     }
 }
 
-test "joinLines joins nonempty lines with one space after it deletes controls" {
+test "terminal text: joinLines joins nonempty lines with one space after it deletes controls" {
     var buf: [128]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buf);
     try writer.print("{f}", .{joinLines("\r\na\tb\r\n\nc\x1b[2J\rd\n\x1b\u{202e}\n\x1b]t\ne")});

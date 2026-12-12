@@ -6837,7 +6837,7 @@ test "diagnostics coordinator allocation failures keep every joined page failure
     }
 }
 
-test "a rejection message never shows a credential next to, inside, or around a control sequence" {
+test "terminal text: a rejection message never shows a credential next to, inside, or around a control sequence" {
     const token = "WQZKWQ";
     const basic = "ZKQWZQ";
     const bearer = "KWZQKW";

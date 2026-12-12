@@ -1174,7 +1174,7 @@ test "AdjacentPullRequest errors name the branch or Workspace and show explicit 
     );
 }
 
-test "Bitbucket rejection messages survive response cleanup and stay on stderr" {
+test "terminal text: Bitbucket rejection messages survive response cleanup and stay on stderr" {
     var test_lookup: TestLookup = .{};
     defer test_lookup.deinit();
     const a = std.testing.allocator;
@@ -2358,13 +2358,13 @@ test "check-blob text output deletes control sequences" {
     }, "ok: path size=3\n");
 }
 
-test "list-comments text output deletes a sequence that crosses a line break" {
+test "terminal text: list-comments text output deletes a sequence that crosses a line break" {
     try expectTextOutput("list-comments", &.{ "--repository=sample", "--pull-request-id=42", "--no-head" }, &.{.{ .body =
         \\{"values":[{"id":7,"user":{"display_name":"Ada"},"content":{"raw":"before\u001b]52;c;payload\nafter\u0007visible\nnext"}}]}
     }}, "#7 Ada [review current]\n  beforevisible\n  next\nok: 1 comment(s)\n");
 }
 
-test "list-commits text output deletes a sequence that crosses a line break" {
+test "terminal text: list-commits text output deletes a sequence that crosses a line break" {
     try expectTextOutput("list-commits", &.{ "--repository=sample", "--revision=main" }, &.{.{ .body =
         \\{"values":[{"hash":"abc123","author":{"raw":"Ada"},"message":"before\u001b]title\nhidden\u0007after\nsecond"}]}
     }}, "abc123 Ada beforeafter\nok: 1 commit(s)\n");

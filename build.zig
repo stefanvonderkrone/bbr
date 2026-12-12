@@ -380,6 +380,12 @@ pub fn build(b: *std.Build) void {
         builtin_grammar_step.dependOn(&b.addRunArtifact(builtin_grammar_tests).step);
     }
 
+    const terminal_text_step = b.step("test-terminal-text", "Run terminal text filter and rejection redaction tests");
+    for ([_]*std.Build.Module{ mod, exe.root_module }) |root_module| {
+        const terminal_text_tests = b.addTest(.{ .name = "terminal-text-tests", .root_module = root_module, .filters = &.{"terminal text:"} });
+        terminal_text_step.dependOn(&b.addRunArtifact(terminal_text_tests).step);
+    }
+
     const container_tests = b.addTest(.{
         .name = "container-tests",
         .root_module = exe.root_module,
