@@ -1,0 +1,9 @@
+.{
+    .repository = "https://github.com/jacobsandlund/uucode",
+    .commit = "2826a37a4562284fdacd8fa029d49509cc9bffcd",
+    .package_hash = "uucode-0.2.0-ZZjBPlK5VADj7fdoq7G8LIHzD5o6FSkcBXXrRWr4jnrA",
+    .files = .{
+        .{ .path = "licenses/LICENSE_Bjoern_Hoehrmann", .sha256 = "de219cece932aad5a817bf763393d8d149d378a15d2ad5320e3331eac07626dd" },
+        .{ .path = "licenses/LICENSE_unicode", .sha256 = "1eda5a3b026870c737b22e8bcd4954338612c790db688242e003f41a4fa95175" },
+    },
+}
