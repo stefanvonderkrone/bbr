@@ -46,6 +46,9 @@ One path prints a Bitbucket message to stderr:
 
 ## Acceptance criteria
 
+The 2026-12-12 decision in Triage changed the first criterion. Each test now checks that the ESC and its sequence go. The Problem and Proposal sections describe the first design, with escapes.
+
+
 - [x] One test for each path in the list checks that an ESC in the value shows as `\x1b`.
 - [x] Each test fails before the change.
 - [x] A test checks that `--json` keeps the raw value.
@@ -68,16 +71,25 @@ Triage answered the open questions:
 
 Each acceptance test also covers a lone CR in a block and a bidi control in a one-line field.
 
+On 2026-12-12 the operator replaced the escape rules. The text output is now aligned with hunk. It follows `sanitizeTerminalText` in `packages/hunk/src/lib/terminalText.ts` of modem-dev/hunk:
+
+- The formatter deletes control bytes. It does not show them as `\xNN` or `\u00NN`.
+- First it deletes whole escape sequences, in the order of hunk. These are 7-bit CSI, OSC, DCS, SOS, PM, and APC sequences, then the C1 string sequences (0x90, 0x98, 0x9D, 0x9E, 0x9F), then C1 CSI (0x9B).
+- Then it deletes each other C0 control byte, DEL, and C1 control.
+- An unterminated sequence loses only its control code, as in hunk. For example, `ESC ] title` becomes `] title`.
+- A TAB stays, in a block and in a one-line field.
+- A block keeps LF. A one-line field deletes LF.
+- CR goes everywhere, so CRLF becomes LF.
+- `list-tasks` uses the same rules.
+- `--json` stays raw.
+- A byte outside valid UTF-8 goes.
+- The one difference from hunk: the formatter also deletes bidi controls (U+202A to U+202E and U+2066 to U+2069). The operator chose to cover them on 2026-12-11. Hunk does not handle them.
+
+Ticket 08 covers the invisible marks that stay.
+
 ## Completion
 
-`src/api/output.zig` has one shared formatter. `out.line`, `out.block`, and `out.joinLines` format text for `{f}`. They share one function, `writeText`.
-
-- A TAB stays.
-- A block keeps LF and a CR before an LF. A lone CR shows as `\x0d`.
-- A one-line field shows LF as `\x0a` and CR as `\x0d`.
-- Every other C0 control byte and DEL show as `\xNN`.
-- A C1 control shows as `\u00NN`. A bidi control from U+202A to U+202E or from U+2066 to U+2069 shows as `\u202e` and so on.
-- A byte outside valid UTF-8 shows as `\xNN`. `std.json` rejects invalid UTF-8, so this is only a fallback.
+`src/api/output.zig` has one shared formatter. `out.line`, `out.block`, and `out.joinLines` format text for `{f}`. They share one iterator, `Text`. It runs the passes of hunk's `sanitizeTerminalText` in the same order. Then it drops the remaining controls by shape. The rules are in the 2026-12-12 decision in Triage. `out.joinLines` joins the nonempty lines of a block with one space.
 
 Every human text output of `bbr api` prints text from Bitbucket or from a saved snapshot through this formatter. This covers every path in the Problem list. It also covers these paths, which the search found:
 
@@ -89,18 +101,23 @@ Every human text output of `bbr api` prints text from Bitbucket or from a saved 
 
 The rule is simple. Each `{s}` value from Bitbucket, from a saved snapshot, or from a Bitbucket error message goes through `out.line` or `out.block`. A literal, `@tagName`, `@errorName`, or a number does not.
 
-`list-tasks` uses `out.joinLines`, which uses the same rules. A TAB in a Task now stays a TAB in `list-tasks`. Before, it showed as `\x09`. The Triage decision on TAB covers a one-line field too, so the test of ticket 06 now expects a TAB.
+`list-tasks` changes in two ways. A control byte goes instead of showing as `\xNN`. A lone CR goes too, so `a\rb` shows as `ab`, not `a b`.
 
 `--json` does not change. `get-blob`, `get-diff`, and `get-compare-diff` do not change.
 
 Tests:
 
 - `src/api/output.zig` checks each rule for both shapes, and the joined lines.
-- `src/api/cli.zig` has one test for each verb in the Problem list, named `VERB text output shows control bytes as escapes`. It also has `writeError text output shows Bitbucket control characters as escapes` and `get-pull-request JSON output keeps raw control characters`.
-- `src/api/snapshots.zig` has `get-pull-request-snapshot text output shows control bytes as escapes` and `get-pull-request-snapshot --since text output escapes saved Comment authors and Task lines`.
-- Each test puts an ESC in each field. A block also gets a lone CR and an LF. A one-line field also gets U+202E and an LF.
+- `src/api/cli.zig` has one test for each verb in the Problem list, except `create-pull-request`, `update-pull-request`, and `decline-pull-request`. They share `printPullRequest` with `get-pull-request`, which has a test. The tests are named `VERB text output deletes control sequences`. The file also has `writeError text output deletes Bitbucket control sequences` and `get-pull-request JSON output keeps raw control characters`.
+- `src/api/snapshots.zig` has `get-pull-request-snapshot text output deletes control sequences` and a test for the `--since` report.
+- Each verb test puts `ESC [ 2 J` in each field. A block also gets a lone CR and an LF. A one-line field also gets U+202E and an LF.
+- The `writeError` test puts a C1 CSI and U+202E in the message. `ErrorDetail.record` turns an ESC into a space before the formatter sees it.
+- No test covers the extra paths: `whoami`, `get-verdict`, `set-verdict`, the Reviewer Verdict failure, the Author warning, and the context of `writeError`.
 
-Proof that each test fails before the change: `writeText` was changed to write the text raw, as the old code did. Then `zig build test` failed 26 tests. These are the 23 new text tests, the two formatter tests, and the `list-tasks` control byte test. The JSON test passed.
+Proof:
+
+- Each write function was changed to write the text raw. Then `zig build test` failed 27 tests. These are the 23 new text tests, the two formatter tests, and the two `list-tasks` text tests. A formatter test also checks that each pass reads the result of the pass before it, as in hunk. The JSON test passed.
+- A differential check compared the formatter with hunk's `sanitizeTerminalText` and `sanitizeTerminalLine`. It used 200,000 random strings of escape introducers, terminators, controls, and other text. The bidi controls were deleted from hunk's result first. No case differed. Three changes to the formatter each made cases differ.
 
 Checks:
 
