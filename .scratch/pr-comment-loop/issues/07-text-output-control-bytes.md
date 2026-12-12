@@ -142,3 +142,13 @@ The review of PR 77 found two gaps on 2026-12-12:
 Each fix has a test that fails with the old code.
 
 `src/main.zig` still prints text from Bitbucket raw to stderr in `bbr check` and `bbr detect`. It is outside `bbr api`, so ticket 09 covers it.
+
+## Guard mutations
+
+On 2026-12-12 the operator asked for three entries in `tools/check_guard_mutations.py`. Each runs the narrow step `zig build test-terminal-text`. That step runs the tests whose names start with `terminal text:`.
+
+- `control-bytes-line-filter`: `writeLine` in `src/terminal_text.zig` writes the text raw, so `out.line` skips the filter.
+- `control-bytes-redaction-placeholder`: `ErrorDetail.record` in `src/bitbucket/client.zig` skips the placeholder step, so the filter can delete the first bytes of a credential.
+- `control-bytes-indented-block`: `out.printIndented` in `src/api/output.zig` filters each line, not the whole block, so an OSC that crosses LF prints its payload.
+
+`python3 tools/check_guard_mutations.py --only ID --jobs 1` reports `caught` for each entry. The mutations fail with a test failure, not a compile error.
