@@ -637,7 +637,8 @@ const Writer = struct {
             }
             const token_range = SourceRange{ .start = range.start + start, .end = range.start + pos };
             const token_width = measuredWidth(self.options.metrics, text[start..pos]);
-            try self.addPrefix(validMeasurement(self.options.metrics, text[start..pos]).cell_width);
+            // A word that starts with a hidden run still needs a cell for its first visible unit.
+            try self.addPrefix(@max(validMeasurement(self.options.metrics, text[start..pos]).cell_width, 1));
             if (self.current_width > self.prefix_width and self.current_width + token_width > self.width) try self.flush();
             try self.addToken(text[start..pos], token_range, marks, true);
         }
@@ -671,10 +672,10 @@ const Writer = struct {
             }
             const measured = validMeasurement(self.options.metrics, text[pos..]);
             const display = if (measured.valid) text[pos .. pos + measured.byte_len] else "�";
-            try self.addPrefix(measured.cell_width);
+            try self.addPrefix(@max(measured.cell_width, 1));
             if (self.current_width > self.prefix_width and self.current_width + measured.cell_width > self.width) {
                 try self.flush();
-                try self.addPrefix(measured.cell_width);
+                try self.addPrefix(@max(measured.cell_width, 1));
             }
             try self.append(.{
                 .text = display,
@@ -687,7 +688,9 @@ const Writer = struct {
             }, measured.cell_width);
             pos += measured.byte_len;
             code_column += measured.cell_width;
-            if (self.current_width >= self.width) try self.flush();
+            // Hidden runs at the end of the token stay on the full row instead of starting a row alone.
+            const hidden_tail = pos < text.len and measuredWidth(self.options.metrics, text[pos..]) == 0;
+            if (self.current_width >= self.width and !hidden_tail) try self.flush();
         }
     }
 
