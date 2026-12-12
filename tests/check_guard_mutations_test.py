@@ -1,5 +1,6 @@
 """The guard mutation table stays in step with the source."""
 
+import contextlib
 import importlib.util
 from pathlib import Path
 import sys
@@ -24,6 +25,15 @@ class GuardMutationSnippetsTest(unittest.TestCase):
             found = list(checker.snippet_problems(Path(temp), [mutation]))
         self.assertEqual(len(found), 1)
         self.assertIn("demo: the original snippet matches 0 times in a.zig", found[0])
+
+
+class GuardMutationSlotsTest(unittest.TestCase):
+    def test_a_second_run_gets_other_scratch_slots(self):
+        with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as first, contextlib.ExitStack() as second:
+            held = list(checker.claim_slots(Path(temp), 2, first))
+            other = list(checker.claim_slots(Path(temp), 2, second))
+        self.assertEqual([path.name for path in held], ["0", "1"])
+        self.assertEqual([path.name for path in other], ["2", "3"])
 
 
 if __name__ == "__main__":

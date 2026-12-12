@@ -114,7 +114,8 @@ pub fn build(b: *std.Build) void {
     addTreeSitter(b, bench_highlight_mod);
     addRe2(b, bench_highlight_mod, target, macos_sdk);
     bench_mod.addImport("benchmark_highlight", bench_highlight_mod);
-    const bench_exe = addBenchmark(b, test_step, "bbr-bench", bench_mod);
+    const benchmarks_step = b.step("build-benchmarks", "Compile and link every benchmark executable without running it");
+    const bench_exe = addBenchmark(b, test_step, benchmarks_step, "bbr-bench", bench_mod);
     const install_bench = b.addInstallArtifact(bench_exe, .{});
     // A Debug install skips the ReleaseFast benchmark. `zig build bench` and release builds install it.
     if (optimize != .Debug) b.getInstallStep().dependOn(&install_bench.step);
@@ -133,7 +134,7 @@ pub fn build(b: *std.Build) void {
     });
     addTreeSitter(b, capture_dump_mod);
     addRe2(b, capture_dump_mod, target, macos_sdk);
-    const capture_dump = addBenchmark(b, test_step, "bbr-capture-dump", capture_dump_mod);
+    const capture_dump = addBenchmark(b, test_step, benchmarks_step, "bbr-capture-dump", capture_dump_mod);
     const run_capture_dump = b.addRunArtifact(capture_dump);
     if (b.args) |args| run_capture_dump.addArgs(args);
     const capture_dump_step = b.step("capture-dump", "Print the bbr Capture roles of Files for a comparison with Neovim");
@@ -154,7 +155,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "file_enrichment", .module = file_enrichment_bench_mod },
         },
     });
-    const file_acquisition_bench = addBenchmark(b, test_step, "bbr-file-acquisition-bench", file_acquisition_bench_mod);
+    const file_acquisition_bench = addBenchmark(b, test_step, benchmarks_step, "bbr-file-acquisition-bench", file_acquisition_bench_mod);
     const run_file_acquisition_bench = b.addRunArtifact(file_acquisition_bench);
     if (b.args) |args| run_file_acquisition_bench.addArgs(args);
     const file_acquisition_bench_step = b.step("bench-file-acquisition", "Run the opt-in File Enrichment concurrency benchmark");
@@ -170,7 +171,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "vaxis", .module = vaxis.module("vaxis") },
         },
     });
-    const buffer_search_bench = addBenchmark(b, test_step, "bbr-buffer-search-bench", buffer_search_bench_mod);
+    const buffer_search_bench = addBenchmark(b, test_step, benchmarks_step, "bbr-buffer-search-bench", buffer_search_bench_mod);
     const buffer_search_bench_step = b.step("bench-buffer-search", "Run the deterministic large Buffer Search benchmark");
     const run_buffer_search_bench = b.addRunArtifact(buffer_search_bench);
     if (b.args) |args| run_buffer_search_bench.addArgs(args);
@@ -279,7 +280,7 @@ pub fn build(b: *std.Build) void {
         run.addFileArg(b.path(path));
         run.setCwd(b.path("."));
         run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
-        expectSuccess(run, .{ .source_tree = source_tree });
+        expectSuccess(run, source_tree);
         diagnostic_step.dependOn(&run.step);
     }
     const cli_test_step = b.step("test-cli", "Run hermetic Python CLI checks (requires python3)");
@@ -450,14 +451,14 @@ pub fn build(b: *std.Build) void {
     run_user_grammar_load_test.addArtifactArg(grammar_fixture);
     run_user_grammar_load_test.addArtifactArg(lifecycle_test);
     run_user_grammar_load_test.addArg("load-smoke");
-    expectSuccess(run_user_grammar_load_test, .{ .source_tree = source_tree });
+    expectSuccess(run_user_grammar_load_test, source_tree);
     const user_grammar_load_test_step = b.step("test-user-grammar-load", "Run the native UserGrammar fixture load smoke test");
     user_grammar_load_test_step.dependOn(&run_user_grammar_load_test.step);
     const run_lifecycle_test = b.addRunArtifact(lifecycle_test);
     run_lifecycle_test.addArtifactArg(exe);
     run_lifecycle_test.addArtifactArg(grammar_fixture);
     run_lifecycle_test.addArtifactArg(lifecycle_test);
-    expectSuccess(run_lifecycle_test, .{ .source_tree = source_tree });
+    expectSuccess(run_lifecycle_test, source_tree);
     const user_grammar_test_step = b.step("test-user-grammar", "Run the native UserGrammar load and CLI lifecycle fixture");
     user_grammar_test_step.dependOn(&run_lifecycle_test.step);
 
@@ -471,40 +472,35 @@ pub fn build(b: *std.Build) void {
 }
 
 /// The test step gets its own Compile step. Nothing asks for its binary, so it checks the
-/// benchmark with -fno-emit-bin and skips code generation and the link.
-fn addBenchmark(b: *std.Build, test_step: *std.Build.Step, name: []const u8, root_module: *std.Build.Module) *std.Build.Step.Compile {
+/// benchmark with -fno-emit-bin and skips code generation and the link. `build-benchmarks`
+/// builds the binary, so CI also catches code generation and link errors.
+fn addBenchmark(b: *std.Build, test_step: *std.Build.Step, build_step: *std.Build.Step, name: []const u8, root_module: *std.Build.Module) *std.Build.Step.Compile {
     test_step.dependOn(&b.addExecutable(.{ .name = name, .root_module = root_module }).step);
-    return b.addExecutable(.{ .name = name, .root_module = root_module });
+    const exe = b.addExecutable(.{ .name = name, .root_module = root_module });
+    _ = exe.getEmittedBin();
+    build_step.dependOn(&exe.step);
+    return exe;
 }
 
-/// What an external check reads. A check that succeeds is cached until something it reads changes.
-const CheckReads = union(enum) {
-    /// Files in the source tree only. The digest of the whole tree is a file input, so any
-    /// source change runs the check again.
-    source_tree: std.Build.LazyPath,
-    /// Also state outside the source tree, such as the Git metadata of the checkout.
-    /// The build cannot see that state, so the check runs on every build.
-    outside_source_tree,
-};
-
-/// Captures the output of `run` instead of inheriting the terminal. A Run step that inherits
-/// the terminal holds a global lock while it runs, so such steps never run in parallel.
-fn expectSuccess(run: *std.Build.Step.Run, reads: CheckReads) void {
+/// Captures the output of `run` and caches it until the source tree digest changes.
+/// A Run step that inherits the terminal holds a global lock while it runs, so such steps
+/// never run in parallel. A check that reads state the digest does not cover, such as the
+/// HEAD commit of the checkout, must not use this.
+fn expectSuccess(run: *std.Build.Step.Run, source_tree: std.Build.LazyPath) void {
     run.expectExitCode(0);
-    switch (reads) {
-        .source_tree => |digest| run.addFileInput(digest),
-        .outside_source_tree => run.has_side_effects = true,
-    }
+    run.addFileInput(source_tree);
 }
 
-/// Hashes every source file on each build. Checks that read the tree depend on the digest
+/// Hashes every source file and the tool versions on each build. Checks depend on the digest
 /// file, so a no-op build gets them from the cache.
 fn sourceTreeDigest(b: *std.Build) std.Build.LazyPath {
     const digest = b.addSystemCommand(&.{"python3"});
     digest.addFileArg(b.path("tools/source_tree_digest.py"));
     digest.addDirectoryArg(b.path("."));
     digest.has_side_effects = true;
-    return digest.addOutputFileArg("source-tree.digest");
+    const output = digest.addOutputFileArg("source-tree.digest");
+    digest.addArg(@import("builtin").zig_version_string);
+    return output;
 }
 
 /// Runs a tools/ check over the whole source tree.
@@ -513,7 +509,7 @@ fn addToolCheck(b: *std.Build, path: []const u8, facts: *std.Build.Step.InstallA
     useZigFacts(b, check, facts);
     check.addFileArg(b.path(path));
     check.addDirectoryArg(b.path("."));
-    expectSuccess(check, .{ .source_tree = source_tree });
+    expectSuccess(check, source_tree);
     return check;
 }
 
@@ -535,11 +531,6 @@ const test_support_files = [_][]const u8{
     "grammar_cli_integration.zig",
     "user_grammar_fixture.zig",
 };
-
-/// Files in tests/ that read the Git metadata of the checkout, which the source tree digest
-/// leaves out. They run on every build. The version identity test lists files through Git,
-/// but the source tree decides that list, so it is not here.
-const git_metadata_readers = [_][]const u8{"release_validation_test.sh"};
 
 /// Builds the host parser before Python reads its executable path.
 fn useZigFacts(b: *std.Build, run: *std.Build.Step.Run, install: *std.Build.Step.InstallArtifact) void {
@@ -578,10 +569,7 @@ fn addTestScripts(b: *std.Build, exe: *std.Build.Step.Compile, facts: *std.Build
         };
         run.addFileArg(b.path(path));
         run.setCwd(b.path("."));
-        const reads_git_metadata = for (git_metadata_readers) |name| {
-            if (std.mem.eql(u8, entry.name, name)) break true;
-        } else false;
-        expectSuccess(run, if (reads_git_metadata) .outside_source_tree else .{ .source_tree = source_tree });
+        expectSuccess(run, source_tree);
         if (script != .cli) {
             useZigFacts(b, run, facts);
             // A test that compiles Zig uses the compiler of this build, also when PATH has none.

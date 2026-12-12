@@ -121,7 +121,7 @@ Each row ran `zig build test` through a lock that allows two builds at once.
 | --- | --- | --- | --- |
 | Cold local cache, warm global cache | 362.7 s | | 147.2 s |
 | No-op, random seed | 364.5 s | | 70.0 s |
-| No-op, `--seed 0` | | 30.8 s (before the version test was cached) | 4.5 s |
+| No-op, `--seed 0` | | 30.8 s (before the version test was cached) | 4.5 s (before the release validation test was cached) |
 | After a comment edit in `src/diff/model.zig` | | 169.1 s | 97.7 s |
 
 | Change | Measurement | Before | After |
@@ -135,32 +135,37 @@ Each row ran `zig build test` through a lock that allows two builds at once.
 | 4. No `bbr-bench` in a Debug install | `zig build --summary all` | builds `bbr-bench` | does not build it |
 
 The no-op time with a random seed is now the exe unit test run (about 60 s, 1661 tests).
-The `--seed 0` no-op time is the release validation test (3 s), which reads the Git metadata and so runs on every build.
+The `--seed 0` no-op time was the release validation test (3 s). After the first review round it is cached too.
 
 ### Change 2 as built
 
 Every Python check, the CLI checks, the UserGrammar runs, and the two shell tests now call `expectSuccess` in `build.zig`.
 It sets `expectExitCode(0)`, so the build runner captures the output and the steps run in parallel.
 A per-script list of read files would go stale when a script changes.
-So a check that reads only the source tree gets one file input, the digest that `tools/source_tree_digest.py` writes.
-The digest covers every file except `.git`, `.zig-cache`, `zig-out`, `zig-pkg`, and `__pycache__`. It runs on every build and takes about 0.2 s.
+So each check gets one file input, the digest that `tools/source_tree_digest.py` writes on each build in about 0.2 s.
+The digest covers:
+
+- the content of every file except `.git`, `.zig-cache`, `zig-out`, `zig-pkg`, and `__pycache__`,
+- the output of `git ls-files -co --exclude-standard`, which the version identity test copies,
+- the Zig, Python, and Git versions.
+
 Any source change runs all checks again, in parallel.
-`tests/release_validation_test.sh` reads `git rev-parse HEAD` of the checkout, so it keeps side effects and runs on every build.
-The version identity test copies the files that `git ls-files -co --exclude-standard` lists. The source tree decides that list, so the test is cached with the tree.
+`tests/release_validation_test.sh` reads Git metadata only in its own fixture repositories. It passed in a copy of the tree without `.git`.
 
 Risks:
 
-- A check that starts to read Git metadata of the checkout, or a file outside the tree, must go into `git_metadata_readers` in `build.zig`. Otherwise it stays cached when only that state changes.
-- A changed `python3`, `git`, or global Git configuration does not invalidate a cached check. The environment variables are part of the key.
+- A check that starts to read state that the digest leaves out, such as the HEAD commit of the checkout, stays cached when only that state changes. Such a check must not call `expectSuccess`.
+- A changed global Git configuration does not invalidate a cached check. The environment variables are part of the key.
 - Zig prints the captured stderr of a passing step with the label `failed command:`. The unit tests already did this. The `Build Summary` line is the result.
 - `tools/check_benchmark_builds.py` is a regular-expression check on `build.zig`. The new `addBenchmark` still satisfies it.
+- The test step checks the benchmarks with `-fno-emit-bin`, so it no longer catches code generation or link errors in them. The CI jobs `linux-x86_64` and `macos-aarch64` run `zig build build-benchmarks`, one for each linker. The release workflow still links `bbr-bench` on all four targets.
 
 ### Guard mutations
 
 The Zig cache keys each C and C++ object by its source path.
 `tools/check_guard_mutations.py` created each scratch copy in a new temporary directory, so each of the 11 builds compiled SQLite, tree-sitter, RE2, and Abseil again.
 After one scratch build, 155 cache manifests named the scratch path of `vendors/`.
-Each worker now reuses one scratch path under `.zig-cache/guard-mutations/<slot>`. `--jobs` sets the number of workers (default 2).
+Each worker now reuses one scratch path under `.zig-cache/guard-mutations/<slot>`. `--jobs` sets the number of workers (default 2). A lock file for each slot keeps a second run of the tool on other slots. Each build has a 30-minute timeout.
 
 | Run (local) | Wall time | User CPU |
 | --- | --- | --- |

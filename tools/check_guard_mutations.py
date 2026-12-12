@@ -5,7 +5,8 @@ Each mutation removes or weakens one guard in a scratch copy of the tree.
 The named `zig build` step must then fail with a test failure.
 Add an entry for each guard that a ticket adds.
 Each worker reuses one scratch path under `.zig-cache/guard-mutations/`. The Zig cache keys the
-C and C++ objects by source path, so a fixed path lets each mutation reuse them.
+C and C++ objects by source path, so a fixed path lets each mutation reuse them. A lock file
+keeps a second run of the tool out of the slots that this run uses.
 All scratch builds share the `.zig-cache` of the checkout. CI runs this tool in its own job.
 Usage: check_guard_mutations.py [--only ID] [--jobs N]
 """
@@ -13,6 +14,8 @@ Usage: check_guard_mutations.py [--only ID] [--jobs N]
 import argparse
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import fcntl
 import os
 from pathlib import Path
 import queue
@@ -72,6 +75,7 @@ MUTATIONS = [
 # A fixed version keeps the build independent of Git, which the scratch copy lacks.
 VERSION = {"SOURCE_DATE_EPOCH": "0", "BBR_VERSION_COMMIT": "0" * 40, "BBR_VERSION_SEQUENCE": "0", "BBR_VERSION_DIRTY": "1"}
 SKIP = {".git", ".zig-cache", "zig-out"}
+BUILD_TIMEOUT = 1800
 
 
 def scratch_copy(root, scratch, mutation):
@@ -94,12 +98,18 @@ def scratch_copy(root, scratch, mutation):
 def run_step(scratch, cache, step):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BITBUCKET_")} | VERSION
     started = time.monotonic()
-    result = subprocess.run(["zig", "build", step, "--cache-dir", str(cache)], cwd=scratch, env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        result = subprocess.run(["zig", "build", step, "--cache-dir", str(cache)], cwd=scratch, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=BUILD_TIMEOUT)
+    except subprocess.TimeoutExpired as error:
+        output = error.output.decode(errors="replace") if isinstance(error.output, bytes) else error.output or ""
+        return None, output + f"\ntimed out after {BUILD_TIMEOUT} s", time.monotonic() - started
     return result.returncode, result.stdout, time.monotonic() - started
 
 
 def verdict(mutation, code, output):
+    if code is None:
+        return "BROKEN"
     if mutation is None:
         return "passes" if code == 0 else "BROKEN"
     if code == 0:
@@ -135,11 +145,33 @@ def main():
     # The baseline proves each step passes unmutated, so a failure under a mutation comes from the mutation.
     runs = [(None, step) for step in sorted({m.step for m in selected})] + [(m, m.step) for m in selected]
     cache = root / ".zig-cache"
-    slots = queue.Queue()
-    for slot in range(max(1, arguments.jobs)):
-        slots.put(cache / "guard-mutations" / str(slot))
     started = time.monotonic()
+    with contextlib.ExitStack() as locks:
+        slots = queue.Queue()
+        for slot in claim_slots(cache / "guard-mutations", max(1, arguments.jobs), locks):
+            slots.put(slot)
+        report(runs, slots, root, cache, problems)
+    print(f"total {time.monotonic() - started:.1f}s")
+    sys.exit(1 if problems else 0)
 
+
+def claim_slots(directory, count, locks):
+    """Locks `count` free slot paths. Another run of the tool holds its own slots."""
+    directory.mkdir(parents=True, exist_ok=True)
+    index = 0
+    while count:
+        lock = locks.enter_context(open(directory / f"{index}.lock", "w"))
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            index += 1
+            continue
+        yield directory / str(index)
+        count -= 1
+        index += 1
+
+
+def report(runs, slots, root, cache, problems):
     def run(index):
         mutation, step = runs[index]
         scratch = slots.get()
@@ -160,8 +192,6 @@ def main():
                 print(f"  `zig build {step}` does not reach the tests. Fix the entry or the tree:\n{output[-3000:]}")
             if result in ("SURVIVED", "BROKEN"):
                 problems.append(name)
-    print(f"total {time.monotonic() - started:.1f}s")
-    sys.exit(1 if problems else 0)
 
 
 if __name__ == "__main__":
