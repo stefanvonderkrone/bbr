@@ -261,13 +261,49 @@ Create one translated module each for `sqlite3.h`, `bbr_re2.h`, and `tree_sitter
 3. **`zig build test` does full benchmark builds, not compile checks.** The earlier note says that `zig build test` "compiles every benchmark executable" and that change 4 therefore does not speed it up. The cause is the `addRunArtifact` and `addInstallArtifact` calls on the same Compile steps. They force a binary (`std/Build/Step/Run.zig:267`, `std/Build/Step/InstallArtifact.zig:120`). A separate compile-only step fixes it (rank 1).
 4. **No contradiction on the backends.** The earlier note says the x86_64 runners already use the self-hosted backend and the aarch64 backend is not usable. The sources confirm both.
 
+## Measurements on 2026-12-12
+
+Branch `build-speed` applies rank 1. The measurements are in the earlier note, section "Measurements on 2026-12-12".
+In short, after a core edit each benchmark check takes 2 to 3 s instead of 9 to 21 s, and `zig build test` uses 262 s of user CPU instead of 320 s.
+A `-fno-emit-bin` compile still compiles the C and C++ sources of its module. On a cold cache, the `bbr-bench` check took 35 s and the `bbr-capture-dump` check 25 s.
+
+### Time report
+
+I ran `zig build test --time-report` once on macOS aarch64 (it forces a full rebuild of the Zig code). The C and C++ objects came from the cache.
+The biggest compile steps:
+
+| Compile step | Total | Semantic analysis | LLVM Emit |
+| --- | --- | --- | --- |
+| Exe module tests (Debug) | 54.3 s | 8.9 s | 44.5 s |
+| `bbr` (Debug) | 41.3 s | 6.7 s | 33.7 s |
+| `zig_facts` (ReleaseSafe) | 20.0 s | 0.6 s | 19.0 s |
+| A second Debug test binary (the report does not name it) | 21.4 s | 2.4 s | 18.8 s |
+| `grammar-cli-integration` (Debug) | 12.6 s | 1.7 s | 10.1 s |
+| `bbr-bench` check (ReleaseFast, no binary) | 4.2 s | 3.6 s | 0 s |
+
+LLVM Emit takes about 80% of each Debug compile. Semantic analysis is small.
+The slowest declarations in the exe module tests:
+
+| Declaration | Semantic analysis |
+| --- | --- |
+| `std.zig` `start` | 1.85 s |
+| `src/persist/sqlite_store.zig` test "M22 read steps reject invalid names lists and migration-owned SQL at comptime" | 0.95 s |
+| `src/tui/emoji.zig` `displayed` | 0.89 s |
+| `src/completion.zig` `fish_verb_lines` | 0.86 s |
+| `std/Io/Writer.zig` `print` (1179 instances) | 0.41 s with code generation |
+| `src/persist/sqlite_store.zig` `migrateSteps` | 0.26 s |
+
+No `comptime` hot spot costs more than 1 s. Removing all of them would save less than 5 s of the 54 s.
+The lever on aarch64 is LLVM Emit, which only a non-LLVM backend or fewer emitted binaries can reduce.
+
 ## Open questions
 
-1. How long do the four benchmark compiles take inside a `zig build test` after a core edit? Measure with `--summary all` before and after rank 1.
+1. Answered on 2026-12-12: 9 to 21 s each before rank 1, 2 to 3 s each after it (section "Measurements on 2026-12-12").
 2. Does `-fincremental` with `use_new_linker = false` work for the `bbr` executable on Linux x86_64 with Zig 0.16.0?
 3. Does the Rosetta 2 route (rank 4) save time overall for bbr?
 4. Does `b.run` poison the configuration cache in Zig 0.17?
-5. What does the time report show as the slowest declarations?
+5. Answered on 2026-12-12: no declaration costs more than 2 s of semantic analysis. LLVM Emit dominates (section "Time report").
+6. For the operator: Zig 0.17.1 exists. This branch does not upgrade. The operator decided on 2026-12-12 to plan it in `.scratch/zig-0-17-upgrade/issues/01-upgrade-to-zig-0-17-1.md`.
 
 ## Method
 

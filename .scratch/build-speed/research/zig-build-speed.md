@@ -8,6 +8,8 @@ Status on 2026-12-06: changes 1 to 5 are still open on `main`. Three facts chang
 - The version logic is in `build/version.zig`. The version identity script now runs 13 builds, not 15.
 - `zig build test` compiles every benchmark executable. So change 4 does not speed up `zig build test`.
 
+Status on 2026-12-12: branch `build-speed` applies changes 1, 2, 3 (as documentation), and 4. Change 5 stays research. The section "Measurements on 2026-12-12" has the new numbers. Ticket `.scratch/build-speed/issues/01-bring-ci-test-jobs-under-the-timeout.md` tracks the work.
+
 This note answers one question: how can `zig build`, `zig build test`, incremental rebuilds, and CI run faster for bbr on Zig 0.16.0?
 Each claim cites a source. The sources are the installed Zig 0.16.0 source, its release notes, a Zig issue, or a measurement in this note.
 
@@ -72,6 +74,124 @@ In each test job, the "Complete hermetic suite" step took most of the time:
 | `macos-x86_64` | 949 s | 771 s | 12 min | 1 min |
 
 The data comes from `gh run view 39118727872` and the `--summary all` output in each job log.
+
+## Measurements on 2026-12-12
+
+### CI before the changes
+
+The step times come from `gh run view <id> --json jobs`. The step breakdown comes from the `--summary all` output in each job log.
+Times are in seconds.
+
+| Run | Job | Total | RE2 wrapper | UserGrammar load | Hermetic suite | Guard mutations |
+| --- | --- | --- | --- | --- | --- | --- |
+| 48745567739 (`main`) | `linux-x86_64` | 1065 | 123 | 107 | 700 | not in CI yet |
+| 48745567739 (`main`) | `macos-x86_64` | 2044 | 429 | 205 | 1342 | |
+| 48942445766 (`main`) | `linux-x86_64` | 1872 | 124 | 104 | 703 | 813 |
+| 48942445766 (`main`) | `macos-x86_64` | 2148 | 306 | 204 | 1542 | |
+| 48951718270 (`main`) | `linux-x86_64` | 2461 | 155 | 137 | 986 | 1048 |
+| 48951718270 (`main`) | `macos-x86_64` | 1518 | 13 | 65 | 1349 | |
+| 48951718270 (`main`) | `linux-aarch64` | 1272 | 202 | 128 | 921 | |
+| 48951718270 (`main`) | `macos-aarch64` | 1501 | 219 | 136 | 1106 | |
+| 48958436696 (PR 76, rerun) | `linux-x86_64` | 2085 | 149 | 99 | 873 | 913 |
+| 48958436696 (PR 76, rerun) | `macos-x86_64` | 2589 | 412 | 241 | 1861 | |
+| 48958436696 (PR 76, rerun) | `linux-aarch64` | 952 | 17 | 35 | 874 | |
+| 48958436696 (PR 76, rerun) | `macos-aarch64` | 1200 | 27 | 44 | 1060 | |
+
+Inside the hermetic suite of run 48958436696:
+
+| Job | `version_identity_test.sh` | 66 Python checks, one at a time | Benchmark compiles (ReleaseFast) | Exe test compile | Exe test run |
+| --- | --- | --- | --- | --- | --- |
+| `linux-x86_64` | 360 s | 243 s | 60 to 120 s each | 60 s | 60 s |
+| `macos-x86_64` | 1260 s | 535 s | 60 to 360 s each | 360 s | 180 s |
+
+The guard mutation check took 913 to 1048 s. Each of its 11 builds took 244 to 525 s, because each scratch copy compiled all C and C++ sources again (see "Guard mutations" below).
+
+The CI cache did not help most runs.
+`step-security/setup-zig` clears the cache when it passes `cache-size-limit` (2048 MiB).
+The guard mutation builds grew the `linux-x86_64` cache to 7.3 GB, so the next run restored an empty cache.
+`macos-x86_64` reached 2.4 GB in run 48951718270 and `linux-aarch64` 2.3 GB in run 48958436696, so their next runs also start cold.
+A cold cache costs about 100 to 400 s in the RE2 wrapper step alone, because that step compiles the C and C++ sources first.
+
+### Local before and after
+
+Machine: Apple M5 Pro, 18 cores. Other agents used the same machine during the runs, with load averages of 2 to 13. So treat the numbers as approximate.
+Each row ran `zig build test` through a lock that allows two builds at once.
+
+| Run | `main` (808b633b) | After change 1 and the benchmark check | After all changes |
+| --- | --- | --- | --- |
+| Cold local cache, warm global cache | 362.7 s | | 147.2 s |
+| No-op, random seed | 364.5 s | | 70.0 s |
+| No-op, `--seed 0` | | 30.8 s (before the version test was cached) | 4.5 s |
+| After a comment edit in `src/diff/model.zig` | | 169.1 s | 97.7 s |
+
+| Change | Measurement | Before | After |
+| --- | --- | --- | --- |
+| 1. Version step | `sh tests/version_identity_test.sh` alone | 178.5 s | 29.9 s |
+| Benchmark compile-only check (compile-speed note, rank 1) | Benchmark compiles after a core edit | 9 to 21 s each | 2 to 3 s each |
+| Benchmark compile-only check | User CPU of `zig build test` after a core edit | 320 s | 262 s |
+| 2. Cached, parallel checks | `zig build test` after a core edit | 168 s | 98 s |
+| 2. Cached, parallel checks | No-op `zig build test` | 364 s on `main`. The gain also includes change 1. | 70 s |
+| 3. `--seed 0` | No-op `zig build test --seed 0` | 70 s with a random seed | 4.5 s |
+| 4. No `bbr-bench` in a Debug install | `zig build --summary all` | builds `bbr-bench` | does not build it |
+
+The no-op time with a random seed is now the exe unit test run (about 60 s, 1661 tests).
+The `--seed 0` no-op time is the release validation test (3 s), which reads the Git metadata and so runs on every build.
+
+### Change 2 as built
+
+Every Python check, the CLI checks, the UserGrammar runs, and the two shell tests now call `expectSuccess` in `build.zig`.
+It sets `expectExitCode(0)`, so the build runner captures the output and the steps run in parallel.
+A per-script list of read files would go stale when a script changes.
+So a check that reads only the source tree gets one file input, the digest that `tools/source_tree_digest.py` writes.
+The digest covers every file except `.git`, `.zig-cache`, `zig-out`, `zig-pkg`, and `__pycache__`. It runs on every build and takes about 0.2 s.
+Any source change runs all checks again, in parallel.
+`tests/release_validation_test.sh` reads `git rev-parse HEAD` of the checkout, so it keeps side effects and runs on every build.
+The version identity test copies the files that `git ls-files -co --exclude-standard` lists. The source tree decides that list, so the test is cached with the tree.
+
+Risks:
+
+- A check that starts to read Git metadata of the checkout, or a file outside the tree, must go into `git_metadata_readers` in `build.zig`. Otherwise it stays cached when only that state changes.
+- A changed `python3`, `git`, or global Git configuration does not invalidate a cached check. The environment variables are part of the key.
+- Zig prints the captured stderr of a passing step with the label `failed command:`. The unit tests already did this. The `Build Summary` line is the result.
+- `tools/check_benchmark_builds.py` is a regular-expression check on `build.zig`. The new `addBenchmark` still satisfies it.
+
+### Guard mutations
+
+The Zig cache keys each C and C++ object by its source path.
+`tools/check_guard_mutations.py` created each scratch copy in a new temporary directory, so each of the 11 builds compiled SQLite, tree-sitter, RE2, and Abseil again.
+After one scratch build, 155 cache manifests named the scratch path of `vendors/`.
+Each worker now reuses one scratch path under `.zig-cache/guard-mutations/<slot>`. `--jobs` sets the number of workers (default 2).
+
+| Run (local) | Wall time | User CPU |
+| --- | --- | --- |
+| Old tool, `--only m27-capture-clip` (2 builds) | 48.0 s | 188 s |
+| New tool, all 10 mutations, 2 workers, fresh slots | 357.6 s | 663 s |
+| New tool, all 10 mutations, 2 workers, reused slots | 343.8 s | 538 s |
+
+Mutation `m27-lazy-init` takes 206 s alone, because its tests prepare every BuiltInGrammar. The other builds take 30 to 50 s.
+A test entry that keeps the source unchanged still reports `SURVIVED` and exits 1.
+
+The check now runs in its own CI job, `guard mutations (linux-x86_64)`, in parallel with the test jobs.
+The job saves no cache. Each run adds about 11 test binaries, so a saved cache soon passes the size limit and takes quota from the test jobs.
+
+### CI estimates after the changes
+
+These are estimates from the step times above, not measurements. The pull request run gives the real numbers.
+
+| Job | Before (run 48958436696) | Estimate | Why |
+| --- | --- | --- | --- |
+| `linux-x86_64` | 35 min | 10 to 13 min | No guard step. Version test about 1 min. Checks in parallel. No benchmark codegen. |
+| `macos-x86_64` | 43 min | 18 to 24 min | Version test about 3 to 4 min instead of 21 min. Checks in parallel instead of 9 min. The cold exe test compile (6 min) and test run (3 min) stay. |
+| `linux-aarch64` | 16 min | 8 to 10 min | Same reasons |
+| `macos-aarch64` | 20 min | 9 to 12 min | Same reasons |
+| `guard mutations (linux-x86_64)` | 15 to 17 min inside `linux-x86_64` | 10 to 15 min | Cold C and C++ compile once per worker, then about 11 Zig compiles and test runs on 2 workers |
+
+`macos-x86_64` stays the longest job. Its runner is the slowest, and its cache often starts cold.
+
+### Open questions from 2026-12-12
+
+1. A `-fno-emit-bin` compile still compiles the C and C++ sources of its module. On a cold cache, the `bbr-bench` check took 35 s and the `bbr-capture-dump` check 25 s, against 2 to 7 s for the benchmarks without C sources. Check modules without C sources would remove that cost. They need a second module graph for the benchmarks.
+2. Should the test jobs prune their cache before the save, so a run stays below `cache-size-limit` and the next run starts warm?
 
 ## 1. Stop compiling bbr in the version identity test
 
