@@ -20,10 +20,15 @@ class SourceTreeDigestTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         # The developer's Git configuration and repository variables must not reach the fixture.
-        environment = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        config_home = self.root.parent / (self.root.name + "-xdg")
+        config_home.mkdir()
+        self.addCleanup(config_home.rmdir)
+        environment = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "XDG_CONFIG_HOME": str(config_home)})
         environment.start()
         self.addCleanup(environment.stop)
-        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        for name in [name for name in os.environ if name.startswith("GIT_CONFIG_KEY_") or name.startswith("GIT_CONFIG_VALUE_")]:
+            os.environ.pop(name)
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"):
             os.environ.pop(name, None)
         (self.root / "src").mkdir()
         (self.root / "src/a.zig").write_text("const a = 1;\n", encoding="utf-8")
