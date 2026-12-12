@@ -3116,6 +3116,9 @@ test "ReviewCards keep a Hidden Run whole and give it no cell" {
     for ([_]struct { raw: []const u8, painted: []const u8 }{
         .{ .raw = "a\x1b]0;hello world\x07b", .painted = "ab" },
         .{ .raw = "```\na\x1b[31m\tb\n```", .painted = "a   b" },
+        // A Draft from External Edit can hold invalid UTF-8 inside an OSC payload.
+        .{ .raw = "a\x1b]0;\xff\x07b", .painted = "ab" },
+        .{ .raw = "```\na\x1b]0;\xff\x07\tb\n```", .painted = "a   b" },
     }) |case| {
         const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = case.raw };
         const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, case.raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 40, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });

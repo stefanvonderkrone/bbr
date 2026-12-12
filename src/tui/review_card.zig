@@ -788,8 +788,10 @@ fn validMeasurement(metrics: CellMetrics, text: []const u8) ValidMeasurement {
     const expected_len: usize = expected;
     if (expected_len > text.len or !std.unicode.utf8ValidateSlice(text[0..expected_len])) return .{ .byte_len = 1, .cell_width = 1, .valid = false };
     const measured = metrics.next(text);
+    // A hidden run paints nothing, so its payload can hold any bytes.
+    if (measured.hidden) return .{ .byte_len = measured.byte_len, .cell_width = 0, .valid = true };
     if (measured.byte_len > text.len or !std.unicode.utf8ValidateSlice(text[0..measured.byte_len])) return .{ .byte_len = expected_len, .cell_width = 1, .valid = true };
-    return .{ .byte_len = measured.byte_len, .cell_width = if (measured.hidden) 0 else @max(measured.cell_width, 1), .valid = true };
+    return .{ .byte_len = measured.byte_len, .cell_width = @max(measured.cell_width, 1), .valid = true };
 }
 
 fn measuredWidth(metrics: CellMetrics, text: []const u8) usize {
