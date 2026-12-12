@@ -77,8 +77,13 @@ zig build run -- local [base-ref] [source-ref]  # committed local review (no cre
 Credential. The `check*` commands are explicit local opt-ins and are never part of `test`.
 The remote checks use a stored Profile, `--profile <name>`, `BBR_PROFILE`, or the Credential
 environment variables. The `BBR_ALLOW_*` variable of a command is its gate. Without it, the command
-refuses to run before it reads a Credential, and exits with status 1. After the Credential resolves,
-a bad argument prints the usage text and exits with status 1. Run a destructive check
+refuses to run before it reads a Credential, and exits with status 1. The `check*`, `raw-comment`,
+`raw-comments`, and `detect` commands and `bbr <repo> <id>` validate their arguments before they
+read a Credential. A bad or missing argument prints the usage text and exits with status 1, also
+when no Credential exists. A command with a fixed argument count treats an extra argument as bad
+usage. A missing or unreadable Credential then prints the cause and exits with status 1.
+`check-blobs` also exits with status 1 without a Credential, and it validates every fixture group
+before its first request. Run a destructive check
 only on a disposable PullRequest. `check-verdict` refuses a PullRequest that the Authenticated
 Account opened. Before running `check-verdict`, record the initial Reviewer Verdict.
 The check changes the verdict and tries to restore the initial verdict, also after a failure.
@@ -369,6 +374,74 @@ File above and one more File below them. The File under the cursor loads first. 
 limits each old/new file side independently; the 2 MiB default avoids expensive parsing of
 generated or minified files. Set it to `0` for no limit. Files above the limit remain readable as
 plain text.
+
+### BuiltInGrammars
+
+`bbr` highlights these Grammars with no installation.
+Each BuiltInGrammar is compiled into the executable from the pinned sources in
+[`vendors/tree-sitter/`](vendors/tree-sitter/README.md).
+
+A GrammarMatch rule selects the BuiltInGrammar for a File.
+`bbr` checks every exact filename first, then every extension, then every shebang interpreter.
+The first match wins.
+An exact filename compares with the basename of the path.
+Filenames and extensions are case-sensitive.
+The shebang interpreter is the basename of the first word after `#!`.
+For `/usr/bin/env`, it is the first argument that does not start with `-`.
+Trailing digits and dots are dropped, so `#!/usr/bin/env python3.12` selects Python.
+
+| BuiltInGrammar | Exact filenames | Extensions | Shebang interpreters |
+| --- | --- | --- | --- |
+| TSX | none | `.tsx` | none |
+| TypeScript | none | `.ts`, `.mts`, `.cts` | none |
+| JavaScript | none | `.js`, `.jsx`, `.mjs`, `.cjs` | none |
+| CSS | none | `.css` | none |
+| Go | none | `.go` | none |
+| Bash | `.bashrc`, `Bashfile` | `.sh`, `.bash` | `bash`, `sh` |
+| JSON | none | `.json` | none |
+| YAML | none | `.yaml`, `.yml` | none |
+| Zig | none | `.zig`, `.zon` | none |
+| C | none | `.c` | none |
+| C++ | none | `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx`, `.h` | none |
+| Rust | none | `.rs` | none |
+| Odin | none | `.odin` | none |
+| Java | none | `.java` | none |
+| Kotlin | none | `.kt`, `.kts` | none |
+| Groovy | `Jenkinsfile` | `.groovy`, `.gradle` | none |
+| C# | none | `.cs` | none |
+| Python | none | `.py`, `.pyi` | `python` |
+| Ruby | `Gemfile`, `Rakefile` | `.rb`, `.gemspec` | `ruby` |
+| Swift | none | `.swift` | none |
+| SQL | none | `.sql` | none |
+| TOML | none | `.toml` | none |
+| Dockerfile | `Dockerfile`, `Containerfile` | `.dockerfile` | none |
+| Make | `Makefile`, `makefile`, `GNUmakefile` | `.mk` | none |
+| HTML | none | `.html`, `.htm` | none |
+| XML | none | `.xml`, `.svg` | none |
+| Markdown inline | none | none | none |
+| Markdown | none | `.md`, `.markdown` | none |
+| PHP | none | `.php` | none |
+
+Markdown inline has no GrammarMatch rule.
+Only an Injection selects it.
+
+An Injection gives a region of a File to another BuiltInGrammar:
+
+- Markdown gives inline content to Markdown inline, and fenced code to the Grammar of its info string.
+- Markdown inline gives inline HTML to HTML.
+- HTML gives `<script>` to JavaScript and `<style>` to CSS. The last part of a `<script type>` value selects another Grammar, so `application/json` goes to JSON. A `<script type="importmap">` also goes to JSON.
+- PHP gives the text around the PHP code to HTML.
+- Dockerfile gives `RUN` commands and heredocs to Bash.
+- Make gives recipes and `$(shell ...)` to Bash.
+- Rust gives macro arguments and macro definitions to Rust, and `json!`, `html!`, and `xml!` arguments to their Grammars.
+
+An Injection uses only BuiltInGrammars.
+A UserGrammar is never the host of an Injection and never an injected Grammar.
+So a fenced `js` block in Markdown uses the JavaScript BuiltInGrammar, also when a UserGrammar claims `.js`.
+
+An active UserGrammar takes precedence over a BuiltInGrammar for the same File.
+`bbr grammar check` names each BuiltInGrammar that the GrammarMatch rules in the bundle manifest select. A `[grammars.<name>]` table in `config.toml` can replace these rules, and the check does not read it.
+A shebang rule can also claim a File that another BuiltInGrammar selects by its extension. The check does not name that BuiltInGrammar.
 
 ### Manage UserGrammars
 

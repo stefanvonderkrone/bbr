@@ -1,5 +1,6 @@
 const std = @import("std");
 const version_identity = @import("build/version.zig");
+const tree_sitter_manifest = @import("vendors/tree-sitter/manifest.zig.zon");
 
 pub fn build(b: *std.Build) void {
     var target = b.standardTargetOptions(.{});
@@ -118,6 +119,21 @@ pub fn build(b: *std.Build) void {
     bench_step.dependOn(&install_bench.step);
     bench_step.dependOn(&run_bench.step);
 
+    const capture_dump_mod = b.createModule(.{
+        .root_source_file = b.path("src/highlight/capture_dump.zig"),
+        .target = target,
+        .optimize = bench_optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "bbr", .module = bench_core_mod }},
+    });
+    addTreeSitter(b, capture_dump_mod);
+    addRe2(b, capture_dump_mod, target, macos_sdk);
+    const capture_dump = addBenchmark(b, test_step, "bbr-capture-dump", capture_dump_mod);
+    const run_capture_dump = b.addRunArtifact(capture_dump);
+    if (b.args) |args| run_capture_dump.addArgs(args);
+    const capture_dump_step = b.step("capture-dump", "Print the bbr Capture roles of Files for a comparison with Neovim");
+    capture_dump_step.dependOn(&run_capture_dump.step);
+
     const file_enrichment_bench_mod = b.createModule(.{
         .root_source_file = b.path("src/tui/file_enrichment.zig"),
         .target = target,
@@ -232,6 +248,9 @@ pub fn build(b: *std.Build) void {
     const box_glyphs = b.addSystemCommand(&.{"python3"});
     box_glyphs.addFileArg(b.path("tools/check_box_glyphs.py"));
     box_glyphs.addDirectoryArg(b.path("."));
+    const vendored_grammars = b.addSystemCommand(&.{"python3"});
+    vendored_grammars.addFileArg(b.path("tools/check_vendored_grammars.py"));
+    vendored_grammars.addDirectoryArg(b.path("."));
     const benchmark_metrics = b.addSystemCommand(&.{"python3"});
     benchmark_metrics.addFileArg(b.path("tools/check_benchmark_metrics.py"));
     benchmark_metrics.addDirectoryArg(b.path("."));
@@ -406,6 +425,12 @@ pub fn build(b: *std.Build) void {
     const code_step = b.step("test-code-highlighting", "Run fenced-code Highlighting tests");
     code_step.dependOn(&b.addRunArtifact(code_tests).step);
 
+    const builtin_grammar_step = b.step("test-builtin-grammars", "Run M27 BuiltInGrammar and Injection tests");
+    for ([_]*std.Build.Module{ mod, exe.root_module }) |root_module| {
+        const builtin_grammar_tests = b.addTest(.{ .name = "builtin-grammar-tests", .root_module = root_module, .filters = &.{"M27"} });
+        builtin_grammar_step.dependOn(&b.addRunArtifact(builtin_grammar_tests).step);
+    }
+
     const container_tests = b.addTest(.{
         .name = "container-tests",
         .root_module = exe.root_module,
@@ -494,6 +519,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&version_command.step);
     test_step.dependOn(&xdg_reads.step);
     test_step.dependOn(&box_glyphs.step);
+    test_step.dependOn(&vendored_grammars.step);
     test_step.dependOn(&stdio_writers.step);
     test_step.dependOn(&benchmark_metrics.step);
     test_step.dependOn(&doc_symbols.step);
@@ -627,32 +653,24 @@ fn runGit(b: *std.Build, arguments: []const []const u8) ?[]const u8 {
     return b.runAllowFail(argv.items, &exit_code, .ignore) catch null;
 }
 
+/// Compiles the vendored runtime and every BuiltInGrammar in the manifest into `mod`, and embeds
+/// each Grammar query as `<tag>_highlights`, `<tag>_injections`, or `<tag>_locals`.
 fn addTreeSitter(b: *std.Build, mod: *std.Build.Module) void {
-    mod.addAnonymousImport("javascript_highlights", .{ .root_source_file = b.path("vendors/tree-sitter/javascript/queries/highlights.scm") });
-    mod.addAnonymousImport("typescript_highlights", .{ .root_source_file = b.path("vendors/tree-sitter/typescript/queries/highlights.scm") });
-    mod.addAnonymousImport("tsx_highlights", .{ .root_source_file = b.path("vendors/tree-sitter/tsx/queries/highlights.scm") });
-    mod.addAnonymousImport("css_highlights", .{ .root_source_file = b.path("vendors/tree-sitter/css/queries/highlights.scm") });
-    mod.addAnonymousImport("go_highlights", .{ .root_source_file = b.path("vendors/tree-sitter/go/queries/highlights.scm") });
-    mod.addAnonymousImport("bash_highlights", .{ .root_source_file = b.path("vendors/tree-sitter/bash/queries/highlights.scm") });
-    mod.addAnonymousImport("json_highlights", .{ .root_source_file = b.path("vendors/tree-sitter/json/queries/highlights.scm") });
-    mod.addAnonymousImport("yaml_highlights", .{ .root_source_file = b.path("vendors/tree-sitter/yaml/queries/highlights.scm") });
-    mod.addAnonymousImport("javascript_locals", .{ .root_source_file = b.path("vendors/tree-sitter/javascript/queries/locals.scm") });
-    mod.addAnonymousImport("typescript_locals", .{ .root_source_file = b.path("vendors/tree-sitter/typescript/queries/locals.scm") });
+    mod.addAnonymousImport("builtin_grammar_manifest", .{ .root_source_file = b.path("vendors/tree-sitter/manifest.zig.zon") });
     mod.addIncludePath(b.path("vendors/tree-sitter/runtime/include"));
     mod.addIncludePath(b.path("vendors/tree-sitter/runtime/src"));
     mod.addCSourceFile(.{ .file = b.path("vendors/tree-sitter/runtime/src/lib.c"), .flags = &.{ "-std=c11", "-D_DEFAULT_SOURCE", "-fno-sanitize=undefined" } });
 
-    inline for (.{ "javascript", "typescript", "tsx" }) |grammar| {
-        mod.addIncludePath(b.path("vendors/tree-sitter/" ++ grammar ++ "/src"));
-        mod.addCSourceFile(.{ .file = b.path("vendors/tree-sitter/" ++ grammar ++ "/src/parser.c"), .flags = &.{"-std=c11"} });
-        mod.addCSourceFile(.{ .file = b.path("vendors/tree-sitter/" ++ grammar ++ "/src/scanner.c"), .flags = &.{"-std=c11"} });
-    }
-    inline for (.{ "css", "go", "bash", "json", "yaml" }) |grammar| {
-        mod.addIncludePath(b.path("vendors/tree-sitter/" ++ grammar ++ "/src"));
-        mod.addCSourceFile(.{ .file = b.path("vendors/tree-sitter/" ++ grammar ++ "/src/parser.c"), .flags = &.{"-std=c11"} });
-    }
-    inline for (.{ "css", "bash", "yaml" }) |grammar| {
-        mod.addCSourceFile(.{ .file = b.path("vendors/tree-sitter/" ++ grammar ++ "/src/scanner.c"), .flags = &.{"-std=c11"} });
+    inline for (@typeInfo(@TypeOf(tree_sitter_manifest.grammars)).@"struct".fields) |field| {
+        const grammar = @field(tree_sitter_manifest.grammars, field.name);
+        inline for (grammar.sources) |source| {
+            mod.addIncludePath(b.path(b.pathJoin(&.{ "vendors/tree-sitter", std.fs.path.dirname(source).? })));
+            mod.addCSourceFile(.{ .file = b.path("vendors/tree-sitter/" ++ source), .flags = &.{"-std=c11"} });
+        }
+        inline for (.{ "highlights", "injections", "locals" }) |kind| {
+            const query: ?[]const u8 = @field(grammar, kind);
+            if (query) |path| mod.addAnonymousImport(field.name ++ "_" ++ kind, .{ .root_source_file = b.path("vendors/tree-sitter/" ++ path) });
+        }
     }
 }
 
