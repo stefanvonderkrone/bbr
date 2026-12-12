@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/source_tree_digest.py"
 spec = importlib.util.spec_from_file_location("source_tree_digest", SCRIPT)
@@ -18,6 +19,12 @@ class SourceTreeDigestTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        # The developer's Git configuration and repository variables must not reach the fixture.
+        environment = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+            os.environ.pop(name, None)
         (self.root / "src").mkdir()
         (self.root / "src/a.zig").write_text("const a = 1;\n", encoding="utf-8")
 
@@ -60,7 +67,7 @@ class SourceTreeDigestTest(unittest.TestCase):
 
     def test_a_file_that_git_starts_to_ignore_changes_the_digest(self):
         """The version identity test copies the files that git lists, so the list is an input."""
-        git = ["git", "-C", str(self.root), "-c", "core.excludesFile=", "-c", "init.defaultBranch=main"]
+        git = ["git", "-C", str(self.root), "-c", "init.defaultBranch=main"]
         subprocess.run([*git, "init", "-q"], check=True, timeout=60)
         before = self.digest()
         (self.root / ".git/info").mkdir(exist_ok=True)
