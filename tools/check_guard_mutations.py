@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -98,13 +99,16 @@ def scratch_copy(root, scratch, mutation):
 def run_step(scratch, cache, step):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BITBUCKET_")} | VERSION
     started = time.monotonic()
+    # The build runner is a child of `zig build`. A new session lets a timeout stop both.
+    process = subprocess.Popen(["zig", "build", step, "--cache-dir", str(cache)], cwd=scratch, env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     try:
-        result = subprocess.run(["zig", "build", step, "--cache-dir", str(cache)], cwd=scratch, env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=BUILD_TIMEOUT)
-    except subprocess.TimeoutExpired as error:
-        output = error.output.decode(errors="replace") if isinstance(error.output, bytes) else error.output or ""
+        output, _ = process.communicate(timeout=BUILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        output, _ = process.communicate()
         return None, output + f"\ntimed out after {BUILD_TIMEOUT} s", time.monotonic() - started
-    return result.returncode, result.stdout, time.monotonic() - started
+    return process.returncode, output, time.monotonic() - started
 
 
 def verdict(mutation, code, output):

@@ -3,6 +3,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -55,6 +56,15 @@ class SourceTreeDigestTest(unittest.TestCase):
         (self.root / "linked").symlink_to(outside.name, target_is_directory=True)
         before = self.digest()
         Path(outside.name, "c.zig").write_text("const c = 2;\n", encoding="utf-8")
+        self.assertNotEqual(before, self.digest())
+
+    def test_a_file_that_git_starts_to_ignore_changes_the_digest(self):
+        """The version identity test copies the files that git lists, so the list is an input."""
+        git = ["git", "-C", str(self.root), "-c", "core.excludesFile=", "-c", "init.defaultBranch=main"]
+        subprocess.run([*git, "init", "-q"], check=True, timeout=60)
+        before = self.digest()
+        (self.root / ".git/info").mkdir(exist_ok=True)
+        (self.root / ".git/info/exclude").write_text("src/a.zig\n", encoding="utf-8")
         self.assertNotEqual(before, self.digest())
 
     def test_a_link_cycle_and_a_broken_link_do_not_stop_the_digest(self):

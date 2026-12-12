@@ -5,7 +5,7 @@
 reruns when anything that it can read changes. The digest covers:
 
 - the content of every file, except build outputs, the Zig package cache,
-  Python byte code, and Git metadata,
+  Python byte code, Finder metadata, and Git metadata,
 - the file list that `git ls-files -co --exclude-standard` prints, because the
   version identity test copies that list,
 - the versions of Zig, Python, and Git.
@@ -19,7 +19,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-NOT_SOURCE = {".git", ".zig-cache", "zig-out", "zig-pkg", "__pycache__"}
+NOT_SOURCE = {".git", ".zig-cache", "zig-out", "zig-pkg", "__pycache__", ".DS_Store"}
 
 
 def command_output(argv, root):
