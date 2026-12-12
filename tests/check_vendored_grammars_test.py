@@ -235,7 +235,7 @@ class VendorGrammarManifestTest(unittest.TestCase):
 
 def run_git(directory, *arguments):
     identity = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
-    return subprocess.run(["git", "-C", str(directory), *arguments], check=True, capture_output=True, encoding="utf-8", timeout=60,
+    return subprocess.run(["git", "-C", str(directory), "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *arguments], check=True, capture_output=True, encoding="utf-8", timeout=60,
                           env={**vendor_grammar.checkout_env(), **identity}).stdout.strip()
 
 
