@@ -124,3 +124,17 @@ Checks:
 - `zig build test` passes.
 - `zig fmt --check src build.zig tests` passes.
 - `python3 tools/check_agent_docs.py` passes.
+
+## Review fixes
+
+The review of PR 77 found two gaps on 2026-12-12:
+
+- `ErrorDetail.record` in `src/bitbucket/client.zig` replaced each C0 byte and DEL with a space. So the formatter did not see an `ESC [ 2 J` in a rejection message, and `[2J` stayed. `record` now keeps the bytes and still redacts the credentials. Only `bbr api` reads the message. `writeError` and the `set-verdict` failure print it through `out.joinLines`, so a line break still shows as a space.
+- `printCommentBlock`, the snapshot Task and edit lines, and `list-commits` split the text before they filtered it. So a sequence that crossed a line break printed its payload. `out.printIndented` and `out.firstLine` now filter the whole text first, as hunk does.
+
+- The review of those fixes found that a control sequence inside a credential hid it from the redaction. The formatter then deleted the sequence and printed the credential. The sanitizer moved to `src/terminal_text.zig`, so `record` now filters the message before it redacts. A message of only control bytes now gives no message.
+- `list-commits` shows the first line after it deletes CR, as the 2026-12-12 decision says. So `Fix bug\rDetails` shows as `Fix bugDetails`. A test pins this.
+
+Each fix has a test that fails with the old code.
+
+`src/main.zig` still prints the first Comment of a thread raw to stderr in the `check` command. It is outside `bbr api`, so this ticket does not change it.
