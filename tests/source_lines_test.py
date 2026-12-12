@@ -91,7 +91,9 @@ class ZigCodeWithoutLiteralsTest(unittest.TestCase):
 
 NO_ZIG_SOURCE = {
     "check_agent_docs.py": "reads the Markdown agent documents, not Zig source",
+    "check_guard_mutations.py": "replaces an exact snippet in a scratch copy of the raw Zig source, so it needs the comments",
     "check_review_rules.py": "compares generated JSON with its Python generator, not Zig source",
+    "check_vendored_grammars.py": "hashes the vendored Grammar files and parses the ZON manifest, not Zig code lines",
 }
 MARKDOWN_READERS = {
     "check_doc_symbols.py": "markdown_lines",
