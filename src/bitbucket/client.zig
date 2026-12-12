@@ -18,6 +18,7 @@ const Anchor = review.Anchor;
 const CommentId = review.CommentId;
 const git_path = @import("../diff/path.zig");
 const diagnostics = @import("../diagnostics.zig");
+const terminal_text = @import("../terminal_text.zig");
 
 pub const base_url = "https://api.bitbucket.org/2.0";
 
@@ -112,45 +113,121 @@ pub const Client = struct {
             const api_error = parsed.value.@"error" orelse return;
             var scope_buffer: [1024]u8 = undefined;
             const missing = missingTokenScopes(api_error.detail, &scope_buffer);
-            const original: []const u8 = api_error.message orelse "";
-            const expanded = if (missing.len == 0) null else std.fmt.allocPrint(
-                self.allocator,
-                "{s}{s}Missing token scopes: {s}",
-                .{ original, if (original.len == 0) "" else " ", missing },
-            ) catch |err| switch (err) {
+            var out: std.Io.Writer.Allocating = .init(self.allocator);
+            defer out.deinit();
+            redact(self.allocator, &out.writer, api_error.message orelse "", token, headers) catch |err| switch (err) {
+                error.OutOfMemory, error.WriteFailed => return,
+            };
+            if (missing.len != 0) {
+                // Filter the hint on its own, so an open sequence at the end
+                // of the message cannot take its first bytes.
+                const hint = std.fmt.allocPrint(self.allocator, " Missing token scopes: {s}", .{missing}) catch |err| switch (err) {
+                    error.OutOfMemory => return,
+                };
+                defer self.allocator.free(hint);
+                redact(self.allocator, &out.writer, hint, token, headers) catch |err| switch (err) {
+                    error.OutOfMemory, error.WriteFailed => return,
+                };
+            }
+            const message = std.mem.trim(u8, out.written(), " ");
+            if (message.len == 0) return;
+            self.message = self.allocator.dupe(u8, message) catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
-            defer if (expanded) |text| self.allocator.free(text);
-            const message: []const u8 = if (expanded) |text| text else api_error.message orelse return;
-            if (message.len == 0) return;
-            var redacted: std.ArrayList(u8) = .empty;
-            defer redacted.deinit(self.allocator);
+        }
+
+        /// One private-use code point stands for each raw credential while
+        /// the filter runs. The filter keeps it, or deletes it with the
+        /// sequence around it.
+        const placeholder = "\u{f0000}";
+
+        /// Write `text` filtered, with each credential replaced by
+        /// `[redacted]`. Each raw credential becomes `placeholder` first, so
+        /// the filter sees the whole text and cannot cut a credential or a
+        /// sequence. Then each run between two placeholders has its lines
+        /// joined and is redacted again, for a credential that a deleted
+        /// sequence or a line break joins. No pass reads a marker, so a short
+        /// credential cannot match inside one.
+        fn redact(allocator: Allocator, writer: *std.Io.Writer, text: []const u8, token: []const u8, headers: []const httpc.Header) error{ OutOfMemory, WriteFailed }!void {
+            var protected: std.Io.Writer.Allocating = .init(allocator);
+            defer protected.deinit();
             var position: usize = 0;
-            while (position < message.len) {
-                const remaining = message[position..];
-                var secret_len: usize = if (std.mem.startsWith(u8, remaining, token)) token.len else 0;
-                for (headers) |header| {
-                    if (!std.mem.eql(u8, header.name, "authorization") and !std.mem.eql(u8, header.name, "proxy-authorization")) continue;
-                    const start = if (std.mem.indexOfScalar(u8, header.value, ' ')) |space| space + 1 else 0;
-                    const value = header.value[start..];
-                    if (std.mem.startsWith(u8, remaining, value)) secret_len = @max(secret_len, value.len);
+            while (position < text.len) {
+                if (std.mem.startsWith(u8, text[position..], placeholder)) {
+                    position += placeholder.len;
+                    continue;
                 }
-                if (secret_len != 0) {
-                    redacted.appendSlice(self.allocator, "[redacted]") catch |err| switch (err) {
-                        error.OutOfMemory => return,
-                    };
-                    position += secret_len;
+                const end = secretEnd(text, position, token, headers);
+                if (end != position) {
+                    try protected.writer.writeAll(placeholder);
+                    position = end;
                 } else {
-                    const byte = message[position];
-                    redacted.append(self.allocator, if (byte < 0x20 or byte == 0x7f) ' ' else byte) catch |err| switch (err) {
-                        error.OutOfMemory => return,
-                    };
+                    try protected.writer.writeByte(text[position]);
                     position += 1;
                 }
             }
-            self.message = redacted.toOwnedSlice(self.allocator) catch |err| switch (err) {
-                error.OutOfMemory => return,
-            };
+            var filtered: std.Io.Writer.Allocating = .init(allocator);
+            defer filtered.deinit();
+            try terminal_text.writeBlock(protected.written(), &filtered.writer);
+            const result = filtered.written();
+            var start: usize = 0;
+            while (true) {
+                const end = std.mem.indexOfPos(u8, result, start, placeholder) orelse result.len;
+                try redactRun(writer, joinLines(result[start..end]), token, headers);
+                if (end == result.len) return;
+                try writer.writeAll("[redacted]");
+                start = end + placeholder.len;
+            }
+        }
+
+        fn joinLines(text: []u8) []u8 {
+            var end: usize = 0;
+            var after_line_break = false;
+            for (text) |byte| {
+                if (byte == '\n' and after_line_break) continue;
+                after_line_break = byte == '\n';
+                text[end] = if (after_line_break) ' ' else byte;
+                end += 1;
+            }
+            return text[0..end];
+        }
+
+        fn redactRun(writer: *std.Io.Writer, run: []const u8, token: []const u8, headers: []const httpc.Header) std.Io.Writer.Error!void {
+            var start: usize = 0;
+            var position: usize = 0;
+            while (position < run.len) {
+                const end = secretEnd(run, position, token, headers);
+                if (end == position) {
+                    position += 1;
+                    continue;
+                }
+                try writer.writeAll(run[start..position]);
+                try writer.writeAll("[redacted]");
+                position = end;
+                start = position;
+            }
+            try writer.writeAll(run[start..]);
+        }
+
+        /// Return the end of the credentials that start at `position`, or
+        /// `position` when none starts there. A credential that starts inside
+        /// a match extends it, so an overlapping echo leaves no tail.
+        fn secretEnd(text: []const u8, position: usize, token: []const u8, headers: []const httpc.Header) usize {
+            var end = position + secretLen(text[position..], token, headers);
+            var probe = position + 1;
+            while (probe < end) : (probe += 1) end = @max(end, probe + secretLen(text[probe..], token, headers));
+            return end;
+        }
+
+        fn secretLen(remaining: []const u8, token: []const u8, headers: []const httpc.Header) usize {
+            var len: usize = if (std.mem.startsWith(u8, remaining, token)) token.len else 0;
+            for (headers) |header| {
+                if (!std.mem.eql(u8, header.name, "authorization") and !std.mem.eql(u8, header.name, "proxy-authorization")) continue;
+                const start = if (std.mem.indexOfScalar(u8, header.value, ' ')) |space| space + 1 else 0;
+                const value = header.value[start..];
+                if (std.mem.startsWith(u8, remaining, value)) len = @max(len, value.len);
+            }
+            return len;
         }
     };
 
@@ -6757,5 +6834,65 @@ test "diagnostics coordinator allocation failures keep every joined page failure
             return error.TestUnexpectedResult;
         }
         if (concurrency > 1) try testing.expect(failed_with_requests);
+    }
+}
+
+test "terminal text: a rejection message never shows a credential next to, inside, or around a control sequence" {
+    const token = "WQZKWQ";
+    const basic = "ZKQWZQ";
+    const bearer = "KWZQKW";
+    const headers = [_]httpc.Header{
+        .{ .name = "authorization", .value = "Basic " ++ basic },
+        .{ .name = "proxy-authorization", .value = "Bearer " ++ bearer },
+    };
+    const credentials = [_][]const u8{ token, basic, bearer };
+    const pieces = [_][]const u8{
+        "\x1b",         "[",      "]",            "P",        "X",             "^",      "_",        "\\",   "\x07",    "\u{9c}",
+        "\u{90}",       "\u{98}", "\u{9d}",       "\u{9e}",   "\u{9f}",        "\u{9b}", "0",        ";",    "?",       " ",
+        "/",            "a",      "m",            "\n",       "\r",            "\t",     "\u{202e}", "\x7f", "\x1b[2J", "\x1b]x\x07",
+        "\x1b]x\x1b\\", "\x1bPx", "\x1bPx\x1b\\", "\u{9b}2J", "\u{9d}x\u{9c}",
+    };
+    const splitters = [_][]const u8{ "\x1b[2J", "\x1b]x\x07", "\x1b]x\x1b\\", "\x1b]x\u{9c}", "\x1bPx\x1b\\", "\x1b_x\u{9c}", "\u{9b}2J", "\u{90}x\u{9c}", "\u{9d}x\x07" };
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const random = prng.random();
+    var message: std.ArrayList(u8) = .empty;
+    defer message.deinit(testing.allocator);
+    for (0..20000) |_| {
+        message.clearRetainingCapacity();
+        // A credential split by a sequence can lose a part to an earlier
+        // unterminated string, so only the whole credential must stay hidden.
+        var split: ?[]const u8 = null;
+        const want_split = random.boolean();
+        for (0..random.uintLessThan(usize, 24)) |_| {
+            if (random.uintLessThan(u8, 4) != 0) {
+                try message.appendSlice(testing.allocator, pieces[random.uintLessThan(usize, pieces.len)]);
+                continue;
+            }
+            const credential = credentials[random.uintLessThan(usize, credentials.len)];
+            if (want_split and split == null) {
+                const cut = 1 + random.uintLessThan(usize, credential.len - 1);
+                try message.appendSlice(testing.allocator, credential[0..cut]);
+                try message.appendSlice(testing.allocator, splitters[random.uintLessThan(usize, splitters.len)]);
+                try message.appendSlice(testing.allocator, credential[cut..]);
+                split = credential;
+            } else try message.appendSlice(testing.allocator, credential);
+        }
+        const body = try std.json.Stringify.valueAlloc(testing.allocator, .{ .@"error" = .{ .message = message.items } }, .{});
+        defer testing.allocator.free(body);
+        var detail: Client.ErrorDetail = .{ .allocator = testing.allocator, .io = testing.io };
+        defer detail.deinit();
+        detail.record(error.BadRequest, body, token, &headers);
+        var buffer: [1024]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buffer);
+        if (detail.message) |stored| try terminal_text.writeJoinedLines(stored, &writer);
+        const shown = writer.buffered();
+        const leaked = if (split) |credential|
+            std.mem.indexOf(u8, shown, credential) != null
+        else
+            std.mem.indexOfAny(u8, shown, "WQZK") != null;
+        if (leaked) {
+            std.debug.print("message {any}\nshown {s}\n", .{ message.items, shown });
+            return error.TestUnexpectedResult;
+        }
     }
 }

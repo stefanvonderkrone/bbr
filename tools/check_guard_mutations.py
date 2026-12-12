@@ -30,6 +30,9 @@ Mutation = namedtuple("Mutation", "id file original mutated step")
 
 HIGHLIGHTER = "src/highlight/tree_sitter_highlighter.zig"
 PREDICATES = "src/highlight/query_predicates.zig"
+TERMINAL_TEXT = "src/terminal_text.zig"
+REJECTION = "src/bitbucket/client.zig"
+OUTPUT = "src/api/output.zig"
 MUTATIONS = [
     Mutation("m27-parent-range-clip", HIGHLIGHTER,
              "if (parent.ranges.len == 0) return",
@@ -72,6 +75,22 @@ MUTATIONS = [
              "if (operands.parent_only) return false;",
              "if (false and operands.parent_only) return false;",
              "test-builtin-grammars"),
+    Mutation("control-bytes-line-filter", TERMINAL_TEXT,
+             "    var it: Text = .init(text);\n    while (it.next()) |c| if (c != '\\n') try writer.printUnicodeCodepoint(c);",
+             "    if (text.len >= 0) return writer.writeAll(text);\n    var it: Text = .init(text);\n    while (it.next()) |c| if (c != '\\n') try writer.printUnicodeCodepoint(c);",
+             "test-terminal-text"),
+    Mutation("control-bytes-redaction-placeholder", REJECTION,
+             "if (end != position) {",
+             "if (false and end != position) {",
+             "test-terminal-text"),
+    Mutation("control-bytes-indented-block", OUTPUT,
+             "allocPrint(init.gpa, \"{f}\", .{block(text)});\n    defer init.gpa.free(filtered);\n    const body = std.mem.trimEnd(u8, filtered, \"\\n\");\n"
+             "    if (body.len == 0) return;\n    var lines = std.mem.splitScalar(u8, body, '\\n');\n"
+             "    while (lines.next()) |part| try printLine(init, \"{s}{s}\", .{ prefix, part });",
+             "allocPrint(init.gpa, \"{s}\", .{text});\n    defer init.gpa.free(filtered);\n    const body = std.mem.trimEnd(u8, filtered, \"\\n\");\n"
+             "    if (body.len == 0) return;\n    var lines = std.mem.splitScalar(u8, body, '\\n');\n"
+             "    while (lines.next()) |part| try printLine(init, \"{s}{f}\", .{ prefix, block(part) });",
+             "test-terminal-text"),
 ]
 
 # A fixed version keeps the build independent of Git, which the scratch copy lacks.
