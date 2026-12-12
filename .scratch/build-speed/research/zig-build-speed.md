@@ -11,7 +11,7 @@ Status on 2026-12-06: changes 1 to 5 are still open on `main`. Three facts chang
 This note answers one question: how can `zig build`, `zig build test`, incremental rebuilds, and CI run faster for bbr on Zig 0.16.0?
 Each claim cites a source. The sources are the installed Zig 0.16.0 source, its release notes, a Zig issue, or a measurement in this note.
 
-Source paths such as `std/Build/Step/Run.zig:707` refer to the Homebrew toolchain at `/opt/homebrew/Cellar/zig/0.16.0_1/lib/zig/`.
+Source paths such as `std/Build/Step/Run.zig:707` refer to the `lib` directory of the installed Zig 0.16.0 toolchain (`zig env` prints it as `lib_dir`).
 `zig env` reports version `0.16.0` and the native target `aarch64-macos.26.7.1`.
 
 ## Summary
