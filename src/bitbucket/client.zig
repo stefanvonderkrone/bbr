@@ -141,8 +141,7 @@ pub const Client = struct {
                     };
                     position += secret_len;
                 } else {
-                    const byte = message[position];
-                    redacted.append(self.allocator, if (byte < 0x20 or byte == 0x7f) ' ' else byte) catch |err| switch (err) {
+                    redacted.append(self.allocator, message[position]) catch |err| switch (err) {
                         error.OutOfMemory => return,
                     };
                     position += 1;

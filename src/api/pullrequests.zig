@@ -675,9 +675,25 @@ fn writeVerdictFailure(writer: *std.Io.Writer, detail: ?*const bbr.bitbucket.Cli
         try writer.print(": {s}", .{@errorName(cause)});
     } else if (rejection) |reason| {
         try writer.print(": Bitbucket rejected request ({s})", .{@errorName(reason)});
-        if (detail.?.message) |message| try writer.print(": {f}", .{out.line(message)});
+        if (detail.?.message) |message| try writer.print(": {f}", .{out.joinLines(message)});
     }
     try writer.writeByte('\n');
+}
+
+test "set-verdict failure deletes Bitbucket control sequences" {
+    const a = std.testing.allocator;
+    var detail: bbr.bitbucket.Client.ErrorDetail = .{ .allocator = a, .io = std.testing.io };
+    defer detail.deinit();
+    var fake: bbr.http.FakeHttpClient = .{ .status = 403, .body =
+        \\{"error":{"message":"denied\u001b[2J\u202e\nend"}}
+    };
+    var bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "user", .token = "token", .workspace = "demo" });
+    bb.error_detail = &detail;
+    try std.testing.expectError(error.Forbidden, bb.getUser(a, "sample"));
+    var buffer: [256]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writeVerdictFailure(&writer, &detail, error.Forbidden);
+    try std.testing.expectEqualStrings("bbr api set-verdict: ReviewerVerdictChangeFailed: Bitbucket rejected request (Forbidden): denied end\n", writer.buffered());
 }
 
 test "list-pull-requests parses interleaved filters and page controls in both value forms" {

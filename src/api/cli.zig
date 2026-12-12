@@ -251,7 +251,7 @@ fn writeError(writer: *std.Io.Writer, verb: ?Verb, err: anyerror, detail: ?*cons
     const api_error = if (detail) |d| d.reason else null;
     if (api_error != null and api_error.? == err) {
         try writer.print(": Bitbucket rejected request ({s})", .{@errorName(api_error.?)});
-        if (detail.?.message) |message| try writer.print(": {f}", .{out.line(message)});
+        if (detail.?.message) |message| try writer.print(": {f}", .{out.joinLines(message)});
         try writer.writeAll("\n");
     } else if (isOptionError(err)) {
         try writer.print(": bad options ({s})\n", .{@errorName(err)});
@@ -1203,7 +1203,7 @@ test "Bitbucket rejection messages survive response cleanup and stay on stderr" 
         },
         .{
             .body = "{\"error\":{\"message\":\"Unsupported\\nfilter\\u001b\"}}",
-            .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Unsupported filter \n",
+            .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Unsupported filter\n",
         },
         .{ .body = "not JSON", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
         .{ .body = "{}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
@@ -2373,7 +2373,7 @@ test "writeError text output deletes Bitbucket control sequences" {
     var detail: bbr.bitbucket.Client.ErrorDetail = .{ .allocator = a, .io = std.testing.io };
     defer detail.deinit();
     var fake: bbr.http.FakeHttpClient = .{ .status = 403, .body =
-        \\{"error":{"message":"denied\u001b\u009b2J\u202eend"}}
+        \\{"error":{"message":"denied\u001b[2J\u009b2J\u202e\nend"}}
     };
     var bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "user", .token = "token", .workspace = "demo" });
     bb.error_detail = &detail;
