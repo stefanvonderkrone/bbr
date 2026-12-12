@@ -1226,6 +1226,7 @@ test "Bitbucket rejection messages survive response cleanup and stay on stderr" 
         .{ .body = "{\"error\":{\"message\":\"te\\u001b]x\\u0007st-token te\\u001bPx\\u001b\\\\st-token te\\u0090x\\u009cst-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted] [redacted] [redacted]\n" },
         .{ .body = "{\"error\":{\"message\":\"test\\u001b]dTp0ZXN0LXRva2Vu\\u0007-token\"}}", .username = "u", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
         .{ .body = "{\"error\":{\"message\":\"a\\udb80\\udc00b\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"x ababab y\"}}", .token = "abab", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): x [redacted] y\n" },
         .{ .body = "{\"error\":{\"message\":\"red\"}}", .token = "red", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
         .{ .body = "{\"error\":{\"message\":\"x a\\r\\nb y\"}}", .token = "a b", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): x [redacted] y\n" },
         .{ .body = "{\"error\":{\"message\":\"Unsupported\\n\\n\\nfilter\\n\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Unsupported filter\n" },

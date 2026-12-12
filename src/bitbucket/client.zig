@@ -157,10 +157,10 @@ pub const Client = struct {
                     position += placeholder.len;
                     continue;
                 }
-                const len = secretLen(text[position..], token, headers);
-                if (len != 0) {
+                const end = secretEnd(text, position, token, headers);
+                if (end != position) {
                     try protected.writer.writeAll(placeholder);
-                    position += len;
+                    position = end;
                 } else {
                     try protected.writer.writeByte(text[position]);
                     position += 1;
@@ -196,17 +196,27 @@ pub const Client = struct {
             var start: usize = 0;
             var position: usize = 0;
             while (position < run.len) {
-                const len = secretLen(run[position..], token, headers);
-                if (len == 0) {
+                const end = secretEnd(run, position, token, headers);
+                if (end == position) {
                     position += 1;
                     continue;
                 }
                 try writer.writeAll(run[start..position]);
                 try writer.writeAll("[redacted]");
-                position += len;
+                position = end;
                 start = position;
             }
             try writer.writeAll(run[start..]);
+        }
+
+        /// Return the end of the credentials that start at `position`, or
+        /// `position` when none starts there. A credential that starts inside
+        /// a match extends it, so an overlapping echo leaves no tail.
+        fn secretEnd(text: []const u8, position: usize, token: []const u8, headers: []const httpc.Header) usize {
+            var end = position + secretLen(text[position..], token, headers);
+            var probe = position + 1;
+            while (probe < end) : (probe += 1) end = @max(end, probe + secretLen(text[probe..], token, headers));
+            return end;
         }
 
         fn secretLen(remaining: []const u8, token: []const u8, headers: []const httpc.Header) usize {
