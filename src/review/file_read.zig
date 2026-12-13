@@ -23,6 +23,16 @@ pub const FileReviewFingerprint = struct {
 /// is unverifiable. Hunk headers and line numbers do not participate, so a
 /// pure line shift keeps the fingerprint.
 pub fn fingerprint(file: diff.File) ?FileReviewFingerprint {
+    return fingerprintAuthored(file, struct {
+        pub fn text(_: @This(), line: *const diff.Line) []const u8 {
+            return line.text;
+        }
+    }{});
+}
+
+/// `authored.text(line)` gives the authored bytes of a Line whose `text` a
+/// display filter changed, so a receipt stays valid across that filter.
+pub fn fingerprintAuthored(file: diff.File, authored: anytype) ?FileReviewFingerprint {
     // An unavailable side can hide a binary change, so no digest can follow it.
     if (isUnavailable(file.content.old) or isUnavailable(file.content.new)) return null;
     const binary = isBinary(file.content.old) or isBinary(file.content.new);
@@ -46,13 +56,13 @@ pub fn fingerprint(file: diff.File) ?FileReviewFingerprint {
     }
     for (file.hunks) |hunk| {
         hash.update(&.{0}); // Hunk marker
-        for (hunk.lines) |line| {
+        for (hunk.lines) |*line| {
             hash.update(&.{switch (line.kind) {
                 .context => 1,
                 .added => 2,
                 .removed => 3,
             }});
-            putText(&hash, line.text);
+            putText(&hash, authored.text(line));
             // A tag only for a flagged Line keeps every stored receipt without the marker valid.
             if (line.no_newline_at_eof) hash.update(&.{4});
         }
@@ -573,4 +583,21 @@ test "M22 read InMemoryFileReadStore keeps the FileReadStore contract" {
     var memory = InMemoryFileReadStore.init(testing.allocator);
     defer memory.deinit();
     try expectStoreContract(memory.store());
+}
+
+test "fingerprintAuthored hashes the authored text of a filtered Line" {
+    var lines = [_]diff.Line{.{ .kind = .added, .old_no = 0, .new_no = 1, .text = "a\r" }};
+    const hunks = [_]diff.Hunk{.{ .header = "@@ -0,0 +1 @@", .old_start = 0, .old_count = 0, .new_start = 1, .new_count = 1, .lines = &lines }};
+    const file: diff.File = .{ .old_path = "a", .new_path = "a", .status = .added, .hunks = &hunks };
+    const before = fingerprint(file).?;
+    const raw = lines[0].text;
+    lines[0].text = "a";
+    const Authored = struct {
+        raw: []const u8,
+        pub fn text(self: @This(), _: *const diff.Line) []const u8 {
+            return self.raw;
+        }
+    };
+    try std.testing.expectEqual(before, fingerprintAuthored(file, Authored{ .raw = raw }).?);
+    try std.testing.expect(!std.meta.eql(before, fingerprint(file).?));
 }

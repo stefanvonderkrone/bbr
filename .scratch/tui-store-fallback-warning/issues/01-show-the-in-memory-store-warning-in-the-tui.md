@@ -1,6 +1,6 @@
 # Show the in-memory store warning in the TUI
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 
 ## Problem
@@ -20,9 +20,7 @@ Each case prints one line to stderr that ends in `drafts and File read state won
 ## Proposal
 
 - Make `openStore` return the reason for the fallback with the store, not only a stderr line.
-- Show the reason inside the TUI. Two options:
-  - A status message on the first frame, for example `Drafts and File read state won't persist: could not open <path>`.
-  - A header mark that stays while the store is in memory.
+- Show the reason inside the TUI as a status item that stays while the store is in memory, for example `Drafts and File read state won't persist: could not open <path>`.
 - Keep the stderr line for runs that do not start the TUI.
 - Add a test that opens the TUI with an in-memory fallback store and checks that the first frame shows the reason.
 
@@ -32,3 +30,14 @@ Each case prints one line to stderr that ends in `drafts and File read state won
 - [ ] The first TUI frame of `bbr local` shows the reason in each fallback case. The first frame of a remote review shows it when `pending.db` fails to open.
 - [ ] A test fails before the change and passes after it.
 - [ ] `zig build test` passes.
+
+## Triage
+
+The operator decided on 2026-12-11:
+
+- A remote review keeps the stop when bbr cannot open the submission lock directory. ADR 0011 needs the OS lock for a submit. bbr prints a clean `bbr:` message with the cause and exits 1, instead of the raw `error: NoStateHome` and a stack trace.
+- The TUI shows the warning as a status item that stays while the store is in memory, like the "diagnostic logging enabled" item in `src/tui/app.zig`. A one-time status message disappears too early.
+- So the TUI warning covers the `pending.db` open failure of a remote review and all three cases of `bbr local`.
+- `demoRun` uses an in-memory store on purpose and shows no warning.
+
+Start after m24 and m29 merge. Both rewrite `openTui`, `RunCtx`, and `statusItems`. After m24, the warning text also names the Summary Cache if it uses the same state home.

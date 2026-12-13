@@ -290,7 +290,9 @@ fn collectLayerIntervals(allocator: Allocator, intervals: *std.ArrayList(Capture
     if (c.ts_query_cursor_did_exceed_match_limit(cursor)) return error.QueryMatchLimitExceeded;
 }
 
+/// Like Neovim, one combined tree for each pattern and Grammar.
 const CombinedRanges = struct {
+    pattern: u32,
     grammar: grammar_match.BuiltInGrammar,
     ranges: std.ArrayList(c.TSRange) = .empty,
 };
@@ -336,9 +338,9 @@ fn collectInjectionLayers(
         const grammar = grammar_match.selectInjection(name orelse continue) orelse continue;
         if (settings.combined) {
             const group = for (combined.items) |*group| {
-                if (group.grammar == grammar) break group;
+                if (group.grammar == grammar and group.pattern == match.pattern_index) break group;
             } else new: {
-                try combined.append(allocator, .{ .grammar = grammar });
+                try combined.append(allocator, .{ .pattern = match.pattern_index, .grammar = grammar });
                 break :new &combined.items[combined.items.len - 1];
             };
             try appendContentRanges(allocator, &group.ranges, node, settings, parent, content, lines);
@@ -505,10 +507,25 @@ fn mergeCaptureIntervals(allocator: Allocator, content: []const u8, intervals: [
     return spans.toOwnedSlice(allocator);
 }
 
+/// The current line and its end. The end is found once for each line, so many Spans on one long line stay linear.
 const LineState = struct {
     line: u32 = 1,
     line_start: usize = 0,
-    scanned_to: usize = 0,
+    line_end: ?usize = null,
+
+    /// The index of the newline that ends the current line, or `content.len`.
+    fn end(self: *LineState, content: []const u8) usize {
+        if (self.line_end) |known| return known;
+        const found = std.mem.indexOfScalarPos(u8, content, self.line_start, '\n') orelse content.len;
+        self.line_end = found;
+        return found;
+    }
+
+    fn advance(self: *LineState, content: []const u8) void {
+        self.line_start = self.end(content) + 1;
+        self.line += 1;
+        self.line_end = null;
+    }
 };
 
 fn appendIntervalSpans(
@@ -522,17 +539,12 @@ fn appendIntervalSpans(
 ) !void {
     const start: usize = absolute_start;
     const end: usize = absolute_end;
-    while (std.mem.indexOfScalarPos(u8, content, state.scanned_to, '\n')) |newline| {
-        if (newline >= start) break;
-        state.line += 1;
-        state.line_start = newline + 1;
-        state.scanned_to = newline + 1;
-    }
+    while (state.end(content) < start) state.advance(content);
 
     var at = start;
     while (at < end) {
-        const newline = std.mem.indexOfScalarPos(u8, content, at, '\n');
-        const part_end = @min(end, newline orelse end);
+        const line_end = state.end(content);
+        const part_end = @min(end, line_end);
         if (at < part_end) {
             const relative_start = at - state.line_start;
             const relative_end = part_end - state.line_start;
@@ -547,13 +559,10 @@ fn appendIntervalSpans(
                 try spans.append(allocator, .{ .line = state.line, .start = @intCast(relative_start), .end = @intCast(relative_end), .capture = capture });
             }
         }
-        if (newline == null or newline.? >= end) break;
-        at = newline.? + 1;
-        state.line += 1;
-        state.line_start = at;
-        state.scanned_to = at;
+        if (line_end >= end) break;
+        state.advance(content);
+        at = state.line_start;
     }
-    state.scanned_to = @max(state.scanned_to, end);
 }
 
 fn intervalLessThan(_: void, a: CaptureInterval, b: CaptureInterval) bool {
@@ -1370,6 +1379,31 @@ test "M27 grammar a hidden Capture produces no Span and still filters" {
     try expectRoleAt(result, source, "beta", .keyword);
 }
 
+test "M27 grammar list predicates hold for any node and eq holds for every node of a Capture, as in Neovim" {
+    const source = "f(x, y); g(x, z);\n";
+    for ([_]struct { query: []const u8, f: bool, g: bool }{
+        .{ .query = "(call_expression function: (identifier) @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#any-of? @_arg \"y\"))", .f = true, .g = false },
+        .{ .query = "(call_expression function: (identifier) @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#not-any-of? @_arg \"y\"))", .f = false, .g = true },
+        .{ .query = "(call_expression function: (identifier) @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#has-ancestor? @_arg \"call_expression\"))", .f = true, .g = true },
+        .{ .query = "(call_expression function: (identifier) @_fn @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#eq? @_arg @_fn))", .f = false, .g = false },
+    }) |case| {
+        const result = try highlightWithQuery(testing.allocator, language(.javascript).?, case.query, "", source);
+        defer freeResult(result);
+        try testing.expectEqual(case.f, captureOver(result, source, std.mem.indexOf(u8, source, "f(").?) != null);
+        try testing.expectEqual(case.g, captureOver(result, source, std.mem.indexOf(u8, source, "g(").?) != null);
+    }
+    const repeated = "f(f, f); g(g, x);\n";
+    for ([_]struct { query: []const u8, f: bool, g: bool }{
+        .{ .query = "(call_expression function: (identifier) @_fn @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#eq? @_arg @_fn))", .f = true, .g = false },
+        .{ .query = "(call_expression function: (identifier) @_fn @keyword arguments: (arguments (identifier) @_arg (identifier) @_arg) (#not-eq? @_arg @_fn))", .f = false, .g = true },
+    }) |case| {
+        const result = try highlightWithQuery(testing.allocator, language(.javascript).?, case.query, "", repeated);
+        defer freeResult(result);
+        try testing.expectEqual(case.f, captureOver(result, repeated, std.mem.indexOf(u8, repeated, "f(").?) != null);
+        try testing.expectEqual(case.g, captureOver(result, repeated, std.mem.indexOf(u8, repeated, "g(").?) != null);
+    }
+}
+
 test "M27 grammar a predicate on an absent optional Capture behaves like Neovim" {
     const source = "alpha(); beta(y); gamma(x);\n";
     const positive = try highlightWithQuery(testing.allocator, language(.javascript).?,
@@ -1599,6 +1633,15 @@ test "M27 injection combined ranges form one injected tree" {
     const separate = try highlighter.highlighter().highlight(testing.allocator, "src/a.js", source);
     defer freeResult(separate);
     try expectRoleAt(separate, source, "a", .string);
+
+    // Neovim combines the matches of one pattern. Two patterns give two trees, also for one Grammar.
+    try useJavaScriptQueries(&highlighter, javascript_query, javascript_locals_query,
+        \\((template_string (string_fragment) @injection.content) (#eq? @injection.content "a") (#set! injection.language "css") (#set! injection.combined))
+        \\((template_string (string_fragment) @injection.content) (#eq? @injection.content "{}") (#set! injection.language "css") (#set! injection.combined))
+    );
+    const two_patterns = try highlighter.highlighter().highlight(testing.allocator, "src/a.js", source);
+    defer freeResult(two_patterns);
+    try expectRoleAt(two_patterns, source, "a", .string);
 }
 
 test "M27 injection without include-children leaves child node ranges to the host" {
@@ -1783,6 +1826,26 @@ test "M27 injection a large fenced Zig block costs about as much as the same Zig
     if (markdown_ns > 10 * zig_ns) {
         std.debug.print("Markdown took {d} ms, the Zig File took {d} ms\n", .{ markdown_ns / std.time.ns_per_ms, zig_ns / std.time.ns_per_ms });
         return error.FencedBlockTooSlow;
+    }
+}
+
+test "M27 grammar a long line of many Spans costs about as much as the same Spans on many lines" {
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    defer highlighter.deinit();
+    var one_line: std.ArrayList(u8) = .empty;
+    defer one_line.deinit(testing.allocator);
+    var many_lines: std.ArrayList(u8) = .empty;
+    defer many_lines.deinit(testing.allocator);
+    for (0..30000) |_| {
+        try one_line.appendSlice(testing.allocator, "a=1;");
+        try many_lines.appendSlice(testing.allocator, "a=1\n");
+    }
+    try one_line.append(testing.allocator, '\n');
+    const many_ns = try highlightNanoseconds(&highlighter, "a.js", many_lines.items);
+    const one_ns = try highlightNanoseconds(&highlighter, "a.js", one_line.items);
+    if (one_ns > 4 * many_ns) {
+        std.debug.print("One line took {d} ms, many lines took {d} ms\n", .{ one_ns / std.time.ns_per_ms, many_ns / std.time.ns_per_ms });
+        return error.LongLineTooSlow;
     }
 }
 

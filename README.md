@@ -65,6 +65,7 @@ Full breakdown with dependencies in `docs/design.html` §14 and `TODO.md`.
 zig build                        # build the bbr executable
 zig build run -- --version       # print the reproducible source identity
 zig build test                   # unit tests — hermetic, no network/disk (seams are faked)
+zig build test --seed 0          # local loop: unchanged unit tests come from the cache
 zig build check -- <repo> <id>   # live smoke check against real Bitbucket (needs creds)
 BBR_ALLOW_PTY_SMOKE=1 zig build check-external-edit
 BBR_ALLOW_LIVE_ACQUISITION_GATE=1 zig build check-acquisition -- <repo> <id>...
@@ -73,12 +74,22 @@ BBR_ALLOW_LIVE_MUTATION=1 zig build check-verdict -- <repo> <id>
 zig build run -- local [base-ref] [source-ref]  # committed local review (no creds)
 ```
 
+`zig build` passes a new random `--seed` to each unit test run, so a plain `zig build test` runs
+every unit test again. With a fixed seed, a unit test binary that did not change comes from the
+cache. No bbr test reads the seed. CI keeps the random seed. The Python and shell checks come from
+the cache until a file in the source tree changes, so a passing check prints nothing on a later run.
+
 `zig build test` is hermetic and CI-safe. The four required native CI jobs receive no Bitbucket
 Credential. The `check*` commands are explicit local opt-ins and are never part of `test`.
 The remote checks use a stored Profile, `--profile <name>`, `BBR_PROFILE`, or the Credential
 environment variables. The `BBR_ALLOW_*` variable of a command is its gate. Without it, the command
-refuses to run before it reads a Credential, and exits with status 1. After the Credential resolves,
-a bad argument prints the usage text and exits with status 1. Run a destructive check
+refuses to run before it reads a Credential, and exits with status 1. The `check*`, `raw-comment`,
+`raw-comments`, and `detect` commands and `bbr <repo> <id>` validate their arguments before they
+read a Credential. A bad or missing argument prints the usage text and exits with status 1, also
+when no Credential exists. A command with a fixed argument count treats an extra argument as bad
+usage. A missing or unreadable Credential then prints the cause and exits with status 1.
+`check-blobs` also exits with status 1 without a Credential, and it validates every fixture group
+before its first request. Run a destructive check
 only on a disposable PullRequest. `check-verdict` refuses a PullRequest that the Authenticated
 Account opened. Before running `check-verdict`, record the initial Reviewer Verdict.
 The check changes the verdict and tries to restore the initial verdict, also after a failure.
@@ -424,7 +435,7 @@ An Injection gives a region of a File to another BuiltInGrammar:
 
 - Markdown gives inline content to Markdown inline, and fenced code to the Grammar of its info string.
 - Markdown inline gives inline HTML to HTML.
-- HTML gives `<script>` to JavaScript and `<style>` to CSS.
+- HTML gives `<script>` to JavaScript and `<style>` to CSS. The last part of a `<script type>` value selects another Grammar, so `application/json` goes to JSON. A `<script type="importmap">` also goes to JSON.
 - PHP gives the text around the PHP code to HTML.
 - Dockerfile gives `RUN` commands and heredocs to Bash.
 - Make gives recipes and `$(shell ...)` to Bash.
@@ -435,7 +446,8 @@ A UserGrammar is never the host of an Injection and never an injected Grammar.
 So a fenced `js` block in Markdown uses the JavaScript BuiltInGrammar, also when a UserGrammar claims `.js`.
 
 An active UserGrammar takes precedence over a BuiltInGrammar for the same File.
-`bbr grammar check` names each BuiltInGrammar that a UserGrammar overlaps.
+`bbr grammar check` names each BuiltInGrammar that the GrammarMatch rules in the bundle manifest select. A `[grammars.<name>]` table in `config.toml` can replace these rules, and the check does not read it.
+A shebang rule can also claim a File that another BuiltInGrammar selects by its extension. The check does not name that BuiltInGrammar.
 
 ### Manage UserGrammars
 

@@ -36,7 +36,7 @@ class BenchmarkBuildsTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("build.zig:", result.stderr)
-                self.assertIn("Use addBenchmark(b, test_step, name, root_module)", result.stderr)
+                self.assertIn("Use addBenchmark(b, test_step, benchmarks_step, name, root_module)", result.stderr)
 
     def test_helper_app_fixture_comments_and_strings_pass(self):
         self.source.write_text(

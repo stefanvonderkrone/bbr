@@ -60,7 +60,7 @@ def violations(root):
             continue
         yield (
             f"build.zig:{number}: executable bypasses benchmark compilation in the test step. "
-            "Use addBenchmark(b, test_step, name, root_module). "
+            "Use addBenchmark(b, test_step, benchmarks_step, name, root_module). "
             "Only bbr and grammar-cli-integration use addExecutable directly. Otherwise tests can miss a stale benchmark."
         )
 

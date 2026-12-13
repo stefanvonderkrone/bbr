@@ -1,5 +1,6 @@
 //! Complete-block analysis and Session-owned fenced-code results.
 const std = @import("std");
+const terminal_text = @import("terminal_text.zig");
 const bbr = @import("bbr");
 const card = @import("review_card.zig");
 const body_mod = @import("review_body.zig");
@@ -227,7 +228,7 @@ pub const Storage = struct {
 
     pub fn get(self: *Storage, a: Allocator, owner: card.Owner, source: []const u8, suggestion_path: ?[]const u8) !*Body {
         for (self.bodies.items, 0..) |body, index| if (std.meta.eql(body.owner, owner)) {
-            if (std.mem.eql(u8, body.parsed.source, source) and samePath(body.suggestion_path, suggestion_path)) return body;
+            if (std.mem.eql(u8, body.parsed.text.raw, source) and samePath(body.suggestion_path, suggestion_path)) return body;
             self.remove(index);
             break;
         };
@@ -235,7 +236,7 @@ pub const Storage = struct {
         body.* = .{ .owner = owner, .arena = std.heap.ArenaAllocator.init(a), .parsed = undefined, .blocks = &.{} };
         errdefer body.destroy();
         body.suggestion_path = if (suggestion_path) |path| try body.arena.allocator().dupe(u8, path) else null;
-        body.parsed = try body_mod.ReviewBody.parse(body.arena.allocator(), source);
+        body.parsed = try body_mod.ReviewBody.parse(body.arena.allocator(), try terminal_text.sanitize(body.arena.allocator(), source));
         body.blocks = try body.arena.allocator().alloc(BlockState, body.parsed.blocks.len);
         @memset(body.blocks, .{});
         try self.bodies.append(a, body);
@@ -277,7 +278,7 @@ pub const Storage = struct {
         var candidate: std.ArrayList(View) = .empty;
         defer candidate.deinit(a);
         try candidate.appendSlice(a, self.views.items);
-        try candidate.append(a, .{ .owner = body.owner, .body = body.parsed.source, .block = ordinal, .spans = result.spans });
+        try candidate.append(a, .{ .owner = body.owner, .body = body.parsed.text.visible, .block = ordinal, .spans = result.spans });
         var result_bytes = self.retained_bytes + result.retainedBytes();
         while (result_bytes + candidate.items.len * @sizeOf(View) > budget_bytes) {
             var victim: usize = 0;
