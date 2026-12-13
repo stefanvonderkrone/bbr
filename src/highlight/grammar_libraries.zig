@@ -134,6 +134,20 @@ pub const TempStoreStatus = union(enum) {
     not_made,
     forbids_exec,
     foreign: Foreign,
+
+    pub fn format(self: TempStoreStatus, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (self) {
+            .usable => try writer.writeAll("usable"),
+            .not_made => try writer.writeAll("not made"),
+            .forbids_exec => try writer.writeAll("forbids executable files"),
+            .foreign => |foreign| switch (foreign) {
+                .owner => |uid| try writer.print("belongs to uid {d}", .{uid}),
+                .symlink => try writer.writeAll("symlink"),
+                .open => try writer.writeAll("open to other users"),
+                .root_open => try writer.writeAll("temp root open to other users"),
+            },
+        }
+    }
 };
 
 /// Where the store or the temp store stands for one Grammar.
@@ -1749,6 +1763,25 @@ test "M33 loader status reports the store line" {
     defer noexec.destroy();
     try testing.expectEqual(StoreStatus.forbids_exec, noexec.libraries.storeStatus());
     try testing.expectEqualStrings("forbids executable files", StoreStatus.forbids_exec.label());
+}
+
+test "M33 loader status lines use the words of the SPEC" {
+    const lines = [_]struct { []const u8, TempStoreStatus }{
+        .{ "usable", .usable },
+        .{ "not made", .not_made },
+        .{ "forbids executable files", .forbids_exec },
+        .{ "belongs to uid 1001", .{ .foreign = .{ .owner = 1001 } } },
+        .{ "symlink", .{ .foreign = .symlink } },
+        .{ "open to other users", .{ .foreign = .open } },
+        .{ "temp root open to other users", .{ .foreign = .root_open } },
+    };
+    for (lines) |line| {
+        const expected, const status = line;
+        var buffer: [64]u8 = undefined;
+        try testing.expectEqualStrings(expected, try std.fmt.bufPrint(&buffer, "{f}", .{status}));
+    }
+    for ([_]StoreStatus{ .usable, .no_cache_home, .forbids_exec }, [_][]const u8{ "usable", "no cache home", "forbids executable files" }) |status, expected| try testing.expectEqualStrings(expected, status.label());
+    for (std.meta.tags(StoreFile), [_][]const u8{ "unpacked", "temp unpacked", "not unpacked", "damaged", "temp damaged" }) |file, expected| try testing.expectEqualStrings(expected, file.label());
 }
 
 test "M33 loader status reports a temp store that forbids executable files or fails the owner check" {
