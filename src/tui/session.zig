@@ -123,8 +123,11 @@ pub const Session = struct {
         var labels: std.StringHashMapUnmanaged([]const u8) = .empty;
         defer labels.deinit(self.arena.child_allocator);
         for (comments) |comment| {
-            if (comment.deleted or std.mem.indexOf(u8, comment.body, "@{") == null) continue;
-            const body = try review_body.ReviewBody.parse(scratch.allocator(), try terminal_text.sanitize(scratch.allocator(), comment.body));
+            if (comment.deleted) continue;
+            // The precheck reads the same filtered text that the parser reads.
+            const text = try terminal_text.sanitize(scratch.allocator(), comment.body);
+            if (std.mem.indexOf(u8, text.visible, "@{") == null) continue;
+            const body = try review_body.ReviewBody.parse(scratch.allocator(), text);
             for (body.blocks) |block| for (block.spans) |span| {
                 if (span.mention.len == 0) continue;
                 const entry = try labels.getOrPut(self.arena.child_allocator, span.mention);
@@ -606,13 +609,15 @@ test "remote Session resolves each prose mention once and retains failed mention
         .{ .request_key = "/users/nick", .body = "{\"uuid\":\"{nick}\",\"nickname\":\"Ada\"}" },
         .{ .request_key = "/users/missing", .status = 404 },
         .{ .request_key = "/users/control", .body = "{\"uuid\":\"{control}\",\"display_name\":\"bad\\nname\"}" },
+        .{ .request_key = "/users/filtered", .body = "{\"uuid\":\"{filtered}\",\"display_name\":\"Cy\"}" },
         .{ .request_key = "/users/fallback", .body = "{\"uuid\":\"{fallback}\",\"display_name\":\"bad\\nname\",\"nickname\":\"Bo\"}" },
         base[0],
         base[1],
         .{ .request_key = "/pullrequests/7/comments", .body =
         \\{"values":[
         \\ {"id":1,"content":{"raw":"@{id} @{id} @{missing} @{nick} @{control} `@{code}` [link](url/@{url})"},"user":{"display_name":"Ada"}},
-        \\ {"id":2,"parent":{"id":1},"content":{"raw":"**@{id}** @{missing} @{fallback}"},"user":{"display_name":"Bo"}}
+        \\ {"id":2,"parent":{"id":1},"content":{"raw":"**@{id}** @{missing} @{fallback}"},"user":{"display_name":"Bo"}},
+        \\ {"id":3,"content":{"raw":"@\r{filtered}"},"user":{"display_name":"Cy"}}
         \\]}
         },
         base[3],
@@ -627,8 +632,10 @@ test "remote Session resolves each prose mention once and retains failed mention
         try testing.expectEqualStrings("", s.mention_names.get("missing").?);
         try testing.expectEqualStrings("", s.mention_names.get("control").?);
         try testing.expectEqualStrings("@Bo", s.mention_names.get("fallback").?);
-        try testing.expectEqual(@as(usize, 5), s.mention_names.keys().len);
-        try testing.expectEqual(@as(usize, 9), fake.callCount());
+        // The CR is filtered before parsing, so `@\r{filtered}` is a mention and resolves.
+        try testing.expectEqualStrings("@Cy", s.mention_names.get("filtered").?);
+        try testing.expectEqual(@as(usize, 6), s.mention_names.keys().len);
+        try testing.expectEqual(@as(usize, 10), fake.callCount());
         try testing.expect(fake.maxActiveRequests() <= 2);
         try testing.expect(std.mem.startsWith(u8, s.threads[0].root.body, "@{id} @{id}"));
     }

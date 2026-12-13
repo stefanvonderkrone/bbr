@@ -83,6 +83,12 @@ The earlier rows for Canvas paint and Buffer wrap still hold, because Canvas pai
 - Cost: the projection of a 32 KiB code line measures each byte at most 4 times, also with 32 KiB of Hidden Runs, and a body of 4096 Hidden Run words or lines after a hard break allocates linear memory.
 - Plain text: the visible text is the raw slice, and each row indexes the raw bytes. Every test from `main` passes, with expectations moved to visible offsets only where the input holds CR, VT, or FF.
 
+## Follow-up: unify the filter rules
+
+These inputs wait for the follow-up that unifies the TUI rules with `src/terminal_text.zig`. No control byte reaches the terminal for them.
+
+- A C1 code point inside a string sequence ends the string early, so part of the payload shows. `"a\x1b]0;x\xc2\x85y\x07b"` shows `a]0;xyb`. The DCS form `"a\x1bPx\xc2\x85y\x1b\\b"` behaves the same way.
+
 ## Known limits
 
 - U+200E, U+200F, and U+061C are not hidden. The operator rule names only the bidi embedding, override, and isolate controls.
