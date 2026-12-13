@@ -107,7 +107,8 @@ pub const FailureReason = enum {
 pub const Outcome = union(enum) { ready, failed: Failure };
 
 /// Gets each readiness event after the state changed. It runs on the loader task under the
-/// listener mutex, so after `setListener(null)` returns no call follows. It must not call `setListener`.
+/// listener mutex, so after `setListener(null)` returns no call follows. It must not block,
+/// because the next event waits on it, and it must not call `wait` or `setListener`.
 pub const Listener = struct {
     ctx: *anyopaque,
     call: *const fn (ctx: *anyopaque, grammar: BuiltInGrammar, outcome: Outcome) void,
@@ -118,8 +119,11 @@ pub const StoreStatus = enum {
     usable,
     no_cache_home,
     forbids_exec,
+    /// `<cache home>/bbr` or a folder above it fails the rule of the temp root, or
     /// `grammar-libraries` or `<target_name>` fails the owner check of the temp store folders.
     foreign,
+    /// A store folder exists but cannot be opened, for example because `<cache home>/bbr` is a file.
+    cannot_open,
 
     pub fn label(self: StoreStatus) []const u8 {
         return switch (self) {
@@ -127,6 +131,7 @@ pub const StoreStatus = enum {
             .no_cache_home => "no cache home",
             .forbids_exec => "forbids executable files",
             .foreign => "belongs to another user or is open to other users",
+            .cannot_open => "cannot be opened",
         };
     }
 };
@@ -205,6 +210,10 @@ pub const GrammarLibraries = struct {
         // A load gives `dlopen` a path under the real root, so status shows the same path.
         const real_root: ?[:0]u8 = std.Io.Dir.cwd().realPathFileAlloc(io, folders.temp_root, gpa) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
+            error.Canceled => raw: {
+                io.recancel();
+                break :raw null;
+            },
             else => |e| raw: {
                 _ = grammar_diagnostic.failure(.read, .{ .zig = e }, @src());
                 break :raw null;
@@ -316,13 +325,15 @@ pub const GrammarLibraries = struct {
     pub fn storeStatus(self: *const GrammarLibraries) std.Io.Cancelable!StoreStatus {
         const path = self.loader.folders.store orelse return .no_cache_home;
         if (self.loader.forbidsExec(path)) return .forbids_exec;
-        return switch (try openStore(&self.loader, path, .inspect)) {
+        var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+        return switch (try openStore(&self.loader, path, .inspect, &path_buffer)) {
             .open => |open| {
                 open.dir.close(self.loader.io);
                 return .usable;
             },
             .foreign => .foreign,
-            .not_made, .forbids_exec, .failed => .usable,
+            .failed => .cannot_open,
+            .not_made, .forbids_exec => .usable,
         };
     }
 
@@ -346,10 +357,11 @@ pub const GrammarLibraries = struct {
         const loader = &self.loader;
         const entry = loader.table.getPtrConst(grammar);
         const package = try inspectPackage(loader.io, self.diagnostic, loader.folders.package, entry);
-        const store: FileCheck = if (loader.folders.store) |path| switch (try openStore(loader, path, .inspect)) {
+        var store_buffer: [std.fs.max_path_bytes]u8 = undefined;
+        const store: FileCheck = if (loader.folders.store) |path| switch (try openStore(loader, path, .inspect, &store_buffer)) {
             .open => |open| store: {
                 defer open.dir.close(loader.io);
-                break :store checkFile(loader.io, .{ .dir = open.dir, .path = path }, entry) catch |err| try unreadable(self.diagnostic, err);
+                break :store checkFile(loader.io, .{ .dir = open.dir, .path = open.path }, entry) catch |err| try unreadable(self.diagnostic, err);
             },
             .not_made, .forbids_exec, .foreign, .failed => .missing,
         } else .missing;
@@ -637,10 +649,11 @@ const Run = struct {
         const io = run.loader.io;
         const path = run.loader.folders.store orelse return run.note(.no_store, .open, error.NoCacheHome, @src());
         if (run.loader.forbidsExec(path)) return run.note(.store_noexec, .open, error.StoreForbidsExec, @src());
-        switch (try openStore(run.loader, path, .create)) {
+        var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+        switch (try openStore(run.loader, path, .create, &path_buffer)) {
             .open => |open| {
                 defer open.dir.close(io);
-                return run.fromFolder(.{ .dir = open.dir, .path = path });
+                return run.fromFolder(.{ .dir = open.dir, .path = open.path });
             },
             .foreign => return run.note(.store_io, .open, error.StoreForeign, @src()),
             .forbids_exec => return run.note(.store_noexec, .open, error.StoreForbidsExec, @src()),
@@ -912,9 +925,10 @@ fn ancestorsLetOthersRename(real_root: []const u8, euid: std.posix.uid_t) !bool 
     return false;
 }
 
-/// Opens the store. `grammar-libraries` and `<target_name>` belong to this feature and get the
-/// rule of the temp store folders. `<cache home>/bbr` is shared with other features.
-fn openStore(loader: *const Loader, path: []const u8, purpose: enum { create, inspect }) std.Io.Cancelable!Opened {
+/// Opens the store. `<cache home>/bbr` is shared with other features, so it and each folder
+/// above it get only the rule of the temp root. `grammar-libraries` and `<target_name>` belong
+/// to this feature and get the rule of the temp store folders.
+fn openStore(loader: *const Loader, path: []const u8, purpose: enum { create, inspect }, path_buffer: []u8) std.Io.Cancelable!Opened {
     const io = loader.io;
     const owned = std.fs.path.dirname(path) orelse return .{ .failed = error.BadPathName };
     const shared = std.fs.path.dirname(owned) orelse return .{ .failed = error.BadPathName };
@@ -926,12 +940,24 @@ fn openStore(loader: *const Loader, path: []const u8, purpose: enum { create, in
         },
     };
     defer shared_dir.close(io);
+    const shared_owner = os.owner(shared_dir.handle) catch |err| return failedOpen(err);
+    if (othersCanRename(shared_owner, loader.os.euid)) return .{ .foreign = .root_open };
+    var shared_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const shared_len = shared_dir.realPath(io, &shared_buffer) catch |err| return failedOpen(err);
+    const real_shared = shared_buffer[0..shared_len];
+    if (ancestorsLetOthersRename(real_shared, loader.os.euid) catch |err| return failedOpen(err)) return .{ .foreign = .root_open };
     const owned_dir = switch (try openPrivate(loader, shared_dir, std.fs.path.basename(owned), purpose == .create)) {
         .open => |open| open.dir,
         else => |other| return other,
     };
     defer owned_dir.close(io);
-    return openPrivate(loader, owned_dir, std.fs.path.basename(path), purpose == .create);
+    const store = try openPrivate(loader, owned_dir, std.fs.path.basename(path), purpose == .create);
+    const store_dir = switch (store) {
+        .open => |open| open.dir,
+        else => return store,
+    };
+    const real_path = std.fmt.bufPrint(path_buffer, "{s}/{s}/{s}", .{ real_shared, std.fs.path.basename(owned), std.fs.path.basename(path) }) catch |err| return closeOpened(io, store_dir, .{ .failed = err });
+    return .{ .open = .{ .dir = store_dir, .path = real_path } };
 }
 
 /// Opens `name` in `parent` as a folder that belongs to the user and gives no access to others.

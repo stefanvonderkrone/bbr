@@ -285,7 +285,7 @@ const Harness = struct {
     root: []const u8,
     package: []const u8,
     store: []const u8,
-    /// A folder in `/tmp` that holds the default temp root.
+    /// A folder in `/tmp` that holds the default temp root and the cache home.
     temp_base: []const u8,
     temp_root: []const u8,
     fixture: Fixture,
@@ -303,9 +303,9 @@ const Harness = struct {
         const a = self.arena.allocator();
         self.root = try self.tmp.dir.realPathFileAlloc(testing.io, ".", a);
         self.package = try std.fs.path.join(a, &.{ self.root, "package" });
-        self.store = try std.fs.path.join(a, &.{ self.root, "cache", "bbr", "grammar-libraries", test_target });
         self.temp_base = try makeTempBase(a);
         errdefer std.Io.Dir.cwd().deleteTree(testing.io, self.temp_base) catch |err| panicOn(err);
+        self.store = try std.fs.path.join(a, &.{ self.temp_base, "home", "cache", "bbr", "grammar-libraries", test_target });
         self.temp_root = setup.temp_root orelse try std.fs.path.join(a, &.{ self.temp_base, "temp" });
         try std.Io.Dir.cwd().createDir(testing.io, try std.fs.path.join(a, &.{ self.temp_base, "temp" }), .default_dir);
         try self.tmp.dir.createDir(testing.io, "package", .default_dir);
@@ -538,6 +538,27 @@ test "M33 loader a store folder of another owner gives store_io and gets no file
     try testing.expectEqual(.store_io, failure.store);
     try testing.expectEqual(0, try entryCount(h.store));
     try testing.expectEqual(StoreStatus.foreign, try h.libraries.storeStatus());
+}
+
+test "M33 loader a folder above the cache home that others can write without a sticky bit gives store_io and no file" {
+    const h = try Harness.create(.{ .memory = .none });
+    defer h.destroy();
+    const home = h.path(&.{ h.temp_base, "home" });
+    try std.Io.Dir.cwd().createDir(testing.io, home, .default_dir);
+    try setMode(home, 0o777);
+    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try testing.expect(!exists(h.storeFile(.javascript)));
+    try testing.expectEqual(StoreStatus.foreign, try h.libraries.storeStatus());
+    try setMode(home, 0o1777);
+    try expectReady(h.libraries.wait(.javascript));
+    try testing.expectEqualStrings(h.storeFile(.javascript), h.counting.files.items[0].path);
+}
+
+test "M33 loader status reports a store whose bbr folder is a file as cannot be opened" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    try writePath(h.path(&.{ h.temp_base, "home", "cache", "bbr" }), "");
+    try testing.expectEqual(StoreStatus.cannot_open, try h.libraries.storeStatus());
 }
 
 test "M33 loader a damaged store file is replaced and never opened" {
@@ -816,6 +837,7 @@ test "M33 loader the diagnostic log records each failed step, also when a later 
     try testing.expect(std.mem.indexOf(u8, bytes, "operation=grammar") != null);
     try testing.expect(std.mem.indexOf(u8, bytes, "error=StoreForbidsExec") != null);
     try testing.expect(std.mem.indexOf(u8, bytes, h.root) == null);
+    try testing.expect(std.mem.indexOf(u8, bytes, h.temp_base) == null);
 }
 
 test "M33 loader a store that forbids executable files gets no file, and the Memory load runs once with the pinned bytes" {
@@ -1181,7 +1203,7 @@ test "M33 loader status lines use the words of the SPEC" {
         var buffer: [64]u8 = undefined;
         try testing.expectEqualStrings(expected, try std.fmt.bufPrint(&buffer, "{f}", .{status}));
     }
-    for (std.meta.tags(StoreStatus), [_][]const u8{ "usable", "no cache home", "forbids executable files", "belongs to another user or is open to other users" }) |status, expected| try testing.expectEqualStrings(expected, status.label());
+    for (std.meta.tags(StoreStatus), [_][]const u8{ "usable", "no cache home", "forbids executable files", "belongs to another user or is open to other users", "cannot be opened" }) |status, expected| try testing.expectEqualStrings(expected, status.label());
     for (std.meta.tags(StoreFile), [_][]const u8{ "unpacked", "temp unpacked", "not unpacked", "damaged", "temp damaged" }) |file, expected| try testing.expectEqualStrings(expected, file.label());
 }
 
