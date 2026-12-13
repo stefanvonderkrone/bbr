@@ -75,14 +75,14 @@ Each input in this ticket has a test in both paths:
 
 | Input | `bbr api` | TUI |
 | --- | --- | --- |
-| A C1 string that ends at BEL | `only OSC ends at BEL, in 7-bit and C1 form` | `rule_cases` in `sanitize, width, and print hide what the rule hides` |
-| A 7-bit OSC inside a C1 SOS string | `the review inputs show only their payload text` | `rule_cases`, and the Markdown test |
-| A C1 code point inside a string | `the review inputs show only their payload text` | `rule_cases`, and the Markdown test |
-| A string longer than 4096 bytes | `a string longer than the cap loses only its introducer` | `rule_cases` |
-| An OSC across a diff Line break | `the review inputs ...`: a block deletes the whole sequence | `a diff filters each Line alone, so an OSC across a Line break shows its payload` in `session.zig`, and `rule_cases` for a body |
-| Block-level Markdown | `the review inputs ...`: the filtered text keeps each line start | `a control sequence at a line start leaves block-level Markdown as without it` in `review_body.zig` |
+| A C1 string that ends at BEL | `rule_cases` in `bbr api blocks show what the rule cases show` | `rule_cases` in `sanitize, width, and print show what the rule cases show` |
+| A 7-bit OSC inside a C1 SOS string | `rule_cases` | `rule_cases`, and the Markdown test |
+| A C1 code point inside a string | `rule_cases` | `rule_cases`, and the Markdown test |
+| A string longer than 4096 bytes | `rule_cases` | `rule_cases` |
+| An OSC across a diff Line break | `rule_cases`: a block deletes the whole sequence | `a diff filters each Line alone, so an OSC across a Line break shows its payload` in `session.zig`, and `rule_cases` for a body |
+| Block-level Markdown | `rule_cases`: the filtered text keeps each line start | `a control sequence at a line start leaves block-level Markdown as without it` in `review_body.zig` |
 
-All new test names start with `terminal text:`, so `zig build test-terminal-text` runs them.
+`rule_cases` in `src/terminal_text.zig` is one table that both paths read. It holds no byte outside valid UTF-8, where the paths differ. All new test names start with `terminal text:`, so `zig build test-terminal-text` runs them.
 
 Proof that the tests fail before the change: the TUI inputs and the `bbr api` inputs ran on `main` (`ed820105`). 4 of 23 TUI inputs failed: the two C1 code points inside a string, the OSC inside an OSC, and the string of 4097 bytes, which `main` hid whole. 5 of 14 `bbr api` inputs failed: the four C1 strings that end at BEL and the string longer than 4096 bytes. The other inputs already gave the decided result on `main` in that path.
 
@@ -145,3 +145,17 @@ OCR round 2 found no defect in the code. Two test and doc gaps were fixed:
 - A new test compares `Filter.next` with the passes alone, and `takePlain` with `next` byte by byte, on 20,000 random strings. ADR 0019 now says what the tests of the fast paths check.
 
 OCR round 3 found no defect in the code. The `isPlain` test did not reach the 3-byte bidi controls other than U+202E and U+2069. It now checks every 3-byte string with a lead byte from 0xE0 to 0xEF. The Linear time section now says that the cache, not the cap, bounds the cost. Declined: `sanitize` and `Runs.init` both run `isPlain` on text that is not plain. The second scan is linear and off the plain path.
+
+### CodeRabbit on PR 80
+
+- Paint of a long line: `Runs.next` decoded the whole visible run before `Canvas.print` checked the column edge, so a paint of CR and 300,000 `界` read 300,001 code points on each frame. `main` stopped at the edge. `Canvas.print` now asks `Runs` for 256 bytes at a time and holds the last grapheme of each chunk, so a grapheme that crosses a chunk edge stays whole. A Segment of up to 4096 bytes still takes the `isPlain` fast path, because a first version without it painted 1000 ASCII rows in about 2046 µs against 1470 µs on `main`. A longer Segment skips the scan of the whole text. The test `print decodes a long line only up to the column edge` allows 1024 code points for a row of 80 columns. A seeded test checks that chunked paint equals vaxis paint of the visible text, with marks, joiners, flags, and long lines across chunk edges.
+- A mark after a byte outside valid UTF-8: `"\xff\u{0301}b"` paints `\u{fffd}` and `b` directly, while `sanitize` gives `\u{fffd}\u{0301}b`. Declined. A cell holds a slice of the painted text, and `Canvas` has no memory for the cluster U+FFFD U+0301, which is not in the source. The columns and `width` agree, and only the mark goes. A Hidden Run splits a grapheme on `Canvas` the same way, as on `main`. The test `print gives an invalid byte before a mark the columns of sanitize` pins this.
+- Paint after this fix, three interleaved runs per side, median of 31 samples. The load of the machine was higher than for the table above, so both sides are slower there.
+
+  | Benchmark | `main` (µs) | branch (µs) |
+  | --- | --- | --- |
+  | Paint, ASCII, 1000 rows | 1935, 2065, 1935 | 1944, 1936, 1954 |
+  | Paint, SGR then ASCII, 1000 rows | 1989, 1979, 1979 | 1987, 2009, 2004 |
+  | `sanitize`, 32 KiB body, CR LF | 67.0, 66.9, 73.3 | 56.5, 56.5, 56.5 |
+
+- Shared fixtures: done. `rule_cases` replaced the TUI table and three `bbr api` tables.

@@ -350,96 +350,77 @@ fn filtered(buffer: []u8, text: []const u8) ![]const u8 {
     return writer.buffered();
 }
 
-test "terminal text: the rule hides whole sequences and single controls" {
-    const cases = [_][2][]const u8{
-        .{ "a\x1b[2Jb", "ab" },
-        .{ "a\x1b[38;5;196mb", "ab" },
-        .{ "a\x1b]0;title\x07b", "ab" },
-        .{ "a\x1b]8;;https://x\x1b\\b", "ab" },
-        .{ "a\x1bPq#0\x1b\\b", "ab" },
-        .{ "a\x1b_apc\u{9c}b", "ab" },
-        .{ "a\x1bP no end", "aP no end" },
-        .{ "a\x1b]0;no end", "a]0;no end" },
-        .{ "a\x1b[12", "a[12" },
-        .{ "a\x1bcb", "acb" },
-        .{ "a\x1b]0;\u{201c}t\u{201d}\x07b", "ab" },
-        .{ "a\u{9b}31mb", "ab" },
-        .{ "a\u{9d}0;t\x07b", "ab" },
-        .{ "a\u{85}b\x07c\x00d\x7fe", "abcde" },
-        .{ "a\r\nb", "a\nb" },
-        .{ "a\u{202e}b\u{202a}c\u{2066}d\u{2069}e", "abcde" },
-        .{ "a\tb\nc", "a\tb\nc" },
-        .{ "\u{2019}\u{2065}\u{a9}", "\u{2019}\u{2065}\u{a9}" },
-        .{ "a\xffb", "ab" },
-        .{ "", "" },
-    };
-    var buffer: [128]u8 = undefined;
-    for (cases) |case| {
-        errdefer std.debug.print("text {any}\n", .{case[0]});
-        try testing.expectEqualStrings(case[1], try filtered(&buffer, case[0]));
-    }
-}
-
-test "terminal text: only OSC ends at BEL, in 7-bit and C1 form" {
-    const cases = [_][2][]const u8{
-        .{ "a\x1b]x\x07b", "ab" },
-        .{ "a\u{9d}x\x07b", "ab" },
-        // DCS, SOS, PM, and APC run past BEL to ST.
-        .{ "a\x1bPx\x07y\x1b\\b", "ab" },
-        .{ "a\u{90}x\x07y\u{9c}b", "ab" },
-        .{ "a\u{98}x\x07y\x1b\\b", "ab" },
-        .{ "a\u{9e}x\x07y\u{9c}b", "ab" },
-        .{ "a\u{9f}x\x07y\u{9c}b", "ab" },
-        // With no ST, they lose only the introducer.
-        .{ "a\u{90}x\x07b", "axb" },
-        .{ "a\u{98}x\x07b", "axb" },
-        .{ "a\u{9e}x\x07b", "axb" },
-        .{ "a\u{9f}x\x07b", "axb" },
-        .{ "a\x1bXx\x07b", "aXxb" },
-    };
-    var buffer: [128]u8 = undefined;
-    for (cases) |case| {
-        errdefer std.debug.print("text {any}\n", .{case[0]});
-        try testing.expectEqualStrings(case[1], try filtered(&buffer, case[0]));
-    }
-}
-
-test "terminal text: the review inputs show only their payload text" {
-    const cases = [_][2][]const u8{
-        // A 7-bit OSC inside a C1 SOS string goes first, so the rest of
-        // the SOS string shows.
-        .{ "\u{98}one\x1b]x\u{9c}end", "oneend" },
-        .{ "\u{98}one\x1b]x\x07end", "oneend" },
-        // A C1 code point inside a string is payload.
-        .{ "a\x1b]0;x\u{85}y\x07b", "ab" },
-        .{ "a\x1bPx\u{85}y\x1b\\b", "ab" },
-        // A string ends at the first terminator, past another introducer.
-        .{ "a\x1b]0;x\x1b]0;y\x07b", "ab" },
-        // A whole block filters an OSC that crosses a line break.
-        .{ "\x1b]0;title\npayload\x07suffix", "suffix" },
-        // A sequence at a line start goes, so a Markdown line keeps its shape.
-        .{ "\x1b[31m# Title\n\x1b]0;x\x07- item\n\u{9b}m    code", "# Title\n- item\n    code" },
-    };
-    var buffer: [128]u8 = undefined;
-    for (cases) |case| {
-        errdefer std.debug.print("text {any}\n", .{case[0]});
-        try testing.expectEqualStrings(case[1], try filtered(&buffer, case[0]));
-    }
-}
-
-test "terminal text: a string longer than the cap loses only its introducer" {
-    var buffer: [2 * max_string_len]u8 = undefined;
-    const fits = "a\x1b]" ++ "x" ** (max_string_len - 3) ++ "\x07b";
-    try testing.expectEqualStrings("ab", try filtered(&buffer, fits));
-    const long = "a\x1b]" ++ "x" ** (max_string_len - 2) ++ "\x07b";
-    try testing.expectEqualStrings("a]" ++ "x" ** (max_string_len - 2) ++ "b", try filtered(&buffer, long));
-    const c1 = "a\u{90}" ++ "x" ** (max_string_len - 4) ++ "\u{9c}b";
-    try testing.expectEqualStrings("ab", try filtered(&buffer, c1));
-    const c1_long = "a\u{90}" ++ "x" ** (max_string_len - 3) ++ "\u{9c}b";
-    try testing.expectEqualStrings("a" ++ "x" ** (max_string_len - 3) ++ "b", try filtered(&buffer, c1_long));
+/// Raw text and what both paths show for it: `bbr api` blocks and the TUI
+/// `sanitize`. Its cases hold no byte outside valid UTF-8, where the paths
+/// differ.
+pub const rule_cases = [_][2][]const u8{
+    .{ "a\x1b[2Jb", "ab" },
+    .{ "a\x1b[38;5;196mb", "ab" },
+    .{ "a\x1b]0;title\x07b", "ab" },
+    .{ "a\x1b]8;;https://x\x1b\\b", "ab" },
+    .{ "a\x1bPq#0\x1b\\b", "ab" },
+    .{ "a\x1b_apc\u{9c}b", "ab" },
+    .{ "a\x1bP no end", "aP no end" },
+    .{ "a\x1b]0;no end", "a]0;no end" },
+    .{ "a\x1b[12", "a[12" },
+    .{ "a\x1bcb", "acb" },
+    .{ "a\x1b]0;\u{201c}t\u{201d}\x07b", "ab" },
+    .{ "a\u{9b}31mb", "ab" },
+    .{ "a\u{85}b\x07c\x00d\x7fe", "abcde" },
+    .{ "a\r\nb", "a\nb" },
+    .{ "a\u{202e}b\u{202a}c\u{2066}d\u{2069}e", "abcde" },
+    .{ "a\tb\nc", "a\tb\nc" },
+    .{ "\u{2019}\u{2065}\u{a9}", "\u{2019}\u{2065}\u{a9}" },
+    .{ "", "" },
+    // Only OSC ends at BEL, in 7-bit and C1 form.
+    .{ "a\x1b]x\x07b", "ab" },
+    .{ "a\u{9d}x\x07b", "ab" },
+    // DCS, SOS, PM, and APC run past BEL to ST.
+    .{ "a\x1bPx\x07y\x1b\\b", "ab" },
+    .{ "a\u{90}x\x07y\u{9c}b", "ab" },
+    .{ "a\u{98}x\x07y\x1b\\b", "ab" },
+    .{ "a\u{9e}x\x07y\u{9c}b", "ab" },
+    .{ "a\u{9f}x\x07y\u{9c}b", "ab" },
+    // With no ST, they lose only the introducer.
+    .{ "a\u{90}x\x07b", "axb" },
+    .{ "a\u{98}x\x07b", "axb" },
+    .{ "a\u{9e}x\x07b", "axb" },
+    .{ "a\u{9f}x\x07b", "axb" },
+    .{ "a\x1bXx\x07b", "aXxb" },
+    // A 7-bit OSC inside a C1 SOS string goes first, so the rest of the
+    // SOS string shows.
+    .{ "\u{98}one\x1b]x\u{9c}end", "oneend" },
+    .{ "\u{98}one\x1b]x\x07end", "oneend" },
+    // A C1 code point inside a string is payload.
+    .{ "a\x1b]0;x\u{85}y\x07b", "ab" },
+    .{ "a\x1bPx\u{85}y\x1b\\b", "ab" },
+    // A string ends at the first terminator, past another introducer.
+    .{ "a\x1b]0;x\x1b]0;y\x07b", "ab" },
+    // A whole text filters an OSC that crosses a line break.
+    .{ "\x1b]0;title\npayload\x07suffix", "suffix" },
+    // A sequence at a line start goes, so a Markdown line keeps its shape.
+    .{ "\x1b[31m# Title\n\x1b]0;x\x07- item\n\u{9b}m    code", "# Title\n- item\n    code" },
+    // A string longer than the cap loses only its introducer.
+    .{ "a\x1b]" ++ "x" ** (max_string_len - 3) ++ "\x07b", "ab" },
+    .{ "a\x1b]" ++ "x" ** (max_string_len - 2) ++ "\x07b", "a]" ++ "x" ** (max_string_len - 2) ++ "b" },
+    .{ "a\u{90}" ++ "x" ** (max_string_len - 4) ++ "\u{9c}b", "ab" },
+    .{ "a\u{90}" ++ "x" ** (max_string_len - 3) ++ "\u{9c}b", "a" ++ "x" ** (max_string_len - 3) ++ "b" },
     // A later string with its own short terminator still goes.
-    const after = long ++ "\x1b]y\x07c";
-    try testing.expectEqualStrings("a]" ++ "x" ** (max_string_len - 2) ++ "bc", try filtered(&buffer, after));
+    .{ "a\x1b]" ++ "x" ** (max_string_len - 2) ++ "\x07b\x1b]y\x07c", "a]" ++ "x" ** (max_string_len - 2) ++ "bc" },
+};
+
+test "terminal text: bbr api blocks show what the rule cases show" {
+    var buffer: [2 * max_string_len]u8 = undefined;
+    for (rule_cases) |case| {
+        errdefer std.debug.print("text {any}\n", .{case[0][0..@min(case[0].len, 40)]});
+        try testing.expectEqualStrings(case[1], try filtered(&buffer, case[0]));
+    }
+}
+
+test "terminal text: bbr api deletes a byte outside valid UTF-8" {
+    var buffer: [16]u8 = undefined;
+    try testing.expectEqualStrings("ab", try filtered(&buffer, "a\xffb"));
+    try testing.expectEqualStrings("ab", try filtered(&buffer, "a\xf0\x9f\x98b"));
 }
 
 test "terminal text: the filter reads 1 MiB of unterminated introducers in linear time" {

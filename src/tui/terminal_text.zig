@@ -38,11 +38,23 @@ const Runs = struct {
     skipped: usize = 0,
     plain: bool,
 
+    /// True when the last text run stopped at the limit of `next`. The next
+    /// run then continues it when it starts where it ended.
+    cut: bool = false,
+
     fn init(text: []const u8) Runs {
         return .{ .text = text, .filter = .init(text), .plain = rule.isPlain(text) };
     }
 
-    fn next(self: *Runs) ?Run {
+    /// Runs that read the text only as far as the caller asks, with no
+    /// fast-path scan of the whole text.
+    fn initLazy(text: []const u8) Runs {
+        return .{ .text = text, .filter = .init(text), .plain = false };
+    }
+
+    /// The next run. A text run stops after at least `limit` bytes.
+    fn next(self: *Runs, limit: usize) ?Run {
+        self.cut = false;
         if (self.plain) {
             if (self.end == self.text.len) return null;
             self.end = self.text.len;
@@ -58,7 +70,12 @@ const Runs = struct {
         self.end = first.end();
         if (first.code_point == null) return .invalid;
         while (true) {
-            self.end += self.filter.takePlain(std.math.maxInt(usize)).len;
+            if (self.end - first.at >= limit) {
+                self.cut = true;
+                break;
+            }
+            self.end += self.filter.takePlain(limit - (self.end - first.at)).len;
+            if (self.end - first.at >= limit) continue;
             const scalar = self.filter.next() orelse break;
             if (scalar.code_point == null or scalar.at != self.end) {
                 self.pending = scalar;
@@ -157,7 +174,7 @@ pub fn sanitize(allocator: std.mem.Allocator, raw: []const u8) std.mem.Allocator
     var pieces: std.ArrayList(Sanitized.Piece) = .empty;
     errdefer pieces.deinit(allocator);
     var runs: Runs = .init(raw);
-    while (runs.next()) |run| {
+    while (runs.next(std.math.maxInt(usize))) |run| {
         switch (run) {
             .invalid => {
                 try pieces.append(allocator, .{ .visible = visible.items.len, .source = runs.end - 1, .replacement = true });
@@ -186,7 +203,7 @@ pub fn width(text: []const u8) usize {
 fn measure(text: []const u8, method: vaxis.gwidth.Method) usize {
     var total: usize = 0;
     var runs: Runs = .init(text);
-    while (runs.next()) |run| total += vaxis.gwidth.gwidth(switch (run) {
+    while (runs.next(std.math.maxInt(usize))) |run| total += vaxis.gwidth.gwidth(switch (run) {
         .text => |visible| visible,
         .invalid => replacement,
     }, method);
@@ -255,35 +272,70 @@ pub const Canvas = struct {
     /// one run, so it pays one vector scan and then walks graphemes as vaxis
     /// does.
     pub fn print(self: Canvas, segments: []const vaxis.Segment, opts: Options) vaxis.Window.PrintResult {
-        const win = self.window;
-        var col = opts.col_offset;
-        const overflow = blk: for (segments) |segment| {
-            var runs: Runs = .init(segment.text);
-            defer if (builtin.is_test) {
-                skipped_runs += runs.skipped;
-            };
-            while (runs.next()) |run| {
-                const source = switch (run) {
-                    .text => |visible| visible,
-                    .invalid => replacement,
-                };
-                var graphemes = vaxis.unicode.graphemeIterator(source);
-                while (graphemes.next()) |grapheme| {
-                    if (col >= win.width) break :blk true;
-                    const bytes = grapheme.bytes(source);
-                    if (std.mem.eql(u8, bytes, "\n")) break :blk true;
-                    const w = win.gwidth(bytes);
-                    if (w == 0) continue;
-                    if (opts.commit) win.writeCell(col, opts.row_offset, .{
-                        .char = .{ .grapheme = bytes, .width = @intCast(w) },
-                        .style = segment.style,
-                        .link = segment.link,
-                    });
-                    col +|= w;
-                }
-            }
+        var painter: Painter = .{ .window = self.window, .opts = opts, .col = opts.col_offset };
+        const overflow = for (segments) |segment| {
+            if (painter.segment(segment)) break true;
         } else false;
-        return .{ .row = opts.row_offset, .col = col, .overflow = overflow };
+        return .{ .row = opts.row_offset, .col = painter.col, .overflow = overflow };
+    }
+};
+
+/// The bytes that `Canvas.print` asks of `Runs` at a time. A row ends long
+/// before a long line does, so paint decodes about one chunk past the edge.
+const paint_chunk = 256;
+
+/// The longest Segment that paint scans whole for the plain fast path.
+const plain_scan_limit = 4096;
+
+const Painter = struct {
+    window: vaxis.Window,
+    opts: Options,
+    col: u16,
+
+    /// Paint one Segment. True when it does not fit.
+    fn segment(self: *Painter, seg: vaxis.Segment) bool {
+        // A short plain Segment, the common case, pays one vector scan.
+        if (seg.text.len <= plain_scan_limit and rule.isPlain(seg.text)) return self.graphemes(seg, seg.text, false) == null;
+        var runs: Runs = .initLazy(seg.text);
+        defer if (builtin.is_test) {
+            Canvas.skipped_runs += runs.skipped;
+        };
+        // The last grapheme of a cut run, which the next chunk can extend.
+        var held: []const u8 = "";
+        while (runs.next(@max(paint_chunk, held.len))) |run| {
+            const bytes = switch (run) {
+                .invalid => replacement,
+                .text => |text| if (held.len > 0 and held.ptr + held.len == text.ptr) held.ptr[0 .. held.len + text.len] else text,
+            };
+            if (held.len > 0 and bytes.ptr != held.ptr and self.graphemes(seg, held, false) == null) return true;
+            held = self.graphemes(seg, bytes, runs.cut and run == .text) orelse return true;
+        }
+        return held.len > 0 and self.graphemes(seg, held, false) == null;
+    }
+
+    /// Paint the graphemes of `bytes`, except the last one when `hold` is
+    /// set. Returns the held grapheme, or null when the row is full.
+    fn graphemes(self: *Painter, seg: vaxis.Segment, bytes: []const u8, hold: bool) ?[]const u8 {
+        const win = self.window;
+        var iterator = vaxis.unicode.graphemeIterator(bytes);
+        var current = iterator.next() orelse return "";
+        while (true) {
+            const following = iterator.next();
+            if (following == null and hold) return current.bytes(bytes);
+            if (self.col >= win.width) return null;
+            const grapheme = current.bytes(bytes);
+            if (std.mem.eql(u8, grapheme, "\n")) return null;
+            const w = win.gwidth(grapheme);
+            if (w != 0) {
+                if (self.opts.commit) win.writeCell(self.col, self.opts.row_offset, .{
+                    .char = .{ .grapheme = grapheme, .width = @intCast(w) },
+                    .style = seg.style,
+                    .link = seg.link,
+                });
+                self.col +|= w;
+            }
+            current = following orelse return "";
+        }
     }
 };
 
@@ -294,48 +346,14 @@ pub fn isVisible(text: []const u8) bool {
 
 const testing = std.testing;
 
-/// The inputs of the filter unification ticket, and what the TUI shows for
-/// each. The `bbr api` path checks the same inputs in
-/// `src/terminal_text.zig`.
-const rule_cases = [_][2][]const u8{
-    .{ "a\x1b[2Jb", "ab" },
-    .{ "a\x1b]0;title\x07b", "ab" },
-    .{ "a\x1b]8;;https://x\x1b\\b", "ab" },
-    .{ "a\x1b_apc\u{9c}b", "ab" },
-    .{ "a\x1bP no end", "aP no end" },
-    .{ "a\x1b[12", "a[12" },
-    .{ "a\u{9b}31mb", "ab" },
-    .{ "a\u{85}b\x07c\x00d\x7fe", "abcde" },
-    .{ "a\u{202e}b\u{202a}c\u{2066}d\u{2069}e", "abcde" },
-    // Only OSC ends at BEL, in 7-bit and C1 form.
-    .{ "a\u{9d}x\x07b", "ab" },
-    .{ "a\x1bPx\x07y\x1b\\b", "ab" },
-    .{ "a\u{90}x\x07y\u{9c}b", "ab" },
-    .{ "a\u{98}x\x07y\x1b\\b", "ab" },
-    .{ "a\u{9e}x\x07y\u{9c}b", "ab" },
-    .{ "a\u{9f}x\x07b", "axb" },
-    // A 7-bit OSC inside a C1 SOS string goes first.
-    .{ "\u{98}one\x1b]x\u{9c}end", "oneend" },
-    .{ "\u{98}one\x1b]x\x07end", "oneend" },
-    // A C1 code point inside a string is payload.
-    .{ "a\x1b]0;x\u{85}y\x07b", "ab" },
-    .{ "a\x1bPx\u{85}y\x1b\\b", "ab" },
-    .{ "a\x1b]0;x\x1b]0;y\x07b", "ab" },
-    // A body filters an OSC that crosses a line break whole.
-    .{ "\x1b]0;title\npayload\x07suffix", "suffix" },
-    // A string longer than the cap loses only its introducer.
-    .{ "a\x1b]" ++ "x" ** (rule.max_string_len - 3) ++ "\x07b", "ab" },
-    .{ "a\x1b]" ++ "x" ** (rule.max_string_len - 2) ++ "\x07b", "a]" ++ "x" ** (rule.max_string_len - 2) ++ "b" },
-};
-
-test "terminal text: sanitize, width, and print hide what the rule hides" {
+test "terminal text: sanitize, width, and print show what the rule cases show" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 8192, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(testing.allocator);
     const canvas = Canvas.init(headless(&screen));
-    const buffer = try arena.allocator().alloc(u8, 8192);
-    for (rule_cases) |case| {
+    const buffer = try arena.allocator().alloc(u8, 4 * 8192);
+    for (rule.rule_cases) |case| {
         errdefer std.debug.print("raw {any}\n", .{case[0][0..@min(case[0].len, 40)]});
         try testing.expectEqualStrings(case[1], (try sanitize(arena.allocator(), case[0])).visible);
         try testing.expectEqual(vaxis.gwidth.gwidth(case[1], .unicode), width(case[0]));
@@ -343,7 +361,7 @@ test "terminal text: sanitize, width, and print hide what the rule hides" {
         const one_line = std.mem.indexOfScalar(u8, case[1], '\n') == null;
         const printed = canvas.print(&.{.{ .text = case[0] }}, .{});
         if (one_line) {
-            try testing.expectEqual(@as(u16, @intCast(case[1].len)), printed.col);
+            try testing.expectEqual(vaxis.gwidth.gwidth(case[1], .unicode), printed.col);
             try testing.expectEqualStrings(case[1], std.mem.trimEnd(u8, rowText(canvas.window, buffer), " "));
         }
     }
@@ -478,7 +496,7 @@ test "terminal text: sanitize and width read 1 MiB of unterminated introducers i
         // quadratic filter fails fast instead of running for minutes.
         rule.decoded = 0;
         var runs: Runs = .init(whole);
-        while (runs.next()) |_| if (rule.decoded > budget) break;
+        while (runs.next(std.math.maxInt(usize))) |_| if (rule.decoded > budget) break;
         try testing.expect(rule.decoded <= budget);
         rule.decoded = 0;
         const sanitized = try sanitize(testing.allocator, whole);
@@ -487,6 +505,79 @@ test "terminal text: sanitize and width read 1 MiB of unterminated introducers i
         rule.decoded = 0;
         _ = width(whole);
         try testing.expect(rule.decoded <= budget);
+    }
+}
+
+test "terminal text: print decodes a long line only up to the column edge" {
+    var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(testing.allocator);
+    const canvas = Canvas.init(headless(&screen));
+    const wide = "\u{754c}";
+    const count = 300_000;
+    const text = try testing.allocator.alloc(u8, 1 + wide.len * count);
+    defer testing.allocator.free(text);
+    for (0..count) |index| @memcpy(text[1 + index * wide.len ..][0..wide.len], wide);
+    for ([_]u8{ '\r', 'x', 0x07 }) |lead| {
+        text[0] = lead;
+        const line = text;
+        errdefer std.debug.print("lead {d} decoded {d}\n", .{ lead, rule.decoded });
+        screen.clear();
+        rule.decoded = 0;
+        const printed = canvas.print(&.{.{ .text = line }}, .{});
+        try testing.expect(printed.overflow);
+        try testing.expect(rule.decoded <= 1024);
+    }
+}
+
+test "terminal text: print gives an invalid byte before a mark the columns of sanitize" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var direct = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 8, .x_pixel = 0, .y_pixel = 0 });
+    defer direct.deinit(testing.allocator);
+    var filtered = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 8, .x_pixel = 0, .y_pixel = 0 });
+    defer filtered.deinit(testing.allocator);
+    const raw = "\xff\u{0301}b";
+    const visible = (try sanitize(arena.allocator(), raw)).visible;
+    try testing.expectEqualStrings("\u{fffd}\u{0301}b", visible);
+    const a = Canvas.init(headless(&direct)).print(&.{.{ .text = raw }}, .{});
+    const b = Canvas.init(headless(&filtered)).print(&.{.{ .text = visible }}, .{});
+    try testing.expectEqual(b, a);
+    try testing.expectEqual(width(visible), width(raw));
+    // Canvas has no memory for the cluster U+FFFD U+0301, so the mark goes.
+    try testing.expectEqualStrings("\u{fffd}", direct.buf[0].char.grapheme);
+    try testing.expectEqualStrings("\u{fffd}\u{0301}", filtered.buf[0].char.grapheme);
+    try testing.expectEqualStrings("b", direct.buf[1].char.grapheme);
+}
+
+test "terminal text: print in chunks paints as vaxis paints the visible text" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var ours = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 1200, .x_pixel = 0, .y_pixel = 0 });
+    defer ours.deinit(testing.allocator);
+    var theirs = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 1200, .x_pixel = 0, .y_pixel = 0 });
+    defer theirs.deinit(testing.allocator);
+    // Marks, joiners, and flags make graphemes that cross a chunk edge. A
+    // Hidden Run splits a grapheme on Canvas, so each one here comes before
+    // a letter.
+    const pieces = [_][]const u8{ "a", "ab", "\u{754c}", "\u{0301}", "\u{0301}\u{0302}", "\u{1f469}\u{200d}\u{1f4bb}", "\u{1f1e9}", "\u{1f1ea}", "\t", "\ra", "\x1b[31ma", "\x1b]0;t\x07a", "\u{9b}1ma", "\u{202e}a", "x" ** 61, "\u{754c}" ** 37, "\u{0301}" ** 200 };
+    var prng = std.Random.DefaultPrng.init(0xc4a7_2026);
+    const random = prng.random();
+    for (0..400) |_| {
+        var raw: std.ArrayList(u8) = .empty;
+        try raw.append(a, '\r');
+        for (0..random.uintLessThan(usize, 60)) |_| try raw.appendSlice(a, pieces[random.uintLessThan(usize, pieces.len)]);
+        const visible = (try sanitize(a, raw.items)).visible;
+        errdefer std.debug.print("raw {any}\n", .{raw.items});
+        ours.clear();
+        theirs.clear();
+        const got = Canvas.init(headless(&ours)).print(&.{.{ .text = raw.items }}, .{});
+        const want = headless(&theirs).print(&.{.{ .text = visible }}, .{ .wrap = .none });
+        try testing.expectEqual(want.col, got.col);
+        for (theirs.buf, ours.buf) |x, y| {
+            try testing.expectEqualStrings(x.char.grapheme, y.char.grapheme);
+            try testing.expectEqual(x.char.width, y.char.width);
+        }
     }
 }
 
