@@ -1,6 +1,6 @@
 # 01: Decide how a ready GrammarLibrary reaches an admitted File
 
-Status: ready-for-human
+Status: resolved
 Blocked by: none
 Spec: [M33 brief](../brief.md)
 
@@ -61,3 +61,10 @@ An injected GrammarLibrary has the same limit, because the host File is already 
 Each option must also cover that case.
 
 ## Comments
+
+Operator decision, 2026-12-13: option A.
+A File that was admitted without its GrammarLibrary is highlighted again in place when the GrammarLibrary becomes ready.
+The re-highlight reuses the retained blob and needs no fetch.
+A focused File gets its Spans without a refetch and without a pending state.
+An injected GrammarLibrary uses the same path: the host File is highlighted again when the injected GrammarLibrary becomes ready.
+The brief lines 85, 202, and 209 stay as written, and the M33 work must build this path.
