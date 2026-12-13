@@ -33,8 +33,8 @@ These inputs come from the CodeRabbit rounds of pull requests 77 and 78. No cont
 
 1. BEL rule: should only OSC end at BEL (the TUI rule, and the ECMA-48 and xterm behavior), or every string as in hunk? The recommendation is: only OSC.
 2. Cap: should both filters cap a string sequence at 4096 bytes? hunk has no cap.
-3. Cross-Line sequences in a diff: keep the per-Line filter, as in hunk, or carry sequence state from one Line to the next?
-4. Where does the one filter live? `src/terminal_text.zig` is in the core module and the TUI imports the core, so one rule function there could serve both.
+3. Decided 2026-12-13: keep the per-Line filter in a diff, as in hunk. A sequence that crosses a Line break shows its payload as text, and no control byte reaches the terminal.
+4. Decided 2026-12-13: one rule function in `src/terminal_text.zig` in the core module serves both `bbr api` and the TUI.
 
 ## Acceptance criteria
 
