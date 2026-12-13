@@ -334,6 +334,11 @@ pub const Canvas = struct {
     }
 };
 
+/// True when `sanitize` returns `text` unchanged.
+pub fn isVisible(text: []const u8) bool {
+    return !mayHide(text);
+}
+
 /// True when `sanitize` changes `text`: it holds a Hidden Run or a byte that
 /// is not valid UTF-8. Lead bytes count only with the C1 or bidi code point
 /// they start, so curly quotes and dashes stay on the fast path.

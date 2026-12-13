@@ -88,6 +88,9 @@ The earlier rows for Canvas paint and Buffer wrap still hold, because Canvas pai
 - U+200E, U+200F, and U+061C are not hidden. The operator rule names only the bidi embedding, override, and isolate controls.
 - A collapsed ReviewCard and the Review Search Preview project the whole Comment body before they cut it to the shown rows. This was so before this branch.
 - A string sequence that runs past an LF in a diff Line or a File line hides only its introducer, because each line is filtered alone. In a body, the whole sequence goes, LF included.
+- File Read Receipts hash the authored Line text through `Session.raw_lines`, so a stored receipt for a CR LF File stays valid after the diff lines are filtered.
+- A mention label must hold nothing the filter removes, because it reaches layout and Search without `sanitize`.
+- Out of scope under the stop rule, from the redesign review: `resolveMentions` looks for `@{` in the raw body, so a control byte inside `@{` hides a mention from resolution. `sanitizeBlob` writes highlight spans through `@constCast`, which is safe for the current highlighters only. Filtered blobs keep the authored copy of each changed line in the arena, and the cache counts the visible size. The Review Search Preview sanitizes each frame, so a CR LF body allocates per frame. Paths and hunk headers on the Canvas backstop measure their sequences but paint them hidden.
 
 ## History
 

@@ -4609,7 +4609,14 @@ fn loadFileReads(
     store: ?bbr.review.FileReadStore,
     identity: bbr.review.ReviewIdentity,
     diff: bbr.diff.Diff,
+    raw_lines: *const session_mod.RawLines,
 ) error{OutOfMemory}!FileReadState {
+    const Authored = struct {
+        raw_lines: *const session_mod.RawLines,
+        pub fn text(self: @This(), line: *const bbr.diff.Line) []const u8 {
+            return self.raw_lines.get(line) orelse line.text;
+        }
+    };
     var scratch = std.heap.ArenaAllocator.init(scratch_backing);
     defer scratch.deinit();
     var shared: std.StringHashMapUnmanaged(bool) = .empty;
@@ -4620,7 +4627,7 @@ fn loadFileReads(
     }
     const entries = try allocator.alloc(FileReadEntry, diff.files.len);
     for (entries, diff.files) |*entry, file| entry.* = .{
-        .fingerprint = if (shared.get(file.displayPath()).?) null else bbr.review.file_read.fingerprint(file),
+        .fingerprint = if (shared.get(file.displayPath()).?) null else bbr.review.file_read.fingerprintAuthored(file, Authored{ .raw_lines = raw_lines }),
     };
     const reads = store orelse return .{ .entries = entries };
     const receipts = reads.load(scratch.allocator(), identity) catch |err| switch (err) {
@@ -4888,7 +4895,7 @@ const Published = struct {
                 .unavailable;
             try published.scope_projection.append(published.review_arena.allocator(), .{ .temp_id = draft.local_id, .resolution = resolution });
         }
-        published.file_reads = try loadFileReads(published.review_arena.allocator(), allocator, file_reads, published.key.identity(), session.diff);
+        published.file_reads = try loadFileReads(published.review_arena.allocator(), allocator, file_reads, published.key.identity(), session.diff, &session.raw_lines);
         published.buffers = ArenaRing(2).init(allocator);
         published.trees = ArenaRing(2).init(allocator);
         errdefer published.trees.deinit();

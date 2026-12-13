@@ -179,7 +179,8 @@ comptime {
 fn validMentionName(name: []const u8) bool {
     if (name.len == 0 or !std.unicode.utf8ValidateSlice(name)) return false;
     for (name) |byte| if (byte < 0x20 or byte == 0x7f) return false;
-    return true;
+    // A label reaches layout as is, so it must hold nothing the display filter removes.
+    return terminal_text.isVisible(name);
 }
 
 /// Allocate an empty Session (arena initialized, fields unset) so a caller can
@@ -1109,4 +1110,9 @@ test "diagnostics a failed local diff keeps its termination in one worker record
     try testing.expectEqual(error.UnknownRef, recorded.cause.git.err.?);
     try testing.expectEqual(.exited, recorded.cause.git.kind);
     try testing.expectEqual(@as(u32, 128), recorded.cause.git.code);
+}
+
+test "a mention label holds nothing the display filter removes" {
+    try std.testing.expect(validMentionName("Ada \xe2\x80\x9cA\xe2\x80\x9d"));
+    for ([_][]const u8{ "Ada\xc2\x85", "A\xe2\x80\xaeB", "A\x1b[31m", "A\x07" }) |name| try std.testing.expect(!validMentionName(name));
 }
