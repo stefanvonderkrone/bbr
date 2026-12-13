@@ -218,6 +218,65 @@ pub fn build(b: *std.Build) void {
     const capture_dump_step = b.step("capture-dump", "Print the bbr Capture roles of Files for a comparison with Neovim");
     capture_dump_step.dependOn(&run_capture_dump.step);
 
+    const delivery_tests = b.addSystemCommand(&.{"python3"});
+    useZigFacts(b, delivery_tests, install_facts);
+    delivery_tests.addFileArg(b.path("tools/check_grammar_library_delivery_test.py"));
+    delivery_tests.setCwd(b.path("."));
+    expectSuccess(delivery_tests, source_tree);
+    test_step.dependOn(&delivery_tests.step);
+    grammar_libraries_step.dependOn(&delivery_tests.step);
+    if (grammar_libraries) |libraries| {
+        const embedded_dump_mod = b.createModule(.{
+            .root_source_file = b.path("src/highlight/capture_dump.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "bbr", .module = mod },
+                .{ .name = "grammar_libraries", .module = libraries.module },
+            },
+        });
+        addTreeSitter(b, embedded_dump_mod, .embedded);
+        addRe2(b, embedded_dump_mod, target, macos_sdk);
+        const embedded_dump = b.addExecutable(.{ .name = "bbr-embedded-capture-dump", .root_module = embedded_dump_mod });
+        const embedded_exe = if (grammar_delivery == .embedded) exe else embedded: {
+            const embedded_mod = b.createModule(.{
+                .root_source_file = b.path("src/main.zig"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+                .strip = optimize != .Debug,
+                .imports = &.{
+                    .{ .name = "bbr", .module = mod },
+                    .{ .name = "vaxis", .module = vaxis.module("vaxis") },
+                    .{ .name = "zf", .module = zf.module("zf") },
+                    .{ .name = "grammar_libraries", .module = libraries.module },
+                },
+            });
+            embedded_mod.addOptions("build_options", build_options);
+            embedded_mod.addAnonymousImport("bbr_verbs_md", .{ .root_source_file = b.path("skills/bbr/VERBS.md") });
+            embedded_mod.addAnonymousImport("bbr_skill_md", .{ .root_source_file = b.path("skills/bbr/SKILL.md") });
+            addSqlite(b, embedded_mod);
+            addTreeSitter(b, embedded_mod, .embedded);
+            addRe2(b, embedded_mod, target, macos_sdk);
+            break :embedded b.addExecutable(.{ .name = "bbr", .root_module = embedded_mod });
+        };
+        grammar_libraries_step.dependOn(&embedded_dump.step);
+        grammar_libraries_step.dependOn(&embedded_exe.step);
+        const host = b.graph.host.result;
+        if (host.os.tag == target.result.os.tag and host.cpu.arch == target.result.cpu.arch) {
+            const delivery = b.addSystemCommand(&.{"python3"});
+            delivery.addFileArg(b.path("tools/check_grammar_library_delivery.py"));
+            delivery.addArtifactArg(capture_dump);
+            delivery.addArtifactArg(embedded_dump);
+            delivery.addArtifactArg(embedded_exe);
+            delivery.addArg(targetName(b, target.result));
+            delivery.setCwd(b.path("."));
+            expectSuccess(delivery, source_tree);
+            grammar_libraries_step.dependOn(&delivery.step);
+        }
+    }
+
     const file_enrichment_bench_mod = b.createModule(.{
         .root_source_file = b.path("src/tui/file_enrichment.zig"),
         .target = target,

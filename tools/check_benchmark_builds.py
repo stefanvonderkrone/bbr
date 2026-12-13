@@ -22,7 +22,10 @@ HELPER = re.compile(r"^fn\s+addBenchmark\b.*?(?=^\}|\Z)", re.MULTILINE | re.DOTA
 COMPILE_DEPENDENCY = re.compile(r"\btest_step\s*\.\s*dependOn\s*\(")
 RUN = re.compile(r"\baddRunArtifact\s*\(")
 # Executables that are no benchmark: bbr, its integration fixture, and the host tools of the build.
-HOST_TOOLS = ('"bbr"', '"grammar-cli-integration"', '"zig_facts"', '"xz_pack"', '"pack_grammar_libraries"')
+HOST_TOOLS = (
+    '"bbr"', '"grammar-cli-integration"', '"zig_facts"', '"xz_pack"',
+    '"pack_grammar_libraries"', '"bbr-embedded-capture-dump"',
+)
 
 
 def executable_name(text, start):
