@@ -15,6 +15,7 @@
 //! no control byte on screen.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const vaxis = @import("vaxis");
 
 /// A string sequence longer than this hides only its introducer.
@@ -94,10 +95,10 @@ fn string(text: []const u8, introducer: usize, bel: bool) usize {
 /// The length of the valid UTF-8 scalar at the start of `text`, or 0.
 fn scalarLen(text: []const u8) usize {
     if (text[0] < 0x80) return 1;
-    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch return 0;
-    if (len > text.len) return 0;
-    _ = std.unicode.utf8Decode(text[0..len]) catch return 0;
-    return len;
+    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch |err| switch (err) {
+        error.Utf8InvalidStartByte => return 0,
+    };
+    return if (len <= text.len and std.unicode.utf8ValidateSlice(text[0..len])) len else 0;
 }
 
 /// A text and its visible form: no Hidden Run, and U+FFFD for each byte that
@@ -128,6 +129,11 @@ pub const Sanitized = struct {
             return if (piece.replacement) piece.source + 1 else piece.source + (next_visible - piece.visible);
         }
     };
+
+    /// True when `visible` is `raw`.
+    pub fn unchanged(self: Sanitized) bool {
+        return self.visible.ptr == self.raw.ptr and self.visible.len == self.raw.len;
+    }
 
     pub fn deinit(self: Sanitized, allocator: std.mem.Allocator) void {
         if (self.pieces.len == 0) return;
@@ -248,6 +254,10 @@ pub const Options = struct {
 /// `window` is the raw vaxis window: a paint function that reads it
 /// leaves this type, and a reviewer sees it.
 pub const Canvas = struct {
+    /// The Hidden Runs that `print` skipped on this thread. Tests read it to
+    /// prove that a paint path hands Canvas only visible text.
+    pub threadlocal var skipped_runs: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {};
+
     window: vaxis.Window,
     width: u16,
     height: u16,
@@ -300,6 +310,7 @@ pub const Canvas = struct {
                 const at = base + grapheme.start;
                 const hidden = hiddenLen(segment.text[at..]);
                 if (hidden > 0) {
+                    if (builtin.is_test) skipped_runs += 1;
                     // A Hidden Run can end inside a grapheme, as CR does in CR LF, or after it.
                     if (hidden != grapheme.len) {
                         base = at + hidden;
@@ -352,64 +363,6 @@ fn mayHide(text: []const u8) bool {
         else => {},
     };
     return !ascii and !std.unicode.utf8ValidateSlice(text);
-}
-
-/// The byte length of the scalar at the start of `text`, or 1 for an
-/// invalid byte, so a walk never steps over the start of a Hidden Run.
-pub fn visibleScalarLen(text: []const u8) usize {
-    return @max(scalarLen(text), 1);
-}
-
-/// Moves split offsets of one text out of its Hidden Runs. Offsets must not
-/// decrease between calls, so one pass covers a whole Line.
-pub const Boundaries = struct {
-    text: []const u8,
-    at: usize,
-    plain: bool,
-
-    pub fn init(text: []const u8) Boundaries {
-        return initAt(text, 0, text.len);
-    }
-
-    /// Start the walk at `at`, an offset that no Hidden Run holds, such as
-    /// the start of a visual row. Offsets stay at or before `end`, so a Hidden
-    /// Run that matters starts before it.
-    pub fn initAt(text: []const u8, at: usize, end: usize) Boundaries {
-        return .{ .text = text, .at = at, .plain = !mayHide(text[at..end]) };
-    }
-
-    /// `offset`, or the end of the Hidden Run that holds it.
-    pub fn snap(self: *Boundaries, offset: usize) usize {
-        if (self.plain) return offset;
-        std.debug.assert(offset >= self.at);
-        while (self.at < offset) {
-            const hidden = hiddenLen(self.text[self.at..]);
-            if (hidden > 0 and self.at + hidden > offset) return self.at + hidden;
-            self.at += if (hidden > 0) hidden else visibleScalarLen(self.text[self.at..]);
-        }
-        return offset;
-    }
-};
-
-/// The offset of the first TAB at or after `from` that no Hidden Run holds,
-/// or `text.len`.
-pub fn nextVisibleTab(text: []const u8, from: usize) usize {
-    var at = from;
-    while (at < text.len) {
-        const hidden = hiddenLen(text[at..]);
-        if (hidden > 0) {
-            at += hidden;
-        } else if (text[at] == '\t') {
-            return at;
-        } else at += visibleScalarLen(text[at..]);
-    }
-    return text.len;
-}
-
-/// The single-call form of `Boundaries.snap`, walking from `from`.
-pub fn snap(text: []const u8, from: usize, offset: usize) usize {
-    var boundaries = Boundaries.initAt(text, from, text.len);
-    return boundaries.snap(offset);
 }
 
 const testing = std.testing;
@@ -641,7 +594,9 @@ test "print writes no Hidden Run into a cell" {
     };
     for (cases) |case| {
         screen.clear();
+        const skipped = Canvas.skipped_runs;
         const printed = Canvas.init(win).print(case[0], .{});
+        try testing.expect(Canvas.skipped_runs > skipped);
         var expected: [24]u8 = @splat(' ');
         @memcpy(expected[0..case[1].len], case[1]);
         try testing.expectEqualStrings(&expected, rowText(win, &buffer));

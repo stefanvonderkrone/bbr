@@ -128,7 +128,7 @@ fn drawCodeHighlights(win: Canvas, frame: @import("frame.zig").Projection, theme
         };
         if (card.part != .code_body and card.part != .suggestion_body) continue;
         for (frame.code_highlights) |view| {
-            if (std.meta.eql(view.owner, card.owner) and view.block == card.block_ordinal and std.mem.eql(u8, view.body, card.source.body())) {
+            if (std.meta.eql(view.owner, card.owner) and view.block == card.block_ordinal and std.mem.eql(u8, view.body, card.body.visible)) {
                 drawReviewCardSyntax(win, @intCast(index - first), card, view.spans, theme);
                 break;
             }
@@ -159,7 +159,7 @@ fn drawReviewCardSyntaxAt(win: Canvas, row: u16, card: buffer_mod.ReviewCardRow,
                 win.writeCell(@intCast(column), row, cell);
             }
         };
-        col += terminal_text.width(segment.text);
+        col += vaxis.gwidth.gwidth(segment.text, .unicode);
     }
 }
 
@@ -202,13 +202,9 @@ fn drawSearchRanges(win: Canvas, frame: @import("frame.zig").Projection, theme: 
                     .new => halves.right.?.tab_column,
                     .neutral => visual.tab_column,
                 } else visual.tab_column;
-                // A match edge inside a Hidden Run moves to the run's end, as the run paints no cell.
-                var boundaries = terminal_text.Boundaries.initAt(text, row_start, range.source.end);
-                const match_start = boundaries.snap(range.source.start);
-                const match_end = boundaries.snap(range.source.end);
-                const before = diff_text.width(terminal_cell_metrics, text[row_start..match_start], column);
+                const before = diff_text.width(terminal_cell_metrics, text[row_start..range.source.start], column);
                 const start = base + before;
-                const width = diff_text.width(terminal_cell_metrics, text[match_start..match_end], column + before);
+                const width = diff_text.width(terminal_cell_metrics, text[range.source.start..range.source.end], column + before);
                 const limit = if (visual.halves != null and range.relation == .old) win.width / 2 else win.width;
                 paintSearchCells(win, @intCast(screen_row), start, @min(width, limit -| start), active, theme);
             },
@@ -246,17 +242,16 @@ fn drawReviewCardSearchRangeAt(win: Canvas, row: u16, card: buffer_mod.ReviewCar
         if (segment.authored and start < end) {
             if (mappedSegmentCells(segment, source, start, end)) |cells| paintSearchCells(win, row, col + cells.start, cells.width, active, theme);
         }
-        col += terminal_text.width(segment.text);
+        col += vaxis.gwidth.gwidth(segment.text, .unicode);
     }
 }
 
 fn mappedSegmentCells(segment: @import("review_card.zig").Segment, source: @import("review_card.zig").SourceRange, start: usize, end: usize) ?struct { start: usize, width: usize } {
     const equal_length = !segment.atomic and source.end - source.start == segment.text.len;
-    if (equal_length and end - source.start > segment.text.len) return null;
-    var boundaries = terminal_text.Boundaries.init(segment.text);
-    const lo = if (equal_length) boundaries.snap(start - source.start) else 0;
-    const hi = if (equal_length) boundaries.snap(end - source.start) else segment.text.len;
-    return .{ .start = terminal_text.width(segment.text[0..lo]), .width = terminal_text.width(segment.text[lo..hi]) };
+    const lo = if (equal_length) start - source.start else 0;
+    const hi = if (equal_length) end - source.start else segment.text.len;
+    if (hi > segment.text.len) return null;
+    return .{ .start = vaxis.gwidth.gwidth(segment.text[0..lo], .unicode), .width = vaxis.gwidth.gwidth(segment.text[lo..hi], .unicode) };
 }
 
 fn paintSearchCells(win: Canvas, row: u16, start: usize, width: usize, active: bool, theme: Theme) void {
@@ -859,23 +854,20 @@ fn drawLineBodyText(scratch: std.mem.Allocator, win: Canvas, r: u16, body_col: u
     };
     offset = 0;
     var index: usize = 0;
-    // A syntax span can end inside a Hidden Run. The run then joins the span
-    // before it, so paint and measurement see the whole Hidden Run.
-    var boundaries = terminal_text.Boundaries.initAt(line.text, source_start, source_end);
-    var painted = source_start;
     for (decoration.runs) |run| {
         const run_end = offset + run.text.len;
-        const overlap_start = @max(offset, painted);
-        offset = run_end;
-        if (overlap_start >= @min(run_end, source_end)) continue;
-        const overlap_end = @min(boundaries.snap(@min(run_end, source_end)), source_end);
-        painted = overlap_end;
+        const overlap_start = @max(offset, source_start);
+        const overlap_end = @min(run_end, source_end);
+        if (overlap_start >= overlap_end) {
+            offset = run_end;
+            continue;
+        }
         var run_style = if (run.emphasis) emph else style;
         if (run.capture) |capture| {
             if (theme.captureColor(capture)) |fg| run_style.fg = fg;
         }
         const run_column = column;
-        const display = diff_text.expand(scratch, terminal_cell_metrics, line.text[overlap_start..overlap_end], &column) catch |err| switch (err) {
+        const display = diff_text.expand(scratch, terminal_cell_metrics, run.text[overlap_start - offset .. overlap_end - offset], &column) catch |err| switch (err) {
             error.OutOfMemory => {
                 const printed = win.print(segs[0..index], .{ .row_offset = r, .col_offset = body_col });
                 _ = printTabbed(win, r, if (index == 0) body_col else printed.col, text[overlap_start - source_start ..], run_column, style);
@@ -884,8 +876,9 @@ fn drawLineBodyText(scratch: std.mem.Allocator, win: Canvas, r: u16, body_col: u
         };
         segs[index] = .{ .text = display, .style = theme.resolveStyle(run_style) };
         index += 1;
+        offset = run_end;
     }
-    _ = win.print(segs[0..index], .{ .row_offset = r, .col_offset = body_col });
+    _ = win.print(segs, .{ .row_offset = r, .col_offset = body_col });
 }
 
 /// Paints `text` with spaces at the tab stops after `column`, without allocating, for an exhausted frame scratch.
@@ -895,7 +888,7 @@ fn printTabbed(win: Canvas, r: u16, col: u16, text: []const u8, column: usize, s
     var logical = column;
     var at: usize = 0;
     while (at < text.len) {
-        const tab = terminal_text.nextVisibleTab(text, at);
+        const tab = std.mem.indexOfScalarPos(u8, text, at, '\t') orelse text.len;
         if (tab > at) {
             const printed = win.printSegment(.{ .text = text[at..tab], .style = style }, .{ .row_offset = r, .col_offset = cell });
             logical += printed.col - cell;
@@ -1003,12 +996,6 @@ const TerminalLinks = struct {
         self.start = link.start;
         self.link = .{};
         for (link.destination) |byte| if (byte <= 0x20 or byte == 0x7f) return .{};
-        // A C1 ST or a bidi control in the URI could end or reorder the OSC 8 sequence.
-        if (!std.unicode.utf8ValidateSlice(link.destination)) return .{};
-        var codepoints = std.unicode.Utf8View.initUnchecked(link.destination).iterator();
-        while (codepoints.i < link.destination.len) : (_ = codepoints.nextCodepointSlice()) {
-            if (terminal_text.hiddenLen(link.destination[codepoints.i..]) > 0) return .{};
-        }
         // Relative destinations stay visible without guessing a Repository base URL.
         _ = std.Uri.parse(link.destination) catch return .{};
         const id = switch (self.owner) {
@@ -1316,13 +1303,10 @@ fn drawReviewSourcePreview(scratch: std.mem.Allocator, header: Canvas, preview: 
             var offset: usize = 0;
             var skipped: usize = 0;
             while (offset < line.len and skipped < horizontal) {
-                // A Hidden Run paints no cell, so the scroll skips it without counting it.
-                const hidden = terminal_text.hiddenLen(line[offset..]);
-                if (hidden > 0) {
-                    offset += hidden;
-                    continue;
-                }
-                offset += terminal_text.visibleScalarLen(line[offset..]);
+                const scalar_length = std.unicode.utf8ByteSequenceLength(line[offset]) catch |err| switch (err) {
+                    error.Utf8InvalidStartByte => 1,
+                };
+                offset += @min(scalar_length, line.len - offset);
                 skipped += 1;
             }
             const style = theme.picker;
@@ -1333,12 +1317,10 @@ fn drawReviewSourcePreview(scratch: std.mem.Allocator, header: Canvas, preview: 
                 error.InvalidEmphasis, error.InvalidSpan, error.OutOfMemory => bbr.highlight.LineDecoration{ .runs = &.{.{ .text = line }} },
             };
             var segments: std.ArrayList(vaxis.Segment) = .empty;
-            var boundaries = terminal_text.Boundaries.initAt(line, offset, line.len);
-            var painted = offset;
             var run_start: usize = 0;
             for (decorated.runs) |run| {
                 const run_end = run_start + run.text.len;
-                var cursor = @max(run_start, painted);
+                var cursor = @max(run_start, offset);
                 if (cursor >= run_end) {
                     run_start = run_end;
                     continue;
@@ -1363,13 +1345,10 @@ fn drawReviewSourcePreview(scratch: std.mem.Allocator, header: Canvas, preview: 
                         segment_style.bg = theme.search_active;
                         segment_style.bold = true;
                     }
-                    // A span or match edge inside a Hidden Run moves to the run's end.
-                    segment_end = boundaries.snap(segment_end);
                     segments.append(scratch, .{ .text = line[cursor..segment_end], .style = theme.resolveStyle(segment_style) }) catch |err| switch (err) {
                         error.OutOfMemory => return,
                     };
                     cursor = segment_end;
-                    painted = segment_end;
                 }
                 run_start = run_end;
             }
@@ -1516,7 +1495,10 @@ test "mention labels and filtered emoji paint in Review Search previews" {
 fn drawReviewSearchPreview(scratch: std.mem.Allocator, win: Canvas, result: presentation.ReviewSearchResult, scroll: usize, theme: Theme, metrics: @import("cell_metrics.zig").CellMetrics) void {
     const owner = result.occurrence.location.review_body;
     const card_mod = @import("review_card.zig");
-    const body = card_mod.ReviewBody.parseWithMentions(scratch, result.body, result.mention_names) catch |err| switch (err) {
+    const text = terminal_text.sanitize(scratch, result.body) catch |err| switch (err) {
+        error.OutOfMemory => return,
+    };
+    const body = card_mod.ReviewBody.parseWithMentions(scratch, text, result.mention_names) catch |err| switch (err) {
         error.OutOfMemory => return,
     };
     const comment: bbr.review.Comment = .{ .id = if (owner.owner == .comment) owner.owner.comment else 0, .author = result.source, .body = result.body };
@@ -1616,7 +1598,7 @@ test "M23 emoji ReviewCards and Preview paint complete sequences with shared ter
         const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
         const draft: bbr.review.Draft = .{ .local_id = 1, .kind = .comment, .body = raw };
         const card_mod = @import("review_card.zig");
-        const body = try card_mod.ReviewBody.parse(a, raw);
+        const body = try card_mod.ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
         for (@import("theme.zig").builtins) |builtin| {
             const theme = builtin.value;
             drawReviewSearchPreview(a, win, result, 0, theme, terminal_cell_metrics);
@@ -1671,7 +1653,7 @@ test "M23 tables Preview and ReviewCards share layouts and Theme styles as proje
         const preview = win.child(.{ .width = width });
         const card_mod = @import("review_card.zig");
         const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-        const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = width, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
+        const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = width, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
         const expected: []const []const u8 = if (width == 40) &.{ "Name │ State", "─────┼──────", "Ada  │ Ready" } else &.{ "Name", "State", "Name: ", "Ada", "State: ", "Ready" };
         for (@import("theme.zig").builtins) |builtin| {
             const theme = builtin.value;
@@ -1738,7 +1720,7 @@ test "M23 links highlight only the matched reference use in ReviewCards and Prev
         try testing.expectEqual(theme.cursorBg(theme.picker.bg), win.readCell(14, 0).?.style.bg);
         const card_mod = @import("review_card.zig");
         const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-        const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 76, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
+        const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 76, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
         drawReviewCard(a, win, 0, rows[1], theme, .{});
         const before = win.readCell(18, 0).?.style.bg;
         drawReviewCardSearchRange(win, 0, rows[1], .{ .visual_row = 0, .relation = .neutral, .source = use[0], .definition = definition[0], .row = use[0], .active = true }, true, theme);
@@ -1810,7 +1792,7 @@ test "M23 links terminal hyperlinks retain complete destinations across wrapped 
             var screen = try vaxis.Screen.init(a, .{ .rows = 20, .cols = width, .x_pixel = 0, .y_pixel = 0 });
             defer screen.deinit(a);
             const win = headlessWindow(&screen);
-            const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = width - 4, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
+            const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = width - 4, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
             var destination_rows: usize = 0;
             for (rows[1..]) |row| {
                 drawReviewCard(a, win, 0, row, @import("theme.zig").dark, .{});
@@ -1842,7 +1824,7 @@ test "M23 links terminal targets exclude relative destinations controls and unre
     defer arena.deinit();
     const a = arena.allocator();
     var links: TerminalLinks = .{ .scratch = a, .owner = .{ .draft = 1 } };
-    for ([_][]const u8{ "../relative", "#fragment", "https://example.invalid/\x1b]52;", "https://example.invalid/\x07", "https://example.invalid/\n", "https://example.invalid/\x7f", "https://example.invalid/\xc2\x9c", "https://example.invalid/\xe2\x80\xae", "https://example.invalid/\xf0A\x9cB", "https://example.invalid/space here" }, 0..) |destination, start| {
+    for ([_][]const u8{ "../relative", "#fragment", "https://example.invalid/\x1b]52;", "https://example.invalid/\x07", "https://example.invalid/\n", "https://example.invalid/\x7f", "https://example.invalid/space here" }, 0..) |destination, start| {
         try testing.expectEqualStrings("", links.get(.{ .destination = destination, .start = start }).uri);
     }
     const target: @import("review_body.zig").LinkTarget = .{ .destination = "https://example.invalid/path", .start = 99 };
@@ -1864,7 +1846,7 @@ test "M23 links terminal targets exclude relative destinations controls and unre
         "[docs](../relative) tail",
     }, 0..) |raw, index| {
         const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-        const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 8, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
+        const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 8, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
         var screen = try vaxis.Screen.init(a, .{ .rows = 1, .cols = 12, .x_pixel = 0, .y_pixel = 0 });
         defer screen.deinit(a);
         const win = headlessWindow(&screen);
@@ -1896,7 +1878,7 @@ test "M23 literal code backgrounds follow block rectangles in Comments Drafts an
     const win = headlessWindow(&screen);
     for ([_]bool{ false, true }) |is_draft| {
         const role: card_mod.CardRole = if (is_draft) .draft_reply else .comment_reply;
-        const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{
+        const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{
             .owner = if (is_draft) .{ .draft = 1 } else .{ .comment = 1 },
             .source = if (is_draft) .{ .draft = &draft } else .{ .comment = &comment },
             .role = role,
@@ -1950,7 +1932,8 @@ test "M23 literal Preview shares code and Suggestion backgrounds and tab search 
     defer screen.deinit(a);
     const win = headlessWindow(&screen);
     for ([_][]const u8{ "```zig\r\na\tb  \r\n\n*x* :mask:\n```", "```suggestion\r\na\tb  \r\n\n*x* :mask:\n```" }, 0..) |raw, kind| {
-        const tab = std.mem.indexOfScalar(u8, raw, '\t').?;
+        // Search ranges are offsets in the visible text, which has no CR.
+        const tab = std.mem.indexOfScalar(u8, (try terminal_text.sanitize(a, raw)).visible, '\t').?;
         const ranges = [_]@import("search.zig").Range{.{ .start = tab, .end = tab + 1 }};
         const result: presentation.ReviewSearchResult = .{
             .kind = "COMMENT",
@@ -3061,24 +3044,44 @@ test "diff tabs paint four-column stops and keep source syntax spans" {
     }
 }
 
-test "File text paints no terminal control and keeps its source bytes" {
+test "review paths hand Canvas only visible text" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const path = "p\xe2\x80\xaeath.txt";
     const body = "CLR\x1b[2Jafter OSC\x1b]0;pwned\x07x BIDI\xe2\x80\xaeevil\xe2\x80\xacend C1\xc2\x9b31mred DEL\x7fx";
-    const diff = try bbr.diff.parse(a, "diff --git a/" ++ path ++ " b/" ++ path ++ "\n--- a/" ++ path ++ "\n+++ b/" ++ path ++ "\n@@ -0,0 +1 @@\n+" ++ body ++ "\n");
-    // A syntax span that starts inside the CSI sequence splits it across two Segments.
-    const spans = [_]bbr.highlight.Span{.{ .line = 1, .start = 5, .end = 12, .capture = bbr.highlight.Capture.init(0, "keyword") }};
-    const highlights = [_]bbr.highlight.FileHighlights{.{ .new = .{ .spans = &spans } }};
-    const buf = try buffer_mod.buildWithComments(a, diff, .unified, &.{}, .{ .highlights = &highlights });
-    var screen = try vaxis.Screen.init(a, .{ .rows = 12, .cols = 100, .x_pixel = 0, .y_pixel = 0 });
+    const diff = try bbr.diff.parse(a, "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1 @@\n+" ++ body ++ "\n");
+    var raw_lines: @import("session.zig").RawLines = .empty;
+    try @import("session.zig").sanitizeDiff(a, diff, &raw_lines);
+    const line = &diff.files[0].hunks[0].lines[0];
+    try testing.expectEqualStrings(body, raw_lines.get(line).?);
+    // A syntax span that starts inside the CSI sequence of the authored line.
+    var spans = [_]bbr.highlight.Span{.{ .line = 1, .start = 5, .end = 12, .capture = bbr.highlight.Capture.init(0, "keyword") }};
+    const blob = try @import("file_enrichment.zig").sanitizeBlob(a, body ++ "\n", &spans);
+    try testing.expectEqualStrings(line.text, blob.blob[0 .. blob.blob.len - 1]);
+    try testing.expectEqualSlices(bbr.highlight.Span, &.{.{ .line = 1, .start = 3, .end = 8, .capture = spans[0].capture }}, blob.spans);
+    const highlights = [_]bbr.highlight.FileHighlights{.{ .new = .{ .spans = blob.spans } }};
+    const comment_body = "a\x1b]0;x\x07b **c\x1b[0m**\n\n```\nd\x1b[31m\te\n```\n\n[l\x1b[0mink](https://x.invalid/\xc2\x9c) \xe2\x80\xae";
+    const comments = [_]bbr.review.Comment{.{ .id = 1, .author = "Ada", .body = comment_body, .anchor = .{ .path = "a.txt", .to = 1 } }};
+    const drafts = [_]bbr.review.Draft{.{ .local_id = 1, .kind = .comment, .body = "draft\x1b[31m red\x07", .anchor = .{ .path = "a.txt", .to = 1 } }};
+    const threads = try bbr.review.buildThreads(a, &comments);
+    const buf = try buffer_mod.buildWithComments(a, diff, .unified, threads, .{ .highlights = &highlights, .drafts = &drafts, .card_width = 60, .cell_metrics = terminal_cell_metrics });
+    var screen = try vaxis.Screen.init(a, .{ .rows = 24, .cols = 100, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(a);
     const win = headlessWindow(&screen);
-    draw(a, win, diff, buf, theme_dark, Nav.init(buf.rows.len, 12), 0, &.{}, &.{});
+    const before = Canvas.skipped_runs;
+    draw(a, win, diff, buf, theme_dark, Nav.init(buf.rows.len, 24), 0, threads, &drafts);
+    const result: presentation.ReviewSearchResult = .{
+        .kind = "COMMENT",
+        .source = "Ada",
+        .body = comment_body,
+        .scope = .review,
+        .scope_state = .current,
+        .occurrence = .{ .location = .{ .review_body = .{ .owner = .{ .comment = 1 }, .logical_line = 0 } }, .ranges = &.{}, .column = 1, .candidate_scalars = 4, .corpus_order = 0, .session_epoch = 1 },
+    };
+    drawReviewSearchPreview(a, win.child(.{ .y_off = 16, .height = 8 }), result, 0, theme_dark, terminal_cell_metrics);
+    try testing.expectEqual(before, Canvas.skipped_runs);
     for (screen.buf) |cell| {
         errdefer std.debug.print("cell {any}\n", .{cell.char.grapheme});
-        try testing.expectEqual(@as(usize, 0), terminal_text.hiddenLen(cell.char.grapheme));
         for (cell.char.grapheme) |byte| try testing.expect(byte >= 0x20 and byte != 0x7f);
     }
     const expected = "CLRafter OSCx BIDIevilend C1red DELx";
@@ -3087,14 +3090,38 @@ test "File text paints no terminal control and keeps its source bytes" {
         try testing.expectEqualStrings(&.{byte}, win.readCell(body_x + @as(u16, @intCast(col)), 2).?.char.grapheme);
     }
     try testing.expectEqualStrings(" ", win.readCell(body_x + expected.len, 2).?.char.grapheme);
-    try testing.expectEqualStrings(body, diff.files[0].hunks[0].lines[0].text);
+    // The keyword span moved to the visible columns of "after".
+    const fg = struct {
+        fn at(canvas: Canvas, col: u16) vaxis.Cell.Color {
+            return canvas.readCell(col, 2).?.style.fg;
+        }
+    }.at;
+    try testing.expect(!std.meta.eql(fg(win, body_x), fg(win, body_x + 3)));
+    try testing.expectEqual(fg(win, body_x + 3), fg(win, body_x + 7));
+    try testing.expectEqual(fg(win, body_x), fg(win, body_x + 8));
 }
 
-test "diff tabs keep a Hidden Run whole when frame scratch is exhausted" {
+test "a diff path with a bidi control paints through the Canvas backstop" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const path = "p\xe2\x80\xaeath.txt";
+    const diff = try bbr.diff.parse(a, "diff --git a/" ++ path ++ " b/" ++ path ++ "\n--- a/" ++ path ++ "\n+++ b/" ++ path ++ "\n@@ -0,0 +1 @@\n+x\n");
+    const buf = try buffer_mod.build(a, diff, .unified);
+    var screen = try vaxis.Screen.init(a, .{ .rows = 12, .cols = 100, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    draw(a, headlessWindow(&screen), diff, buf, theme_dark, Nav.init(buf.rows.len, 12), 0, &.{}, &.{});
+    for (screen.buf) |cell| try testing.expectEqual(@as(usize, 0), terminal_text.hiddenLen(cell.char.grapheme));
+    try testing.expectEqualStrings(path, diff.files[0].new_path);
+}
+
+test "diff tabs after a removed Hidden Run expand when frame scratch is exhausted" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const diff = try bbr.diff.parse(a, "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1 @@\n+a\x1b]0;x\ty\x07b\tc\n");
+    var raw_lines: @import("session.zig").RawLines = .empty;
+    try @import("session.zig").sanitizeDiff(a, diff, &raw_lines);
     const line = &diff.files[0].hunks[0].lines[0];
     const runs = [_]bbr.highlight.DecorationRun{.{ .text = line.text }};
     var failing: std.testing.FailingAllocator = .init(a, .{ .fail_index = 0 });
@@ -3107,114 +3134,93 @@ test "diff tabs keep a Hidden Run whole when frame scratch is exhausted" {
     }
 }
 
-test "ReviewCards keep a Hidden Run whole and give it no cell" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const card_mod = @import("review_card.zig");
-    // Prose splits words at spaces, and code expands tabs from the cell column.
-    for ([_]struct { raw: []const u8, painted: []const u8 }{
-        .{ .raw = "a\x1b]0;hello world\x07b", .painted = "ab" },
-        .{ .raw = "```\na\x1b[31m\tb\n```", .painted = "a   b" },
-        // A Draft from External Edit can hold invalid UTF-8 inside an OSC payload.
-        .{ .raw = "a\x1b]0;\xff\x07b", .painted = "ab" },
-        .{ .raw = "```\na\x1b]0;\xff\x07\tb\n```", .painted = "a   b" },
-    }) |case| {
-        const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = case.raw };
-        const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, case.raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 40, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
-        var found = false;
-        for (rows) |row| {
-            if (row.part != .body and row.part != .code_body) continue;
-            var screen = try vaxis.Screen.init(a, .{ .rows = 1, .cols = 40, .x_pixel = 0, .y_pixel = 0 });
-            defer screen.deinit(a);
-            const win = headlessWindow(&screen);
-            const segments = try a.alloc(vaxis.Segment, row.segments.len);
-            for (row.segments, segments) |segment, *out| out.* = .{ .text = segment.text };
-            const printed = win.print(segments, .{});
-            var text: std.ArrayList(u8) = .empty;
-            for (0..printed.col) |col| try text.appendSlice(a, win.readCell(@intCast(col), 0).?.char.grapheme);
-            const trimmed = std.mem.trim(u8, text.items, " ");
-            if (trimmed.len == 0) continue;
-            try testing.expectEqualStrings(case.painted, trimmed);
+/// The body rows of a Comment card as the Buffer projects them, and the
+/// sanitized body they index.
+const SanitizedCard = struct {
+    text: terminal_text.Sanitized,
+    rows: []const @import("review_card.zig").ReviewCardRow,
+
+    fn project(a: std.mem.Allocator, raw: []const u8, width: usize, metrics: @import("cell_metrics.zig").CellMetrics) !SanitizedCard {
+        const card_mod = @import("review_card.zig");
+        const comment = try a.create(bbr.review.Comment);
+        comment.* = .{ .id = 1, .author = "Ada", .body = raw };
+        const text = try terminal_text.sanitize(a, raw);
+        const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, text), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = comment }, .role = .comment, .header = "Ada", .content_width = width, .metrics = metrics, .collapsed_rows = 0 });
+        var body: std.ArrayList(card_mod.ReviewCardRow) = .empty;
+        for (rows) |row| if (row.part == .body or row.part == .code_body or row.part == .suggestion_body) try body.append(a, row);
+        return .{ .text = text, .rows = body.items };
+    }
+
+    /// Each row as the text of its Segments, one row per line.
+    fn layout(self: SanitizedCard, a: std.mem.Allocator) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (self.rows) |row| {
+            for (row.segments) |segment| try out.appendSlice(a, segment.text);
+            try out.append(a, '\n');
+        }
+        return out.items;
+    }
+
+    fn widest(self: SanitizedCard) usize {
+        var max: usize = 0;
+        for (self.rows) |row| {
             var cells: usize = 0;
-            for (row.segments) |segment| cells += terminal_text.width(segment.text);
-            try testing.expectEqual(@as(usize, printed.col), cells);
-            found = true;
+            for (row.segments) |segment| cells += vaxis.gwidth.gwidth(segment.text, .unicode);
+            max = @max(max, cells);
         }
-        try testing.expect(found);
+        return max;
     }
-    // A hidden run in a narrow list or quote adds no row and makes no row wider than the same text without it.
-    for ([_][2][]const u8{ .{ "- \x1b[31mab", "- ab" }, .{ "- a\x1b[31m", "- a" }, .{ "> \x1b[31mab cd", "> ab cd" }, .{ "> \x1b[31mab", "> ab" } }) |pair| for (1..6) |width| {
-        var widest: [2]usize = .{ 0, 0 };
-        var body_rows: [2]usize = .{ 0, 0 };
-        for (pair, &widest, &body_rows) |raw, *cells_max, *count| {
-            const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-            const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = width, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
-            for (rows) |row| {
-                if (row.part != .body) continue;
-                count.* += 1;
-                var cells: usize = 0;
-                for (row.segments) |segment| cells += terminal_text.width(segment.text);
-                cells_max.* = @max(cells_max.*, cells);
-            }
+
+    /// How many rows cover each byte of the body, in raw offsets when `raw`
+    /// is true and in visible offsets otherwise.
+    fn cover(self: SanitizedCard, a: std.mem.Allocator, len: usize, raw: bool) ![]u8 {
+        const counts = try a.alloc(u8, len);
+        @memset(counts, 0);
+        for (self.rows) |row| {
+            const start = if (raw) self.text.toSource(row.source_range.start) else row.source_range.start;
+            const end = if (raw) self.text.toSource(row.source_range.end) else row.source_range.end;
+            for (start..@min(end, len)) |at| counts[at] += 1;
         }
-        errdefer std.debug.print("raw {any} width {d} widest {any} rows {any}\n", .{ pair[0], width, widest, body_rows });
-        try testing.expect(widest[0] <= widest[1]);
-        try testing.expectEqual(body_rows[1], body_rows[0]);
-    };
+        return counts;
+    }
+};
+
+/// Project `raw` and `plain`, the same text without its Hidden Runs, and
+/// check that the layout is the same and that the rows map onto `raw` the
+/// way they cover `plain`.
+fn expectSameCard(a: std.mem.Allocator, raw: []const u8, plain: []const u8, width: usize) !void {
+    const hidden = try SanitizedCard.project(a, raw, width, terminal_cell_metrics);
+    const expected = try SanitizedCard.project(a, plain, width, terminal_cell_metrics);
+    errdefer std.debug.print("raw {any} width {d}\n", .{ raw, width });
+    try testing.expectEqualStrings(plain, hidden.text.visible);
+    try testing.expectEqualStrings(try expected.layout(a), try hidden.layout(a));
+    try testing.expectEqual(expected.rows.len, hidden.rows.len);
+    try testing.expectEqual(expected.widest(), hidden.widest());
+    const raw_cover = try hidden.cover(a, raw.len, true);
+    const plain_cover = try expected.cover(a, plain.len, false);
+    for (raw_cover, 0..) |count, at| {
+        // The visible byte that owns `at`. A run at the end belongs to the last byte.
+        const owner = @min(hidden.text.toVisible(at), plain.len -| 1);
+        errdefer std.debug.print("byte {d} owner {d} cover {d}\n", .{ at, owner, count });
+        if (plain.len == 0) continue;
+        try testing.expectEqual(plain_cover[owner], count);
+    }
 }
 
-test "a wrapped paragraph join keeps its LF after a Hidden Run at the end of a full row" {
+test "CodeRabbit inputs lay out like the same text without Hidden Runs" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const card_mod = @import("review_card.zig");
-    const raw = "a\x1b[31m\nb";
-    const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 1, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
-    var body: std.ArrayList(card_mod.SourceRange) = .empty;
-    for (rows) |row| if (row.part == .body) try body.append(a, row.source_range);
-    try testing.expectEqualSlices(card_mod.SourceRange, &.{ .{ .start = 0, .end = 7 }, .{ .start = 7, .end = 8 } }, body.items);
-}
-
-fn paintedCardText(a: std.mem.Allocator, raw: []const u8) ![]const u8 {
-    const card_mod = @import("review_card.zig");
-    const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 60, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
-    var text: std.ArrayList(u8) = .empty;
-    for (rows) |row| {
-        if (row.part != .body) continue;
-        var screen = try vaxis.Screen.init(a, .{ .rows = 1, .cols = 60, .x_pixel = 0, .y_pixel = 0 });
-        defer screen.deinit(a);
-        const win = headlessWindow(&screen);
-        const segments = try a.alloc(vaxis.Segment, row.segments.len);
-        for (row.segments, segments) |segment, *out| out.* = .{ .text = segment.text };
-        const printed = win.print(segments, .{});
-        for (0..printed.col) |col| try text.appendSlice(a, win.readCell(@intCast(col), 0).?.char.grapheme);
-        try text.append(a, '\n');
-    }
-    return text.items;
-}
-
-test "ReviewCard projection joins many separated hidden words after a hard break in linear memory" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const words = 1024;
-    const raw = "x  \n" ++ "\x1b[m " ** words;
-    var counting: std.testing.FailingAllocator = .init(arena.allocator(), .{});
-    const a = counting.allocator();
-    const card_mod = @import("review_card.zig");
-    const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    _ = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 1, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
-    errdefer std.debug.print("allocated {d} bytes\n", .{counting.allocated_bytes});
-    try testing.expect(counting.allocated_bytes <= 64 * words * @sizeOf(card_mod.Segment));
-}
-
-test "Markdown around Hidden Runs paints like the same text without them" {
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    for ([_][2][]const u8{
+    const pairs = [_][2][]const u8{
+        .{ "a\x1b]0;hello world\x07b", "ab" },
+        .{ "```\na\x1b[31m\tb\n```", "```\na\tb\n```" },
+        .{ "a\x1b]0;\xff\x07b", "ab" },
+        .{ "```\na\x1b]0;\xff\x07\tb\n```", "```\na\tb\n```" },
+        .{ "- \x1b[31mab", "- ab" },
+        .{ "- a\x1b[31m", "- a" },
+        .{ "> \x1b[31mab cd", "> ab cd" },
+        .{ "> \x1b[31mab", "> ab" },
+        .{ "a\x1b[31m\nb", "a\nb" },
         .{ "[a\x1b[0mb](u) x", "[ab](u) x" },
         .{ "[a\x1b]0;t\x07b](u) x", "[ab](u) x" },
         .{ "`a\x1b]0;`\x07b` x", "`ab` x" },
@@ -3222,75 +3228,47 @@ test "Markdown around Hidden Runs paints like the same text without them" {
         .{ "see https://x.invalid/a\x1b]0;a b\x07 y", "see https://x.invalid/a y" },
         .{ "\x1b[31mhttps://x.invalid/a\x1b[0m y", "https://x.invalid/a y" },
         .{ "[a](u\x1b]0;a b\x07) x", "[a](u) x" },
-        .{ "_x_\x0cy", "_x_\x0cy" },
-    }) |pair| {
-        errdefer std.debug.print("raw {any}\n", .{pair[0]});
-        try testing.expectEqualStrings(try paintedCardText(a, pair[1]), try paintedCardText(a, pair[0]));
-    }
-    // The second byte of Л is 0x9b, the C1 CSI byte. It must not hide the `**` after it.
-    try testing.expectEqualStrings("\xd0\x9bbold\n", try paintedCardText(a, "\xd0\x9b**bold**"));
+        .{ "_x_\x0cy", "_x_y" },
+        .{ "*\x1b[0m*b*\x1b[0m*", "**b**" },
+        .{ "\xd0\x9b**bold**", "\xd0\x9b**bold**" },
+        .{ "| a |\n| - |\n| \x1b]0;|\x07b |", "| a |\n| - |\n| b |" },
+        .{ "\x1b[31m# h", "# h" },
+        .{ "> \x1b[31m\xe7\x95\x8c", "> \xe7\x95\x8c" },
+        .{ "```\na\n\x1b[31m\nb\n```", "```\na\n\nb\n```" },
+        .{ "a\r\nb  \r\nc", "a\nb  \nc" },
+    };
+    for (pairs) |pair| for ([_]usize{ 1, 2, 3, 4, 5, 6, 7, 8, 40 }) |width| try expectSameCard(a, pair[0], pair[1], width);
 }
 
-const HiddenCardShape = struct {
-    rows: usize = 0,
-    widest: usize = 0,
-    /// Body rows that cover each byte of the body.
-    cover: []u8,
-};
-
-fn hiddenCardShape(a: std.mem.Allocator, raw: []const u8, width: usize) !HiddenCardShape {
-    const card_mod = @import("review_card.zig");
-    const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = width, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
-    var shape: HiddenCardShape = .{ .cover = try a.alloc(u8, raw.len) };
-    @memset(shape.cover, 0);
-    for (rows) |row| {
-        if (row.part != .body and row.part != .code_body) continue;
-        shape.rows += 1;
-        var cells: usize = 0;
-        for (row.segments) |segment| cells += terminal_text.width(segment.text);
-        shape.widest = @max(shape.widest, cells);
-        for (row.source_range.start..@min(row.source_range.end, raw.len)) |at| shape.cover[at] += 1;
-    }
-    return shape;
-}
-
-test "ReviewCard projection with Hidden Runs keeps the rows and source ranges of the plain text" {
+test "ReviewCard projection with Hidden Runs equals the plain text projection" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const hidden_runs = [_][]const u8{ "\x1b[31m", "\x1b[0m", "\x1b]0;t\x07", "\x1b]0;a b\x07", "\x1b]0;[x]\x1b\\", "\xc2\x9b31m", "\xe2\x80\xae" };
+    const hidden_runs = [_][]const u8{ "\x1b[31m", "\x1b[0m", "\x1b]0;t\x07", "\x1b]0;a b\x07", "\x1b]0;[x]\x1b\\", "\x1b]0;a\nb\x07", "\xc2\x9b31m", "\xe2\x80\xae", "\r" };
     // Visible pieces include a character whose second UTF-8 byte is 0x9b, a C1 CSI byte.
-    const letters_set = [_][]const u8{ "a", "b", "\xd0\x9b" };
+    const letters_set = [_][]const u8{ "a", "b", "\xd0\x9b", "\xe7\x95\x8c" };
     const decorations = [_][]const u8{ "", "*", "_", "`" };
     var prng = std.Random.DefaultPrng.init(0x78_2026);
     const random = prng.random();
     for (0..600) |case| {
         var raw: std.ArrayList(u8) = .empty;
         var plain: std.ArrayList(u8) = .empty;
-        // For each byte of `raw`, its offset in `plain`, or null for a hidden byte.
-        var plain_at: std.ArrayList(?usize) = .empty;
         var separators: std.ArrayList(usize) = .empty;
         const code = case % 3 == 0;
         const Gen = struct {
-            fn visible(alloc: std.mem.Allocator, r: *std.ArrayList(u8), pl: *std.ArrayList(u8), at: *std.ArrayList(?usize), bytes: []const u8) !void {
-                for (bytes) |byte| {
-                    try at.append(alloc, pl.items.len);
-                    try r.append(alloc, byte);
-                    try pl.append(alloc, byte);
-                }
+            fn visible(alloc: std.mem.Allocator, r: *std.ArrayList(u8), pl: *std.ArrayList(u8), bytes: []const u8) !void {
+                try r.appendSlice(alloc, bytes);
+                try pl.appendSlice(alloc, bytes);
             }
-            fn runs(alloc: std.mem.Allocator, rnd: std.Random, r: *std.ArrayList(u8), at: *std.ArrayList(?usize), list: []const []const u8, chance: u8) !void {
+            fn runs(alloc: std.mem.Allocator, rnd: std.Random, r: *std.ArrayList(u8), list: []const []const u8, chance: u8) !void {
                 // Sometimes two runs in a row.
                 for (0..2) |_| {
                     if (rnd.uintLessThan(u8, 8) >= chance) return;
-                    const run = list[rnd.uintLessThan(usize, list.len)];
-                    try r.appendSlice(alloc, run);
-                    for (run) |_| try at.append(alloc, null);
+                    try r.appendSlice(alloc, list[rnd.uintLessThan(usize, list.len)]);
                 }
             }
         };
-        if (code) try Gen.visible(a, &raw, &plain, &plain_at, "```\n");
+        if (code) try Gen.visible(a, &raw, &plain, "```\n");
         const words = random.intRangeAtMost(usize, 1, 8);
         for (0..words) |word| {
             if (word > 0) {
@@ -3299,47 +3277,80 @@ test "ReviewCard projection with Hidden Runs keeps the rows and source ranges of
                     2 => if (code) "\t" else " ",
                     else => " ",
                 };
-                try separators.append(a, raw.items.len);
-                try Gen.visible(a, &raw, &plain, &plain_at, separator);
+                if (separator[0] == '\n') try separators.append(a, raw.items.len);
+                try Gen.visible(a, &raw, &plain, separator);
             }
             const decoration = if (code) "" else decorations[random.uintLessThan(usize, decorations.len)];
-            try Gen.runs(a, random, &raw, &plain_at, &hidden_runs, 4);
-            try Gen.visible(a, &raw, &plain, &plain_at, decoration);
+            try Gen.runs(a, random, &raw, &hidden_runs, 4);
+            try Gen.visible(a, &raw, &plain, decoration);
             const letters = random.intRangeAtMost(usize, 1, 3);
             for (0..letters) |letter| {
-                if (letter > 0) try Gen.runs(a, random, &raw, &plain_at, &hidden_runs, 2);
-                try Gen.visible(a, &raw, &plain, &plain_at, letters_set[random.uintLessThan(usize, letters_set.len)]);
+                if (letter > 0) try Gen.runs(a, random, &raw, &hidden_runs, 2);
+                try Gen.visible(a, &raw, &plain, letters_set[random.uintLessThan(usize, letters_set.len)]);
             }
-            try Gen.visible(a, &raw, &plain, &plain_at, decoration);
-            try Gen.runs(a, random, &raw, &plain_at, &hidden_runs, 4);
+            try Gen.visible(a, &raw, &plain, decoration);
+            try Gen.runs(a, random, &raw, &hidden_runs, 4);
         }
-        if (code) try Gen.visible(a, &raw, &plain, &plain_at, "\n```");
-        for (1..9) |width| {
-            const hidden = try hiddenCardShape(a, raw.items, width);
-            const expected = try hiddenCardShape(a, plain.items, width);
-            errdefer std.debug.print("case {d} width {d} raw {any} rows {d}/{d} widest {d}/{d}\n", .{ case, width, raw.items, hidden.rows, expected.rows, hidden.widest, expected.widest });
-            try testing.expectEqual(expected.rows, hidden.rows);
-            try testing.expectEqual(expected.widest, hidden.widest);
-            for (plain_at.items, hidden.cover, 0..) |mapped, cover, at| {
-                errdefer std.debug.print("byte {d} cover {d}\n", .{ at, cover });
-                // A visible byte keeps its rows and gains no second row. A Markdown delimiter next to
-                // a run can join the run's row. A code TAB wider than the row spans rows, as on main.
-                if (mapped) |plain_index| {
-                    try testing.expect(cover >= expected.cover[plain_index]);
-                    try testing.expect(cover <= @max(1, expected.cover[plain_index]));
-                }
-            }
-            // A prose LF belongs to exactly one row. Code rows end before their LF, as on main.
-            if (!code) for (separators.items) |at| {
-                errdefer std.debug.print("LF at {d}\n", .{at});
-                if (raw.items[at] == '\n') try testing.expectEqual(@as(u8, 1), hidden.cover[at]);
-            };
-            // Every hidden byte belongs to exactly one row, so no gap opens at a run.
-            for (plain_at.items, hidden.cover, 0..) |mapped, cover, at| {
-                errdefer std.debug.print("hidden byte {d}\n", .{at});
-                if (mapped == null) try testing.expectEqual(@as(u8, 1), cover);
-            }
+        if (code) try Gen.visible(a, &raw, &plain, "\n```");
+        errdefer std.debug.print("case {d}\n", .{case});
+        for (1..9) |width| try expectSameCard(a, raw.items, plain.items, width);
+        // A prose LF belongs to exactly one row.
+        if (!code) {
+            const card = try SanitizedCard.project(a, raw.items, 4, terminal_cell_metrics);
+            const cover = try card.cover(a, raw.items.len, true);
+            for (separators.items) |at| try testing.expectEqual(@as(u8, 1), cover[at]);
         }
+    }
+}
+
+test "sanitize and ReviewCard projection of a 32 KiB code line cost linear time" {
+    const Counting = struct {
+        var calls: usize = 0;
+        fn next(_: *const anyopaque, text: []const u8) @import("cell_metrics.zig").Measurement {
+            calls += 1;
+            _ = text;
+            return .{ .byte_len = 1, .cell_width = 1 };
+        }
+        const context: u8 = 0;
+        const vtable: @import("cell_metrics.zig").CellMetrics.VTable = .{ .next = next };
+        const value: @import("cell_metrics.zig").CellMetrics = .{ .ptr = &context, .vtable = &vtable };
+    };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const count = 32 * 1024;
+    // A long visible line, and a full row followed by many Hidden Runs.
+    for ([_][]const u8{ "x" ** count, "x" ** 40 ++ "\x1b" ** count, "x" ** 40 ++ "\x1b]0;" ** (count / 4) }) |line| {
+        const raw = try std.mem.concat(a, u8, &.{ "```\n", line, "\n```" });
+        Counting.calls = 0;
+        const card = try SanitizedCard.project(a, raw, 40, Counting.value);
+        errdefer std.debug.print("calls {d} for {d} bytes\n", .{ Counting.calls, line.len });
+        try testing.expect(Counting.calls <= 4 * line.len);
+        for (card.rows) |row| try testing.expect(row.segments.len <= 2 * 40 + 4);
+    }
+}
+
+test "ReviewCard projection of many Hidden Run lines after a hard break allocates linear memory" {
+    const runs = 4096;
+    for ([_][]const u8{ "x  \n" ++ "\x1b[m " ** runs, "x  \n" ++ "\x1b[m\n" ** runs ++ "y" }) |raw| {
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        var counting: std.testing.FailingAllocator = .init(arena.allocator(), .{});
+        _ = try SanitizedCard.project(counting.allocator(), raw, 1, terminal_cell_metrics);
+        errdefer std.debug.print("allocated {d} bytes\n", .{counting.allocated_bytes});
+        try testing.expect(counting.allocated_bytes <= 64 * runs * @sizeOf(@import("review_card.zig").Segment));
+    }
+}
+
+test "plain Comment text keeps its bytes and its ReviewCard rows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "plain *text* with `code`\n\n- item\n> quote", "```zig\nconst a = 1;\n\tb\n```", "\xe2\x80\x9cquotes\xe2\x80\x9d \xe7\x95\x8c \xf0\x9f\x98\x80 \xd0\x9b" }) |raw| {
+        const card = try SanitizedCard.project(a, raw, 12, terminal_cell_metrics);
+        try testing.expect(card.text.visible.ptr == raw.ptr);
+        try testing.expect(card.text.unchanged());
+        for (card.rows) |row| try testing.expect(row.body.visible.ptr == raw.ptr);
     }
 }
 
@@ -4893,7 +4904,7 @@ test "M23 highlighting syntax foreground preserves tab cells and interaction bac
     const a = arena.allocator();
     const card_mod = @import("review_card.zig");
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "```TS\na\tb\n```" };
-    const body = try card_mod.ReviewBody.parse(a, comment.body);
+    const body = try card_mod.ReviewBody.parse(a, try terminal_text.sanitize(a, comment.body));
     const rows = try card_mod.project(a, body, .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 60, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
     var screen = try vaxis.Screen.init(a, .{ .rows = 4, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(a);
@@ -5047,7 +5058,7 @@ test "M23 literal code cells keep foreground under cursor Selection and search i
     const a = arena.allocator();
     const card_mod = @import("review_card.zig");
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "```zig\na\tb **x** :mask:\n```" };
-    const body = try card_mod.ReviewBody.parse(a, comment.body);
+    const body = try card_mod.ReviewBody.parse(a, try terminal_text.sanitize(a, comment.body));
     var screen = try vaxis.Screen.init(a, .{ .rows = 4, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(a);
     const win = headlessWindow(&screen);
@@ -5085,7 +5096,7 @@ test "M23 acceptance narrow lists tables links and compound emoji retain styles 
     const raw = "# ***Heading***\n\n> 4. ***[x](url)*** **:woman_technologist::skin-tone-2:**\n>     - ~~gone~~ `a\tb`\n\n| Name | State |\n| --- | --- |\n| ~~Ada~~ | `Ready` |";
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
     const draft: bbr.review.Draft = .{ .local_id = 1, .kind = .comment, .body = raw };
-    const body = try card_mod.ReviewBody.parse(a, raw);
+    const body = try card_mod.ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     var screen = try vaxis.Screen.init(a, .{ .rows = 128, .cols = 40, .x_pixel = 0, .y_pixel = 0 });
     screen.width_method = .unicode;
     defer screen.deinit(a);
@@ -5182,7 +5193,7 @@ test "M23 inline system light terminal keeps composed dark surfaces readable" {
     }
     const card_mod = @import("review_card.zig");
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "```text\nabcd\n```" };
-    const cards = try card_mod.project(a, try card_mod.ReviewBody.parse(a, comment.body), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 36, .metrics = .bytes, .collapsed_rows = 0 });
+    const cards = try card_mod.project(a, try card_mod.ReviewBody.parse(a, try terminal_text.sanitize(a, comment.body)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 36, .metrics = .bytes, .collapsed_rows = 0 });
     var saw_code = false;
     for (cards) |card| {
         if (card.part != .code_body) continue;
@@ -5250,7 +5261,7 @@ test "M23 inline headless cells retain combined marks under overlapping interact
     const a = arena.allocator();
     const card_mod = @import("review_card.zig");
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "plain ***~~[x](url)~~*** **_`a\tb`_**" };
-    const body = try card_mod.ReviewBody.parse(a, comment.body);
+    const body = try card_mod.ReviewBody.parse(a, try terminal_text.sanitize(a, comment.body));
     var screen = try vaxis.Screen.init(a, .{ .rows = 4, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(a);
     const win = headlessWindow(&screen);

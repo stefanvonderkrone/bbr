@@ -10,6 +10,7 @@
 //! `loadWith` takes an HttpClient seam and is therefore testable with a fake.
 
 const std = @import("std");
+const terminal_text = @import("terminal_text.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const bbr = @import("bbr");
@@ -20,6 +21,20 @@ const read_only = @import("read_only.zig");
 
 const PullRequest = bbr.bitbucket.PullRequest;
 const Client = bbr.bitbucket.Client;
+
+pub const RawLines = std.AutoHashMapUnmanaged(*const bbr.diff.Line, []const u8);
+
+/// Replace the text of each diff Line with its visible text. Layout, paint,
+/// Buffer Search, intra-line emphasis, and yank then read no control byte.
+/// `raw_lines` keeps the authored text of each changed Line.
+pub fn sanitizeDiff(allocator: Allocator, diff: bbr.diff.Diff, raw_lines: *RawLines) Allocator.Error!void {
+    for (diff.files) |file| for (file.hunks) |hunk| for (@constCast(hunk.lines)) |*line| {
+        const text = try terminal_text.sanitize(allocator, line.text);
+        if (text.unchanged()) continue;
+        try raw_lines.put(allocator, line, line.text);
+        line.text = text.visible;
+    };
+}
 
 pub const ReviewHeader = struct {
     title: []const u8,
@@ -52,6 +67,8 @@ pub const Session = struct {
     threads: []const bbr.review.Thread,
     /// `resolveMentions` sets it once, so a published Session never changes it.
     mention_names: *const review_body.MentionNames = &.{},
+    /// The authored text of each diff Line whose visible text differs.
+    raw_lines: RawLines = .empty,
     enrichment: file_enrichment.Storage,
     emphasis_cache: ?buffer.EmphasisCache = null,
     /// Built by the first SideBySide build. Only the Presentation thread reads
@@ -84,6 +101,17 @@ pub const Session = struct {
         self.enrichment = next;
     }
 
+    /// Diff Lines enter the TUI here, so every Line holds only visible text.
+    fn loadDiff(self: *Session, source: bbr.diff.DiffSource) !void {
+        self.diff = try bbr.diff.loadFromSource(self.arena.allocator(), source);
+        try sanitizeDiff(self.arena.allocator(), self.diff, &self.raw_lines);
+    }
+
+    /// The authored text of `line`, for a suggestion seed or an Anchor snapshot.
+    pub fn rawText(self: *const Session, line: *const bbr.diff.Line) []const u8 {
+        return self.raw_lines.get(line) orelse line.text;
+    }
+
     pub fn prepareEmphasis(self: *Session) !void {
         self.emphasis_cache = try buffer.EmphasisCache.build(self.arena.allocator(), self.diff);
     }
@@ -96,7 +124,7 @@ pub const Session = struct {
         defer labels.deinit(self.arena.child_allocator);
         for (comments) |comment| {
             if (comment.deleted or std.mem.indexOf(u8, comment.body, "@{") == null) continue;
-            const body = try review_body.ReviewBody.parse(scratch.allocator(), comment.body);
+            const body = try review_body.ReviewBody.parse(scratch.allocator(), try terminal_text.sanitize(scratch.allocator(), comment.body));
             for (body.blocks) |block| for (block.spans) |span| {
                 if (span.mention.len == 0) continue;
                 const entry = try labels.getOrPut(self.arena.child_allocator, span.mention);
@@ -166,6 +194,7 @@ pub fn create(backing: Allocator) !*Session {
     s.emphasis_cache = null;
     s.side_by_side_plans = null;
     s.mention_names = &.{};
+    s.raw_lines = .empty;
     errdefer s.arena.deinit();
     s.threads = &.{};
     s.enrichment = try file_enrichment.Storage.init(s.arena.allocator(), &.{});
@@ -285,6 +314,7 @@ pub fn loadWith(io: Io, backing: Allocator, bb: Client, repo: []const u8, id: u6
     s.emphasis_cache = null;
     s.side_by_side_plans = null;
     s.mention_names = &.{};
+    s.raw_lines = .empty;
     errdefer s.arena.deinit();
     const a = s.arena.allocator();
 
@@ -309,7 +339,7 @@ pub fn loadWith(io: Io, backing: Allocator, bb: Client, repo: []const u8, id: u6
     };
     const raw = diff_branch.value.?;
     var diff_source: bbr.diff.TextDiffSource = .{ .text = raw };
-    s.diff = try bbr.diff.loadFromSource(a, diff_source.source());
+    try s.loadDiff(diff_source.source());
     s.enrichment = try file_enrichment.Storage.init(a, s.diff.files);
     errdefer s.enrichment.deinit();
     const comments = comments_branch.value.?;
@@ -339,6 +369,7 @@ pub fn loadSequentialWith(backing: Allocator, bb: Client, repo: []const u8, id: 
     s.emphasis_cache = null;
     s.side_by_side_plans = null;
     s.mention_names = &.{};
+    s.raw_lines = .empty;
     errdefer s.arena.deinit();
     const a = s.arena.allocator();
 
@@ -360,7 +391,7 @@ pub fn loadSequentialWith(backing: Allocator, bb: Client, repo: []const u8, id: 
     s.header = remoteHeader(pr, repo);
     const raw = try bb.getDiff(a, repo, id);
     var diff_source: bbr.diff.TextDiffSource = .{ .text = raw };
-    s.diff = try bbr.diff.loadFromSource(a, diff_source.source());
+    try s.loadDiff(diff_source.source());
     s.enrichment = try file_enrichment.Storage.init(a, s.diff.files);
     errdefer s.enrichment.deinit();
     const comments = try bb.getComments(a, repo, id, .{ .source = pr.source_commit, .destination = pr.destination_commit });
@@ -453,6 +484,7 @@ pub fn loadLocalWith(
     s.emphasis_cache = null;
     s.side_by_side_plans = null;
     s.mention_names = &.{};
+    s.raw_lines = .empty;
     errdefer s.arena.deinit();
     const a = s.arena.allocator();
 
@@ -468,7 +500,7 @@ pub fn loadLocalWith(
         .source_commit = source.commit,
         .diagnostic = diagnostic,
     };
-    s.diff = try bbr.diff.loadFromSource(a, diff_source.source());
+    try s.loadDiff(diff_source.source());
     s.enrichment = try file_enrichment.Storage.init(a, s.diff.files);
     errdefer s.enrichment.deinit();
     s.threads = &.{};
@@ -536,6 +568,34 @@ test "loadWith builds a session in order and owns everything" {
     try testing.expect(projection.blobs[0].new == null);
     try testing.expect(s.enrichment.status(0).old == .pending);
     try testing.expect(s.enrichment.status(0).new == .pending);
+}
+
+test "a loaded Session holds only visible diff Line text and keeps the authored text" {
+    const pr_json =
+        \\{ "id": 7, "title": "T", "state": "OPEN",
+        \\  "author": { "display_name": "Ada", "uuid": "{ada}" },
+        \\  "source": { "branch": { "name": "feature/x" }, "commit": { "hash": "aaaa" } },
+        \\  "destination": { "branch": { "name": "main" }, "commit": { "hash": "bbbb" } },
+        \\  "participants": [] }
+    ;
+    const diff_text = "diff --git a/f.zig b/f.zig\n--- a/f.zig\n+++ b/f.zig\n@@ -1,2 +1,2 @@\n-a\x1b[31m\r\n+b\x1b]0;t\x07c\n plain\n";
+    const responses = [_]Canned{
+        .{ .request_key = "/user", .status = 200, .body = "{ \"uuid\": \"{ada}\" }" },
+        .{ .request_key = "/pullrequests/7/diff", .status = 200, .body = diff_text },
+        .{ .request_key = "/pullrequests/7/comments", .status = 200, .body = "{ \"values\": [] }" },
+        .{ .request_key = "/pullrequests/7", .status = 200, .body = pr_json },
+    };
+    var fake: FakeHttpClient = .{ .responses = &responses };
+    const bb = Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws" });
+    const s = try loadWith(testing.io, std.heap.page_allocator, bb, "repo", 7);
+    defer s.destroy();
+    const lines = s.diff.files[0].hunks[0].lines;
+    for ([_][2][]const u8{ .{ "a", "a\x1b[31m\r" }, .{ "bc", "b\x1b]0;t\x07c" }, .{ "plain", "plain" } }, lines) |expected, *line| {
+        try testing.expectEqualStrings(expected[0], line.text);
+        try testing.expectEqualStrings(expected[1], s.rawText(line));
+    }
+    try testing.expect(s.rawText(&lines[2]).ptr == lines[2].text.ptr);
+    try testing.expectEqual(@as(u32, 2), s.raw_lines.count());
 }
 
 test "remote Session resolves each prose mention once and retains failed mentions" {
