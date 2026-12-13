@@ -88,7 +88,7 @@ pub fn externalEdit(
         return completed;
     }
 
-    const temp_base = env.get("TMPDIR") orelse "/tmp";
+    const temp_base = bbr.xdg.tempRoot(io, env);
     var random_bytes: [8]u8 = undefined;
     io.randomSecure(&random_bytes) catch |err| {
         completed.evidence = externalEditFailure(command, .prepare, err, @src());
@@ -450,24 +450,23 @@ test "diagnostics Picker and recovery preserve distinct original adapter errors"
     }
 }
 
-test "diagnostics External Edit captures missing private parent before generic failure" {
+test "diagnostics External Edit captures a private parent it cannot make before generic failure" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const parent = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
-    defer testing.allocator.free(parent);
-    const missing = try std.fs.path.join(testing.allocator, &.{ parent, "missing", "private" });
-    defer testing.allocator.free(missing);
+    try tmp.dir.createDir(testing.io, "read-only", .fromMode(0o500));
+    const read_only = try tmp.dir.realPathFileAlloc(testing.io, "read-only", testing.allocator);
+    defer testing.allocator.free(read_only);
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
     try env.put("GIT_EDITOR", "vi");
-    try env.put("TMPDIR", missing);
+    try env.put("TMPDIR", read_only);
     var handoff = FakeHandoff{};
     const command = try testExternalEditCommand("secret body", 64);
     const id = command.command_id;
     const completed = try externalEdit(testing.io, &env, handoff.value(), command);
     defer completed.destroy();
     try testing.expect(completed.outcome == .failed);
-    try testing.expectEqual(error.FileNotFound, completed.evidence.?.cause.zig);
+    try testing.expectEqual(error.AccessDenied, completed.evidence.?.cause.zig);
     try testing.expectEqual(@as(?u64, id), completed.evidence.?.context.command_id);
     try testing.expectEqual(bbr.diagnostic.Operation.external_edit, completed.evidence.?.operation);
     try testing.expect(std.mem.endsWith(u8, completed.evidence.?.source.file, "presentation_adapter.zig"));
@@ -529,7 +528,7 @@ fn testExternalEditCommand(body: []const u8, max_bytes: usize) !*presentation.Ex
 test "External Edit writes exact bytes and returns validated changed content" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const base = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
     defer testing.allocator.free(base);
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
@@ -548,7 +547,7 @@ test "External Edit writes exact bytes and returns validated changed content" {
 test "External Edit distinguishes size validation and restoration failure" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const base = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
     defer testing.allocator.free(base);
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();
