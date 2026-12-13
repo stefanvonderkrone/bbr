@@ -1005,12 +1005,18 @@ fn parseInline(allocator: std.mem.Allocator, source: []const u8, start: usize, e
     var url_delimiters = [_]usize{ 0, 0, 0 };
     var pos = start;
     var plain = start;
+    // The Hidden Runs that end at `skipped_end` start at `skipped_start`.
+    // Emphasis flanking looks past them to the visible neighbor.
+    var skipped_start: usize = start;
+    var skipped_end: ?usize = null;
     while (pos < end) {
         // A Hidden Run is opaque authored text. Its `[`, `]`, `*`, or `_` start no Markdown,
         // so the run reaches paint whole and paints nothing.
-        const hidden = hidden_run.runLen(source[pos..end]);
+        const hidden = hiddenAt(source, pos, end);
         if (hidden > 0) {
+            if (skipped_end != pos) skipped_start = pos;
             pos += hidden;
+            skipped_end = pos;
             continue;
         }
         if (mentionAt(source[pos..end])) |id| {
@@ -1102,8 +1108,15 @@ fn parseInline(allocator: std.mem.Allocator, source: []const u8, start: usize, e
         };
         if (source[pos] == '*' or source[pos] == '_' or source[pos] == '~') {
             const length = runLength(source, pos, end);
-            const before: u8 = if (pos > start) source[pos - 1] else ' ';
-            const after: u8 = if (pos + length < end) source[pos + length] else ' ';
+            const before_end = if (skipped_end == pos) skipped_start else pos;
+            const before: u8 = if (before_end > start) source[before_end - 1] else ' ';
+            var after_start = pos + length;
+            while (after_start < end) {
+                const run = hiddenAt(source, after_start, end);
+                if (run == 0) break;
+                after_start += run;
+            }
+            const after: u8 = if (after_start < end) source[after_start] else ' ';
             const left = !std.ascii.isWhitespace(after) and (!std.ascii.isPunctuation(after) or std.ascii.isWhitespace(before) or std.ascii.isPunctuation(before));
             const right = !std.ascii.isWhitespace(before) and (!std.ascii.isPunctuation(before) or std.ascii.isWhitespace(after) or std.ascii.isPunctuation(after));
             const opens = left and (source[pos] != '_' or !right or std.ascii.isPunctuation(before));
@@ -1213,9 +1226,22 @@ fn runLength(source: []const u8, start: usize, end: usize) usize {
     return pos - start;
 }
 
+/// The length of a Hidden Run at `pos`, or 0. A UTF-8 continuation byte
+/// starts none, so a byte-wise scan never reads the middle of a character
+/// as a C1 control.
+fn hiddenAt(source: []const u8, pos: usize, end: usize) usize {
+    if (source[pos] & 0xc0 == 0x80) return 0;
+    return hidden_run.runLen(source[pos..end]);
+}
+
 fn codeClose(source: []const u8, start: usize, end: usize, length: usize) ?usize {
     var pos = start;
     while (pos < end) {
+        const hidden = hiddenAt(source, pos, end);
+        if (hidden > 0) {
+            pos += hidden;
+            continue;
+        }
         if (source[pos] == '`') {
             const run = runLength(source, pos, end);
             if (run == length) return pos;
@@ -1229,6 +1255,11 @@ fn labelClose(source: []const u8, start: usize, end: usize) ?usize {
     var pos = start;
     var depth: usize = 0;
     while (pos < end) {
+        const hidden = hiddenAt(source, pos, end);
+        if (hidden > 0) {
+            pos += hidden;
+            continue;
+        }
         if (source[pos] == '\\' and pos + 1 < end and isEscapable(source[pos + 1])) {
             pos += 2;
             continue;
@@ -1386,7 +1417,8 @@ fn bareUrlEnd(source: []const u8, start: usize, region_start: usize, end: usize,
     const prefix: usize = if (std.mem.startsWith(u8, source[start..end], "https://")) 8 else if (std.mem.startsWith(u8, source[start..end], "http://")) 7 else return null;
     var pos = start + prefix;
     var balance = [_]isize{ 0, 0, 0 };
-    while (pos < end and !std.ascii.isWhitespace(source[pos]) and source[pos] != '<' and source[pos] != '>' and source[pos] != '"' and source[pos] != '`') : (pos += 1) {
+    // A URL ends before a Hidden Run, so the run stays whole outside the link.
+    while (pos < end and !std.ascii.isWhitespace(source[pos]) and source[pos] != '<' and source[pos] != '>' and source[pos] != '"' and source[pos] != '`' and hiddenAt(source, pos, end) == 0) : (pos += 1) {
         switch (source[pos]) {
             '(' => balance[0] += 1,
             ')' => balance[0] -= 1,

@@ -594,7 +594,7 @@ const Writer = struct {
             return;
         }
         if (span.join) {
-            if (self.current.items.len > 0 and self.current_width < self.width) {
+            if (self.current_width > self.prefix_width and self.current_width < self.width) {
                 try self.append(.{ .text = " ", .source = span.source, .marks = marks }, 1);
             } else if (self.rows.items.len > 0) {
                 const previous = &self.rows.items[self.rows.items.len - 1];
@@ -627,7 +627,8 @@ const Writer = struct {
             if (std.ascii.isWhitespace(text[pos])) {
                 const start = pos;
                 while (pos < text.len and std.ascii.isWhitespace(text[pos])) : (pos += 1) {}
-                if (self.current.items.len > 0 and self.current_width < self.width) try self.append(.{ .text = " ", .source = .{ .start = range.start + start, .end = range.start + pos }, .marks = marks }, 1);
+                // A space follows visible text only. A row of only Hidden Runs is not text yet.
+                if (self.current_width > self.prefix_width and self.current_width < self.width) try self.append(.{ .text = " ", .source = .{ .start = range.start + start, .end = range.start + pos }, .marks = marks }, 1);
                 continue;
             }
             const start = pos;
@@ -637,11 +638,27 @@ const Writer = struct {
             }
             const token_range = SourceRange{ .start = range.start + start, .end = range.start + pos };
             const token_width = measuredWidth(self.options.metrics, text[start..pos]);
+            if (token_width == 0 and self.current.items.len == 0 and try self.appendToLastRow(.{ .text = text[start..pos], .source = token_range, .marks = marks })) continue;
             // A word that starts with a hidden run still needs a cell for its first visible unit.
             try self.addPrefix(@max(validMeasurement(self.options.metrics, text[start..pos]).cell_width, 1));
             if (self.current_width > self.prefix_width and self.current_width + token_width > self.width) try self.flush();
             try self.addToken(text[start..pos], token_range, marks, true);
         }
+    }
+
+    /// A word of only Hidden Runs after a closed row joins that row instead
+    /// of starting a row with no visible cell. False when no row of this
+    /// block exists yet.
+    fn appendToLastRow(self: *Writer, segment: Segment) !bool {
+        if (self.rows.items.len == 0) return false;
+        const last = &self.rows.items[self.rows.items.len - 1];
+        if (last.block_ordinal != self.ordinal or last.part != self.part) return false;
+        const segments = try self.allocator.alloc(Segment, last.segments.len + 1);
+        @memcpy(segments[0..last.segments.len], last.segments);
+        segments[last.segments.len] = segment;
+        last.segments = segments;
+        last.source_range.end = @max(last.source_range.end, segment.source.end);
+        return true;
     }
 
     fn addToken(self: *Writer, text: []const u8, range: SourceRange, marks: Marks, authored: bool) !void {
@@ -657,6 +674,8 @@ const Writer = struct {
                 } else try self.flush();
                 pos += newline_length;
                 code_column = 0;
+                // A hidden tail reaches only up to this line break, so the next line scans again.
+                hidden_tail = false;
                 continue;
             }
             if (literal and text[pos] == '\t') {
@@ -816,7 +835,7 @@ fn onlyHidden(metrics: CellMetrics, text: []const u8) bool {
     if (text.len == 0) return false;
     var pos: usize = 0;
     while (pos < text.len) {
-        if (pos > 0 and (text[pos] == '\n' or text[pos] == '\r')) return true;
+        if (pos > 0 and (text[pos] == '\n' or (text[pos] == '\r' and pos + 1 < text.len and text[pos + 1] == '\n'))) return true;
         const measured = validMeasurement(metrics, text[pos..]);
         if (measured.cell_width != 0) return false;
         pos += measured.byte_len;

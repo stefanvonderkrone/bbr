@@ -3177,6 +3177,43 @@ test "a wrapped paragraph join keeps its LF after a Hidden Run at the end of a f
     try testing.expectEqualSlices(card_mod.SourceRange, &.{ .{ .start = 0, .end = 7 }, .{ .start = 7, .end = 8 } }, body.items);
 }
 
+fn paintedCardText(a: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    const card_mod = @import("review_card.zig");
+    const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
+    const rows = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 60, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
+    var text: std.ArrayList(u8) = .empty;
+    for (rows) |row| {
+        if (row.part != .body) continue;
+        var screen = try vaxis.Screen.init(a, .{ .rows = 1, .cols = 60, .x_pixel = 0, .y_pixel = 0 });
+        defer screen.deinit(a);
+        const win = headlessWindow(&screen);
+        const segments = try a.alloc(vaxis.Segment, row.segments.len);
+        for (row.segments, segments) |segment, *out| out.* = .{ .text = segment.text };
+        const printed = win.print(segments, .{});
+        for (0..printed.col) |col| try text.appendSlice(a, win.readCell(@intCast(col), 0).?.char.grapheme);
+        try text.append(a, '\n');
+    }
+    return text.items;
+}
+
+test "Markdown around Hidden Runs paints like the same text without them" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][2][]const u8{
+        .{ "[a\x1b[0mb](u) x", "[ab](u) x" },
+        .{ "[a\x1b]0;t\x07b](u) x", "[ab](u) x" },
+        .{ "`a\x1b]0;`\x07b` x", "`ab` x" },
+        .{ "\x1b[31m_x_\x1b[0m y", "_x_ y" },
+        .{ "see https://x.invalid/a\x1b]0;a b\x07 y", "see https://x.invalid/a y" },
+    }) |pair| {
+        errdefer std.debug.print("raw {any}\n", .{pair[0]});
+        try testing.expectEqualStrings(try paintedCardText(a, pair[1]), try paintedCardText(a, pair[0]));
+    }
+    // The second byte of Л is 0x9b, the C1 CSI byte. It must not hide the `**` after it.
+    try testing.expectEqualStrings("\xd0\x9bbold\n", try paintedCardText(a, "\xd0\x9b**bold**"));
+}
+
 const HiddenCardShape = struct {
     rows: usize = 0,
     widest: usize = 0,
@@ -3205,52 +3242,61 @@ test "ReviewCard projection with Hidden Runs keeps the rows and source ranges of
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const hidden_runs = [_][]const u8{ "\x1b[31m", "\x1b[0m", "\x1b]0;t\x07", "\x1b]0;a b\x07", "\xe2\x80\xae" };
+    const hidden_runs = [_][]const u8{ "\x1b[31m", "\x1b[0m", "\x1b]0;t\x07", "\x1b]0;a b\x07", "\x1b]0;[x]\x1b\\", "\xc2\x9b31m", "\xe2\x80\xae" };
+    // Visible pieces include a character whose second UTF-8 byte is 0x9b, a C1 CSI byte.
+    const letters_set = [_][]const u8{ "a", "b", "\xd0\x9b" };
+    const decorations = [_][]const u8{ "", "*", "_", "`" };
     var prng = std.Random.DefaultPrng.init(0x78_2026);
     const random = prng.random();
-    for (0..400) |case| {
+    for (0..600) |case| {
         var raw: std.ArrayList(u8) = .empty;
         var plain: std.ArrayList(u8) = .empty;
         // For each byte of `raw`, its offset in `plain`, or null for a hidden byte.
         var plain_at: std.ArrayList(?usize) = .empty;
         var separators: std.ArrayList(usize) = .empty;
         const code = case % 3 == 0;
-        if (code) {
-            try raw.appendSlice(a, "```\n");
-            try plain.appendSlice(a, "```\n");
-            for (0..4) |index| try plain_at.append(a, index);
-        }
+        const Gen = struct {
+            fn visible(alloc: std.mem.Allocator, r: *std.ArrayList(u8), pl: *std.ArrayList(u8), at: *std.ArrayList(?usize), bytes: []const u8) !void {
+                for (bytes) |byte| {
+                    try at.append(alloc, pl.items.len);
+                    try r.append(alloc, byte);
+                    try pl.append(alloc, byte);
+                }
+            }
+            fn runs(alloc: std.mem.Allocator, rnd: std.Random, r: *std.ArrayList(u8), at: *std.ArrayList(?usize), list: []const []const u8, chance: u8) !void {
+                // Sometimes two runs in a row.
+                for (0..2) |_| {
+                    if (rnd.uintLessThan(u8, 8) >= chance) return;
+                    const run = list[rnd.uintLessThan(usize, list.len)];
+                    try r.appendSlice(alloc, run);
+                    for (run) |_| try at.append(alloc, null);
+                }
+            }
+        };
+        if (code) try Gen.visible(a, &raw, &plain, &plain_at, "```\n");
         const words = random.intRangeAtMost(usize, 1, 8);
         for (0..words) |word| {
             if (word > 0) {
-                const separator: u8 = if (random.uintLessThan(u8, 3) == 0) '\n' else ' ';
+                const separator: []const u8 = switch (random.uintLessThan(u8, 6)) {
+                    0, 1 => "\n",
+                    2 => if (code) "\t" else " ",
+                    else => " ",
+                };
                 try separators.append(a, raw.items.len);
-                try plain_at.append(a, plain.items.len);
-                try raw.append(a, separator);
-                try plain.append(a, separator);
+                try Gen.visible(a, &raw, &plain, &plain_at, separator);
             }
+            const decoration = if (code) "" else decorations[random.uintLessThan(usize, decorations.len)];
+            try Gen.runs(a, random, &raw, &plain_at, &hidden_runs, 4);
+            try Gen.visible(a, &raw, &plain, &plain_at, decoration);
             const letters = random.intRangeAtMost(usize, 1, 3);
-            for (0..letters + 2) |slot| {
-                // Slot 0 is the word start, the last slot is the word end before a space or LF.
-                if (slot == 0 or slot == letters + 1) {
-                    if (random.boolean()) {
-                        const run = hidden_runs[random.uintLessThan(usize, hidden_runs.len)];
-                        try raw.appendSlice(a, run);
-                        for (run) |_| try plain_at.append(a, null);
-                    }
-                    continue;
-                }
-                const letter: u8 = if (random.boolean()) 'a' else 'b';
-                try plain_at.append(a, plain.items.len);
-                try raw.append(a, letter);
-                try plain.append(a, letter);
+            for (0..letters) |letter| {
+                if (letter > 0) try Gen.runs(a, random, &raw, &plain_at, &hidden_runs, 2);
+                try Gen.visible(a, &raw, &plain, &plain_at, letters_set[random.uintLessThan(usize, letters_set.len)]);
             }
+            try Gen.visible(a, &raw, &plain, &plain_at, decoration);
+            try Gen.runs(a, random, &raw, &plain_at, &hidden_runs, 4);
         }
-        if (code) {
-            try raw.appendSlice(a, "\n```");
-            try plain.appendSlice(a, "\n```");
-            for (0..4) |index| try plain_at.append(a, plain.items.len - 4 + index);
-        }
+        if (code) try Gen.visible(a, &raw, &plain, &plain_at, "\n```");
         for (1..9) |width| {
             const hidden = try hiddenCardShape(a, raw.items, width);
             const expected = try hiddenCardShape(a, plain.items, width);
@@ -3259,28 +3305,22 @@ test "ReviewCard projection with Hidden Runs keeps the rows and source ranges of
             try testing.expectEqual(expected.widest, hidden.widest);
             for (plain_at.items, hidden.cover, 0..) |mapped, cover, at| {
                 errdefer std.debug.print("byte {d} cover {d}\n", .{ at, cover });
-                try testing.expect(cover <= 1);
-                // A visible byte belongs to as many rows as in the plain text.
-                if (mapped) |plain_index| try testing.expectEqual(expected.cover[plain_index], cover);
+                // A visible byte keeps its rows and gains no second row. A Markdown delimiter next to
+                // a run can join the run's row. A code TAB wider than the row spans rows, as on main.
+                if (mapped) |plain_index| {
+                    try testing.expect(cover >= expected.cover[plain_index]);
+                    try testing.expect(cover <= @max(1, expected.cover[plain_index]));
+                }
             }
             // A prose LF belongs to exactly one row. Code rows end before their LF, as on main.
             if (!code) for (separators.items) |at| {
                 errdefer std.debug.print("LF at {d}\n", .{at});
                 if (raw.items[at] == '\n') try testing.expectEqual(@as(u8, 1), hidden.cover[at]);
             };
-            // A Hidden Run between two covered bytes is covered too, so no gap opens.
-            var at: usize = 0;
-            while (at < raw.items.len) {
-                if (plain_at.items[at] != null) {
-                    at += 1;
-                    continue;
-                }
-                const start = at;
-                while (at < raw.items.len and plain_at.items[at] == null) at += 1;
-                errdefer std.debug.print("hidden run {d}..{d}\n", .{ start, at });
-                if (start > 0 and at < raw.items.len and hidden.cover[start - 1] == 1 and hidden.cover[at] == 1) {
-                    for (hidden.cover[start..at]) |cover| try testing.expectEqual(@as(u8, 1), cover);
-                }
+            // Every hidden byte belongs to exactly one row, so no gap opens at a run.
+            for (plain_at.items, hidden.cover, 0..) |mapped, cover, at| {
+                errdefer std.debug.print("hidden byte {d}\n", .{at});
+                if (mapped == null) try testing.expectEqual(@as(u8, 1), cover);
             }
         }
     }
