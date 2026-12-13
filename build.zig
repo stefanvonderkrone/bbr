@@ -2,6 +2,17 @@ const std = @import("std");
 const version_identity = @import("build/version.zig");
 const tree_sitter_manifest = @import("vendors/tree-sitter/manifest.zig.zon");
 
+/// How the executable gets the parser of each BuiltInGrammar. ADR-0020 describes `embedded`.
+const GrammarDelivery = enum {
+    /// Every parser is in the executable, as in M27.
+    linked,
+    /// The executable embeds each GrammarLibrary compressed and loads it with `dlopen`.
+    embedded,
+};
+
+/// The SHA-256 of the stream of tests/fixtures/xz_pack_input.bin. Equal on every host, also to `xz` 5.8.4.
+const xz_pack_fixture_sha256 = "a75381698afb542a4577d81c4245c28039be6f97a8efd5859aedf129cb5a4976";
+
 pub fn build(b: *std.Build) void {
     var target = b.standardTargetOptions(.{});
     if (target.query.os_tag == null and
@@ -19,6 +30,13 @@ pub fn build(b: *std.Build) void {
     else
         null;
     const optimize = b.standardOptimizeOption(.{});
+    const grammar_delivery = b.option(GrammarDelivery, "grammar-delivery", "linked (default) links every parser. embedded embeds compressed GrammarLibraries.") orelse .linked;
+    const install_grammar_libraries = b.option(bool, "install-grammar-libraries", "Install each GrammarLibrary into lib/bbr/grammar-libraries/<target>/ (needs -Dgrammar-delivery=embedded)") orelse false;
+    if (grammar_delivery == .embedded and !supportsGrammarLibraries(target.result)) std.process.fatal(
+        "-Dgrammar-delivery=embedded needs a macOS target or a Linux target with a dynamic glibc, not {s}-{s}-{s}. Use -Dgrammar-delivery=linked.",
+        .{ @tagName(target.result.cpu.arch), @tagName(target.result.os.tag), @tagName(target.result.abi) },
+    );
+    if (install_grammar_libraries and grammar_delivery != .embedded) std.process.fatal("-Dinstall-grammar-libraries=true needs -Dgrammar-delivery=embedded.", .{});
     const version = resolveVersion(b);
     const version_line = b.fmt("bbr {s}\n", .{version});
     // tests/version_identity_test.sh reads this file instead of compiling bbr for each scenario.
@@ -67,11 +85,37 @@ pub fn build(b: *std.Build) void {
     exe_mod.addAnonymousImport("bbr_verbs_md", .{ .root_source_file = b.path("skills/bbr/VERBS.md") });
     exe_mod.addAnonymousImport("bbr_skill_md", .{ .root_source_file = b.path("skills/bbr/SKILL.md") });
     addSqlite(b, exe_mod);
-    addTreeSitter(b, exe_mod);
+    addTreeSitter(b, exe_mod, grammar_delivery);
     addRe2(b, exe_mod, target, macos_sdk);
 
     const exe = b.addExecutable(.{ .name = "bbr", .root_module = exe_mod });
     b.installArtifact(exe);
+
+    // No step of `zig build test` depends on these tools, so the test step compiles no liblzma file.
+    const pack_tools: PackTools = .{ .xz_pack = addXzPack(b), .pack = addPackTool(b) };
+    const grammar_libraries: ?GrammarLibraries = if (supportsGrammarLibraries(target.result))
+        addGrammarLibraries(b, pack_tools, target, optimize, install_grammar_libraries)
+    else
+        null;
+    if (grammar_delivery == .embedded) {
+        exe_mod.addImport("grammar_libraries", grammar_libraries.?.module);
+        if (grammar_libraries.?.installable) |libraries| b.getInstallStep().dependOn(&b.addInstallDirectory(.{
+            .source_dir = libraries,
+            .install_dir = .lib,
+            .install_subdir = b.fmt("bbr/grammar-libraries/{s}", .{targetName(b, target.result)}),
+        }).step);
+    }
+    const grammar_libraries_step = b.step("test-grammar-libraries", "Build, compress, and check the GrammarLibraries of the target, and check the pinned xz encoder");
+    if (grammar_libraries) |libraries| {
+        grammar_libraries_step.dependOn(&libraries.pack.step);
+    } else {
+        grammar_libraries_step.dependOn(&b.addFail("test-grammar-libraries needs a macOS target or a Linux target with a dynamic glibc.").step);
+    }
+    const fixture_pack = b.addRunArtifact(pack_tools.xz_pack);
+    fixture_pack.addFileArg(b.path("tests/fixtures/xz_pack_input.bin"));
+    _ = fixture_pack.addOutputFileArg("xz_pack_input.bin.xz");
+    fixture_pack.addArg(xz_pack_fixture_sha256);
+    grammar_libraries_step.dependOn(&fixture_pack.step);
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
@@ -114,7 +158,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "bbr", .module = bench_core_mod }},
     });
-    addTreeSitter(b, bench_highlight_mod);
+    addTreeSitter(b, bench_highlight_mod, .linked);
     addRe2(b, bench_highlight_mod, target, macos_sdk);
     bench_mod.addImport("benchmark_highlight", bench_highlight_mod);
     const benchmarks_step = b.step("build-benchmarks", "Compile and link every benchmark executable without running it");
@@ -135,7 +179,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "bbr", .module = bench_core_mod }},
     });
-    addTreeSitter(b, capture_dump_mod);
+    addTreeSitter(b, capture_dump_mod, .linked);
     addRe2(b, capture_dump_mod, target, macos_sdk);
     const capture_dump = addBenchmark(b, test_step, benchmarks_step, "bbr-capture-dump", capture_dump_mod);
     const run_capture_dump = b.addRunArtifact(capture_dump);
@@ -450,7 +494,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "bbr", .module = mod }},
     });
-    addTreeSitter(b, highlight_runtime);
+    addTreeSitter(b, highlight_runtime, .linked);
     addRe2(b, highlight_runtime, target, macos_sdk);
     lifecycle_mod.addImport("highlight_runtime", highlight_runtime);
     const lifecycle_test = b.addExecutable(.{ .name = "grammar-cli-integration", .root_module = lifecycle_mod });
@@ -477,6 +521,125 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addFmt(.{ .paths = &.{ "build.zig", "src", "tests" }, .check = true }).step);
     test_step.dependOn(&run_lifecycle_test.step);
     test_step.dependOn(cli_test_step);
+
+    const pack_tests = b.addTest(.{ .name = "pack-grammar-libraries-tests", .root_module = pack_tools.pack.root_module });
+    const run_pack_tests = b.addRunArtifact(pack_tests);
+    test_step.dependOn(&run_pack_tests.step);
+    b.step("test-grammar-library-pack", "Run the tests of tools/pack_grammar_libraries.zig").dependOn(&run_pack_tests.step);
+}
+
+fn supportsGrammarLibraries(target: std.Target) bool {
+    return target.os.tag == .macos or (target.os.tag == .linux and target.isGnuLibC());
+}
+
+/// `<os>-<arch>`, such as `macos-aarch64`. It names the folder of the GrammarLibraries of a target.
+fn targetName(b: *std.Build, target: std.Target) []const u8 {
+    return b.fmt("{s}-{s}", .{ @tagName(target.os.tag), @tagName(target.cpu.arch) });
+}
+
+const PackTools = struct {
+    xz_pack: *std.Build.Step.Compile,
+    pack: *std.Build.Step.Compile,
+};
+
+const GrammarLibraries = struct {
+    /// The `grammar_libraries` module of the M33 SPEC section "Embedded GrammarLibrary table".
+    module: *std.Build.Module,
+    /// The run of the pack tool. It fails when a stream does not decode to its GrammarLibrary.
+    pack: *std.Build.Step.Run,
+    /// Each GrammarLibrary under its `file_name`, when the caller asked for them.
+    installable: ?std.Build.LazyPath,
+};
+
+/// Builds one GrammarLibrary per BuiltInGrammar for `target`, compresses each with the pinned encoder,
+/// and packs the streams and their pins into the `grammar_libraries` module.
+fn addGrammarLibraries(b: *std.Build, tools: PackTools, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, installable: bool) GrammarLibraries {
+    const pack = b.addRunArtifact(tools.pack);
+    const output = pack.addOutputDirectoryArg("grammar-libraries");
+    pack.addArgs(&.{ targetName(b, target.result), if (target.result.os.tag == .macos) "dylib" else "so" });
+    const libraries = if (installable) libraries: {
+        pack.addArg("--libraries");
+        break :libraries pack.addOutputDirectoryArg("libraries");
+    } else null;
+    const prefix_map = b.fmt("-ffile-prefix-map={s}=.", .{b.build_root.path orelse "."});
+    inline for (@typeInfo(@TypeOf(tree_sitter_manifest.grammars)).@"struct".fields) |field| {
+        const grammar = @field(tree_sitter_manifest.grammars, field.name);
+        const library_mod = b.createModule(.{ .target = target, .optimize = optimize, .strip = true, .link_libc = true });
+        inline for (grammar.sources) |source| {
+            library_mod.addIncludePath(b.path(b.pathJoin(&.{ "vendors/tree-sitter", std.fs.path.dirname(source).? })));
+            library_mod.addCSourceFile(.{ .file = b.path("vendors/tree-sitter/" ++ source), .flags = &.{ "-std=c11", prefix_map } });
+        }
+        const library = b.addLibrary(.{ .name = "bbr-grammar-" ++ field.name, .linkage = .dynamic, .root_module = library_mod });
+        const compress = b.addRunArtifact(tools.xz_pack);
+        compress.addFileArg(library.getEmittedBin());
+        const stream = compress.addOutputFileArg(field.name ++ ".xz");
+        pack.addArg(field.name);
+        pack.addFileArg(library.getEmittedBin());
+        pack.addFileArg(stream);
+    }
+    return .{
+        .module = b.createModule(.{ .root_source_file = output.path(b, "grammar_libraries.zig") }),
+        .pack = pack,
+        .installable = libraries,
+    };
+}
+
+/// The host tool `tools/pack_grammar_libraries.zig`. It needs only std.
+fn addPackTool(b: *std.Build) *std.Build.Step.Compile {
+    const stored_stream = b.createModule(.{ .root_source_file = b.path("src/highlight/xz_stored_stream.zig"), .target = b.graph.host });
+    return b.addExecutable(.{ .name = "pack_grammar_libraries", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/pack_grammar_libraries.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "xz_stored_stream", .module = stored_stream }},
+    }) });
+}
+
+/// The xz encoder of liblzma from the pinned XZ Utils package, linked into the host tool `tools/xz_pack.zig`.
+/// The M33 SPEC section "Compression with xz" gives the files, the macros, and the reasons.
+fn addXzPack(b: *std.Build) *std.Build.Step.Compile {
+    const xz = b.dependency("xz", .{});
+    const host = b.graph.host;
+    const liblzma_mod = b.createModule(.{ .target = host, .optimize = .ReleaseFast, .link_libc = true });
+    for ([_][]const u8{ "api", "common", "check", "lz", "lzma", "rangecoder", "simple", "delta" }) |folder| {
+        liblzma_mod.addIncludePath(xz.path(b.fmt("src/liblzma/{s}", .{folder})));
+    }
+    liblzma_mod.addIncludePath(xz.path("src/common"));
+    for ([_][]const u8{
+        "HAVE_STDBOOL_H",  "HAVE__BOOL",         "HAVE_STDINT_H",      "HAVE_INTTYPES_H", "HAVE_CHECK_CRC32",
+        "HAVE_ENCODERS",   "HAVE_ENCODER_LZMA1", "HAVE_ENCODER_LZMA2", "HAVE_MF_BT4",     "NDEBUG",
+        "LZMA_API_STATIC",
+    }) |macro| liblzma_mod.addCMacro(macro, "1");
+    switch (host.result.cpu.arch) {
+        .x86_64, .aarch64 => liblzma_mod.addCMacro("TUKLIB_FAST_UNALIGNED_ACCESS", "1"),
+        else => {},
+    }
+    if (host.result.os.tag == .linux) liblzma_mod.addCMacro("_POSIX_C_SOURCE", "200809L");
+    liblzma_mod.addCSourceFiles(.{
+        .root = xz.path("src/liblzma"),
+        .files = &.{
+            "common/common.c",                    "common/block_util.c",           "common/filter_common.c",
+            "common/index.c",                     "common/stream_flags_common.c",  "common/vli_size.c",
+            "common/block_encoder.c",             "common/block_header_encoder.c", "common/filter_encoder.c",
+            "common/filter_flags_encoder.c",      "common/index_encoder.c",        "common/stream_encoder.c",
+            "common/stream_flags_encoder.c",      "common/vli_encoder.c",          "check/check.c",
+            "check/crc32_fast.c",                 "lz/lz_encoder.c",               "lz/lz_encoder_mf.c",
+            "lzma/lzma_encoder_presets.c",        "lzma/lzma_encoder.c",           "lzma/lzma_encoder_optimum_fast.c",
+            "lzma/lzma_encoder_optimum_normal.c", "lzma/lzma2_encoder.c",          "lzma/fastpos_table.c",
+            "rangecoder/price_table.c",
+        },
+        .flags = &.{"-std=c99"},
+    });
+    const liblzma = b.addLibrary(.{ .name = "lzma", .linkage = .static, .root_module = liblzma_mod });
+    const tool_mod = b.createModule(.{
+        .root_source_file = b.path("tools/xz_pack.zig"),
+        .target = host,
+        .optimize = .ReleaseFast,
+        .link_libc = true,
+    });
+    tool_mod.addIncludePath(xz.path("src/liblzma/api"));
+    tool_mod.linkLibrary(liblzma);
+    return b.addExecutable(.{ .name = "xz_pack", .root_module = tool_mod });
 }
 
 /// The test step gets its own Compile step. Nothing asks for its binary, so it checks the
@@ -543,6 +706,7 @@ const VendoredLicences = struct {
 const zig_packages = [_]ZigPackage{
     .{ .name = "vaxis", .licence = "LICENSE" },
     .{ .name = "zf", .licence = "LICENSE" },
+    .{ .name = "xz", .licence = "COPYING.0BSD" },
     .{ .name = "zigimg", .parent = "vaxis", .licence = "LICENSE" },
     .{ .name = "uucode", .parent = "vaxis", .licence = "LICENSE.md", .vendored = @import("vendors/uucode/manifest.zig.zon") },
 };
@@ -767,9 +931,13 @@ fn runGit(b: *std.Build, arguments: []const []const u8) ?[]const u8 {
     return b.runAllowFail(argv.items, &exit_code, .ignore) catch null;
 }
 
-/// Compiles the vendored runtime and every BuiltInGrammar in the manifest into `mod`, and embeds
-/// each Grammar query as `<tag>_highlights`, `<tag>_injections`, or `<tag>_locals`.
-fn addTreeSitter(b: *std.Build, mod: *std.Build.Module) void {
+/// Compiles the vendored runtime into `mod`, and embeds each Grammar query as `<tag>_highlights`,
+/// `<tag>_injections`, or `<tag>_locals`. A `linked` module also gets the parser of every BuiltInGrammar.
+/// `mod` reads the delivery from the import `grammar_delivery`.
+fn addTreeSitter(b: *std.Build, mod: *std.Build.Module, delivery: GrammarDelivery) void {
+    const options = b.addOptions();
+    options.addOption(GrammarDelivery, "delivery", delivery);
+    mod.addOptions("grammar_delivery", options);
     mod.addAnonymousImport("builtin_grammar_manifest", .{ .root_source_file = b.path("vendors/tree-sitter/manifest.zig.zon") });
     mod.addIncludePath(b.path("vendors/tree-sitter/runtime/include"));
     mod.addIncludePath(b.path("vendors/tree-sitter/runtime/src"));
@@ -777,10 +945,10 @@ fn addTreeSitter(b: *std.Build, mod: *std.Build.Module) void {
 
     inline for (@typeInfo(@TypeOf(tree_sitter_manifest.grammars)).@"struct".fields) |field| {
         const grammar = @field(tree_sitter_manifest.grammars, field.name);
-        inline for (grammar.sources) |source| {
+        if (delivery == .linked) inline for (grammar.sources) |source| {
             mod.addIncludePath(b.path(b.pathJoin(&.{ "vendors/tree-sitter", std.fs.path.dirname(source).? })));
             mod.addCSourceFile(.{ .file = b.path("vendors/tree-sitter/" ++ source), .flags = &.{"-std=c11"} });
-        }
+        };
         inline for (.{ "highlights", "injections", "locals" }) |kind| {
             const query: ?[]const u8 = @field(grammar, kind);
             if (query) |path| mod.addAnonymousImport(field.name ++ "_" ++ kind, .{ .root_source_file = b.path("vendors/tree-sitter/" ++ path) });

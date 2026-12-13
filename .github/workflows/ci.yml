@@ -87,6 +87,8 @@ jobs:
         run: zig build test-re2 --summary all
       - name: Dynamic UserGrammar load
         run: zig build test-user-grammar-load --summary all
+      - name: GrammarLibraries and the pinned xz encoder
+        run: zig build test-grammar-libraries --summary all
       - name: UserGrammar CLI lifecycle
         run: zig build test-user-grammar --summary all
       - name: Complete hermetic suite

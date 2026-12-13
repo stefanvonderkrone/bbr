@@ -22,9 +22,12 @@ inline fn embeddedQuery(comptime grammar: BuiltInGrammar, comptime kind: []const
     return if (path == null) "" else @embedFile(@tagName(grammar) ++ "_" ++ kind);
 }
 
+/// An `embedded` executable links no parser, so it has no BuiltInGrammar until a GrammarLibrary loads.
 fn language(comptime grammar: BuiltInGrammar) ?*const c.TSLanguage {
-    const function = @extern(*const fn () callconv(.c) ?*const c.TSLanguage, .{ .name = grammar.entry().symbol });
-    return function();
+    return switch (@import("grammar_delivery").delivery) {
+        .linked => @extern(*const fn () callconv(.c) ?*const c.TSLanguage, .{ .name = grammar.entry().symbol })(),
+        .embedded => null,
+    };
 }
 
 const javascript_query = embeddedQuery(.javascript, "highlights");

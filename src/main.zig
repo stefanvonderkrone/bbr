@@ -20,6 +20,13 @@ const api_cli = @import("api/cli.zig");
 const completion_cli = @import("completion.zig");
 const presentation = @import("tui/presentation.zig");
 const buffer_mod = @import("tui/buffer.zig");
+const grammar_delivery = @import("grammar_delivery").delivery;
+
+/// The Embedded GrammarLibraries of an `embedded` build, by BuiltInGrammar.
+const embedded_grammar_libraries = switch (grammar_delivery) {
+    .linked => {},
+    .embedded => @import("highlight/grammar_library_table.zig").byGrammar(@import("grammar_libraries")),
+};
 
 /// Single-pass view over already-collected argv, after the global `--profile`
 /// flag is filtered out. Subcommands read their arguments with `next()`.
@@ -35,6 +42,8 @@ const ArgSlice = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
+    // No loader reads the table yet, so this keeps the linker from dropping the compressed GrammarLibraries.
+    if (grammar_delivery == .embedded) std.mem.doNotOptimizeAway(&embedded_grammar_libraries);
     var snapshot = bbr.config_source.Snapshot.load(init.gpa, init.io, init.environ_map);
     defer snapshot.deinit(init.gpa);
     var sink = bbr.diagnostics.Sink.init(init.gpa, init.io, init.environ_map);
@@ -1585,6 +1594,8 @@ test {
     _ = @import("highlight/tree_sitter_highlighter.zig");
     _ = @import("highlight/query_predicates.zig");
     _ = @import("highlight/grammar_match.zig");
+    _ = @import("highlight/grammar_library_table.zig");
+    _ = @import("highlight/xz_stored_stream.zig");
     _ = @import("highlight_record_once_test.zig");
     _ = @import("highlight/query_regex.zig");
     _ = @import("highlight/user_grammar.zig");

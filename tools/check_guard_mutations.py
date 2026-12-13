@@ -33,6 +33,7 @@ PREDICATES = "src/highlight/query_predicates.zig"
 TERMINAL_TEXT = "src/terminal_text.zig"
 REJECTION = "src/bitbucket/client.zig"
 OUTPUT = "src/api/output.zig"
+PACK = "tools/pack_grammar_libraries.zig"
 MUTATIONS = [
     Mutation("m27-parent-range-clip", HIGHLIGHTER,
              "if (parent.ranges.len == 0) return",
@@ -125,6 +126,14 @@ MUTATIONS = [
              "    if (body.len == 0) return;\n    var lines = std.mem.splitScalar(u8, body, '\\n');\n"
              "    while (lines.next()) |part| try printLine(init, \"{s}{f}\", .{ prefix, block(part) });",
              "test-terminal-text"),
+    Mutation("m33-pack-pin-check", PACK,
+             "if (decoded.len != pin.size or !std.mem.eql(u8, &decoded_sha256, &pin.sha256)) return error.PinMismatch;",
+             "",
+             "test-grammar-library-pack"),
+    Mutation("m33-pack-dictionary-limit", PACK,
+             "if (library.len > dictionary_size) return error.LibraryTooLarge;",
+             "",
+             "test-grammar-library-pack"),
 ]
 
 # A fixed version keeps the build independent of Git, which the scratch copy lacks.
