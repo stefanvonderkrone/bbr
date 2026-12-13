@@ -1,6 +1,6 @@
 # Build release binaries for the baseline CPU
 
-Status: claimed
+Status: resolved
 Blocked by: none
 
 ## Problem
@@ -35,9 +35,31 @@ Measured on 2026-12-13 on an Apple M1 host with Zig 0.16.0, at `main` (`ed820105
 
 ## Acceptance criteria
 
-- [ ] A build without `-Dcpu` compiles bbr with `-mcpu baseline`.
-- [ ] `zig build test` fails before the fix and passes after it.
-- [ ] A ReleaseSafe bbr binary has no DWARF sections.
-- [ ] `zig build version` and `zig build notices` still work.
-- [ ] Binary sizes before and after are recorded for each target that this host can build.
-- [ ] `zig build test`, `zig fmt --check src build.zig tests`, and `python3 tools/check_agent_docs.py` pass.
+- [x] A build without `-Dcpu` compiles bbr with `-mcpu baseline`.
+- [x] `zig build test` fails before the fix and passes after it.
+- [x] A ReleaseSafe bbr binary has no DWARF sections.
+- [x] `zig build version` and `zig build notices` still work.
+- [x] Binary sizes before and after are recorded for each target that this host can build.
+- [x] `zig build test`, `zig fmt --check src build.zig tests`, and `python3 tools/check_agent_docs.py` pass.
+
+## Completion
+
+2026-12-13, branch `release-baseline-cpu`.
+
+- The first commit adds the check. `zig build test` then fails with "bbr targets the CPU of the build machine". The second commit adds the fix, and `zig build test` passes.
+- After the fix, `zig build -Doptimize=ReleaseSafe --verbose` compiles bbr with `-fstrip -mcpu baseline`.
+- The stripped Linux binaries have no `.debug_*` sections. The unstripped Linux x86_64 binary had 10.
+- `zig build version` and `zig build notices -Doptimize=ReleaseSafe` still work.
+
+Sizes of `zig-out/bin/bbr` from `zig build -Doptimize=ReleaseSafe`, in bytes. The macOS aarch64 row is a native build. The other rows are cross-builds, and a cross-build already used the baseline CPU before the fix, so those rows show the effect of `strip` only.
+
+| Target | Before | After |
+| --- | --- | --- |
+| macos-aarch64 | 58404880 | 57063072 |
+| macos-x86_64 | 58548958 | 57185413 |
+| linux-x86_64 | 101650112 | 57553464 |
+| linux-aarch64 | 102505848 | 56935624 |
+
+A Mach-O linker leaves the DWARF in the object files, so `strip` removes only the symbol table from a macOS binary.
+
+Follow-up: a native Linux build links the glibc of the runner. The `ubuntu-24.04` runner can make a binary that needs a newer glibc than an older distribution has. This is inferred from how Zig resolves a native target and was not measured.

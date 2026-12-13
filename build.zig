@@ -5,6 +5,12 @@ const tree_sitter_manifest = @import("vendors/tree-sitter/manifest.zig.zon");
 pub fn build(b: *std.Build) void {
     var target = b.standardTargetOptions(.{});
     const requested_cpu = target.query.cpu_model;
+    // Without -Dcpu, Zig targets the CPU of the build machine, and a release binary from a
+    // newer CI runner can stop with an illegal instruction on an older CPU of its target.
+    if (requested_cpu == .determined_by_arch_os) {
+        target.query.cpu_model = .baseline;
+        target = b.resolveTargetQuery(target.query);
+    }
     if (target.query.os_tag == null and
         target.query.os_version_min == null and
         target.result.os.tag == .macos and
@@ -56,6 +62,8 @@ pub fn build(b: *std.Build) void {
         // needs libc). The pure `bbr` module stays C-free so its tests run with
         // no C toolchain — the persistence seam is faked there (ADR-0003, 0006).
         .link_libc = true,
+        // A release binary carries no DWARF debug info.
+        .strip = optimize != .Debug,
         .imports = &.{
             .{ .name = "bbr", .module = mod },
             .{ .name = "vaxis", .module = vaxis.module("vaxis") },
