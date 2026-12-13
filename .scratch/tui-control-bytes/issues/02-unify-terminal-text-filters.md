@@ -1,6 +1,6 @@
 # Unify the bbr api and TUI terminal text filters
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 
 ## Problem
@@ -29,10 +29,10 @@ These inputs come from the CodeRabbit rounds of pull requests 77 and 78. No cont
 - An OSC that crosses a diff Line break, `\x1b]0;title\npayload\x07suffix`, shows `]0;title` and `payloadsuffix`. The diff parser splits Lines before the filter runs. hunk also filters each fragment of its static pager alone.
 - Block-level Markdown reads the filtered text. Before ADR 0019 a sequence at a line start could change how the line parsed. Check that no such case is left.
 
-## Questions for triage
+## Decisions
 
-1. BEL rule: should only OSC end at BEL (the TUI rule, and the ECMA-48 and xterm behavior), or every string as in hunk? The recommendation is: only OSC.
-2. Cap: should both filters cap a string sequence at 4096 bytes? hunk has no cap.
+1. Decided 2026-12-13: only OSC ends at BEL, in 7-bit and C1 form. DCS, SOS, PM, and APC end only at ST. This is hunk's 7-bit rule applied to both forms, and the xterm behavior. hunk lets the C1 forms end at BEL, so bbr differs from hunk there.
+2. Decided 2026-12-13: both filters cap a string sequence at 4096 bytes. A longer or unterminated string loses only its introducer. The cap keeps the cost linear: without it, each unterminated introducer scans to the end of the text, as hunk's `[\s\S]*?` does, so many of them cost quadratic time. A real string longer than 4096 bytes, such as an OSC 52 payload, then shows its payload as text.
 3. Decided 2026-12-13: keep the per-Line filter in a diff, as in hunk. A sequence that crosses a Line break shows its payload as text, and no control byte reaches the terminal.
 4. Decided 2026-12-13: one rule function in `src/terminal_text.zig` in the core module serves both `bbr api` and the TUI.
 
@@ -40,5 +40,6 @@ These inputs come from the CodeRabbit rounds of pull requests 77 and 78. No cont
 
 - [ ] One rule function decides what is hidden, and both `bbr api` and the TUI call it.
 - [ ] Each input in this ticket has a test in both paths.
-- [ ] The differential check against hunk runs again and records every intended difference.
+- [ ] The differential check against hunk runs again. The only differences are the bidi controls, the C1 strings that end at BEL, and strings longer than 4096 bytes.
+- [ ] A test with 1 MiB of unterminated introducers finishes in linear time in both paths.
 - [ ] The guard entries `control-bytes-line-filter`, `control-bytes-redaction-placeholder`, and `control-bytes-indented-block` still catch their mutations.
