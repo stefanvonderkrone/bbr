@@ -1,6 +1,6 @@
 # Unify the bbr api and TUI terminal text filters
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 ## Problem
@@ -38,8 +38,89 @@ These inputs come from the CodeRabbit rounds of pull requests 77 and 78. No cont
 
 ## Acceptance criteria
 
-- [ ] One rule function decides what is hidden, and both `bbr api` and the TUI call it.
-- [ ] Each input in this ticket has a test in both paths.
-- [ ] The differential check against hunk runs again. The only differences are the bidi controls, the C1 strings that end at BEL, and strings longer than 4096 bytes.
-- [ ] A test with 1 MiB of unterminated introducers finishes in linear time in both paths.
-- [ ] The guard entries `control-bytes-line-filter`, `control-bytes-redaction-placeholder`, and `control-bytes-indented-block` still catch their mutations.
+- [x] One rule function decides what is hidden, and both `bbr api` and the TUI call it.
+- [x] Each input in this ticket has a test in both paths.
+- [x] The differential check against hunk runs again. The only differences are the bidi controls, the C1 strings that end at BEL, and strings longer than 4096 bytes.
+- [x] A test with 1 MiB of unterminated introducers finishes in linear time in both paths.
+- [x] The guard entries `control-bytes-line-filter`, `control-bytes-redaction-placeholder`, and `control-bytes-indented-block` still catch their mutations.
+
+## Completion
+
+`Filter` in `src/terminal_text.zig` is the one rule. It runs the passes of hunk's `sanitizeTerminalText` in hunk's order, and each pass reads the output of the pass before it. It returns each code point that it shows, with its source offset and length. A byte outside valid UTF-8 comes back without a code point, and each path decides how to show it.
+
+- `bbr api`: `writeLine`, `writeBlock`, `writeFirstLine`, and `writeJoinedLines` print the code points of `Filter`. They delete a byte outside valid UTF-8, as before.
+- TUI: `src/tui/terminal_text.zig` reads `Filter` through `Runs`, which joins the shown code points into runs of source bytes. `sanitize`, `width`, and `Canvas.print` read only `Runs`. `hiddenLen` and its byte rules are gone. ADR 0019 now names `Filter`.
+- `isPlain` moved to the core module. Both paths use it as the fast-path check.
+
+### Behavior changes
+
+- `bbr api`: a C1 DCS, SOS, PM, or APC string no longer ends at BEL. A string longer than 4096 bytes loses only its introducer.
+- TUI: a C1 code point and another introducer inside a string are payload, as in hunk. So `"a\x1b]0;x\xc2\x85y\x07b"` and `"a\x1bPx\xc2\x85y\x1b\\b"` show `ab`, and `"a\x1b]0;x\x1b]0;y\x07b"` shows `ab`.
+- TUI: the cap now counts the whole sequence, from the introducer to the end of the terminator, in source bytes. On `main` it counted 4096 bytes after the introducer.
+- TUI: a stray byte from 0x80 to 0x9F is a byte outside valid UTF-8, not a C1 control. `sanitize` shows U+FFFD for it, as for every other such byte. So `"\x9b31m"` shows `\u{fffd}31m`, and a cut scalar `"\xf0\x9f\x98"` shows three U+FFFD. No raw byte reaches the terminal.
+- TUI: `Canvas.print` paints U+FFFD for a byte outside valid UTF-8. On `main` it handed the raw byte to vaxis.
+- TUI: `Canvas.print` reports overflow only when visible text does not fit, as vaxis does. A Hidden Run past the window edge no longer sets it. No caller reads the flag.
+
+### Linear time
+
+Each pass keeps its last terminator scan for each kind of string: OSC, which BEL also ends, and the other strings. Every introducer before the found terminator shares it, and when a scan finds none, no later introducer of that pass finds one. So the scans of one pass do not overlap. Without the cache, each unterminated introducer scans to the end of the text, as hunk's lazy match does.
+
+The tests count the code points that the decoder reads, in the thread-local `terminal_text.decoded`. The tests `terminal text: the filter reads 1 MiB of unterminated introducers in linear time` and `terminal text: sanitize and width read 1 MiB of unterminated introducers in linear time` fill 1 MiB with 12 patterns, such as `ESC ]`, `U+009D`, `U+009B U+0090`, and `ESC ] U+009D U+009B ESC P`. Each run must read at most 8 code points per byte. The measured ratio of code points to bytes did not change from 64 KiB to 1 MiB, and the highest was 5.25 per byte.
+
+### Tests
+
+Each input in this ticket has a test in both paths:
+
+| Input | `bbr api` | TUI |
+| --- | --- | --- |
+| A C1 string that ends at BEL | `only OSC ends at BEL, in 7-bit and C1 form` | `rule_cases` in `sanitize, width, and print hide what the rule hides` |
+| A 7-bit OSC inside a C1 SOS string | `the review inputs show only their payload text` | `rule_cases`, and the Markdown test |
+| A C1 code point inside a string | `the review inputs show only their payload text` | `rule_cases`, and the Markdown test |
+| A string longer than 4096 bytes | `a string longer than the cap loses only its introducer` | `rule_cases` |
+| An OSC across a diff Line break | `the review inputs ...`: a block deletes the whole sequence | `a diff filters each Line alone, so an OSC across a Line break shows its payload` in `session.zig`, and `rule_cases` for a body |
+| Block-level Markdown | `the review inputs ...`: the filtered text keeps each line start | `a control sequence at a line start leaves block-level Markdown as without it` in `review_body.zig` |
+
+All new test names start with `terminal text:`, so `zig build test-terminal-text` runs them.
+
+Proof that the tests fail before the change: the TUI inputs and the `bbr api` inputs ran on `main` (`ed820105`). 4 of 23 TUI inputs failed: the two C1 code points inside a string, the OSC inside an OSC, and the string of exactly 4096 bytes after its introducer. 5 of 14 `bbr api` inputs failed: the four C1 strings that end at BEL and the string longer than 4096 bytes. The other inputs already gave the decided result on `main` in that path.
+
+### Differential check against hunk
+
+The check of ticket 07 ran again with a new generator. It builds 200,000 random strings from the alphabet of ticket 07. One string in 200 also holds runs of 5,000 `x`, so some strings pass the cap. It compares `writeBlock` and `writeLine` with hunk's `sanitizeTerminalText` and `sanitizeTerminalLine`, after it deletes the bidi controls from hunk's result. It also compares with a copy of hunk's passes in which only `0x9D` of the C1 strings ends at BEL.
+
+| Seed | Outputs | Same as hunk | C1 string at BEL | Longer than 4096 | Other |
+| --- | --- | --- | --- | --- | --- |
+| 777 | 400,000 | 349,695 | 50,221 | 84 | 0 |
+| 12345 | 400,000 | 349,270 | 50,730 | 0 | 0 |
+
+A difference counts as "C1 string at BEL" when the output equals the copy with the BEL rule. It counts as "longer than 4096" when the input holds a run of 4,097 `x` and the filter with no cap equals that copy. With no cap, the filter equalled the copy with the BEL rule for every output. Together with the bidi controls, these are the only differences.
+
+Two mutations showed that the check sees a change: when C1 OSC did not end at BEL, 17,566 outputs had no explanation. When the cache skipped its position check, the filter did not stop.
+
+### Guard mutations
+
+`tools/check_guard_mutations.py` has two new entries. `control-bytes-line-filter` moved to the new `writeLine`.
+
+- `control-bytes-string-cap`: the cap compares with `maxInt(usize)`.
+- `control-bytes-bel-ends-only-osc`: C1 DCS, SOS, PM, and APC end at BEL.
+
+`python3 tools/check_guard_mutations.py --only ID --jobs 1` reports `caught` for all five `control-bytes-*` entries.
+
+### Performance
+
+A throwaway benchmark painted 1000 rows of 160 columns through `Canvas.print`, three ASCII Segments per row. It also sanitized three 32 KiB texts: ASCII with LF, a Markdown body with LF, and the same body with CR LF. It ran ReleaseFast on an Apple M5 Pro and reported the median of 31 samples. The table shows three interleaved runs per side.
+
+| Benchmark | `main` (µs) | branch (µs) |
+| --- | --- | --- |
+| Paint, ASCII, 1000 rows | 1470, 1478, 1523 | 1452, 1462, 1455 |
+| `sanitize`, 32 KiB ASCII | 1.0, 1.0, 1.0 | 1.0, 1.0, 1.0 |
+| `sanitize`, 32 KiB body, LF | 1.0, 1.0, 1.0 | 1.0, 1.0, 1.0 |
+| `sanitize`, 32 KiB body, CR LF | 67.3, 73.6, 73.1 | 51.5, 53.5, 52.1 |
+
+Plain text takes the `isPlain` vector scan on both sides, so paint and plain `sanitize` show no measurable difference. The 1.0 µs for 32 KiB is the vector scan alone. The CR LF body leaves the fast path. A first version that sent each byte through the four passes took about 242 µs. `Filter.takePlain` now hands on each run of printable ASCII, TAB, and LF at once. Between two calls no pass holds a partial sequence, so this is safe.
+
+### Checks
+
+- `zig build test` passes.
+- `zig fmt --check src build.zig tests` passes.
+- `python3 tools/check_agent_docs.py` passes.
