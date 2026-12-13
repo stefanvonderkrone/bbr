@@ -90,6 +90,15 @@ pub const Result = struct {
     spans: []const Span,
 };
 
+/// Who asks for the GrammarLibrary of a BuiltInGrammar. A failed GrammarLibrary gets a new
+/// load attempt only from an `open` request.
+pub const RequestKind = enum {
+    /// The File Enrichment of the File that the reviewer opens, also for its injected regions.
+    open,
+    /// A speculative Enrichment, a Review Search Enrichment, a re-highlight, a code block, or a CLI caller other than `wait`.
+    passive,
+};
+
 /// Side-specific syntax analysis retained by a Session. `null` means that side
 /// has not produced a usable result; a ready plain result has an empty slice.
 pub const FileHighlights = struct {

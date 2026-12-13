@@ -108,6 +108,20 @@ pub fn selectConcurrent(
     return select.concurrent(field, function, task_args);
 }
 
+/// `std.Io.Group.concurrent` for production code. It copies and strips slots like `concurrent`,
+/// with the same compile check and Debug panic.
+pub fn groupConcurrent(
+    group: *std.Io.Group,
+    io: std.Io,
+    function: anytype,
+    args: std.meta.ArgsTuple(@TypeOf(function)),
+) std.Io.ConcurrentError!void {
+    comptime checkTaskArgs(@TypeOf(args));
+    var task_args = args;
+    rejectSharedSlot(stripSlots(&task_args));
+    return group.concurrent(io, function, task_args);
+}
+
 fn rejectSharedSlot(cleared: bool) void {
     if (builtin.mode == .Debug and cleared) @panic("a concurrent task got a diagnostics.Handle with an evidence slot. " ++
         "Pass it withLeaf(null), give the task its own slot by pointer, and adopt that slot after the join.");
