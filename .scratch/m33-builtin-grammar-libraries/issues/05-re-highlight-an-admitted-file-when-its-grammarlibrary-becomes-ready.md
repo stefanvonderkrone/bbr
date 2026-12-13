@@ -30,6 +30,8 @@ Follow the SPEC section "File side state for re-highlight".
 - Add the `grammar_library` readiness event to `AppEvent`. The loader posts it through a callback that the TUI installs.
   - On `ready`, Presentation adds the Grammar to `ready_grammars`, runs the focus queue and the speculative queue, and clears the Review Search `acquired` mark of each File that now needs a re-highlight.
   - On `failed`, Presentation shows one status message per Grammar, as the SPEC section "Readiness event" says.
+    For `store_noexec`, the message names the store folder. For `no_store`, it says that neither `XDG_CACHE_HOME` nor `HOME` is set.
+    When the Memory load ran and failed, the message names the store reason and the Memory load reason.
     It makes no request of its own. The next highlight that needs the Grammar starts the next attempt.
 - Code highlighting blocks in `src/tui/code_highlighting.zig` keep the `awaiting` set of their result.
   On `ready`, a ready block whose `awaiting` meets the ready set goes back to the state that queues its Highlighting.

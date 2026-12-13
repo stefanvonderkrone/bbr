@@ -1,9 +1,11 @@
 # M33 measurements
 
 This file records the measurements for the [SPEC](SPEC.md).
-The section "Embedded GrammarLibraries" holds the measurements of 2026-12-13 for the embed design.
-The sections after it hold the earlier measurements of the same day.
+The section "xz GrammarLibraries" holds the measurements for the codec that the operator chose, xz.
+The section "Embedded GrammarLibraries" holds the earlier measurements with std flate.
+The sections after it hold the measurements of the download design.
 The embed design still uses them for the raw library sizes and for the build settings.
+All measurements ran on 2026-12-13.
 
 ## Method
 
@@ -15,7 +17,162 @@ The embed design still uses them for the raw library sizes and for the build set
 - The load average was between 3 and 12, from other agents and desktop programs.
   The size results do not depend on load. The timings do, so each timing has its run count and range.
 
+## xz GrammarLibraries
+
+### Method of the xz spike
+
+- Host: Apple M5 Pro, 18 cores. `sw_vers` printed macOS 27.2.1, build 26B131. `zig version` prints `0.16.0`.
+- Source: commit `d692b447` in a temporary detached Worktree. It is the merge of `origin/main` `007f4dc4` into this branch.
+  The spike patch, the scripts, and the raw samples stayed outside the repository. I removed the Worktree and committed no spike.
+- The spike repeats the flate spike of the section "The spike" below, with one change.
+  A host script runs the command of the SPEC section "Compression with xz" once per library, with `XZ_OPT` and `XZ_DEFAULTS` removed:
+
+  ```sh
+  xz --format=xz --check=none --threads=1 --lzma2=preset=9e,dict=16MiB --no-adjust --stdout
+  ```
+
+- Local `xz` is XZ Utils 5.8.4 from Homebrew. macOS has no `/usr/bin/xz`.
+- The load average was between 5 and 10 during most runs, from other agents. One build of another agent raised it to 35.
+  The tables name the series that ran under that load.
+
+### Executable size with xz
+
+Bytes of `zig-out/bin/bbr`, `-Doptimize=ReleaseSafe`, all from one source tree in one session.
+
+| Target | `linked` | No parser and no blob | Embedded xz | Embedded minus no blob | Stream sum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `macos-aarch64` | 58,435,104 | 8,608,016 | 11,071,872 | 2,463,856 | 2,447,852 |
+| `linux-x86_64` | 101,677,216 | 50,526,864 | 52,920,448 | 2,393,584 | 2,389,772 |
+
+What limits each number:
+
+- On `macos-aarch64`, the embedded executable is 81.1% smaller than the `linked` executable, and 1,904,576 bytes smaller than the flate spike.
+  The `linked` size differs from the flate run by 15,632 bytes, because the source now holds the merge of PR #80.
+- The streams are 43.9% smaller than the std flate blobs. The raw library sum is 50,954,624 bytes, the same as in the flate run, and `sql` has the same SHA-256.
+- On macOS, `__TEXT` grows by the stream sum plus 36 bytes. With the table, the layout, and the ad hoc signature, the executable grows by 16,004 bytes more than the stream sum.
+- On `linux-x86_64`, 40,707,243 bytes are `.debug_*` sections. Without them, the file would be about 12.2 MB. I computed this. I did not strip it.
+
+Proof that the work happened:
+
+- Both embedded executables print `bbr --version`. The Linux one ran in an amd64 `ubuntu:24.04` container.
+- `nm` finds only the stub `tree_sitter_sql` in the embedded executable.
+- `std.compress.xz.Decompress` decoded all 58 streams of both targets to bytes with the size and the SHA-256 of their library.
+
+### Stream size per GrammarLibrary with xz
+
+Bytes on `macos-aarch64`, with the flags above.
+`-9e` instead of `--lzma2=preset=9e,dict=16MiB` gives the same size for each library.
+The two streams differ only in the dictionary property and its header CRC.
+
+| Grammar | Raw | xz |
+| --- | ---: | ---: |
+| sql | 11,790,728 | 413,528 |
+| kotlin | 5,929,672 | 180,200 |
+| cpp | 5,768,488 | 234,584 |
+| c_sharp | 5,469,872 | 174,616 |
+| swift | 4,489,240 | 222,648 |
+| odin | 2,268,136 | 124,504 |
+| ruby | 2,220,696 | 106,620 |
+| bash | 1,569,864 | 131,588 |
+| tsx | 1,496,392 | 96,812 |
+| typescript | 1,463,568 | 92,132 |
+| rust | 1,168,840 | 79,208 |
+| php | 1,136,840 | 72,932 |
+| groovy | 970,712 | 57,096 |
+| c | 741,000 | 48,340 |
+| zig | 740,072 | 36,960 |
+| markdown | 497,856 | 48,668 |
+| markdown_inline | 496,760 | 47,496 |
+| python | 494,856 | 48,108 |
+| javascript | 462,512 | 39,240 |
+| java | 444,840 | 36,476 |
+| go | 264,440 | 28,664 |
+| yaml | 249,112 | 29,444 |
+| css | 232,584 | 18,248 |
+| make | 199,176 | 27,496 |
+| xml | 101,256 | 15,832 |
+| dockerfile | 101,056 | 16,440 |
+| html | 68,344 | 8,792 |
+| toml | 67,336 | 8,020 |
+| json | 50,376 | 3,160 |
+| Sum | 50,954,624 | 2,447,852 |
+
+### Cost of the compression in the build
+
+| Measure | `--lzma2=preset=9e,dict=16MiB` | `-9e` | Runs |
+| --- | ---: | ---: | ---: |
+| 29 libraries one after another, seconds, median and range | 10.78 (10.71 to 11.02) | 10.95 (10.76 to 12.76) | 5 each, alternating |
+| `sql` alone, seconds, median | 2.65 | 2.68 | 5 each |
+| Peak RSS of the `sql` compression, bytes, median | 142,721,024 | 176,259,072 | 5 each |
+
+What limits each number:
+
+- One core. A `sql` compression used 2.83 s of user CPU in 2.91 s, with no block input or output.
+- The two time ranges overlap, so the dictionary changes no time that this run can see. It lowers the peak memory by 19%.
+- An empty `xz` process takes a median of 8 ms, which is most of the time for the smallest libraries.
+- The build runs one command per library, so the build can run several at once. `sql` alone is the shortest possible wall time, about 2.7 s.
+
+### Byte-equal streams
+
+| Run | Streams that differ from local 5.8.4 with `-T1` |
+| --- | ---: |
+| The same command again, 58 libraries | 0 |
+| `-T0`, 29 `macos-aarch64` libraries | 29. Each is 8 bytes longer. |
+| No `-T`, 29 `macos-aarch64` libraries | 29. Equal to `-T0`. |
+| `XZ_OPT=--block-size=1MiB` not removed, 29 `macos-aarch64` libraries | 12. The sum grows to 2,618,760 bytes. |
+| XZ Utils 5.2.5 (`ubuntu:22.04`, arm64), 58 libraries | 0 |
+| XZ Utils 5.4.5 (`ubuntu:24.04`, arm64), 58 libraries | 0 |
+| XZ Utils 5.4.5 (`ubuntu:24.04`, amd64), 58 libraries | 0 |
+| XZ Utils 5.8.1 (`debian:trixie`, arm64), 58 libraries | 0 |
+| XZ Utils 5.8.5 (`alpine:latest`, arm64), 58 libraries | 0 |
+
+- Each container also decoded its 58 streams with its own `xz` and compared them with the libraries. All 290 comparisons passed.
+- The `xz` manual, section "Compressed output may vary", says that the output can differ between versions with the same options.
+  So the table shows equal streams for these versions only. It is not a promise for later versions.
+
+### Decode and first use of `sql` with xz
+
+A ReleaseSafe test program decodes the `sql` stream from memory into an 11,790,728-byte buffer with `std.compress.xz.Decompress`, then computes the SHA-256.
+It checks the size and the SHA-256 after each decode.
+
+| Step | Median | Range | Samples |
+| --- | ---: | ---: | ---: |
+| Decode, 5 per process | 24.20 ms | 23.67 to 35.53 ms | 35 in 7 processes |
+| SHA-256 of the decoded bytes | 3.84 ms | 3.79 to 4.28 ms | 35 in 7 processes |
+| Peak RSS of one decode and hash | 67,715,072 bytes | equal in all runs | 5 processes |
+
+Then the program ran the first-use path once per process, with a new file name in each process:
+
+| First-use step for `sql`, xz, 7 processes | Median | Range |
+| --- | ---: | ---: |
+| Decode | 26.52 ms | 25.61 to 28.30 ms |
+| SHA-256 of the decoded bytes | 3.88 ms | 3.79 to 4.13 ms |
+| Write the `.partial-` file and rename it | 1.44 ms | 1.16 to 1.60 ms |
+| Read the file and check its SHA-256 | 4.49 ms | 4.36 to 4.78 ms |
+| First `std.DynLib.open`, lookup, and call | 112.81 ms | 95.21 to 167.39 ms |
+| Whole path, timed as one | 148.35 ms | 131.59 to 204.17 ms |
+
+What limits each number:
+
+- The decode runs on one core at 487 MB/s of output. The SHA-256 runs at 3.07 GB/s. The disk takes no part.
+- The decode is 18% of the whole first use. The first open is 76% of it.
+- An earlier series of the same runs overlapped a load of 35 and gave a decode median of 57 ms. The tables above come from the later, quieter series.
+- The first open took 81 ms in the flate run and 113 ms here. The decoder does not touch the open, so the difference is load or a change of the host OS. I did not trace it.
+- So xz costs roughly 14 ms more decode than std flate for `sql`, 24 ms against 10 ms. This compares two sessions on different host OS versions, so it is a rough size, not a precise comparison.
+  The first use is still about 150 ms, and the first open is most of it.
+- The decode of one 11.8 MB library needs about 68 MB of peak RSS for the whole test process. The test holds the stream, the output buffer, and the decoder's growing buffer.
+
+### Load from memory
+
+[SPEC](SPEC.md) section "Load from memory" holds the findings and the sources.
+The Linux spike ran in Docker on the OrbStack kernel 7.2, glibc 2.36, arm64 and amd64.
+A `memfd_create` with `MFD_CLOEXEC | MFD_EXEC`, a write of a 12 MB test library, `dlopen` of `/proc/self/fd/<fd>`, `dlsym`, the call, and `dlclose` took 3.7 to 4.1 ms, one sample per case.
+This excludes the decode and the SHA-256 above.
+These timings come from a synthetic library and are a rough size, not a comparison.
+
 ## Embedded GrammarLibraries
+
+These are the measurements with std flate, before the operator chose xz.
 
 ### The spike
 
@@ -113,8 +270,8 @@ What limits each number:
 - On `linux-x86_64`, 40,699,620 bytes of the embedded executable are `.debug_*` sections. `objdump -h` gave the section sizes.
   Without them, the embedded executable is about 14.1 MB.
   Stripping the release debug information is a separate ticket outside M33.
-- With `xz -9e` instead of std flate, the `macos-aarch64` executable would be about 11,058,101 bytes.
-  I computed this number from the table above. I did not build it.
+- With `xz -9e` instead of std flate, I computed about 11,058,101 bytes for `macos-aarch64`.
+  The xz spike built 11,071,872 bytes. The section "Executable size with xz" explains the difference.
 
 Proof that the work happened:
 
