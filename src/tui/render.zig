@@ -3111,7 +3111,7 @@ test "a diff path with a bidi control paints through the Canvas backstop" {
     var screen = try vaxis.Screen.init(a, .{ .rows = 12, .cols = 100, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(a);
     draw(a, headlessWindow(&screen), diff, buf, theme_dark, Nav.init(buf.rows.len, 12), 0, &.{}, &.{});
-    for (screen.buf) |cell| try testing.expectEqual(@as(usize, 0), terminal_text.hiddenLen(cell.char.grapheme));
+    for (screen.buf) |cell| try testing.expect(terminal_text.isVisible(cell.char.grapheme));
     try testing.expectEqualStrings(path, diff.files[0].new_path);
 }
 

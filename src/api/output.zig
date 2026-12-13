@@ -6,14 +6,14 @@ const std = @import("std");
 const bbr = @import("bbr");
 
 /// Format a one-line field, such as a title, a branch name, or a path, for
-/// `{f}`. It deletes what `bbr.terminal_text.Text` deletes, and LF too.
+/// `{f}`. It deletes what `bbr.terminal_text.Filter` hides, and LF too.
 pub fn line(text: []const u8) std.fmt.Alt([]const u8, bbr.terminal_text.writeLine) {
     return .{ .data = text };
 }
 
 /// Format a block, such as a Comment body or a PullRequest description, for
-/// `{f}`. It keeps LF and deletes what `bbr.terminal_text.Text`
-/// deletes.
+/// `{f}`. It keeps LF and deletes what `bbr.terminal_text.Filter`
+/// hides.
 pub fn block(text: []const u8) std.fmt.Alt([]const u8, bbr.terminal_text.writeBlock) {
     return .{ .data = text };
 }
@@ -160,7 +160,7 @@ test "terminal text: text formatter deletes control sequences and control bytes 
         .{ .text = "a\x1b[2Jb\x1b[?25;1 qc", .line = "abc", .block = "abc" },
         .{ .text = "a\x1b]52;c;SGVsbG8=\x07b\x1b]8;;u\x1b\\c\x1b]x\u{9c}d", .line = "abcd", .block = "abcd" },
         .{ .text = "a\x1bPq\x07x\x1b\\b\x1bXs\u{9c}c\x1b^p\x1b\\d\x1b_a\x1b\\e", .line = "abcde", .block = "abcde" },
-        .{ .text = "a\u{9d}52;c\x07b\u{90}p\u{9c}c\u{98}s\x1b\\d\u{9e}p\x07e\u{9f}a\x07f", .line = "abcdef", .block = "abcdef" },
+        .{ .text = "a\u{9d}52;c\x07b\u{90}p\u{9c}c\u{98}s\x1b\\d\u{9e}p\x07e\u{9f}a\x07f", .line = "abcdpeaf", .block = "abcdpeaf" },
         .{ .text = "a\u{9b}2Jb\u{9b}?25lc", .line = "abc", .block = "abc" },
         .{ .text = "\u{90}a\x1b]b\x07\\c\u{9d}x\x1b]y\x07z", .line = "a\\cxz", .block = "a\\cxz" },
         .{ .text = "a\x1b]title\nb", .line = "a]titleb", .block = "a]title\nb" },

@@ -207,6 +207,7 @@ pub const terminal_text = @import("terminal_text.zig");
 
 test {
     _ = @import("diagnostics.zig");
+    _ = @import("terminal_text.zig");
     _ = @import("logging_config.zig");
     _ = @import("config_source.zig");
     _ = @import("http/client.zig");
