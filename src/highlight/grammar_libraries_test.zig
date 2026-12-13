@@ -1061,7 +1061,9 @@ fn expectMessage(expected: []const u8, failure: Failure) !void {
     var message: std.Io.Writer.Allocating = .init(testing.allocator);
     defer message.deinit();
     try libraries.writeFailureMessage(&message.writer, .sql, failure);
-    try testing.expectEqualStrings(expected, message.written());
+    const real_expected = try std.mem.replaceOwned(u8, testing.allocator, expected, "/tmp/bbr-grammar-libraries-1000", libraries.tempStoreFolder());
+    defer testing.allocator.free(real_expected);
+    try testing.expectEqualStrings(real_expected, message.written());
 }
 
 test "M33 loader the status message names each step that ran in lookup order" {
@@ -1127,6 +1129,25 @@ test "M33 loader status reports temp unpacked and temp damaged with the temp sto
     try expectFileStatus(h, .{ .store = .temp_unpacked }, h.tempFile(.javascript));
     try writePath(h.tempFile(.javascript), h.damaged());
     try expectFileStatus(h, .{ .store = .temp_damaged }, h.tempFile(.javascript));
+}
+
+test "M33 loader status shows the temp store path under the real temp root before and after a load" {
+    const base = try makeTempBase(testing.allocator);
+    defer testing.allocator.free(base);
+    defer std.Io.Dir.cwd().deleteTree(testing.io, base) catch {};
+    const real = try std.fs.path.join(testing.allocator, &.{ base, "real" });
+    defer testing.allocator.free(real);
+    const link = try std.fs.path.join(testing.allocator, &.{ base, "link" });
+    defer testing.allocator.free(link);
+    try std.Io.Dir.cwd().createDir(testing.io, real, .fromMode(0o755));
+    try std.Io.Dir.cwd().symLink(testing.io, real, link, .{ .is_directory = true });
+    const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false, .temp_root = link });
+    defer h.destroy();
+    var buffer: [64]u8 = undefined;
+    const expected = h.path(&.{ real, try std.fmt.bufPrint(&buffer, user_folder, .{h.counting.euid}), test_target, h.fixture.table.get(.javascript).file_name });
+    try expectFileStatus(h, .{ .store = .not_unpacked }, expected);
+    try expectReady(h.libraries.wait(.javascript));
+    try expectFileStatus(h, .{ .store = .temp_unpacked }, expected);
 }
 
 test "M33 loader status reports the store line" {

@@ -201,10 +201,20 @@ pub const GrammarLibraries = struct {
         folders: Folders,
         diagnostic: diagnostics.Handle,
     ) error{OutOfMemory}!GrammarLibraries {
-        const temp_store_folder = try std.fmt.allocPrint(gpa, "{s}/" ++ user_folder, .{ folders.temp_root, loader_os.euid });
+        const grammar_diagnostic = diagnostic.forContext(.grammar, .{}).withLeaf(null);
+        // A load gives `dlopen` a path under the real root, so status shows the same path.
+        const real_root: ?[:0]u8 = std.Io.Dir.cwd().realPathFileAlloc(io, folders.temp_root, gpa) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => |e| raw: {
+                _ = grammar_diagnostic.failure(.read, .{ .zig = e }, @src());
+                break :raw null;
+            },
+        };
+        defer if (real_root) |path| gpa.free(path);
+        const temp_store_folder = try std.fmt.allocPrint(gpa, "{s}/" ++ user_folder, .{ real_root orelse folders.temp_root, loader_os.euid });
         return .{
             .loader = .{ .io = io, .table = table, .os = loader_os, .folders = folders, .temp_store_folder = temp_store_folder },
-            .diagnostic = diagnostic.forContext(.grammar, .{}).withLeaf(null),
+            .diagnostic = grammar_diagnostic,
             .gpa = gpa,
         };
     }
