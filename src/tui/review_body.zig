@@ -1757,6 +1757,7 @@ test "terminal text: a control sequence at a line start leaves block-level Markd
         .{ "\u{9d}t\x07```\ncode\n\x1b[0m```", "```\ncode\n```" },
         .{ "> quote\n\x1b]0;x\u{85}y\x07> more", "> quote\n> more" },
         .{ "Title\n\x1b[m===", "Title\n===" },
+        .{ "\u{98}one\x1b]x\u{9c}- end\n\n\u{98}two\x1b]y\x07# end", "one- end\n\ntwo# end" },
     };
     for (cases) |case| {
         errdefer std.debug.print("raw {any}\n", .{case[0]});

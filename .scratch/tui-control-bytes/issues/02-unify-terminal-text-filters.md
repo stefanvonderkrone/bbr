@@ -136,3 +136,8 @@ OCR round 1 found no control byte that reaches the terminal. These findings were
 - Doc comments in `src/api/output.zig`, ADR 0019, and this ticket named old types or claimed too much.
 
 Declined: a scan that finds no terminator reads to the end of the text, while `main` stopped after 4096 bytes. The cost stays linear in the text, and only the short strings that Canvas paints raw see it. A bounded scan needs a resumable frontier in each cache.
+
+OCR round 2 found no defect in the code. Two test and doc gaps were fixed:
+
+- The Markdown test now holds a 7-bit OSC inside a C1 SOS string, as the Tests table says.
+- A new test compares `Filter.next` with the passes alone, and `takePlain` with `next` byte by byte, on 20,000 random strings. ADR 0019 now says what the tests of the fast paths check.

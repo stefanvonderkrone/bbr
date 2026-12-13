@@ -99,6 +99,11 @@ pub const Filter = struct {
     pub fn next(self: *Filter) ?Scalar {
         const plain = self.takePlain(1);
         if (plain.len == 1) return .{ .at = self.src.src.src.src.i - 1, .len = 1, .code_point = plain[0] };
+        return self.passes();
+    }
+
+    /// `next` without the printable ASCII fast path.
+    fn passes(self: *Filter) ?Scalar {
         while (self.src.next()) |item| switch (item.c) {
             '\t', '\n' => return item.scalar(),
             0...0x08, 0x0b...0x1f, 0x7f...0x9f, 0x202a...0x202e, 0x2066...0x2069 => {},
@@ -488,6 +493,36 @@ pub fn fillLinearTimeCase(buffer: []u8, case: LinearTimeCase) []const u8 {
     for (buffer[0..copies], 0..) |*byte, index| byte.* = case.pattern[index % case.pattern.len];
     @memcpy(buffer[copies..][0..case.tail.len], case.tail);
     return buffer[0 .. copies + case.tail.len];
+}
+
+test "terminal text: the printable ASCII fast path gives what the passes give" {
+    const alphabet = [_][]const u8{ "\x1b", "[", "]", "P", "X", "^", "_", "\\", "\x07", "\u{9c}", "\u{90}", "\u{98}", "\u{9d}", "\u{9e}", "\u{9f}", "\u{9b}", "0", ";", " ", "m", "a", "\n", "\r", "\t", "\x7f", "\u{85}", "\u{e9}", "\u{202e}", "\xff", "\xe2\x80" };
+    var prng = std.Random.DefaultPrng.init(0x7e57_2026);
+    const random = prng.random();
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    for (0..20_000) |_| {
+        text.clearRetainingCapacity();
+        for (0..random.uintLessThan(usize, 24)) |_| try text.appendSlice(testing.allocator, alphabet[random.uintLessThan(usize, alphabet.len)]);
+        var fast: Filter = .init(text.items);
+        var slow: Filter = .init(text.items);
+        errdefer std.debug.print("text {any}\n", .{text.items});
+        while (true) {
+            const expected = slow.passes();
+            try testing.expectEqualDeep(expected, fast.next());
+            if (expected == null) break;
+        }
+        // takePlain with no limit moves over the same bytes that `next` returns one by one.
+        var bulk: Filter = .init(text.items);
+        var single: Filter = .init(text.items);
+        while (true) {
+            const run = bulk.takePlain(std.math.maxInt(usize));
+            for (run) |byte| try testing.expectEqual(@as(?u21, byte), single.next().?.code_point);
+            const expected = single.next();
+            try testing.expectEqualDeep(expected, bulk.next());
+            if (expected == null) break;
+        }
+    }
 }
 
 test "terminal text: isPlain holds only for text that the filter shows as it is" {
