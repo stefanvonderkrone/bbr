@@ -1,6 +1,6 @@
 # 02: Let a prepared Grammar highlight while another Grammar prepares
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 Spec: [M33 brief](../brief.md)
 
@@ -90,3 +90,72 @@ Triage, 2026-12-13: ticket 01 chose option A, so a separate loader downloads a G
 
 Embed design, 2026-12-13: the loader unpacks the embedded GrammarLibrary instead of a download, and it still runs outside `get`.
 So the triage above stands. The download in the open points now reads as the unpack and the first `dlopen`, about 100 ms for `sql` on macOS.
+
+## Completion notes
+
+2026-12-13, branch `m33-per-slot-once`, commit `29d009f7`.
+
+### Data shape
+
+Each slot of `BuiltInPackages` is a `Slot` with three fields: an atomic `ready` flag, a `lock` of that slot only, and the `package`.
+The slot is empty while `ready` is false and no task holds `lock`.
+The slot is preparing while a task holds `lock` and `ready` is false.
+The slot is ready when `ready` is true.
+Only the task that holds `lock` writes `package`.
+That task stores `ready` with release order after the write, and `ready` never turns false again until `deinit`.
+The preparing state needs no own value, because the lock holder is the preparer.
+
+### Change
+
+- `get` loads `ready` with acquire order. A ready slot returns its package with no lock.
+- An empty slot takes the slot lock and loads `ready` again. The lock orders this load after the release store of an earlier preparer, so monotonic order is sufficient.
+- A failed preparation returns before the store of `ready`, so the slot stays empty and the next use tries again (M27 ticket 15).
+- Concurrent first uses of one Grammar wait on the slot lock for one preparation. First uses of different Grammars take different locks and run in parallel.
+- The wait stays `lockUncancelable`, because the triage moved the unpack and the load out of `get`.
+- A test-only `prepare_hook` runs under the slot lock before the preparation. Tests use it to block or count a preparation.
+
+### Tests
+
+- "M27 lazy a prepared and a new BuiltInGrammar highlight while the first preparation of another BuiltInGrammar is blocked" blocks the first C++ preparation. A second task highlights a JSON File (first use) and a prepared Zig File. The test fails when that task does not end within 5 s.
+  The test failed on the old shape (one lock for all slots, no lock-free path) with `expect(highlighted_while_blocked)` and passes now.
+- "M27 lazy concurrent first uses of one BuiltInGrammar run one preparation" starts four first uses of C++, holds the first preparation for 50 ms, and expects one preparation.
+- "M27 lazy concurrent first uses of one BuiltInGrammar give the eager output" still passes.
+- The tests use the prefix "M27 lazy", because the step `test-builtin-grammars` filters on "M27" and the guard entries run that step.
+
+### Guard entries
+
+Each entry was proved with `python3 tools/check_guard_mutations.py --only <id> --jobs 1`, and each reported `caught`.
+
+| Entry | Mutation | Test that fails |
+| --- | --- | --- |
+| `m27-lazy-reuse` | Remove both checks of `ready`, so every use prepares again | Leak checks of the testing allocator |
+| `m33-per-slot-lock` | All slots use the lock of slot 0 | The blocked-preparation test, at the JSON first use |
+| `m33-one-preparation-lock` | Remove the slot lock | The one-preparation test |
+| `m33-one-preparation-recheck` | Remove the check of `ready` under the lock | The one-preparation test |
+
+The lock-free path alone has no guard entry.
+When only that path is removed, a ready slot takes its own lock, which no task holds for long, so no test can see the difference.
+A manual run of that mutation passed all tests.
+
+### Measurement after the fix
+
+Measured on 2026-12-13 on the same Apple M5 Pro, ReleaseFast, with a temporary `bbr-bench` case that is not committed.
+Each run made 11 new `TreeSitterHighlighter` values per value and printed the medians.
+The runs alternated between this branch and the base commit `5bd21f10`, 3 runs each.
+The load average was about 4 on 18 cores.
+The fixtures are `int main() { return 0; }` for `a.cpp` and `pub fn main() void {}` for `a.zig`, so the Zig values are not the same Zig File as in the first Measurement.
+
+| Value | Side | Run 1 | Run 2 | Run 3 | Range of all samples |
+| --- | --- | --- | --- | --- | --- |
+| First use of C++ | after | 79.1 ms | 79.8 ms | 80.3 ms | 78.7 to 89.1 ms |
+| First use of C++ | before | 80.4 ms | 80.2 ms | 78.5 ms | 78.1 to 101.5 ms |
+| Highlight of a prepared Zig File, alone | after | 0.0057 ms | 0.0061 ms | 0.0058 ms | 0.0054 to 0.0095 ms |
+| Highlight of a prepared Zig File, alone | before | 0.0065 ms | 0.0060 ms | 0.0058 ms | 0.0055 to 0.0091 ms |
+| Highlight of a prepared Zig File, 5 ms after a C++ first use on another thread | after | 0.0123 ms | 0.0136 ms | 0.0124 ms | 0.0076 to 0.0262 ms |
+| Highlight of a prepared Zig File, 5 ms after a C++ first use on another thread | before | 73.4 ms | 73.3 ms | 72.3 ms | 71.0 to 76.2 ms |
+
+The Zig highlight during a C++ first use falls from about 73 ms to about 0.013 ms.
+The before value is the C++ time minus the 5 ms delay and the thread start, so the shared lock was the limit.
+The after value is about twice the value alone. A guess for the cause is contention on the allocator or the memory system with the C++ preparation. The lock is not the cause, because the Zig slot is ready and its path takes no lock.
+The first use of C++ does not change, because it does the same work.
+Every highlight in the case returned Spans, and the C++ task ran on its own thread through `io.concurrent`.
