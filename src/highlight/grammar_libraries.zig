@@ -827,15 +827,19 @@ const TempStore = union(enum) {
     failed: anyerror,
 };
 
-/// The six steps of the M33 SPEC section "Temp store". `inspect` makes no folder.
+/// The six steps of the M33 SPEC section "Temp store", and the rule of the root for each folder
+/// above the real root. `inspect` makes no folder.
 /// Nothing reads or changes a folder that fails the check.
 fn openTempStore(loader: *const Loader, purpose: enum { create, inspect }, path_buffer: []u8) std.Io.Cancelable!TempStore {
     const io = loader.io;
     var root = std.Io.Dir.cwd().openDir(io, loader.folders.temp_root, .{}) catch |err| return failedTempStore(err);
     defer root.close(io);
     const root_owner = os.owner(root.handle) catch |err| return failedTempStore(err);
-    if (root_owner.uid != loader.os.euid and root_owner.uid != 0) return .{ .foreign = .root_open };
-    if (root_owner.mode & 0o022 != 0 and root_owner.mode & 0o1000 == 0) return .{ .foreign = .root_open };
+    if (othersCanRename(root_owner, loader.os.euid)) return .{ .foreign = .root_open };
+    var root_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const root_len = root.realPath(io, &root_buffer) catch |err| return failedTempStore(err);
+    const real_root = root_buffer[0..root_len];
+    if (ancestorsLetOthersRename(real_root, loader.os.euid) catch |err| return failedTempStore(err)) return .{ .foreign = .root_open };
     var name_buffer: [64]u8 = undefined;
     const user = std.fmt.bufPrint(&name_buffer, user_folder, .{loader.os.euid}) catch |err| switch (err) {
         error.NoSpaceLeft => unreachable,
@@ -851,11 +855,28 @@ fn openTempStore(loader: *const Loader, purpose: enum { create, inspect }, path_
         .open => |open| open.dir,
         else => return target_store,
     };
-    var root_buffer: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = root.realPath(io, &root_buffer) catch |err| return closeTempStore(io, target_dir, try failedTempStore(err));
-    const path = std.fmt.bufPrint(path_buffer, "{s}/{s}/{s}", .{ root_buffer[0..root_len], user, loader.folders.target_name }) catch |err| return closeTempStore(io, target_dir, .{ .failed = err });
+    const path = std.fmt.bufPrint(path_buffer, "{s}/{s}/{s}", .{ real_root, user, loader.folders.target_name }) catch |err| return closeTempStore(io, target_dir, .{ .failed = err });
     if (loader.forbidsExec(path)) return closeTempStore(io, target_dir, .forbids_exec);
     return .{ .open = .{ .dir = target_dir, .path = path } };
+}
+
+/// The rule of the temp root: the owner is the user or root, and only a sticky bit allows
+/// group or others to write.
+fn othersCanRename(found: os.Owner, euid: std.posix.uid_t) bool {
+    if (found.uid != euid and found.uid != 0) return true;
+    return found.mode & 0o022 != 0 and found.mode & 0o1000 == 0;
+}
+
+/// `dlopen` gets a path under `real_root`, so a folder above it that fails the rule of the root
+/// would let another user swap the tree after the check.
+fn ancestorsLetOthersRename(real_root: []const u8, euid: std.posix.uid_t) !bool {
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    var path = real_root;
+    while (std.fs.path.dirname(path)) |parent| : (path = parent) {
+        const terminated = try std.fmt.bufPrintSentinel(&buffer, "{s}", .{parent}, 0);
+        if (othersCanRename(try os.pathOwner(terminated), euid)) return true;
+    }
+    return false;
 }
 
 /// Opens `name` in `parent` as a folder that belongs to the user and gives no access to others.

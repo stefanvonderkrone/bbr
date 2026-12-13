@@ -222,6 +222,23 @@ pub fn owner(fd: std.posix.fd_t) error{StatFailed}!Owner {
     }
 }
 
+/// `owner` of a path without following a symlink. Needs no read permission on the path.
+pub fn pathOwner(path: [:0]const u8) error{StatFailed}!Owner {
+    switch (builtin.os.tag) {
+        .linux => {
+            var buffer: linux.Statx = undefined;
+            const rc = linux.statx(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .MODE = true, .UID = true }, &buffer);
+            if (linux.errno(rc) != .SUCCESS) return error.StatFailed;
+            return .{ .uid = buffer.uid, .mode = buffer.mode };
+        },
+        else => {
+            var buffer: std.c.Stat = undefined;
+            if (std.c.fstatat(std.c.AT.FDCWD, path, &buffer, std.c.AT.SYMLINK_NOFOLLOW) != 0) return error.StatFailed;
+            return .{ .uid = buffer.uid, .mode = buffer.mode };
+        },
+    }
+}
+
 const testing = std.testing;
 
 fn errnoResult(e: linux.E) usize {

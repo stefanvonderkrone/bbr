@@ -285,6 +285,8 @@ const Harness = struct {
     root: []const u8,
     package: []const u8,
     store: []const u8,
+    /// A folder in `/tmp` that holds the default temp root.
+    temp_base: []const u8,
     temp_root: []const u8,
     fixture: Fixture,
     counting: Counting,
@@ -302,9 +304,11 @@ const Harness = struct {
         self.root = try self.tmp.dir.realPathFileAlloc(testing.io, ".", a);
         self.package = try std.fs.path.join(a, &.{ self.root, "package" });
         self.store = try std.fs.path.join(a, &.{ self.root, "cache", "bbr", "grammar-libraries", test_target });
-        self.temp_root = setup.temp_root orelse try std.fs.path.join(a, &.{ self.root, "temp" });
+        self.temp_base = try makeTempBase(a);
+        errdefer std.Io.Dir.cwd().deleteTree(testing.io, self.temp_base) catch |err| panicOn(err);
+        self.temp_root = setup.temp_root orelse try std.fs.path.join(a, &.{ self.temp_base, "temp" });
+        try std.Io.Dir.cwd().createDir(testing.io, try std.fs.path.join(a, &.{ self.temp_base, "temp" }), .default_dir);
         try self.tmp.dir.createDir(testing.io, "package", .default_dir);
-        try self.tmp.dir.createDir(testing.io, "temp", .default_dir);
         try self.tmp.dir.createDir(testing.io, "memory", .default_dir);
         self.fixture = try Fixture.init();
         errdefer self.fixture.deinit();
@@ -335,6 +339,7 @@ const Harness = struct {
         self.deinitLibraries();
         self.counting.deinit();
         self.fixture.deinit();
+        std.Io.Dir.cwd().deleteTree(testing.io, self.temp_base) catch |err| panicOn(err);
         self.arena.deinit();
         self.tmp.cleanup();
         testing.allocator.destroy(self);
@@ -373,6 +378,17 @@ const Harness = struct {
         for (self.counting.memories.items) |opened| try testing.expectEqualSlices(u8, &pin, &opened.sha256);
     }
 };
+
+/// A new folder in `/tmp`, by its real path. The temp store checks each folder above its temp
+/// root, and a folder above the Zig cache can give write access to a group.
+fn makeTempBase(gpa: std.mem.Allocator) ![:0]u8 {
+    var random: [8]u8 = undefined;
+    testing.io.random(&random);
+    var buffer: [64]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buffer, "/tmp/bbr-grammar-test-{x}", .{&random});
+    try std.Io.Dir.cwd().createDir(testing.io, path, .default_dir);
+    return std.Io.Dir.cwd().realPathFileAlloc(testing.io, path, gpa);
+}
 
 /// Replaces the file with a rename. A write in place would change the pages of a loaded
 /// GrammarLibrary, and glibc reads them in each later `dlopen`.
@@ -871,6 +887,17 @@ test "M33 loader a temp root that others can write without a sticky bit gives te
     try testing.expectEqual(0, try entryCount(h.temp_root));
 }
 
+test "M33 loader a folder above the temp root that others can write without a sticky bit gives temp_store_foreign with .root_open" {
+    const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
+    defer h.destroy();
+    try setMode(h.temp_base, 0o777);
+    try testing.expectEqualDeep(TempStoreStatus{ .foreign = .root_open }, try h.libraries.tempStoreStatus());
+    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .root_open }, h.libraries.wait(.javascript));
+    try testing.expectEqual(0, try entryCount(h.temp_root));
+    try setMode(h.temp_base, 0o1777);
+    try expectReady(h.libraries.wait(.javascript));
+}
+
 test "M33 loader a temp root that cannot be written gives store_io" {
     // Root writes into a folder with mode 0555.
     if (std.c.geteuid() == 0) return error.SkipZigTest;
@@ -1034,10 +1061,9 @@ test "M33 loader status reports a temp store that forbids executable files or fa
 }
 
 test "M33 loader the owner check with the native LoaderOs accepts a folder with mode 0700 and refuses a symlink to it" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    const root = try makeTempBase(testing.allocator);
     defer testing.allocator.free(root);
+    defer std.Io.Dir.cwd().deleteTree(testing.io, root) catch {};
     var table: Table = undefined;
     var libraries: GrammarLibraries = try .init(testing.allocator, testing.io, &table, native(), .{ .package = null, .store = null, .temp_root = root, .target_name = test_target }, .{});
     defer libraries.deinit();
