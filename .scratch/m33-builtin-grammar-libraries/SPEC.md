@@ -305,7 +305,8 @@ $XDG_CACHE_HOME/bbr/grammar-libraries/                   mode 0700
 - An unpack streams the decoder output into a new `.partial-` file and renames it to `file_name`.
   The rename replaces a damaged file in one step.
   The unpack never deletes the file of the current pin before the rename.
-- Each successful load sets the modification time of the file that it opened in the store to now.
+- Each load sets the modification time of the store file to now after the pin check and before the open.
+  So the age rule of another process cannot delete the file between the check and the `dlopen`.
 - After a rename, the unpack deletes the files in the same folder that no bbr used for a long time:
   - each other `bbr-grammar-<name>-*.<ext>` file with a modification time older than 30 days, and
   - each `.partial-` file older than 1 hour, from a crash during an unpack.
@@ -333,7 +334,7 @@ bbr uses it only when the store and, on Linux, the Memory load cannot give a loa
 - The folder name holds the effective user ID, such as `bbr-grammar-libraries-501`.
   The operator named `bbr-grammar-libraries`. Without the user ID, the first user of a shared `/tmp` would own the folder, and every other user of the machine would get `temp_store_foreign`.
   A `sudo` run would also leave a folder of root in the user's `$TMPDIR`. The user ID gives each user and root their own folder.
-- The temp store has the same rules as the store: the same file names, the pin check before each `dlopen`, `.partial-` files and an atomic rename, the modification time on each load, and the age rule.
+- The temp store has the same rules as the store: the same file names, the pin check before each `dlopen`, `.partial-` files and an atomic rename, the modification time before each open, and the age rule.
   It is the same code with another root and the owner check below.
 - Only the first process that needs a Grammar pays the unpack. Later processes find the file, as they do in the store.
 
@@ -343,7 +344,9 @@ The steps of the temp store, in this order:
    It calls `fstat` on the open root.
    The owner of the root must be the effective user ID or 0.
    Group and others must have no write bit, unless the root has the sticky bit, as `/tmp` has.
-   A root that fails this rule gives `temp_store_foreign`, with the kind `root_open`.
+   bbr resolves the real path of the root and applies the same rule to each folder above it, up to `/`, with `lstat`.
+   A root or a folder above it that fails this rule gives `temp_store_foreign`, with the kind `root_open`.
+   Without the check above the root, another user who can write a parent folder could rename the root and put another tree in its place before the `dlopen`.
    A root that cannot be opened gives `store_io`.
 2. For `bbr-grammar-libraries-<euid>` and then for `<target_name>`, bbr calls `mkdirat` on the open parent with mode 0700 and accepts `EEXIST`.
    Then it opens the folder with `openat` and `O_DIRECTORY | O_NOFOLLOW` and calls `fstat` on the open folder.
