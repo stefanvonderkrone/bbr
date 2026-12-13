@@ -596,7 +596,11 @@ const Writer = struct {
         if (span.join) {
             if (self.current_width > self.prefix_width and self.current_width < self.width) {
                 try self.append(.{ .text = " ", .source = span.source, .marks = marks }, 1);
-            } else if (self.rows.items.len > 0) {
+                return;
+            }
+            // A pending row of only Hidden Runs joins the row before it first, so the LF has one owner.
+            _ = try self.joinHiddenRow();
+            if (self.rows.items.len > 0) {
                 const previous = &self.rows.items[self.rows.items.len - 1];
                 if (previous.block_ordinal == self.ordinal) previous.source_range.end = span.source.end;
             }
@@ -638,27 +642,11 @@ const Writer = struct {
             }
             const token_range = SourceRange{ .start = range.start + start, .end = range.start + pos };
             const token_width = measuredWidth(self.options.metrics, text[start..pos]);
-            if (token_width == 0 and self.current.items.len == 0 and try self.appendToLastRow(.{ .text = text[start..pos], .source = token_range, .marks = marks })) continue;
             // A word that starts with a hidden run still needs a cell for its first visible unit.
             try self.addPrefix(@max(validMeasurement(self.options.metrics, text[start..pos]).cell_width, 1));
             if (self.current_width > self.prefix_width and self.current_width + token_width > self.width) try self.flush();
             try self.addToken(text[start..pos], token_range, marks, true);
         }
-    }
-
-    /// A word of only Hidden Runs after a closed row joins that row instead
-    /// of starting a row with no visible cell. False when no row of this
-    /// block exists yet.
-    fn appendToLastRow(self: *Writer, segment: Segment) !bool {
-        if (self.rows.items.len == 0) return false;
-        const last = &self.rows.items[self.rows.items.len - 1];
-        if (last.block_ordinal != self.ordinal or last.part != self.part) return false;
-        const segments = try self.allocator.alloc(Segment, last.segments.len + 1);
-        @memcpy(segments[0..last.segments.len], last.segments);
-        segments[last.segments.len] = segment;
-        last.segments = segments;
-        last.source_range.end = @max(last.source_range.end, segment.source.end);
-        return true;
     }
 
     fn addToken(self: *Writer, text: []const u8, range: SourceRange, marks: Marks, authored: bool) !void {
@@ -794,7 +782,35 @@ const Writer = struct {
 
     fn flush(self: *Writer) !void {
         if (self.current.items.len == 0) return;
+        if (try self.joinHiddenRow()) return;
         try self.emitRow(self.current_range orelse .{ .start = self.container.source.start, .end = self.container.source.start }, null);
+    }
+
+    /// A row whose authored text is only Hidden Runs joins the row before it
+    /// in the same block, so the runs add no row with no visible cell. It
+    /// copies the earlier row's Segments once per such row.
+    fn joinHiddenRow(self: *Writer) !bool {
+        if (self.current_width != self.prefix_width or self.rows.items.len == 0) return false;
+        var authored: usize = 0;
+        for (self.current.items) |segment| authored += @intFromBool(segment.authored);
+        if (authored == 0) return false;
+        const last = &self.rows.items[self.rows.items.len - 1];
+        if (last.block_ordinal != self.ordinal or last.part != self.part) return false;
+        const segments = try self.allocator.alloc(Segment, last.segments.len + authored);
+        @memcpy(segments[0..last.segments.len], last.segments);
+        var index = last.segments.len;
+        for (self.current.items) |segment| if (segment.authored) {
+            segments[index] = segment;
+            index += 1;
+        };
+        self.allocator.free(last.segments);
+        last.segments = segments;
+        if (self.current_range) |range| last.source_range.end = @max(last.source_range.end, range.end);
+        self.current.clearRetainingCapacity();
+        self.current_width = 0;
+        self.current_range = null;
+        self.prefix_width = 0;
+        return true;
     }
 
     fn emitRow(self: *Writer, range: SourceRange, blank_source: ?usize) !void {

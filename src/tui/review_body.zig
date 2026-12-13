@@ -1093,7 +1093,7 @@ fn parseInline(allocator: std.mem.Allocator, source: []const u8, start: usize, e
             pos += length;
             continue;
         }
-        if (if (context.links) bareUrlEnd(source, pos, start, end, url_delimiters) else null) |url_end| {
+        if (if (context.links) bareUrlEnd(source, pos, if (skipped_end == pos) skipped_start else pos, start, end, url_delimiters) else null) |url_end| {
             try appendSpan(&spans, allocator, source, plain, pos, .{});
             try spans.append(allocator, .{ .text = source[pos..url_end], .source = .{ .start = pos, .end = url_end }, .marks = .{ .link_destination = true }, .link = .{ .destination = source[pos..url_end], .start = pos }, .boundary = true, .destination_brackets = false });
             pos = url_end;
@@ -1226,12 +1226,39 @@ fn runLength(source: []const u8, start: usize, end: usize) usize {
     return pos - start;
 }
 
-/// The length of a Hidden Run at `pos`, or 0. A UTF-8 continuation byte
-/// starts none, so a byte-wise scan never reads the middle of a character
-/// as a C1 control.
+/// The length of an escape sequence, a C1 control, or a bidi control at
+/// `pos`, or 0. A sequence can hold Markdown syntax bytes, and a bidi
+/// control must not count as the neighbor of an emphasis delimiter. Other
+/// controls stay plain bytes, so text without ESC, a C1 code point, or a
+/// bidi control parses as before Hidden Runs existed. A UTF-8 continuation
+/// byte starts no run.
 fn hiddenAt(source: []const u8, pos: usize, end: usize) usize {
-    if (source[pos] & 0xc0 == 0x80) return 0;
+    if (source[pos] != 0x1b and source[pos] != 0xc2 and source[pos] != 0xe2) return 0;
     return hidden_run.runLen(source[pos..end]);
+}
+
+test "inline Markdown finds no Hidden Run in text without ESC, C1, or bidi controls" {
+    // parseInline, labelClose, codeClose, and bareUrlEnd differ from their
+    // form without Hidden Runs only where hiddenAt is not 0. So text without
+    // ESC, a C1 code point, or a bidi control parses exactly as before.
+    const pieces = [_][]const u8{ "a", " ", "\n", "\r\n", "\t", "\r", "\x0b", "\x0c", "\x7f", "\x00", "\xd0\x9b", "\xc3\x9b", "\xc4\x9b", "\xc5\x9b", "\xd1\x9b", "\xe2\x80\xa9", "\xe2\x81\xaa", "\xe2\x80\x9c", "\xc2\xa0", "\xc2\xa9", "\xf0\x9f\x98\x80", "*", "_", "~", "`", "[", "]", "(", ")", "\\", ":", "@{", "}", "<", ">", "https://x.invalid/", "\xff", "\x9b" };
+    var prng = std.Random.DefaultPrng.init(0x9b_2026);
+    const random = prng.random();
+    var buffer: [256]u8 = undefined;
+    for (0..2000) |_| {
+        var len: usize = 0;
+        while (true) {
+            const piece = pieces[random.uintLessThan(usize, pieces.len)];
+            if (len + piece.len > buffer.len) break;
+            @memcpy(buffer[len..][0..piece.len], piece);
+            len += piece.len;
+        }
+        const text = buffer[0..len];
+        for (0..len) |pos| {
+            errdefer std.debug.print("text {any} pos {d}\n", .{ text, pos });
+            try std.testing.expectEqual(@as(usize, 0), hiddenAt(text, pos, len));
+        }
+    }
 }
 
 fn codeClose(source: []const u8, start: usize, end: usize, length: usize) ?usize {
@@ -1368,6 +1395,12 @@ fn readDestination(source: []const u8, start: usize, end: usize, inline_link: bo
     const destination_start = pos;
     var depth: usize = 0;
     while (pos < end) : (pos += 1) {
+        const hidden = hiddenAt(source, pos, end);
+        if (hidden > 0) {
+            // The run stays whole inside the destination. The loop step adds the last byte.
+            pos += hidden - 1;
+            continue;
+        }
         const byte = source[pos];
         if (byte == '\n' or byte == '\r') return null;
         if (byte == '\\' and pos + 1 < end and isEscapable(source[pos + 1])) {
@@ -1412,8 +1445,10 @@ fn readDestination(source: []const u8, start: usize, end: usize, inline_link: bo
     return result;
 }
 
-fn bareUrlEnd(source: []const u8, start: usize, region_start: usize, end: usize, delimiters: [3]usize) ?usize {
-    if (start > region_start and !std.ascii.isWhitespace(source[start - 1]) and !std.ascii.isPunctuation(source[start - 1])) return null;
+/// `before_end` is `start`, or the start of the Hidden Runs right before it,
+/// so the byte before the URL is the visible one.
+fn bareUrlEnd(source: []const u8, start: usize, before_end: usize, region_start: usize, end: usize, delimiters: [3]usize) ?usize {
+    if (before_end > region_start and !std.ascii.isWhitespace(source[before_end - 1]) and !std.ascii.isPunctuation(source[before_end - 1])) return null;
     const prefix: usize = if (std.mem.startsWith(u8, source[start..end], "https://")) 8 else if (std.mem.startsWith(u8, source[start..end], "http://")) 7 else return null;
     var pos = start + prefix;
     var balance = [_]isize{ 0, 0, 0 };

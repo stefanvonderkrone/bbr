@@ -3196,6 +3196,20 @@ fn paintedCardText(a: std.mem.Allocator, raw: []const u8) ![]const u8 {
     return text.items;
 }
 
+test "ReviewCard projection joins many separated hidden words after a hard break in linear memory" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = 1024;
+    const raw = "x  \n" ++ "\x1b[m " ** words;
+    var counting: std.testing.FailingAllocator = .init(arena.allocator(), .{});
+    const a = counting.allocator();
+    const card_mod = @import("review_card.zig");
+    const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
+    _ = try card_mod.project(a, try card_mod.ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 1, .metrics = terminal_cell_metrics, .collapsed_rows = 0 });
+    errdefer std.debug.print("allocated {d} bytes\n", .{counting.allocated_bytes});
+    try testing.expect(counting.allocated_bytes <= 64 * words * @sizeOf(card_mod.Segment));
+}
+
 test "Markdown around Hidden Runs paints like the same text without them" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -3206,6 +3220,9 @@ test "Markdown around Hidden Runs paints like the same text without them" {
         .{ "`a\x1b]0;`\x07b` x", "`ab` x" },
         .{ "\x1b[31m_x_\x1b[0m y", "_x_ y" },
         .{ "see https://x.invalid/a\x1b]0;a b\x07 y", "see https://x.invalid/a y" },
+        .{ "\x1b[31mhttps://x.invalid/a\x1b[0m y", "https://x.invalid/a y" },
+        .{ "[a](u\x1b]0;a b\x07) x", "[a](u) x" },
+        .{ "_x_\x0cy", "_x_\x0cy" },
     }) |pair| {
         errdefer std.debug.print("raw {any}\n", .{pair[0]});
         try testing.expectEqualStrings(try paintedCardText(a, pair[1]), try paintedCardText(a, pair[0]));
