@@ -1,6 +1,7 @@
 //! Pure, width-independent interpretation of authored review Markdown.
 
 const std = @import("std");
+const hidden_run = @import("hidden_run.zig");
 const emoji = @import("emoji.zig");
 
 /// Session-owned account IDs and their display labels, including the leading @.
@@ -1005,6 +1006,13 @@ fn parseInline(allocator: std.mem.Allocator, source: []const u8, start: usize, e
     var pos = start;
     var plain = start;
     while (pos < end) {
+        // A Hidden Run is opaque authored text. Its `[`, `]`, `*`, or `_` start no Markdown,
+        // so the run reaches paint whole and paints nothing.
+        const hidden = hidden_run.runLen(source[pos..end]);
+        if (hidden > 0) {
+            pos += hidden;
+            continue;
+        }
         if (mentionAt(source[pos..end])) |id| {
             try appendSpan(&spans, allocator, source, plain, pos, .{});
             const next = pos + id.len + 3;

@@ -701,7 +701,8 @@ const Writer = struct {
             // only hidden runs left, it stays true, so the token costs linear time.
             if (self.current_width >= self.width) {
                 if (!hidden_tail) hidden_tail = onlyHidden(self.options.metrics, text[pos..]);
-                if (!hidden_tail) try self.flush();
+                // The token's end closes the row, so a following join or Line keeps its source.
+                if (!hidden_tail or pos == text.len) try self.flush();
             }
         }
     }
@@ -809,11 +810,13 @@ fn validMeasurement(metrics: CellMetrics, text: []const u8) ValidMeasurement {
     return .{ .byte_len = measured.byte_len, .cell_width = @max(measured.cell_width, 1), .valid = true };
 }
 
-/// True when `text` is not empty and holds only zero-cell hidden runs.
+/// True when `text` starts with zero-cell hidden runs that reach its end or
+/// a line break. A literal line break ends the row on its own.
 fn onlyHidden(metrics: CellMetrics, text: []const u8) bool {
     if (text.len == 0) return false;
     var pos: usize = 0;
     while (pos < text.len) {
+        if (pos > 0 and (text[pos] == '\n' or text[pos] == '\r')) return true;
         const measured = validMeasurement(metrics, text[pos..]);
         if (measured.cell_width != 0) return false;
         pos += measured.byte_len;
