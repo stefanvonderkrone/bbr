@@ -1,3 +1,4 @@
+//! C-backed Highlighter adapter for the vendored BuiltInGrammars and their GrammarLibraries.
 //! Only this adapter does Injection. No other Highlighter and no caller of the seam injects a Grammar.
 
 const std = @import("std");
