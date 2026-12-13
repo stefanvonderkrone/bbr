@@ -1621,6 +1621,8 @@ test "M33 loader a temp root that others can write without a sticky bit gives te
 }
 
 test "M33 loader a temp root that cannot be written gives store_io" {
+    // Root writes into a folder with mode 0555.
+    if (std.c.geteuid() == 0) return error.SkipZigTest;
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
     try setMode(h.temp_root, 0o555);
