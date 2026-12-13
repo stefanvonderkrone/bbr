@@ -1,6 +1,6 @@
 # 03: Build and embed GrammarLibraries and their pins
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 Spec: [M33 SPEC](../SPEC.md)
 
@@ -116,3 +116,53 @@ OCR round 2, 2026-12-13, on `ea49b00c..09c900cc`:
 - Ticket 06: `zig build test -Dgrammar-delivery=embedded` builds the exe tests `embedded`, because they share `exe.root_module`. The SPEC gives the fix to ticket 06. The default `zig build test` stays `linked`.
 - Dismissed: `dictionary_size` is in both tools. The pack tool's message names both files, and the fixture pin fails when the encoder value changes.
 - Dismissed: no README change. Ticket 06 updates `README.md` and `FEATURES.md` when `embedded` becomes the default.
+
+OCR round 3, 2026-12-13, on `ea49b00c..9095f283`: no defect.
+Dismissed: a lazy `xz` package. The SPEC section "Compression with xz" explains why `addNotices` resolves every package, so `.lazy = true` would not help.
+
+## Completion notes
+
+2026-12-13, branch `m33-builtin-grammar-libraries`, commits `23713d06`, `09c900cc`, `9095f283`, and the commit of these notes.
+
+### Data shapes
+
+- `GrammarDelivery` in `build.zig`: `linked` or `embedded`. `addTreeSitter` writes it into the generated options module `grammar_delivery`, which every module with the highlighter imports. The default stays `linked`.
+- The generated module `grammar_libraries`: `target_name`, `EmbeddedGrammarLibrary` with `name`, `file_name`, `size`, `sha256`, and `compressed`, and `entries`, as the SPEC section "Embedded GrammarLibrary table" defines them.
+- `byGrammar(generated)` in `src/highlight/grammar_library_table.zig` maps `entries` to `std.EnumArray(BuiltInGrammar, *const EmbeddedGrammarLibrary)` at comptime. The pure function `match` returns a `Mismatch` (`missing`, `duplicate`, or `unknown`), and `byGrammar` turns it into a compile error that names the Grammar.
+- `Pin` in `tools/pack_grammar_libraries.zig`: the size and the SHA-256 of one GrammarLibrary. `check` returns it only when `std.compress.xz` decodes the stream to the same bytes. It returns `LibraryTooLarge` above the 16 MiB dictionary.
+- `src/highlight/xz_stored_stream.zig` writes an xz stream of uncompressed LZMA2 chunks, the test helper of the SPEC section "Delivery". Ticket 04 can use it for its fixture table.
+
+### Change
+
+- `build.zig.zon` pins the `xz` package at the commit of `v5.8.5`. `zig_packages` lists it with `COPYING.0BSD`, so THIRD_PARTY_NOTICES holds the 0BSD text.
+- `addXzPack` compiles the 25 liblzma files for the host, always `ReleaseFast`, with the macros of the SPEC, and links them into `tools/xz_pack.zig`.
+  The tool reads one file and writes one stream with preset 9e, a 16 MiB dictionary, one LZMA2 filter, and no check. An optional third argument is the expected SHA-256 of the stream.
+  liblzma has no `lzma_stream_buffer_bound` among the 25 files, so the tool grows its output in 64 KiB steps.
+- `addGrammarLibraries` builds one dynamic `bbr-grammar-<name>` library per manifest entry with the target and optimize mode of the executable, `.strip = true`, `-ffile-prefix-map=<build root>=.`, and libc. It runs `xz_pack` once per library and the pack tool once over all of them.
+- In `embedded` mode, `addTreeSitter` compiles no parser source, `language()` returns null at comptime, and `BuiltInPackages.get` returns `error.MissingBuiltInGrammar`.
+  `main` imports the table through `byGrammar` and keeps it alive with `std.mem.doNotOptimizeAway` until the loader of ticket 04 reads it.
+- `-Dinstall-grammar-libraries=true` installs each library under its `file_name` into `lib/bbr/grammar-libraries/<target_name>/`. It needs `embedded`.
+- An unsupported target in `embedded` mode stops the build with a message that names `-Dgrammar-delivery=linked`.
+- The step `test-grammar-libraries` packs and checks the 29 streams, builds and runs the table test against the generated module, and checks the fixture stream against `xz_pack_fixture_sha256`. CI runs it on each runner.
+- `zig build test` runs the pack tool tests and the step `test-grammar-library-pack` runs them alone. No test step compiles liblzma.
+- `tools/check_benchmark_builds.py` lists the two host tools in `HOST_TOOLS`.
+
+### Tests and fail-before proof
+
+- `M33 stored xz stream decodes to its input` failed with `error.Unimplemented` against a stub, then passed. `xz -t` also accepts a stream of the helper.
+- The 5 pack tests failed 4 of 5 against stubs, then passed. The fifth, `M33 pack fails when the stream decodes to other bytes`, passed against the stub that always fails. The guard mutation `m33-pack-pin-check` proves it.
+- The `M33 table` tests failed to compile against the stub of `match` (`use of undefined value`), then passed.
+- `tests/check_benchmark_builds_test.py` failed when the two names left `HOST_TOOLS`, then passed.
+- The generated-table test: a scratch patch that dropped one entry failed the step with the name of the Grammar.
+
+### Guard entries
+
+`tools/check_guard_mutations.py` has `m33-pack-pin-check` and `m33-pack-dictionary-limit` on the step `test-grammar-library-pack`. Both report `caught`.
+
+### Merge note for PR #81
+
+`main` has PR #81, which sets the baseline CPU when no `-Dcpu` is given and strips the bbr executable in optimized builds.
+This branch does not touch the lines of `standardTargetOptions` or of the executable's `strip`.
+`addGrammarLibraries` uses the same `target` value as the executable, so the libraries get the baseline CPU after the merge with no change.
+The libraries set `.strip = true` on their own modules.
+The sizes in the comments above come from the build before #81.
