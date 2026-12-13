@@ -82,7 +82,7 @@ Each input in this ticket has a test in both paths:
 
 All new test names start with `terminal text:`, so `zig build test-terminal-text` runs them.
 
-Proof that the tests fail before the change: the TUI inputs and the `bbr api` inputs ran on `main` (`ed820105`). 4 of 23 TUI inputs failed: the two C1 code points inside a string, the OSC inside an OSC, and the string of exactly 4096 bytes after its introducer. 5 of 14 `bbr api` inputs failed: the four C1 strings that end at BEL and the string longer than 4096 bytes. The other inputs already gave the decided result on `main` in that path.
+Proof that the tests fail before the change: the TUI inputs and the `bbr api` inputs ran on `main` (`ed820105`). 4 of 23 TUI inputs failed: the two C1 code points inside a string, the OSC inside an OSC, and the string of 4097 bytes, which `main` hid whole. 5 of 14 `bbr api` inputs failed: the four C1 strings that end at BEL and the string longer than 4096 bytes. The other inputs already gave the decided result on `main` in that path.
 
 ### Differential check against hunk
 
