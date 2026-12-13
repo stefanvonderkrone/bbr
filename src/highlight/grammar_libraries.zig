@@ -427,6 +427,10 @@ const Loader = struct {
 
     fn finish(loader: *Loader, grammar: BuiltInGrammar, result: Attempt) void {
         const slot = loader.slots.getPtr(grammar);
+        // The listener mutex comes first, so no later attempt can change the state and deliver
+        // its event before this event.
+        loader.listener_mutex.lockUncancelable(loader.io);
+        defer loader.listener_mutex.unlock(loader.io);
         loader.mutex.lockUncancelable(loader.io);
         switch (result) {
             .ready => |language| {
@@ -437,8 +441,6 @@ const Loader = struct {
         }
         loader.changed.broadcast(loader.io);
         loader.mutex.unlock(loader.io);
-        loader.listener_mutex.lockUncancelable(loader.io);
-        defer loader.listener_mutex.unlock(loader.io);
         if (loader.listener) |listener| listener.call(listener.ctx, grammar, switch (result) {
             .ready => .ready,
             .failed => |failure| .{ .failed = failure },

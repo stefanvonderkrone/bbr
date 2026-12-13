@@ -678,6 +678,68 @@ test "M33 loader the listener gets the readiness event of each attempt outside t
     try expectFailed(.{ .store = .unpack_mismatch }, events.states[1].?);
 }
 
+/// Holds the listener call of `blocked` until `release`, and records each event in order.
+const Gate = struct {
+    events: Events,
+    blocked: BuiltInGrammar,
+    entered: std.atomic.Value(bool) = .init(false),
+    released: std.atomic.Value(bool) = .init(false),
+
+    fn listener(self: *Gate) Listener {
+        return .{ .ctx = self, .call = call };
+    }
+
+    fn call(ctx: *anyopaque, grammar: BuiltInGrammar, outcome: Outcome) void {
+        const self: *Gate = @ptrCast(@alignCast(ctx));
+        Events.call(&self.events, grammar, outcome);
+        if (grammar != self.blocked) return;
+        self.entered.store(true, .release);
+        for (0..10_000) |_| {
+            if (self.released.load(.acquire)) return;
+            testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+        }
+        std.debug.panic("the gate was never released", .{});
+    }
+
+    fn awaitEntered(self: *Gate) !void {
+        for (0..10_000) |_| {
+            if (self.entered.load(.acquire)) return;
+            try testing.io.sleep(.fromMilliseconds(1), .awake);
+        }
+        return error.TestUnexpectedResult;
+    }
+};
+
+test "M33 loader a failed attempt shows its state only with its readiness event, so a retry cannot deliver ready before it" {
+    const h = try Harness.create(.{ .memory = .none, .fail_file_opens = true });
+    defer h.destroy();
+    var gate: Gate = .{ .events = .{ .libraries = &h.libraries }, .blocked = .css };
+    h.libraries.setListener(gate.listener());
+    defer gate.released.store(true, .release);
+    _ = h.libraries.request(.css, .open);
+    try gate.awaitEntered();
+    _ = h.libraries.request(.javascript, .open);
+    for (0..10_000) |_| {
+        h.counting.mutex.lockUncancelable(testing.io);
+        const opened = h.counting.files.items.len;
+        h.counting.mutex.unlock(testing.io);
+        if (opened == 1) break;
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    try testing.io.sleep(.fromMilliseconds(200), .awake);
+    try testing.expect(h.libraries.state(.javascript) == .loading);
+    try testing.expectEqual(null, h.libraries.request(.javascript, .open));
+    gate.released.store(true, .release);
+    try gate.events.awaitCount(2);
+    h.counting.fail_file_opens = false;
+    try expectReady(h.libraries.wait(.javascript));
+    try gate.events.awaitCount(3);
+    try testing.expect(gate.events.outcomes[1].? == .failed);
+    try testing.expect(gate.events.outcomes[2].? == .ready);
+    try testing.expect(gate.events.states[1].? == .failed);
+    try expectReady(gate.events.states[2].?);
+}
+
 test "M33 loader the diagnostic log records each failed step, also when a later step succeeds" {
     var log_home = testing.tmpDir(.{});
     defer log_home.cleanup();
