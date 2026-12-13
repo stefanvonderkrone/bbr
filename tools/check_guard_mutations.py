@@ -74,6 +74,12 @@ MUTATIONS = [
              "slot.lock.lockUncancelable(self.io);\n        defer slot.lock.unlock(self.io);",
              "",
              "test-builtin-grammars"),
+    Mutation("m33-ready-after-prepare", HIGHLIGHTER,
+             "slot.package = try prepare(self.allocator, grammarSource(grammar) orelse return error.MissingBuiltInGrammar, self.diagnostic);\n"
+             "        slot.ready.store(true, .release);",
+             "slot.ready.store(true, .release);\n"
+             "        slot.package = try prepare(self.allocator, grammarSource(grammar) orelse return error.MissingBuiltInGrammar, self.diagnostic);",
+             "test-builtin-grammars"),
     Mutation("m33-one-preparation-recheck", HIGHLIGHTER,
              "if (slot.ready.load(.monotonic)) return &slot.package;",
              "if (false) return &slot.package;",

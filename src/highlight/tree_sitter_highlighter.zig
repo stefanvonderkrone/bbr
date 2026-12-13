@@ -1059,7 +1059,7 @@ test "M27 lazy every BuiltInGrammar fixture highlights as after eager preparatio
         const actual = try lazy.highlighter().highlight(testing.allocator, case.path, case.source);
         defer freeResult(actual);
         try testing.expectEqualDeep(expected.spans, actual.spans);
-        for (lazy.packages.slots, 0..) |slot, index| {
+        for (&lazy.packages.slots, 0..) |*slot, index| {
             if (slot.ready.raw) used.insert(@enumFromInt(index));
         }
     }
@@ -1137,6 +1137,14 @@ const BlockedPreparation = struct {
     }
 };
 
+fn waitUpTo5s(event: *std.Io.Event) !void {
+    var waited_ms: usize = 0;
+    while (!event.isSet()) : (waited_ms += 10) {
+        if (waited_ms == 5000) return error.Timeout;
+        try testing.io.sleep(.fromMilliseconds(10), .awake);
+    }
+}
+
 fn highlightCpp(highlighter: bbr.highlight.Highlighter) anyerror!bbr.highlight.HighlightResult {
     return highlighter.highlight(testing.allocator, "box.cpp", cpp_fixture);
 }
@@ -1151,7 +1159,7 @@ test "M27 lazy a prepared and a new BuiltInGrammar highlight while the first pre
     var cpp = testing.io.concurrent(highlightCpp, .{lazy.highlighter()}) catch return error.SkipZigTest;
     defer if (cpp.await(testing.io)) |result| freeResult(result) else |_| {};
     defer blocked.release.set(testing.io);
-    blocked.started.waitUncancelable(testing.io);
+    try waitUpTo5s(&blocked.started);
 
     const highlight = struct {
         fn run(highlighter: bbr.highlight.Highlighter, done: *std.Io.Event) anyerror!bbr.highlight.HighlightResult {
@@ -1162,9 +1170,7 @@ test "M27 lazy a prepared and a new BuiltInGrammar highlight while the first pre
     }.run;
     var done: std.Io.Event = .unset;
     var zig = testing.io.concurrent(highlight, .{ lazy.highlighter(), &done }) catch return error.SkipZigTest;
-    var waited_ms: usize = 0;
-    while (!done.isSet() and waited_ms < 5000) : (waited_ms += 10) testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
-    const highlighted_while_blocked = done.isSet();
+    const highlighted_while_blocked = if (waitUpTo5s(&done)) true else |_| false;
     blocked.release.set(testing.io);
     const actual = try zig.await(testing.io);
     defer freeResult(actual);
@@ -1187,7 +1193,7 @@ test "M27 lazy concurrent first uses of one BuiltInGrammar run one preparation" 
             return error.SkipZigTest;
         };
     }
-    blocked.started.waitUncancelable(testing.io);
+    const first_started = waitUpTo5s(&blocked.started);
     // The other first uses get this time to reach the slot lock.
     testing.io.sleep(.fromMilliseconds(50), .awake) catch {};
     blocked.release.set(testing.io);
@@ -1196,6 +1202,7 @@ test "M27 lazy concurrent first uses of one BuiltInGrammar run one preparation" 
     defer for (results) |result| {
         if (result) |ok| freeResult(ok) else |_| {}
     };
+    try first_started;
     for (results) |result| _ = try result;
     try testing.expectEqual(@as(usize, 1), blocked.preparations.load(.monotonic));
 }

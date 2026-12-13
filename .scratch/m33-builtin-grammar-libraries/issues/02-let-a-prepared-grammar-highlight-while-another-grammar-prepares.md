@@ -93,7 +93,7 @@ So the triage above stands. The download in the open points now reads as the unp
 
 ## Completion notes
 
-2026-12-13, branch `m33-per-slot-once`, commit `29d009f7`.
+2026-12-13, branch `m33-per-slot-once`, commits `29d009f7` and the OCR fixes after it.
 
 ### Data shape
 
@@ -119,6 +119,7 @@ The preparing state needs no own value, because the lock holder is the preparer.
 - "M27 lazy a prepared and a new BuiltInGrammar highlight while the first preparation of another BuiltInGrammar is blocked" blocks the first C++ preparation. A second task highlights a JSON File (first use) and a prepared Zig File. The test fails when that task does not end within 5 s.
   The test failed on the old shape (one lock for all slots, no lock-free path) with `expect(highlighted_while_blocked)` and passes now.
 - "M27 lazy concurrent first uses of one BuiltInGrammar run one preparation" starts four first uses of C++, holds the first preparation for 50 ms, and expects one preparation.
+  The 50 ms wait lets the other first uses reach the slot lock. On a loaded machine a late task can take the lock-free path instead. Then the test still passes, so the guard entries of this test can report SURVIVED, but the test cannot fail wrongly.
 - "M27 lazy concurrent first uses of one BuiltInGrammar give the eager output" still passes.
 - The tests use the prefix "M27 lazy", because the step `test-builtin-grammars` filters on "M27" and the guard entries run that step.
 
@@ -132,6 +133,7 @@ Each entry was proved with `python3 tools/check_guard_mutations.py --only <id> -
 | `m33-per-slot-lock` | All slots use the lock of slot 0 | The blocked-preparation test, at the JSON first use |
 | `m33-one-preparation-lock` | Remove the slot lock | The one-preparation test |
 | `m33-one-preparation-recheck` | Remove the check of `ready` under the lock | The one-preparation test |
+| `m33-ready-after-prepare` | Store `ready` before the preparation | "M27 lazy a failed preparation fails only that highlight and the next use succeeds" |
 
 The lock-free path alone has no guard entry.
 When only that path is removed, a ready slot takes its own lock, which no task holds for long, so no test can see the difference.
