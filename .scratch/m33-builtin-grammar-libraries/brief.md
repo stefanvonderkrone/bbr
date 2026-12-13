@@ -12,8 +12,8 @@ The measurements come from [the M27 binary size record](../m27-zig-builtin-gramm
 The comparison with other review tools is in `research-diff-highlighting-tuicr-hunk.md`, a local report outside the repository.
 
 The user chose option B on 2026-11-02.
-Nobody grilled this brief yet.
-The open questions at the end must have answers before the SPEC.
+The grilling ran on 2026-12-13, and its answers are at the end.
+The [SPEC](SPEC.md) builds on this brief.
 
 ## Problem
 
