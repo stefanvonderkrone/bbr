@@ -58,3 +58,49 @@ Follow the SPEC sections "Delivery", "Embedded GrammarLibrary table", and "Compr
 - Record the executable size of both modes for the host target in the ticket comments.
   [measurements.md](../measurements.md) gives 58,435,104 bytes (`linked`) and 11,071,872 bytes (xz spike) on `macos-aarch64`.
   Explain a difference of more than 1% from the spike.
+
+## Comments
+
+Measurements, 2026-12-13, on the host of [measurements.md](../measurements.md) (Apple M5 Pro, macOS 27.2.1, Zig 0.16.0), commit `23713d06`.
+The load average was between 4.5 and 5.6 from other agents.
+The section "Fixture of the pinned encoder" of [measurements.md](../measurements.md) holds the fixture values.
+
+- The executable sizes come from the build before PR #81: not stripped, native CPU.
+  A `linked` ReleaseSafe `macos-aarch64` executable is 58,409,440 bytes. The spike measured 58,435,104 bytes, 0.04% more.
+  An `embedded` ReleaseSafe executable is 10,930,784 bytes. The spike measured 11,071,872 bytes, so this build is 141,088 bytes (1.27%) smaller.
+  The difference comes from the queries, an inference that I did not prove byte for byte.
+  The spike defined a stub `tree_sitter_<name>`, so its executable kept the queries and the query preparation.
+  In this build, `language()` returns null at comptime in `embedded` mode, so the compiler drops every use of the embedded queries.
+  The query files under `vendors/tree-sitter` hold 129,397 bytes, and the TypeScript and TSX queries repeat the JavaScript query.
+  A line of the `sql` highlight query occurs 6 times in the `linked` executable and 0 times in the `embedded` executable.
+  Ticket 04 reads the queries again, so its executable grows back to about the spike size.
+- The 29 streams sum to 2,447,852 bytes, and the 29 libraries to 50,954,624 bytes. Both equal the spike to the byte.
+- All 29 ReleaseSafe streams of `macos-aarch64` are byte-equal to the streams of the `xz` 5.8.4 program with `env -i` and `--format=xz --check=none --threads=1 --lzma2=preset=9e,dict=16MiB --no-adjust`.
+- `zig build test-grammar-libraries`, Debug libraries, empty local and global Zig caches: 13.97 s and 13.75 s, 2 runs.
+  Warm: 0.553 s median, 0.494 to 0.591 s, 5 runs.
+  The cold run compiles the pack tool in 5 s and `xz_pack` in 4 s, and the `sql` stream takes 3 s. These run in parallel with the 29 libraries.
+  CI has a 45-minute job limit, so the step costs well under 1% of it.
+- Scratch run: a patch of the pack tool flipped one byte of the `sql` stream. The step failed with `pack_grammar_libraries: the xz stream of sql does not decode to its GrammarLibrary <path>/libbbr-grammar-sql.dylib.`
+  I removed the patch.
+- Scratch run: `dictionary_size = 8 << 20` in `tools/xz_pack.zig`. The step failed with `xz_pack: the stream of <path>/tests/fixtures/xz_pack_input.bin has SHA-256 70311f67…, but build.zig pins a7538169…`.
+  I restored the value.
+- `zig build test-grammar-libraries` passed with an empty local cache and `PATH` set to a folder with links to `zig`, `python3`, `git`, and `xcrun`, plus `/bin`. `command -v xz` found nothing.
+  `build.zig` runs `git` and `xcrun` when it configures, so the folder needs them. No `xz` program took part.
+- `zig build test --summary all` passed: 105 of 105 steps and 2,154 tests. No line of its summary names `lzma`, `xz_pack`, `bbr-grammar-`, or a run of `pack_grammar_libraries`.
+- The fixture `tests/fixtures/xz_pack_input.bin` has 1,048,576 bytes and SHA-256 `1515bf40…`. Its stream has 269,388 bytes.
+  The tool and the `xz` 5.8.4 program both give the SHA-256 `a75381698afb542a4577d81c4245c28039be6f97a8efd5859aedf129cb5a4976`. `build.zig` pins it.
+- `zig build -Doptimize=ReleaseSafe -Dgrammar-delivery=embedded -Dinstall-grammar-libraries=true` installed 29 files in `lib/bbr/grammar-libraries/macos-aarch64/`.
+  The `shasum -a 256` of each file starts with the 16 hex digits of its name, and each size and SHA-256 equals its pin in the generated table.
+- `nm` on the `embedded` executable finds no `tree_sitter_sql`. `bbr --version` runs.
+- `zig build test-grammar-libraries -Dtarget=x86_64-linux-gnu` passed on the host. It built 29 `.so` files, such as `bbr-grammar-sql-38f1c2ab3700e43e.so`, with `target_name` `linux-x86_64`.
+- `zig build -Dgrammar-delivery=embedded -Dtarget=x86_64-linux-musl -l` fails with `-Dgrammar-delivery=embedded needs a macOS target or a Linux target with a dynamic glibc, not x86_64-linux-musl. Use -Dgrammar-delivery=linked.`
+  `zig build -Dinstall-grammar-libraries=true -l` fails with `-Dinstall-grammar-libraries=true needs -Dgrammar-delivery=embedded.`
+  `-Dtarget=x86_64-linux-gnu` with `embedded` configures.
+
+OCR round 1, 2026-12-13, on `ea49b00c..23713d06`:
+
+- Fixed: `tests/check_benchmark_builds_test.py` had no case for the new host tools of `HOST_TOOLS`. A new case fails when a tool name leaves the list.
+- Fixed: the ticket comments and measurements.md had no records yet. This comment and the section "Fixture of the pinned encoder" add them.
+- Dismissed: `src/highlight/xz_stored_stream.zig` is the root of a module of the pack tool test and a file of the exe module. These are two separate compilations of two targets, so no compilation holds the file twice. The loader tests of ticket 04 live in the exe module and import it by path.
+- Dismissed: a test for the two configure checks. They run before any step, the runs above show both messages, and a test would configure the whole build twice in `zig build test`.
+- Dismissed: no LZMA-compressed stream in the unit tests. `test-grammar-libraries` decodes all 29 real streams on every run, and the scratch run above shows that it fails on one changed byte.

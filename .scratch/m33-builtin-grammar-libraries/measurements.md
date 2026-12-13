@@ -85,6 +85,23 @@ What limits each number:
 - The tool and the program run the same encoder code, so their times differ by only 4%. I did not profile the difference.
 - The tool holds the whole input and output in memory, which likely explains the 12 MB more peak RSS.
 
+### Fixture of the pinned encoder
+
+Ticket 03 added `tests/fixtures/xz_pack_input.bin` for the step `test-grammar-libraries`.
+A Python script with a fixed linear congruential generator wrote it once: random runs, runs of one byte, and copies of earlier parts up to 1 MiB back.
+So the encoder finds matches across the whole file, and no vendor update or target changes it.
+
+| Value | Bytes or SHA-256 |
+| --- | --- |
+| Fixture size | 1,048,576 |
+| Fixture SHA-256 | `1515bf406a920421f71e3024ac2714040167276b7b4251652e8176a91c230b9a` |
+| Stream size | 269,388 |
+| Stream SHA-256, `tools/xz_pack.zig` on macOS arm64 | `a75381698afb542a4577d81c4245c28039be6f97a8efd5859aedf129cb5a4976` |
+| Stream SHA-256, `xz` 5.8.4 with `env -i` and the flags of the section "Method of the xz spike" | `a75381698afb542a4577d81c4245c28039be6f97a8efd5859aedf129cb5a4976` |
+
+`build.zig` pins the value as `xz_pack_fixture_sha256`. CI checks it on the four runners.
+The ticket 03 comments hold the size and time measurements of the build.
+
 ## xz GrammarLibraries
 
 ### Method of the xz spike
