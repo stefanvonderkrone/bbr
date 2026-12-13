@@ -106,8 +106,8 @@ pub const FailureReason = enum {
 /// The readiness event of an attempt.
 pub const Outcome = union(enum) { ready, failed: Failure };
 
-/// Gets each readiness event. It runs on the loader task under the loader mutex, so after
-/// `setListener(null)` returns no call follows. It must not call back into `GrammarLibraries`.
+/// Gets each readiness event after the state changed. It runs on the loader task under the
+/// listener mutex, so after `setListener(null)` returns no call follows. It must not call `setListener`.
 pub const Listener = struct {
     ctx: *anyopaque,
     call: *const fn (ctx: *anyopaque, grammar: BuiltInGrammar, outcome: Outcome) void,
@@ -254,8 +254,8 @@ pub const GrammarLibraries = struct {
 
     pub fn setListener(self: *GrammarLibraries, listener: ?Listener) void {
         const loader = &self.loader;
-        loader.mutex.lockUncancelable(loader.io);
-        defer loader.mutex.unlock(loader.io);
+        loader.listener_mutex.lockUncancelable(loader.io);
+        defer loader.listener_mutex.unlock(loader.io);
         loader.listener = listener;
     }
 
@@ -419,13 +419,15 @@ const Loader = struct {
     temp_store_folder: []const u8,
     mutex: std.Io.Mutex = .init,
     changed: std.Io.Condition = .init,
+    /// Kept apart from `mutex`, so a request never waits on a listener call.
+    listener_mutex: std.Io.Mutex = .init,
+    /// Guarded by `listener_mutex`.
     listener: ?Listener = null,
     slots: std.EnumArray(BuiltInGrammar, Slot) = .initFill(.{}),
 
     fn finish(loader: *Loader, grammar: BuiltInGrammar, result: Attempt) void {
         const slot = loader.slots.getPtr(grammar);
         loader.mutex.lockUncancelable(loader.io);
-        defer loader.mutex.unlock(loader.io);
         switch (result) {
             .ready => |language| {
                 slot.state = .{ .ready = language };
@@ -434,6 +436,9 @@ const Loader = struct {
             .failed => |failure| slot.state = .{ .failed = failure },
         }
         loader.changed.broadcast(loader.io);
+        loader.mutex.unlock(loader.io);
+        loader.listener_mutex.lockUncancelable(loader.io);
+        defer loader.listener_mutex.unlock(loader.io);
         if (loader.listener) |listener| listener.call(listener.ctx, grammar, switch (result) {
             .ready => .ready,
             .failed => |failure| .{ .failed = failure },

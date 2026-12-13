@@ -609,9 +609,12 @@ test "M33 loader ten concurrent requests for one Grammar start one loader task" 
     try testing.expectEqual(1, h.counting.files.items.len);
 }
 
+/// Records each readiness event and the state that `libraries.state` returns inside the call.
 const Events = struct {
+    libraries: *GrammarLibraries,
     mutex: std.Io.Mutex = .init,
     outcomes: [4]?Outcome = @splat(null),
+    states: [4]?LibraryState = @splat(null),
     count: usize = 0,
 
     fn listener(self: *Events) Listener {
@@ -620,26 +623,43 @@ const Events = struct {
 
     fn call(ctx: *anyopaque, grammar: BuiltInGrammar, outcome: Outcome) void {
         const self: *Events = @ptrCast(@alignCast(ctx));
-        _ = grammar;
+        const seen = self.libraries.state(grammar);
         self.mutex.lockUncancelable(testing.io);
         defer self.mutex.unlock(testing.io);
         self.outcomes[self.count] = outcome;
+        self.states[self.count] = seen;
         self.count += 1;
+    }
+
+    /// A deadlocked listener never returns, and then `deinit` never returns either, so a timeout panics.
+    fn awaitCount(self: *Events, count: usize) !void {
+        for (0..10_000) |_| {
+            self.mutex.lockUncancelable(testing.io);
+            const done = self.count >= count;
+            self.mutex.unlock(testing.io);
+            if (done) return;
+            try testing.io.sleep(.fromMilliseconds(1), .awake);
+        }
+        std.debug.panic("no readiness event after 10 s: the listener call blocks on the state mutex", .{});
     }
 };
 
-test "M33 loader the listener gets the readiness event of each attempt, and none after its removal" {
+test "M33 loader the listener gets the readiness event of each attempt outside the state mutex, and none after its removal" {
     const h = try Harness.create(.{ .memory = .none });
     defer h.destroy();
-    var events: Events = .{};
+    var events: Events = .{ .libraries = &h.libraries };
     h.libraries.setListener(events.listener());
-    try expectReady(h.libraries.wait(.javascript));
-    try expectFailed(.{ .store = .unpack_mismatch }, h.libraries.wait(.css));
+    _ = h.libraries.request(.javascript, .open);
+    try events.awaitCount(1);
+    _ = h.libraries.request(.css, .open);
+    try events.awaitCount(2);
     h.libraries.setListener(null);
     _ = h.libraries.wait(.typescript);
     try testing.expectEqual(2, events.count);
     try testing.expect(events.outcomes[0].? == .ready);
+    try expectReady(events.states[0].?);
     try testing.expectEqualDeep(Outcome{ .failed = .{ .store = .unpack_mismatch } }, events.outcomes[1].?);
+    try expectFailed(.{ .store = .unpack_mismatch }, events.states[1].?);
 }
 
 test "M33 loader the diagnostic log records each failed step, also when a later step succeeds" {
