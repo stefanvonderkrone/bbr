@@ -284,7 +284,9 @@ fn csi(comptime Source: type, start: Source) ?Source {
 /// a run of introducers with no terminator costs quadratic time there. This
 /// type keeps the last scan: every introducer before the terminator it found
 /// shares that terminator, and when it found none, no later introducer finds
-/// one. So the scans of one pass never overlap, and the filter stays linear.
+/// one. So the scans of one pass never overlap. A lookahead that fails drops
+/// the scans it made, so a later pass can repeat each scan once. The filter
+/// stays linear.
 fn Terminator(comptime Source: type) type {
     return struct {
         /// Whether BEL ends the string, as it ends only OSC.
@@ -439,22 +441,67 @@ test "terminal text: the filter reads 1 MiB of unterminated introducers in linea
     const size = 1 << 20;
     const text = try testing.allocator.alloc(u8, size);
     defer testing.allocator.free(text);
-    for (linear_time_patterns) |pattern| {
-        const whole = fillPattern(text, pattern);
+    for (linear_time_cases) |case| {
+        const whole = fillLinearTimeCase(text, case);
         decoded = 0;
         var filter: Filter = .init(whole);
-        while (filter.next()) |_| if (decoded > 8 * whole.len) break;
-        errdefer std.debug.print("pattern {any} decoded {d}\n", .{ pattern, decoded });
-        try testing.expect(decoded <= 8 * whole.len);
+        while (filter.next()) |_| if (decoded > linear_time_budget * whole.len) break;
+        errdefer std.debug.print("case {any} decoded {d}\n", .{ case, decoded });
+        try testing.expect(decoded <= linear_time_budget * whole.len);
     }
 }
 
-/// Introducers with no terminator, alone and mixed, for the linear-time tests
-/// of both paths.
-pub const linear_time_patterns = [_][]const u8{ "\x1b]", "\x1bP", "\x1b[", "\u{9d}", "\u{90}", "\u{9b}", "\u{9b}\u{90}", "\u{90}\x1b]", "\x1b]\u{9d}\u{9b}\x1bP", "\x1b]x\u{9c}\u{90}", "\u{9b}\u{9d}\x1b]", "\u{9b}1\u{90}\x1b]1" };
+/// The code points that the linear-time tests let the filter read per byte.
+/// The highest measured ratio is about 10.4, the same at 64 KiB and 1 MiB.
+pub const linear_time_budget = 16;
 
-/// Fill `buffer` with copies of `pattern` and return the whole copies.
-pub fn fillPattern(buffer: []u8, pattern: []const u8) []const u8 {
-    for (buffer, 0..) |*byte, index| byte.* = pattern[index % pattern.len];
-    return buffer[0 .. buffer.len - buffer.len % pattern.len];
+/// Copies of an introducer pattern, then a tail. The tests of both paths
+/// fill 1 MiB with each case.
+pub const LinearTimeCase = struct { pattern: []const u8, tail: []const u8 = "" };
+
+pub const linear_time_cases = [_]LinearTimeCase{
+    .{ .pattern = "\x1b]" },
+    .{ .pattern = "\x1bP" },
+    .{ .pattern = "\x1b[" },
+    .{ .pattern = "\u{9d}" },
+    .{ .pattern = "\u{90}" },
+    .{ .pattern = "\u{9b}" },
+    .{ .pattern = "\u{9b}\u{90}" },
+    .{ .pattern = "\u{90}\x1b]" },
+    .{ .pattern = "\x1b]\u{9d}\u{9b}\x1bP" },
+    .{ .pattern = "\x1b]x\u{9c}\u{90}" },
+    .{ .pattern = "\u{9b}\u{9d}\x1b]" },
+    .{ .pattern = "\u{9b}1\u{90}\x1b]1" },
+    .{ .pattern = "\u{9b}\u{9d}\u{90}\x1b]\x1bP" },
+    .{ .pattern = "\u{9b}\u{90}\u{9d}\x1bP\x1b]\x1b[" },
+    // Each string passes the cap, and all share one terminator at the end.
+    .{ .pattern = "\x1b]x", .tail = "\x07" },
+    .{ .pattern = "\x1bPx", .tail = "\x1b\\" },
+    .{ .pattern = "\u{9d}x", .tail = "\x07" },
+    .{ .pattern = "\u{90}x", .tail = "\u{9c}" },
+};
+
+/// Fill `buffer` with whole copies of the pattern of `case`, then its tail.
+pub fn fillLinearTimeCase(buffer: []u8, case: LinearTimeCase) []const u8 {
+    const room = buffer.len - case.tail.len;
+    const copies = room - room % case.pattern.len;
+    for (buffer[0..copies], 0..) |*byte, index| byte.* = case.pattern[index % case.pattern.len];
+    @memcpy(buffer[copies..][0..case.tail.len], case.tail);
+    return buffer[0 .. copies + case.tail.len];
+}
+
+test "terminal text: isPlain holds only for text that the filter shows as it is" {
+    var buffer: [16]u8 = undefined;
+    var text: [3]u8 = undefined;
+    for (0..256) |first| for (0..256) |second| {
+        text = .{ @intCast(first), @intCast(second), 'a' };
+        for ([_][]const u8{ text[0..1], text[0..2], text[0..3] }) |t| {
+            if (isPlain(t)) try testing.expectEqualStrings(t, try filtered(&buffer, t));
+        }
+    };
+    const bytes = [_]u8{ 0x00, 0x07, 0x09, 0x0a, 0x0d, 0x1b, 0x20, 0x5c, 0x7f, 0x80, 0x81, 0x85, 0x9b, 0x9c, 0x9f, 0xa6, 0xa9, 0xaa, 0xae, 0xaf, 0xbf, 0xc0, 0xc2, 0xc3, 0xe2, 0xed, 0xef, 0xf0, 0xf4, 0xff, 'a' };
+    for (bytes) |a| for (bytes) |b| for (bytes) |c| for (bytes) |d| {
+        const t = [_]u8{ a, b, c, d };
+        if (isPlain(&t)) try testing.expectEqualStrings(&t, try filtered(&buffer, &t));
+    };
 }

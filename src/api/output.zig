@@ -6,14 +6,14 @@ const std = @import("std");
 const bbr = @import("bbr");
 
 /// Format a one-line field, such as a title, a branch name, or a path, for
-/// `{f}`. It deletes what `bbr.terminal_text.Text` deletes, and LF too.
+/// `{f}`. It deletes what `bbr.terminal_text.Filter` hides, and LF too.
 pub fn line(text: []const u8) std.fmt.Alt([]const u8, bbr.terminal_text.writeLine) {
     return .{ .data = text };
 }
 
 /// Format a block, such as a Comment body or a PullRequest description, for
-/// `{f}`. It keeps LF and deletes what `bbr.terminal_text.Text`
-/// deletes.
+/// `{f}`. It keeps LF and deletes what `bbr.terminal_text.Filter`
+/// hides.
 pub fn block(text: []const u8) std.fmt.Alt([]const u8, bbr.terminal_text.writeBlock) {
     return .{ .data = text };
 }

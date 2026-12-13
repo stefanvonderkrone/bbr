@@ -50,7 +50,7 @@ These inputs come from the CodeRabbit rounds of pull requests 77 and 78. No cont
 
 - `bbr api`: `writeLine`, `writeBlock`, `writeFirstLine`, and `writeJoinedLines` print the code points of `Filter`. They delete a byte outside valid UTF-8, as before.
 - TUI: `src/tui/terminal_text.zig` reads `Filter` through `Runs`, which joins the shown code points into runs of source bytes. `sanitize`, `width`, and `Canvas.print` read only `Runs`. `hiddenLen` and its byte rules are gone. ADR 0019 now names `Filter`.
-- `isPlain` moved to the core module. Both paths use it as the fast-path check.
+- `isPlain` moved to the core module. The TUI uses it as the fast-path check, and a test checks it against `Filter` for every string of one or two bytes and for 4-byte strings of a set of edge bytes. The `bbr api` writers do not use it.
 
 ### Behavior changes
 
@@ -63,9 +63,9 @@ These inputs come from the CodeRabbit rounds of pull requests 77 and 78. No cont
 
 ### Linear time
 
-Each pass keeps its last terminator scan for each kind of string: OSC, which BEL also ends, and the other strings. Every introducer before the found terminator shares it, and when a scan finds none, no later introducer of that pass finds one. So the scans of one pass do not overlap. Without the cache, each unterminated introducer scans to the end of the text, as hunk's lazy match does.
+Each pass keeps its last terminator scan for each kind of string: OSC, which BEL also ends, and the other strings. Every introducer before the found terminator shares it, and when a scan finds none, no later introducer of that pass finds one. So the scans of one pass do not overlap. A lookahead that fails drops the scans it made, so a later pass can repeat each scan once. Without the cache, each unterminated introducer scans to the end of the text, as hunk's lazy match does.
 
-The tests count the code points that the decoder reads, in the thread-local `terminal_text.decoded`. The tests `terminal text: the filter reads 1 MiB of unterminated introducers in linear time` and `terminal text: sanitize and width read 1 MiB of unterminated introducers in linear time` fill 1 MiB with 12 patterns, such as `ESC ]`, `U+009D`, `U+009B U+0090`, and `ESC ] U+009D U+009B ESC P`. Each run must read at most 8 code points per byte. The measured ratio of code points to bytes did not change from 64 KiB to 1 MiB, and the highest was 5.25 per byte.
+The tests count the code points that the decoder reads, in the thread-local `terminal_text.decoded`. The tests `terminal text: the filter reads 1 MiB of unterminated introducers in linear time` and `terminal text: sanitize and width read 1 MiB of unterminated introducers in linear time` fill 1 MiB with 18 cases, such as `ESC ]`, `U+009D`, `U+009B U+0090`, and `ESC ] U+009D U+009B ESC P`. In four cases, each string passes the cap and all strings share one terminator at the end. Each run must read at most 16 code points per byte. The measured ratio of code points to bytes did not change from 64 KiB to 1 MiB, and the highest was 10.42 per byte, for `U+009B U+0090 U+009D ESC P ESC ] ESC [`.
 
 ### Tests
 
@@ -99,12 +99,13 @@ Two mutations showed that the check sees a change: when C1 OSC did not end at BE
 
 ### Guard mutations
 
-`tools/check_guard_mutations.py` has two new entries. `control-bytes-line-filter` moved to the new `writeLine`.
+`tools/check_guard_mutations.py` has three new entries. `control-bytes-line-filter` moved to the new `writeLine`.
 
 - `control-bytes-string-cap`: the cap compares with `maxInt(usize)`.
 - `control-bytes-bel-ends-only-osc`: C1 DCS, SOS, PM, and APC end at BEL.
+- `control-bytes-terminator-cache`: the cache never gives a found terminator again, so strings that share one terminator cost quadratic time.
 
-`python3 tools/check_guard_mutations.py --only ID --jobs 1` reports `caught` for all five `control-bytes-*` entries.
+`python3 tools/check_guard_mutations.py --only ID --jobs 1` reports `caught` for all six `control-bytes-*` entries.
 
 ### Performance
 
@@ -124,3 +125,14 @@ Plain text takes the `isPlain` vector scan on both sides, so paint and plain `sa
 - `zig build test` passes.
 - `zig fmt --check src build.zig tests` passes.
 - `python3 tools/check_agent_docs.py` passes.
+
+### Review
+
+OCR round 1 found no control byte that reaches the terminal. These findings were fixed:
+
+- The linear-time tests did not cover strings that share one far terminator. Four cases and the guard `control-bytes-terminator-cache` cover them now.
+- A failed lookahead can repeat a scan, so the budget of 8 code points per byte had little margin. Two more patterns run, and the budget is 16.
+- No test compared `isPlain` with `Filter` on arbitrary input. A new test does.
+- Doc comments in `src/api/output.zig`, ADR 0019, and this ticket named old types or claimed too much.
+
+Declined: a scan that finds no terminator reads to the end of the text, while `main` stopped after 4096 bytes. The cost stays linear in the text, and only the short strings that Canvas paints raw see it. A bounded scan needs a resumable frontier in each cache.

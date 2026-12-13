@@ -470,16 +470,23 @@ test "terminal text: sanitize and width read 1 MiB of unterminated introducers i
     const size = 1 << 20;
     const text = try testing.allocator.alloc(u8, size);
     defer testing.allocator.free(text);
-    for (rule.linear_time_patterns) |pattern| {
-        const whole = rule.fillPattern(text, pattern);
-        errdefer std.debug.print("pattern {any} decoded {d}\n", .{ pattern, rule.decoded });
+    for (rule.linear_time_cases) |case| {
+        const whole = rule.fillLinearTimeCase(text, case);
+        errdefer std.debug.print("case {any} decoded {d}\n", .{ case, rule.decoded });
+        const budget = rule.linear_time_budget * whole.len;
+        // The Runs that sanitize and width read stop early here, so a
+        // quadratic filter fails fast instead of running for minutes.
+        rule.decoded = 0;
+        var runs: Runs = .init(whole);
+        while (runs.next()) |_| if (rule.decoded > budget) break;
+        try testing.expect(rule.decoded <= budget);
         rule.decoded = 0;
         const sanitized = try sanitize(testing.allocator, whole);
         sanitized.deinit(testing.allocator);
-        try testing.expect(rule.decoded <= 8 * whole.len);
+        try testing.expect(rule.decoded <= budget);
         rule.decoded = 0;
         _ = width(whole);
-        try testing.expect(rule.decoded <= 8 * whole.len);
+        try testing.expect(rule.decoded <= budget);
     }
 }
 
