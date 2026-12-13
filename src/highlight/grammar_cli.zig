@@ -281,7 +281,7 @@ fn writeStatus(allocator: std.mem.Allocator, io: std.Io, env: *const std.process
     defer arena.deinit();
     var libraries = try library_delivery.init(allocator, arena.allocator(), io, env, diagnostic);
     defer libraries.deinit();
-    const store_status = libraries.storeStatus();
+    const store_status = try libraries.storeStatus();
     const tries_memory = store_status != .usable and @import("grammar_libraries.zig").native().openMemory != null;
     try writer.print("store\t{s}\t{s}{s}\n", .{ libraries.storeFolder() orelse "-", store_status.label(), if (tries_memory) ", tries memory" else "" });
     try writer.print("temp store\t{s}\t{f}\n", .{ libraries.tempStoreFolder(), try libraries.tempStoreStatus() });

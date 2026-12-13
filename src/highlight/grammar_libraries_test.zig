@@ -391,10 +391,11 @@ fn makeTempBase(gpa: std.mem.Allocator) ![:0]u8 {
 }
 
 /// Replaces the file with a rename. A write in place would change the pages of a loaded
-/// GrammarLibrary, and glibc reads them in each later `dlopen`.
+/// GrammarLibrary, and glibc reads them in each later `dlopen`. New folders get mode 0700, as
+/// the store folders need.
 fn writePath(path: []const u8, bytes: []const u8) !void {
     const cwd = std.Io.Dir.cwd();
-    if (std.fs.path.dirname(path)) |parent| try cwd.createDirPath(testing.io, parent);
+    if (std.fs.path.dirname(path)) |parent| (try cwd.createDirPathOpen(testing.io, parent, .{ .permissions = .fromMode(0o700) })).close(testing.io);
     const next = try std.fmt.allocPrint(testing.allocator, "{s}.next", .{path});
     defer testing.allocator.free(next);
     try cwd.writeFile(testing.io, .{ .sub_path = next, .data = bytes });
@@ -490,6 +491,52 @@ test "M33 loader an empty store gets the file with mode 0600 in folders with mod
     try testing.expectEqualStrings(h.storeFile(.javascript), h.counting.files.items[0].path);
     try h.expectAllPinned();
     try testing.expectEqual(1, try entryCount(h.store));
+}
+
+/// Makes `<cache home>/bbr/grammar-libraries` with mode 0700.
+fn makeStoreParent(h: *Harness) ![]const u8 {
+    const parent = std.fs.path.dirname(h.store).?;
+    try std.Io.Dir.cwd().createDirPath(testing.io, parent);
+    try setMode(parent, 0o700);
+    return parent;
+}
+
+test "M33 loader a store folder open to other users gives store_io and gets no file" {
+    const h = try Harness.create(.{ .memory = .none });
+    defer h.destroy();
+    _ = try makeStoreParent(h);
+    try std.Io.Dir.cwd().createDir(testing.io, h.store, .default_dir);
+    try setMode(h.store, 0o755);
+    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try testing.expectEqual(0, try entryCount(h.store));
+    try testing.expectEqual(0o755, try mode(h.store));
+    try testing.expectEqual(StoreStatus.foreign, try h.libraries.storeStatus());
+}
+
+test "M33 loader a store folder that is a symlink gives store_io and its target gets no file" {
+    const h = try Harness.create(.{ .memory = .none });
+    defer h.destroy();
+    _ = try makeStoreParent(h);
+    const target = h.path(&.{ h.root, "link-target" });
+    try std.Io.Dir.cwd().createDir(testing.io, target, .fromMode(0o700));
+    try std.Io.Dir.cwd().symLink(testing.io, target, h.store, .{ .is_directory = true });
+    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try testing.expectEqual(0, try entryCount(target));
+    try testing.expectEqual(StoreStatus.foreign, try h.libraries.storeStatus());
+}
+
+test "M33 loader a store folder of another owner gives store_io and gets no file" {
+    const h = try Harness.create(.{ .memory = .none, .euid = std.c.geteuid() +% 1 });
+    defer h.destroy();
+    _ = try makeStoreParent(h);
+    try std.Io.Dir.cwd().createDir(testing.io, h.store, .fromMode(0o700));
+    const failure = switch (h.libraries.wait(.javascript)) {
+        .failed => |failure| failure,
+        else => return error.TestUnexpectedResult,
+    };
+    try testing.expectEqual(.store_io, failure.store);
+    try testing.expectEqual(0, try entryCount(h.store));
+    try testing.expectEqual(StoreStatus.foreign, try h.libraries.storeStatus());
 }
 
 test "M33 loader a damaged store file is replaced and never opened" {
@@ -696,7 +743,12 @@ const Gate = struct {
         self.entered.store(true, .release);
         for (0..10_000) |_| {
             if (self.released.load(.acquire)) return;
-            testing.io.sleep(.fromMilliseconds(1), .awake) catch {};
+            testing.io.sleep(.fromMilliseconds(1), .awake) catch |err| switch (err) {
+                error.Canceled => {
+                    testing.io.recancel();
+                    return;
+                },
+            };
         }
         std.debug.panic("the gate was never released", .{});
     }
@@ -1066,7 +1118,7 @@ test "M33 loader status reports not unpacked, unpacked, damaged, package damaged
 test "M33 loader status reports temp unpacked and temp damaged with the temp store path" {
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
-    try testing.expectEqual(StoreStatus.forbids_exec, h.libraries.storeStatus());
+    try testing.expectEqual(StoreStatus.forbids_exec, try h.libraries.storeStatus());
     try testing.expectEqual(TempStoreStatus.not_made, try h.libraries.tempStoreStatus());
     try expectFileStatus(h, .{ .store = .not_unpacked }, h.tempFile(.javascript));
     try testing.expectEqual(0, try entryCount(h.temp_root));
@@ -1080,14 +1132,14 @@ test "M33 loader status reports temp unpacked and temp damaged with the temp sto
 test "M33 loader status reports the store line" {
     const usable = try Harness.create(.{});
     defer usable.destroy();
-    try testing.expectEqual(StoreStatus.usable, usable.libraries.storeStatus());
+    try testing.expectEqual(StoreStatus.usable, try usable.libraries.storeStatus());
     try testing.expect(!exists(usable.store));
     const no_cache_home = try Harness.create(.{ .store = false });
     defer no_cache_home.destroy();
-    try testing.expectEqual(StoreStatus.no_cache_home, no_cache_home.libraries.storeStatus());
+    try testing.expectEqual(StoreStatus.no_cache_home, try no_cache_home.libraries.storeStatus());
     const noexec = try Harness.create(.{ .store_noexec = true });
     defer noexec.destroy();
-    try testing.expectEqual(StoreStatus.forbids_exec, noexec.libraries.storeStatus());
+    try testing.expectEqual(StoreStatus.forbids_exec, try noexec.libraries.storeStatus());
     try testing.expectEqualStrings("forbids executable files", StoreStatus.forbids_exec.label());
 }
 
@@ -1106,7 +1158,7 @@ test "M33 loader status lines use the words of the SPEC" {
         var buffer: [64]u8 = undefined;
         try testing.expectEqualStrings(expected, try std.fmt.bufPrint(&buffer, "{f}", .{status}));
     }
-    for ([_]StoreStatus{ .usable, .no_cache_home, .forbids_exec }, [_][]const u8{ "usable", "no cache home", "forbids executable files" }) |status, expected| try testing.expectEqualStrings(expected, status.label());
+    for (std.meta.tags(StoreStatus), [_][]const u8{ "usable", "no cache home", "forbids executable files", "belongs to another user or is open to other users" }) |status, expected| try testing.expectEqualStrings(expected, status.label());
     for (std.meta.tags(StoreFile), [_][]const u8{ "unpacked", "temp unpacked", "not unpacked", "damaged", "temp damaged" }) |file, expected| try testing.expectEqualStrings(expected, file.label());
 }
 

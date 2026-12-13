@@ -118,12 +118,15 @@ pub const StoreStatus = enum {
     usable,
     no_cache_home,
     forbids_exec,
+    /// `grammar-libraries` or `<target_name>` fails the owner check of the temp store folders.
+    foreign,
 
     pub fn label(self: StoreStatus) []const u8 {
         return switch (self) {
             .usable => "usable",
             .no_cache_home => "no cache home",
             .forbids_exec => "forbids executable files",
+            .foreign => "belongs to another user or is open to other users",
         };
     }
 };
@@ -299,10 +302,18 @@ pub const GrammarLibraries = struct {
         }
     }
 
-    /// Reads, never makes a folder.
-    pub fn storeStatus(self: *const GrammarLibraries) StoreStatus {
+    /// Runs the owner check, never makes a folder.
+    pub fn storeStatus(self: *const GrammarLibraries) std.Io.Cancelable!StoreStatus {
         const path = self.loader.folders.store orelse return .no_cache_home;
-        return if (self.loader.forbidsExec(path)) .forbids_exec else .usable;
+        if (self.loader.forbidsExec(path)) return .forbids_exec;
+        return switch (try openStore(&self.loader, path, .inspect)) {
+            .open => |open| {
+                open.dir.close(self.loader.io);
+                return .usable;
+            },
+            .foreign => .foreign,
+            .not_made, .forbids_exec, .failed => .usable,
+        };
     }
 
     /// Runs the owner check, never makes a folder. A temp root that cannot be opened reports `not_made`.
@@ -324,8 +335,14 @@ pub const GrammarLibraries = struct {
     pub fn fileStatus(self: *const GrammarLibraries, gpa: std.mem.Allocator, grammar: BuiltInGrammar) error{ OutOfMemory, Canceled }!FileStatus {
         const loader = &self.loader;
         const entry = loader.table.getPtrConst(grammar);
-        const package = try inspectFolder(loader.io, self.diagnostic, loader.folders.package, entry, true);
-        const store = try inspectFolder(loader.io, self.diagnostic, loader.folders.store, entry, false);
+        const package = try inspectPackage(loader.io, self.diagnostic, loader.folders.package, entry);
+        const store: FileCheck = if (loader.folders.store) |path| switch (try openStore(loader, path, .inspect)) {
+            .open => |open| store: {
+                defer open.dir.close(loader.io);
+                break :store checkFile(loader.io, .{ .dir = open.dir, .path = path }, entry) catch |err| try unreadable(self.diagnostic, err);
+            },
+            .not_made, .forbids_exec, .foreign, .failed => .missing,
+        } else .missing;
         var temp_buffer: [std.fs.max_path_bytes]u8 = undefined;
         var temp_folder: ?[]const u8 = null;
         const temp: FileCheck = switch (try openTempStore(loader, .inspect, &temp_buffer)) {
@@ -354,7 +371,7 @@ pub const GrammarLibraries = struct {
         const folder: ?[]const u8 = if (file_state == .package) loader.folders.package else switch (store_file) {
             .unpacked, .damaged => loader.folders.store,
             .temp_unpacked, .temp_damaged => temp_folder,
-            .not_unpacked => if (self.storeStatus() == .usable)
+            .not_unpacked => if (try self.storeStatus() == .usable)
                 loader.folders.store
             else if (loader.os.openMemory != null)
                 null
@@ -385,13 +402,13 @@ fn phrase(reason: FailureReason) []const u8 {
     };
 }
 
-fn inspectFolder(io: std.Io, diagnostic: diagnostics.Handle, path: ?[]const u8, entry: *const Entry, follow_symlinks: bool) std.Io.Cancelable!FileCheck {
+fn inspectPackage(io: std.Io, diagnostic: diagnostics.Handle, path: ?[]const u8, entry: *const Entry) std.Io.Cancelable!FileCheck {
     var dir = std.Io.Dir.cwd().openDir(io, path orelse return .missing, .{}) catch |err| switch (err) {
         error.FileNotFound => return .missing,
         else => |e| return unreadable(diagnostic, e),
     };
     defer dir.close(io);
-    return checkFile(io, .{ .dir = dir, .path = path.?, .follow_symlinks = follow_symlinks }, entry) catch |err| unreadable(diagnostic, err);
+    return checkFile(io, .{ .dir = dir, .path = path.?, .follow_symlinks = true }, entry) catch |err| unreadable(diagnostic, err);
 }
 
 /// A folder or a file that status cannot read holds no usable file.
@@ -610,12 +627,16 @@ const Run = struct {
         const io = run.loader.io;
         const path = run.loader.folders.store orelse return run.note(.no_store, .open, error.NoCacheHome, @src());
         if (run.loader.forbidsExec(path)) return run.note(.store_noexec, .open, error.StoreForbidsExec, @src());
-        var dir = std.Io.Dir.cwd().createDirPathOpen(io, path, .{
-            .permissions = .fromMode(0o700),
-            .open_options = .{ .iterate = true },
-        }) catch |err| return run.fail(.store_io, .write, err, @src());
-        defer dir.close(io);
-        return run.fromFolder(.{ .dir = dir, .path = path });
+        switch (try openStore(run.loader, path, .create)) {
+            .open => |open| {
+                defer open.dir.close(io);
+                return run.fromFolder(.{ .dir = open.dir, .path = path });
+            },
+            .foreign => return run.note(.store_io, .open, error.StoreForeign, @src()),
+            .forbids_exec => return run.note(.store_noexec, .open, error.StoreForbidsExec, @src()),
+            .not_made => return run.note(.store_io, .open, error.FileNotFound, @src()),
+            .failed => |err| return run.note(.store_io, .write, err, @src()),
+        }
     }
 
     fn fromMemory(run: Run) ?Step {
@@ -821,7 +842,7 @@ fn isFileOf(entry: *const Entry, name: []const u8) bool {
     return std.mem.eql(u8, rest[16..], std.fs.path.extension(entry.file_name));
 }
 
-const TempStore = union(enum) {
+const Opened = union(enum) {
     open: struct { dir: std.Io.Dir, path: []const u8 },
     not_made,
     forbids_exec,
@@ -832,16 +853,16 @@ const TempStore = union(enum) {
 /// The six steps of the M33 SPEC section "Temp store", and the rule of the root for each folder
 /// above the real root. `inspect` makes no folder.
 /// Nothing reads or changes a folder that fails the check.
-fn openTempStore(loader: *const Loader, purpose: enum { create, inspect }, path_buffer: []u8) std.Io.Cancelable!TempStore {
+fn openTempStore(loader: *const Loader, purpose: enum { create, inspect }, path_buffer: []u8) std.Io.Cancelable!Opened {
     const io = loader.io;
-    var root = std.Io.Dir.cwd().openDir(io, loader.folders.temp_root, .{}) catch |err| return failedTempStore(err);
+    var root = std.Io.Dir.cwd().openDir(io, loader.folders.temp_root, .{}) catch |err| return failedOpen(err);
     defer root.close(io);
-    const root_owner = os.owner(root.handle) catch |err| return failedTempStore(err);
+    const root_owner = os.owner(root.handle) catch |err| return failedOpen(err);
     if (othersCanRename(root_owner, loader.os.euid)) return .{ .foreign = .root_open };
     var root_buffer: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = root.realPath(io, &root_buffer) catch |err| return failedTempStore(err);
+    const root_len = root.realPath(io, &root_buffer) catch |err| return failedOpen(err);
     const real_root = root_buffer[0..root_len];
-    if (ancestorsLetOthersRename(real_root, loader.os.euid) catch |err| return failedTempStore(err)) return .{ .foreign = .root_open };
+    if (ancestorsLetOthersRename(real_root, loader.os.euid) catch |err| return failedOpen(err)) return .{ .foreign = .root_open };
     var name_buffer: [64]u8 = undefined;
     const user = std.fmt.bufPrint(&name_buffer, user_folder, .{loader.os.euid}) catch |err| switch (err) {
         error.NoSpaceLeft => unreachable,
@@ -857,8 +878,8 @@ fn openTempStore(loader: *const Loader, purpose: enum { create, inspect }, path_
         .open => |open| open.dir,
         else => return target_store,
     };
-    const path = std.fmt.bufPrint(path_buffer, "{s}/{s}/{s}", .{ real_root, user, loader.folders.target_name }) catch |err| return closeTempStore(io, target_dir, .{ .failed = err });
-    if (loader.forbidsExec(path)) return closeTempStore(io, target_dir, .forbids_exec);
+    const path = std.fmt.bufPrint(path_buffer, "{s}/{s}/{s}", .{ real_root, user, loader.folders.target_name }) catch |err| return closeOpened(io, target_dir, .{ .failed = err });
+    if (loader.forbidsExec(path)) return closeOpened(io, target_dir, .forbids_exec);
     return .{ .open = .{ .dir = target_dir, .path = path } };
 }
 
@@ -881,37 +902,59 @@ fn ancestorsLetOthersRename(real_root: []const u8, euid: std.posix.uid_t) !bool 
     return false;
 }
 
+/// Opens the store. `grammar-libraries` and `<target_name>` belong to this feature and get the
+/// rule of the temp store folders. `<cache home>/bbr` is shared with other features.
+fn openStore(loader: *const Loader, path: []const u8, purpose: enum { create, inspect }) std.Io.Cancelable!Opened {
+    const io = loader.io;
+    const owned = std.fs.path.dirname(path) orelse return .{ .failed = error.BadPathName };
+    const shared = std.fs.path.dirname(owned) orelse return .{ .failed = error.BadPathName };
+    var shared_dir = switch (purpose) {
+        .create => std.Io.Dir.cwd().createDirPathOpen(io, shared, .{ .permissions = .fromMode(0o700) }) catch |err| return failedOpen(err),
+        .inspect => std.Io.Dir.cwd().openDir(io, shared, .{}) catch |err| switch (err) {
+            error.FileNotFound => return .not_made,
+            else => |e| return failedOpen(e),
+        },
+    };
+    defer shared_dir.close(io);
+    const owned_dir = switch (try openPrivate(loader, shared_dir, std.fs.path.basename(owned), purpose == .create)) {
+        .open => |open| open.dir,
+        else => |other| return other,
+    };
+    defer owned_dir.close(io);
+    return openPrivate(loader, owned_dir, std.fs.path.basename(path), purpose == .create);
+}
+
 /// Opens `name` in `parent` as a folder that belongs to the user and gives no access to others.
-fn openPrivate(loader: *const Loader, parent: std.Io.Dir, name: []const u8, create: bool) std.Io.Cancelable!TempStore {
+fn openPrivate(loader: *const Loader, parent: std.Io.Dir, name: []const u8, create: bool) std.Io.Cancelable!Opened {
     const io = loader.io;
     if (create) parent.createDir(io, name, .fromMode(0o700)) catch |err| switch (err) {
         error.PathAlreadyExists => {},
-        else => |e| return failedTempStore(e),
+        else => |e| return failedOpen(e),
     };
     const dir = parent.openDir(io, name, .{ .follow_symlinks = false, .iterate = true }) catch |err| switch (err) {
         error.SymLinkLoop => return .{ .foreign = .symlink },
         // macOS gives ENOTDIR, not ELOOP, for O_NOFOLLOW | O_DIRECTORY on a symlink.
         error.NotDir => {
-            const stat = parent.statFile(io, name, .{ .follow_symlinks = false }) catch |e| return failedTempStore(e);
-            return if (stat.kind == .sym_link) .{ .foreign = .symlink } else failedTempStore(err);
+            const stat = parent.statFile(io, name, .{ .follow_symlinks = false }) catch |e| return failedOpen(e);
+            return if (stat.kind == .sym_link) .{ .foreign = .symlink } else failedOpen(err);
         },
-        error.FileNotFound => return if (create) failedTempStore(err) else .not_made,
-        else => |e| return failedTempStore(e),
+        error.FileNotFound => return if (create) failedOpen(err) else .not_made,
+        else => |e| return failedOpen(e),
     };
-    const found = os.owner(dir.handle) catch |err| return closeTempStore(io, dir, .{ .failed = err });
-    if (found.uid != loader.os.euid) return closeTempStore(io, dir, .{ .foreign = .{ .owner = found.uid } });
-    if (found.mode & 0o077 != 0) return closeTempStore(io, dir, .{ .foreign = .open });
+    const found = os.owner(dir.handle) catch |err| return closeOpened(io, dir, .{ .failed = err });
+    if (found.uid != loader.os.euid) return closeOpened(io, dir, .{ .foreign = .{ .owner = found.uid } });
+    if (found.mode & 0o077 != 0) return closeOpened(io, dir, .{ .foreign = .open });
     return .{ .open = .{ .dir = dir, .path = "" } };
 }
 
-fn failedTempStore(err: anyerror) std.Io.Cancelable!TempStore {
+fn failedOpen(err: anyerror) std.Io.Cancelable!Opened {
     return switch (err) {
         error.Canceled => error.Canceled,
         else => .{ .failed = err },
     };
 }
 
-fn closeTempStore(io: std.Io, dir: std.Io.Dir, result: TempStore) TempStore {
+fn closeOpened(io: std.Io, dir: std.Io.Dir, result: Opened) Opened {
     dir.close(io);
     return result;
 }
