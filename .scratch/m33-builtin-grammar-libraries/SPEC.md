@@ -234,6 +234,10 @@ The build:
 - The host tool `tools/xz_pack.zig` links the library through `@cImport` of `lzma.h`.
   It calls `lzma_lzma_preset(&options, 9 | LZMA_PRESET_EXTREME)`, sets `options.dict_size = 16 << 20`, and calls `lzma_stream_encoder` with one LZMA2 filter and `LZMA_CHECK_NONE`.
   It runs `lzma_code` with `LZMA_FINISH` until `LZMA_STREAM_END`, and it fails on every other status.
+- The tool takes `<input> <output>` and an optional third argument, the expected SHA-256 of the output in hex.
+  With the third argument, the tool writes the stream, computes its SHA-256, and fails when the value differs.
+  The failure message names the input, the actual value, and the expected value.
+  The step `test-grammar-libraries` passes `xz_pack_fixture_sha256` of `build.zig` as the third argument for the fixture. The runs for the GrammarLibraries pass no third argument, because the pack tool checks their pins.
 - The build runs the tool once per GrammarLibrary with `addRunArtifact`, the library as a file argument, and an output file argument for the stream.
   So the Zig build cache keeps each stream, and the build runs the tool only for a library that changed.
   The tool reads no environment variable.
