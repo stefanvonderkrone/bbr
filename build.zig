@@ -512,6 +512,24 @@ pub fn build(b: *std.Build) void {
     fixture_mod.addCSourceFile(.{ .file = b.path("vendors/tree-sitter/javascript/src/scanner.c"), .flags = &.{"-std=c11"} });
     const grammar_fixture = b.addLibrary(.{ .name = "bbr-user-grammar-fixture", .linkage = .dynamic, .root_module = fixture_mod });
 
+    // Only this test artifact gets the fixture path, so the bbr executable never depends on the fixture library.
+    const loader_fixture = b.addOptions();
+    loader_fixture.addOptionPath("library", grammar_fixture.getEmittedBin());
+    const loader_mod = b.createModule(.{
+        .root_source_file = b.path("src/highlight/grammar_libraries.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "bbr", .module = mod }},
+    });
+    loader_mod.addOptions("grammar_library_fixture", loader_fixture);
+    addTreeSitter(b, loader_mod, .linked);
+    addRe2(b, loader_mod, target, macos_sdk);
+    const loader_tests = b.addTest(.{ .name = "grammar-library-loader-tests", .root_module = loader_mod });
+    const run_loader_tests = b.addRunArtifact(loader_tests);
+    b.step("test-grammar-library-loader", "Run the GrammarLibrary loader tests with the fixture GrammarLibrary").dependOn(&run_loader_tests.step);
+    test_step.dependOn(&run_loader_tests.step);
+
     const lifecycle_mod = b.createModule(.{
         .root_source_file = b.path("tests/grammar_cli_integration.zig"),
         .target = target,
