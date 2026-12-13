@@ -66,12 +66,16 @@ Code layout moves these numbers. Adding the throwaway benchmark to the branch bi
 
 ## Known limits
 
-- A Markdown delimiter inside a Hidden Run payload, such as `*` or `[` in an OSC title, can still split the run into two ReviewCard Segments. The tail of the run then shows as text. No control byte reaches the terminal. Prose word breaks no longer split a run, and a run takes no cell in a ReviewCard.
+- Inline Markdown skips a Hidden Run that starts at its scan position, so a `[`, `]`, `*`, or `_` inside the run starts no link or emphasis. A `[` before the run can still find a `]` inside an OSC payload as its label end. The tail of that run then shows as text. No control byte reaches the terminal.
 - In prose, Hidden Runs that stand alone as words between spaces stay separate Segments. A full row can then hold many zero-cell Segments, and Buffer Search costs the number of ranges times the number of Segments on that row. Code lines and runs inside one word do not have this cost.
 - A collapsed ReviewCard and the Review Search Preview project the whole Comment body before they cut it to the shown rows. This was so before this branch, and this branch does not change it.
 - U+200E, U+200F, and U+061C are not hidden. The operator rule names only the bidi embedding, override, and isolate controls.
 
 ## PR review fixes
+
+- A Hidden Run at the end of a full row kept the row open at the end of its token, so a paragraph join could not take its LF. The row now closes at the token end. In code, a hidden tail reaches up to the line break, so the LF closes the row.
+- `src/tui/hidden_run.zig` holds the Hidden Run parser without paint code. Inline Markdown parsing uses it, so a CSI `[` no longer opens a link label.
+- A property test projects 400 random bodies with CSI, OSC, and bidi runs at word starts, word ends, row ends, and before LF, at widths 1 to 8, with a fixed seed. It checks that the row count and the widest row equal those of the same text without the runs, that no byte belongs to two rows, that a visible byte belongs to as many rows as in the plain text, that a run between two covered bytes is covered, and that each prose LF belongs to exactly one row. Code rows end before their LF on `main` too, so the test checks code LFs only against the plain text.
 
 - `addToken` kept trailing Hidden Runs on a full row by measuring the whole rest of the token after every unit. That cost quadratic time. It now scans only on a full row, stops at the first visible unit, and remembers a hidden tail once it finds one. Measurement calls for one 32 KiB fenced code line at width 40, counted with a test adapter:
 
