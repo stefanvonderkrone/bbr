@@ -108,5 +108,8 @@ def verify(phase):
 
 
 if __name__ == "__main__":
+    if os.geteuid() == 0:
+        print("SKIP diagnostic logging: root writes into a folder with mode 0500")
+        raise SystemExit(0)
     for phase in ("palette", "config", "unavailable"):
         verify(phase)

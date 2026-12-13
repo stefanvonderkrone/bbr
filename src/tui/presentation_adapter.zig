@@ -451,6 +451,8 @@ test "diagnostics Picker and recovery preserve distinct original adapter errors"
 }
 
 test "diagnostics External Edit captures a private parent it cannot make before generic failure" {
+    // Root writes into a folder with mode 0500.
+    if (std.c.geteuid() == 0) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDir(testing.io, "read-only", .fromMode(0o500));

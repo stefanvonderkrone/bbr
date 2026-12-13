@@ -387,6 +387,7 @@ fn makeTempBase(gpa: std.mem.Allocator) ![:0]u8 {
     var buffer: [64]u8 = undefined;
     const path = try std.fmt.bufPrint(&buffer, "/tmp/bbr-grammar-test-{x}", .{&random});
     try std.Io.Dir.cwd().createDir(testing.io, path, .default_dir);
+    errdefer std.Io.Dir.cwd().deleteTree(testing.io, path) catch |err| panicOn(err);
     return std.Io.Dir.cwd().realPathFileAlloc(testing.io, path, gpa);
 }
 
@@ -963,6 +964,7 @@ test "M33 loader a temp store folder of another owner gives temp_store_foreign w
     const euid: std.posix.uid_t = 2_000_000_000 + std.mem.readInt(u32, &random, .little) % 100_000_000;
     var buffer: [64]u8 = undefined;
     const folder = try std.fmt.bufPrint(&buffer, "/tmp/bbr-grammar-libraries-{d}", .{euid});
+    try std.Io.Dir.cwd().deleteTree(testing.io, folder);
     try std.Io.Dir.cwd().createDir(testing.io, folder, .fromMode(0o700));
     defer std.Io.Dir.cwd().deleteTree(testing.io, folder) catch {};
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false, .euid = euid, .temp_root = "/tmp" });
