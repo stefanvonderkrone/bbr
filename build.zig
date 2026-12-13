@@ -4,6 +4,7 @@ const tree_sitter_manifest = @import("vendors/tree-sitter/manifest.zig.zon");
 
 pub fn build(b: *std.Build) void {
     var target = b.standardTargetOptions(.{});
+    const requested_cpu = target.query.cpu_model;
     if (target.query.os_tag == null and
         target.query.os_version_min == null and
         target.result.os.tag == .macos and
@@ -72,6 +73,10 @@ pub fn build(b: *std.Build) void {
 
     const exe = b.addExecutable(.{ .name = "bbr", .root_module = exe_mod });
     b.installArtifact(exe);
+    // The release workflow runs the test step before the release build, so this also stops a release.
+    if (exe.root_module.resolved_target.?.query.isNativeCpu() and requested_cpu != .native) test_step.dependOn(&b.addFail(
+        "bbr targets the CPU of the build machine, so a release binary can fail on an older CPU of its target. Resolve the target with .cpu_model = .baseline in build.zig, or pass -Dcpu=native on purpose.",
+    ).step);
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
