@@ -534,6 +534,10 @@ test "terminal text: isPlain holds only for text that the filter shows as it is"
             if (isPlain(t)) try testing.expectEqualStrings(t, try filtered(&buffer, t));
         }
     };
+    for (0xe0..0xf0) |first| for (0x80..0xc0) |second| for (0..256) |third| {
+        const t = [_]u8{ @intCast(first), @intCast(second), @intCast(third) };
+        if (isPlain(&t)) try testing.expectEqualStrings(&t, try filtered(&buffer, &t));
+    };
     const bytes = [_]u8{ 0x00, 0x07, 0x09, 0x0a, 0x0d, 0x1b, 0x20, 0x5c, 0x7f, 0x80, 0x81, 0x85, 0x9b, 0x9c, 0x9f, 0xa6, 0xa9, 0xaa, 0xae, 0xaf, 0xbf, 0xc0, 0xc2, 0xc3, 0xe2, 0xed, 0xef, 0xf0, 0xf4, 0xff, 'a' };
     for (bytes) |a| for (bytes) |b| for (bytes) |c| for (bytes) |d| {
         const t = [_]u8{ a, b, c, d };

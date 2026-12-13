@@ -50,7 +50,7 @@ These inputs come from the CodeRabbit rounds of pull requests 77 and 78. No cont
 
 - `bbr api`: `writeLine`, `writeBlock`, `writeFirstLine`, and `writeJoinedLines` print the code points of `Filter`. They delete a byte outside valid UTF-8, as before.
 - TUI: `src/tui/terminal_text.zig` reads `Filter` through `Runs`, which joins the shown code points into runs of source bytes. `sanitize`, `width`, and `Canvas.print` read only `Runs`. `hiddenLen` and its byte rules are gone. ADR 0019 now names `Filter`.
-- `isPlain` moved to the core module. The TUI uses it as the fast-path check, and a test checks it against `Filter` for every string of one or two bytes and for 4-byte strings of a set of edge bytes. The `bbr api` writers do not use it.
+- `isPlain` moved to the core module. The TUI uses it as the fast-path check, and a test checks it against `Filter` for every string of one or two bytes, for every 3-byte string with a lead byte from 0xE0 to 0xEF, and for 4-byte strings of a set of edge bytes. The `bbr api` writers do not use it.
 
 ### Behavior changes
 
@@ -64,6 +64,8 @@ These inputs come from the CodeRabbit rounds of pull requests 77 and 78. No cont
 ### Linear time
 
 Each pass keeps its last terminator scan for each kind of string: OSC, which BEL also ends, and the other strings. Every introducer before the found terminator shares it, and when a scan finds none, no later introducer of that pass finds one. So the scans of one pass do not overlap. A lookahead that fails drops the scans it made, so a later pass can repeat each scan once. Without the cache, each unterminated introducer scans to the end of the text, as hunk's lazy match does.
+
+Decision 2 says that the cap keeps the cost linear. In the code the cap changes only what shows. A scan reads to the first terminator or to the end of the text, and the cache bounds the cost.
 
 The tests count the code points that the decoder reads, in the thread-local `terminal_text.decoded`. The tests `terminal text: the filter reads 1 MiB of unterminated introducers in linear time` and `terminal text: sanitize and width read 1 MiB of unterminated introducers in linear time` fill 1 MiB with 18 cases, such as `ESC ]`, `U+009D`, `U+009B U+0090`, and `ESC ] U+009D U+009B ESC P`. In four cases, each string passes the cap and all strings share one terminator at the end. Each run must read at most 16 code points per byte. The measured ratio of code points to bytes did not change from 64 KiB to 1 MiB, and the highest was 10.42 per byte, for `U+009B U+0090 U+009D ESC P ESC ] ESC [`.
 
@@ -141,3 +143,5 @@ OCR round 2 found no defect in the code. Two test and doc gaps were fixed:
 
 - The Markdown test now holds a 7-bit OSC inside a C1 SOS string, as the Tests table says.
 - A new test compares `Filter.next` with the passes alone, and `takePlain` with `next` byte by byte, on 20,000 random strings. ADR 0019 now says what the tests of the fast paths check.
+
+OCR round 3 found no defect in the code. The `isPlain` test did not reach the 3-byte bidi controls other than U+202E and U+2069. It now checks every 3-byte string with a lead byte from 0xE0 to 0xEF. The Linear time section now says that the cache, not the cap, bounds the cost. Declined: `sanitize` and `Runs.init` both run `isPlain` on text that is not plain. The second scan is linear and off the plain path.
