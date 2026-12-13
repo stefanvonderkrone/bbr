@@ -10,7 +10,7 @@ A reviewer runs an `embedded` build and opens a File.
 bbr finds the GrammarLibrary of its Grammar in the package folder or the store, or unpacks it into the store.
 It checks the file against the pin, loads it, and highlights with it.
 A reviewer runs `bbr grammar status` and sees the state of each BuiltInGrammar.
-Follow the SPEC sections "GrammarLibrary store", "Lookup order", "Load from memory", "Loader states", and "Highlighting result".
+Follow the SPEC sections "GrammarLibrary store", "Temp store", "Lookup order", "Load from memory", "Loader states", and "Highlighting result".
 
 - Add `GrammarLibraries` in `src/highlight/` with the `LibraryState` union, the transitions, the locking, and the lookup order of the SPEC.
   A request never blocks and never reads the disk. `wait` blocks for CLI callers.
@@ -20,9 +20,12 @@ Follow the SPEC sections "GrammarLibrary store", "Lookup order", "Load from memo
 - Start each loader task in an `std.Io.Group` that `GrammarLibraries` owns. `deinit` cancels and awaits it.
 - Add the term GrammarLibrary to the doc comments in `src/highlight/`.
 - Add `cacheHome` to `src/xdg.zig`, and add `XDG_CACHE_HOME` to `tools/check_xdg_reads.py`.
+- Add the temp root helper to `src/xdg.zig`: `$TMPDIR` when it is set, absolute, and a folder, else `/tmp`.
+  Make `src/tui/presentation_adapter.zig` use it instead of its own `TMPDIR orelse "/tmp"`, and add `TMPDIR` to `tools/check_xdg_reads.py`.
+- `GrammarLibraries` takes the store folder and the temp root as parameters. `main` resolves both. Tests pass temporary folders.
 - Find the package folder from `std.process.executableDirPath`.
 - Add `LoaderOs` and `LoaderOs.native`.
-  `forbidsExec` reads `ST_NOEXEC` from `statvfs` on Linux and `MNT_NOEXEC` from `statfs` on macOS, on the store folder or its nearest existing parent.
+  `forbidsExec` reads `ST_NOEXEC` from `statvfs` on Linux and `MNT_NOEXEC` from `statfs` on macOS. The loader asks it for the store folder or its nearest existing parent, and for the checked temp store folder.
   `openMemory` is null on macOS.
   On Linux it follows the six steps of the SPEC section "Load from memory".
   It calls `std.os.linux.memfd_create` with `MFD_CLOEXEC | MFD_EXEC`, not `std.posix.memfd_create`, which hides the errno.
@@ -33,8 +36,15 @@ Follow the SPEC sections "GrammarLibrary store", "Lookup order", "Load from memo
   Define `MFD_EXEC = 0x0010` locally, because Zig 0.16 std has no constant for it.
   Make the syscall a parameter of the Linux code, so a test can return each errno.
 - Add the test helper of the SPEC section "Delivery" that writes an xz stream of uncompressed LZMA2 chunks, so the fixture table needs no `xz` program.
-- Add `store_noexec` and `memory_denied` to `FailureReason`.
+- Add the temp store with the six steps of the SPEC section "Temp store": the root rule, `mkdirat` and `openat` with `O_NOFOLLOW`, the owner and mode check, `forbidsExec`, file work through `openat` and `renameat`, and the `dlopen` path from `F_GETPATH` or `/proc/self/fd`.
+  The folder is `bbr-grammar-libraries-<euid>`. It reuses the store code with another root.
+  `LoaderOs.euid` gives the expected owner, so a test can name another user.
+- Add `Failure` and `Foreign`, and change `LibraryState.failed` and the readiness event to carry `Failure`.
+  Expose the store folder and the temp store folder of the process for the status message.
+- Add `store_noexec`, `memory_denied`, and `temp_store_foreign` to `FailureReason`.
   Step 4 of the lookup order runs only after `no_store`, `store_noexec`, `store_io`, or `open_failed`, as the SPEC says.
+  Step 5 runs after these reasons and after `memory_denied`. On macOS it follows step 3.
+  `out_of_memory` ends the attempt at any step.
   The diagnostic log gets the reason and the error text of each step that failed.
 - One function `finishLoad(handle)` looks up `tree_sitter_<name>` with `LoaderOs.lookup`, checks for a null `TSLanguage`, and checks the ABI version against the runtime.
   The file open and the Memory load both end in it.
@@ -53,7 +63,7 @@ Follow the SPEC sections "GrammarLibrary store", "Lookup order", "Load from memo
   Then `highlightBuiltIn` and `appendLayer` set the bit of that Grammar in `awaiting`.
 - Add `GrammarSet` and `awaiting` to the core `Result`, as the SPEC defines them.
 - The capture dump and other CLI paths call `wait` before they highlight, so their output does not depend on timing.
-- Add `bbr grammar status` as the SPEC section "Commands" describes it, with the store line and the license of each parser.
+- Add `bbr grammar status` as the SPEC section "Commands" describes it, with the store line, the temp store line, and the license of each parser.
   Add the verb to `skills/bbr/VERBS.md`.
 - The TUI shows plain text for a File whose Grammar is not ready. Ticket 05 adds the Spans later.
 
@@ -70,17 +80,19 @@ Follow the SPEC sections "GrammarLibrary store", "Lookup order", "Load from memo
   - A good package file is used, and the store stays empty.
   - After an unpack, a store file of another digest for the same Grammar with a modification time 31 days old is deleted. One 29 days old stays. A file of another Grammar stays.
   - A `.partial-` file 2 hours old is deleted after an unpack. One 1 minute old stays.
-  - With `openMemory` null, no cache home and no package file give `failed(no_store)`. A `passive` request then starts nothing. An `open` request starts a new attempt.
+  - With `openMemory` null and a temp root that forbids executable mappings, no cache home and no package file give `failed(.{ .store = .no_store, .temp_store = .store_noexec })`. A `passive` request then starts nothing. An `open` request starts a new attempt.
   - A `deinit` during an unpack returns, and the store keeps no `file_name` with wrong bytes.
   - Ten concurrent requests for one Grammar start one loader task.
-  - The fallback cases of the SPEC section "Tests", with the counting `LoaderOs`.
-- The OS tests of the SPEC section "Tests" run with `LoaderOs.native`: a Memory load of the fixture library on Linux, and `forbidsExec` on `/proc` and a temporary folder.
-- On the Linux runners, the build step `test-grammar-libraries` also runs the `embedded` capture dump with `XDG_CACHE_HOME` and `HOME` unset.
-  Its output equals the `linked` capture dump, and no store folder appears.
+  - The fallback cases and the temp store cases of the SPEC section "Tests", with the counting `LoaderOs`.
+- The OS tests of the SPEC section "Tests" run with `LoaderOs.native`: a Memory load of the fixture library on Linux, `forbidsExec` on `/proc` and a temporary folder, and the owner check on a folder and a symlink.
+- On every runner, the build step `test-grammar-libraries` also runs the `embedded` capture dump with `XDG_CACHE_HOME` and `HOME` unset and `TMPDIR` set to an empty folder.
+  Its output equals the `linked` capture dump.
+  On Linux, `TMPDIR` stays empty, because the Memory load runs. On macOS, `TMPDIR` holds the temp store with 29 files.
 - A test checks that a highlight of a Grammar that is not ready returns no Spans and sets its bit in `awaiting`.
 - A test checks that a Markdown File keeps its host Spans when the Grammar of a fence is not ready.
 - A CLI test checks that `bbr grammar status` prints `not unpacked`, then `unpacked` after a load, then `damaged` after one byte changes.
+  On macOS only, with `XDG_CACHE_HOME` and `HOME` unset and `TMPDIR` set to an empty folder, it prints `temp unpacked` after a load, and the temp store line shows `usable`. On Linux the Memory load runs instead, so a loader test covers this state with the counting `LoaderOs`.
   A package file with one changed byte prints `package damaged`.
-- `tools/check_guard_mutations.py` gets an entry for the pin check before `openFile` and one for the pin check before `openMemory`. Each entry names the build step that runs the loader tests, and it fails when its check is removed. The entry for `openMemory` names the `unpack_mismatch` fallback test.
+- `tools/check_guard_mutations.py` gets an entry for the pin check before `openFile`, one for the pin check before `openMemory`, and one for the owner check of the temp store. Each entry names the build step that runs the loader tests, and it fails when its check is removed. The entry for `openMemory` names the `unpack_mismatch` fallback test. The entry for the owner check names the `.owner` test.
 - The entries `m27-lazy-reuse` and `m27-lazy-init` still match the code after this ticket and ticket 02. Update their snippets when the code moves.
 - `python3 tools/check_agent_docs.py` and `python3 tools/check_xdg_reads.py` pass.

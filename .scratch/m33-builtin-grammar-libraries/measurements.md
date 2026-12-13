@@ -1,7 +1,8 @@
 # M33 measurements
 
 This file records the measurements for the [SPEC](SPEC.md).
-The section "xz GrammarLibraries" holds the measurements for the codec that the operator chose, xz.
+The section "Pinned liblzma encoder" holds the measurements of the encoder that the build compiles.
+The section "xz GrammarLibraries" holds the measurements for the codec that the operator chose, xz, made with the `xz` program.
 The section "Embedded GrammarLibraries" holds the earlier measurements with std flate.
 The sections after it hold the measurements of the download design.
 The embed design still uses them for the raw library sizes and for the build settings.
@@ -16,6 +17,73 @@ All measurements ran on 2026-12-13.
 - Every executable and every library used `-Doptimize=ReleaseSafe`, as the release does.
 - The load average was between 3 and 12, from other agents and desktop programs.
   The size results do not depend on load. The timings do, so each timing has its run count and range.
+
+## Pinned liblzma encoder
+
+The operator asked for a pin of the compressor itself.
+A second spike built the encoder of liblzma from XZ Utils source as a Zig package and compared it with the `xz` program.
+
+### Method of the liblzma spike
+
+- Host: the same Apple M5 Pro, macOS 27.2.1, Zig 0.16.0. Source: commit `74d78b43` in a temporary detached Worktree. I removed the Worktree and committed no spike.
+- Package: the GitHub archive of the tag `v5.8.5` (peeled commit `4ff438ec456af147cd881dc2e168c7d555ef5b51`).
+  Later, `zig fetch` of the Git URL with that commit gave the hash `N-V-__8AAE-6cQAbuqGT78PlJ98XowzdBt_Bs8y9lTUQuKd9`.
+  `diff -rq <archive>/src <git package>/src` and `diff -q` of `COPYING.0BSD` printed no difference.
+- `build.zig` compiled 25 C files of `src/liblzma` as a static library for the host, `ReleaseFast`, with the macros of the SPEC section "Compression with xz".
+  A Zig host tool linked it through `@cImport` and wrote one stream per library with preset 9e, a 16 MiB dictionary, one LZMA2 filter, and no check.
+- Inputs: the 29 `macos-aarch64` and the 29 `linux-x86_64` GrammarLibraries of the xz spike.
+- References: the streams of the `xz` 5.8.4 program with `env -i` and the flags of the section "Method of the xz spike".
+- The Linux builds ran in OrbStack containers with the official Zig 0.16.0 Linux toolchains.
+- The load average was between 2 and 5 on the host during the macOS timings.
+
+The 25 files:
+
+```text
+common/common.c common/block_util.c common/filter_common.c common/index.c
+common/stream_flags_common.c common/vli_size.c common/block_encoder.c
+common/block_header_encoder.c common/filter_encoder.c common/filter_flags_encoder.c
+common/index_encoder.c common/stream_encoder.c common/stream_flags_encoder.c
+common/vli_encoder.c check/check.c check/crc32_fast.c lz/lz_encoder.c
+lz/lz_encoder_mf.c lzma/lzma_encoder_presets.c lzma/lzma_encoder.c
+lzma/lzma_encoder_optimum_fast.c lzma/lzma_encoder_optimum_normal.c
+lzma/lzma2_encoder.c lzma/fastpos_table.c rangecoder/price_table.c
+```
+
+### Equal bytes
+
+| Tool built on | Run on | `macos-aarch64` streams equal to `xz` 5.8.4 | `linux-x86_64` streams equal to `xz` 5.8.4 |
+| --- | --- | ---: | ---: |
+| macOS arm64, native | macOS arm64 | 29 of 29 | 29 of 29 |
+| Linux arm64 container, native | Linux arm64 | 29 of 29 | 29 of 29 |
+| Linux arm64 container, cross to amd64 | Linux amd64 container | 29 of 29 | 29 of 29 |
+
+- `std.compress.xz.Decompress` decoded all 58 streams to bytes equal to the libraries, with SHA-256 pins that a separate script stored before the compression.
+  A pin with one changed byte failed with `PinMismatch`.
+- A native build of the tool in the amd64 container failed in Zig's `translate-c` helper with `rosetta error: bss_size overflow`.
+  The liblzma files themselves compiled. The amd64 container runs under the x86_64 emulation of the Apple host, so this is no evidence about real x86_64 hardware.
+- An earlier configuration on macOS arm64 without `TUKLIB_FAST_UNALIGNED_ACCESS` also gave the reference bytes. It also used another encoder API, so the run shows equal bytes, but no exact speed of the macro.
+
+### Cost of the pinned encoder
+
+| Measure | Value | Runs |
+| --- | --- | ---: |
+| Cold build of the library and the tool, macOS, empty caches | 22.50 s. The tool compile took 17 s of it, the library 0.57 s. | 1 |
+| Cold build, Linux arm64 container | 28.83 s. The tool compile took 23 s of it, the library 0.24 s. | 1 |
+| Warm build, macOS | 0.21 s median, 0.21 to 0.21 s | 5 |
+| Warm build, Linux arm64 container | 0.054 s median, 0.053 to 0.059 s | 5 |
+| 29 `macos-aarch64` libraries one after another, tool | 9.74 s median, 9.65 to 9.78 s | 5 |
+| The same, `xz` 5.8.4 program | 10.12 s median, 10.09 to 10.18 s | 5 |
+| 29 `linux-x86_64` libraries, tool | 9.69 s median, 9.64 to 9.70 s | 5 |
+| The same, `xz` 5.8.4 program | 10.06 s median, 10.03 to 10.13 s | 5 |
+| Peak RSS of the `sql` compression, tool and `xz` | 154,861,568 and 142,540,800 bytes | 1 each |
+
+What limits each number:
+
+- Most of the cold build is the tool compile, not liblzma.
+  A cold Zig cache also builds the `translate-c` helper for the first `@cImport`. bbr already uses `@cImport` in `src/highlight/` and `src/persist/`, so a cold bbr build pays for that helper anyway. I did not measure a cold bbr build with and without the tool.
+- The compression runs on one core. The `sql` run used 2.40 s of user CPU in 2.42 s.
+- The tool and the program run the same encoder code, so their times differ by only 4%. I did not profile the difference.
+- The tool holds the whole input and output in memory, which likely explains the 12 MB more peak RSS.
 
 ## xz GrammarLibraries
 

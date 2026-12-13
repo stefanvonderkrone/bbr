@@ -31,7 +31,7 @@ Follow the SPEC section "File side state for re-highlight".
   - On `ready`, Presentation adds the Grammar to `ready_grammars`, runs the focus queue and the speculative queue, and clears the Review Search `acquired` mark of each File that now needs a re-highlight.
   - On `failed`, Presentation shows one status message per Grammar, as the SPEC section "Readiness event" says.
     For `store_noexec`, the message names the store folder. For `no_store`, it says that neither `XDG_CACHE_HOME` nor `HOME` is set.
-    When the Memory load ran and failed, the message names the store reason and the Memory load reason.
+    The message names the reason of each step that ran: the store, the Memory load, and the temp store, with the details of `Failure.foreign`.
     It makes no request of its own. The next highlight that needs the Grammar starts the next attempt.
 - Code highlighting blocks in `src/tui/code_highlighting.zig` keep the `awaiting` set of their result.
   On `ready`, a ready block whose `awaiting` meets the ready set goes back to the state that queues its Highlighting.
@@ -50,7 +50,7 @@ Follow the SPEC section "File side state for re-highlight".
   - A Session made after the readiness event re-highlights a File whose result awaited that Grammar.
   - Open Review Search finishes only after the awaiting Files have their re-highlight.
   - A code block with an awaited Grammar gets Spans after the event.
-  - Ten `failed` events for one Grammar with the same reason show one status message. A new reason shows a second one.
+  - Ten `failed` events for one Grammar with the same `Failure` show one status message. A new `Failure` shows a second one.
   - A `failed` event queues no re-highlight.
   - A readiness event that arrives before the admission of a File that awaits that Grammar still re-highlights the File after the admission.
 - `tools/check_guard_mutations.py` gets an entry for the stale check in `admissible`. The entry fails when the check is removed.

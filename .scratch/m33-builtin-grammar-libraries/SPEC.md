@@ -23,7 +23,7 @@ The parse tables are sparse and compress about 20 times with xz, but the executa
 ## Solution
 
 The build compiles the parser of each BuiltInGrammar as a shared library, a GrammarLibrary.
-It compresses each GrammarLibrary with the `xz` program and embeds the compressed bytes and a SHA-256 pin in the executable.
+It compresses each GrammarLibrary with liblzma, built from pinned XZ Utils source, and embeds the compressed bytes and a SHA-256 pin in the executable.
 bbr decodes the bytes with `std.compress.xz`.
 The executable links no parser code.
 
@@ -32,7 +32,9 @@ It reads a read-only package folder first, then the per-user store in the cache 
 If neither holds a file that matches the pin, it unpacks the embedded bytes into the store.
 It checks the SHA-256 of the file against the pin before each `dlopen`.
 On Linux, when the store cannot give a loaded GrammarLibrary, the loader loads the checked bytes from memory.
-macOS has no supported way to do that, so there the Grammar shows plain text and one status message.
+macOS has no supported way to do that.
+When those steps fail, on both OSes, the loader unpacks into a per-user temp store in `$TMPDIR`, else `/tmp`. Later processes of the user reuse it.
+When that also fails, the Grammar shows plain text and one status message.
 Until the GrammarLibrary is ready, the File shows plain text.
 When it is ready, bbr highlights the admitted File again in place.
 
@@ -67,14 +69,18 @@ The operator answered on 2026-12-13. These answers are binding:
 The operator answered the four SPEC questions later on 2026-12-13. These answers are also binding:
 
 - The codec is xz, not std flate.
-  The build runs the `xz` program of XZ Utils, and bbr decodes with `std.compress.xz`.
-  The section "Compression with xz" gives the flags, the program lookup, and the error.
+  bbr decodes with `std.compress.xz`.
+- In a later answer the same day, the operator asked for a real pin of the compressor.
+  The build compiles liblzma of XZ Utils 5.8.5 from a Zig package with a hash, so no `xz` program takes part.
+  The section "Compression with xz" gives the package, the settings, and the evidence.
 - bbr has no `BBR_GRAMMAR_DIR`.
   The package folder covers a development build, because `zig build -Dinstall-grammar-libraries=true` fills the package folder of `zig-out/bin/bbr`.
   This replaces brief answer 8.
 - The store lives in the cache home.
 - When the store cannot give a loaded GrammarLibrary, bbr loads it from memory where the OS allows it.
   The section "Lookup order" gives the order, and the section "Load from memory" gives the findings per OS.
+- In a later answer the same day, the operator chose a temp store in `$TMPDIR` as the next step, for macOS at least.
+  The SPEC also gives it to Linux, after the Memory load. The section "Lookup order" says why.
 
 The brief answers 1, 2, 6, 7, 9, 11, and 12 stand.
 
@@ -92,6 +98,8 @@ _Avoid_: plugin, parser download, grammar bundle.
 **Package folder**: the read-only folder `<exe dir>/../lib/bbr/grammar-libraries/<target>/` that a package can fill. bbr never writes it.
 
 **Unpack**: decompress an Embedded GrammarLibrary into a file in the GrammarLibrary store.
+
+**Temp store**: the GrammarLibrary store `<temp root>/bbr-grammar-libraries-<euid>/<target_name>/`. The loader uses it after the store and the Memory load fail.
 
 **Memory load**: decompress an Embedded GrammarLibrary into memory, check it, and load it with no file in the store or the package folder. Only Linux has a Memory load.
 
@@ -129,7 +137,7 @@ pub const GrammarDelivery = enum {
   Its table of Embedded GrammarLibraries and its `LoaderOs` are parameters. The section "Load from memory" defines `LoaderOs`.
   The executable passes the generated table and `LoaderOs.native` in `embedded` mode.
   Tests pass a table built from the `bbr-user-grammar-fixture` library of `build.zig` and a counting `LoaderOs`.
-- `zig build test` must not need `xz`, and std has no xz encoder.
+- `zig build test` must not compile liblzma, and std has no xz encoder.
   So a test helper writes the `compressed` field of the fixture table itself.
   It writes an xz container whose LZMA2 chunks are uncompressed chunks (control bytes `0x01` and `0x02`), with the CRC32 of std in the headers.
   `std.compress.xz.Decompress` reads such a stream, as the `lzma2.zig` test in std shows.
@@ -154,7 +162,7 @@ pub const EmbeddedGrammarLibrary = struct {
     size: u64,
     /// SHA-256 of the unpacked GrammarLibrary. This is the pin.
     sha256: [32]u8,
-    /// One xz stream with one LZMA2 filter and no check, from the command of the section "Compression with xz".
+    /// One xz stream with one LZMA2 filter and no check, from the tool of the section "Compression with xz".
     compressed: []const u8,
 };
 
@@ -164,11 +172,11 @@ pub const entries = [_]EmbeddedGrammarLibrary{
 };
 ```
 
-- The tool reads each linked library and its xz stream, computes the SHA-256 of the library, and copies the stream to `<name>.xz` next to the Zig file.
+- The pack tool `tools/pack_grammar_libraries.zig` reads each linked library and its xz stream, computes the SHA-256 of the library, and copies the stream to `<name>.xz` next to the Zig file.
   No hand-edited checksum exists.
 - The tool decodes each stream with `std.compress.xz.Decompress` and compares the size and the SHA-256 with the pin.
   A mismatch fails the build and names the Grammar.
-  So the build proves on every run that the std decoder reads what `xz` wrote.
+  So the build proves on every run that the std decoder reads what the encoder wrote.
 - The executable maps `entries` to `std.EnumArray(BuiltInGrammar, *const EmbeddedGrammarLibrary)` at comptime.
   A missing or extra name is a compile error.
 - The build compiles each GrammarLibrary with `.strip = true`, `-ffile-prefix-map=<build root>=.`, and `link_libc = true`.
@@ -176,8 +184,8 @@ pub const entries = [_]EmbeddedGrammarLibrary{
 - The built library keeps the file name `libbbr-grammar-<name>.<ext>`.
   On macOS, its install name and its ad hoc signature hold that name, so the file cannot hold its own digest.
   `file_name` adds the digest. `dlopen` does not depend on the file name.
-- `THIRD_PARTY_NOTICES` does not change, because every executable still ships every parser.
-  XZ Utils runs only in the build and puts no code into the executable.
+- `THIRD_PARTY_NOTICES` keeps every parser, because every executable still ships every parser.
+  It also gets the 0BSD entry of the build-only `xz` package, as the section "Compression with xz" says.
 - `-Dinstall-grammar-libraries=true` installs every GrammarLibrary under its `file_name` into `<prefix>/lib/bbr/grammar-libraries/<target_name>/`.
   That is the package folder of `<prefix>/bin/bbr`.
   The default is false.
@@ -185,76 +193,95 @@ pub const entries = [_]EmbeddedGrammarLibrary{
 ### Compression with xz
 
 Zig 0.16 std has an xz decoder and no xz encoder.
-So the build runs the `xz` program of XZ Utils once per GrammarLibrary, and bbr decodes with `std.compress.xz.Decompress`.
+So the build compiles the encoder of liblzma from pinned XZ Utils source and runs it as a host tool.
+bbr decodes with `std.compress.xz.Decompress`.
+No `xz` program on the build machine takes part.
 
-The build runs this command for each GrammarLibrary:
+The package:
 
-```sh
-xz --format=xz --check=none --threads=1 --lzma2=preset=9e,dict=16MiB --no-adjust --stdout
+```zig
+// build.zig.zon
+.xz = .{
+    .url = "git+https://github.com/tukaani-project/xz#4ff438ec456af147cd881dc2e168c7d555ef5b51",
+    .hash = "N-V-__8AAE-6cQAbuqGT78PlJ98XowzdBt_Bs8y9lTUQuKd9",
+},
 ```
 
-- The build adds one `b.addSystemCommand` per GrammarLibrary.
-  The library file goes to stdin with `setStdIn(.{ .lazy_path = ... })`, and `captureStdOut` gives the stream.
-  So the Zig build cache keeps each stream, and the build runs only the commands whose library changed.
-- Each command calls `clearEnvironment`, so `xz` runs with an empty environment.
-  `xz` reads `XZ_DEFAULTS` and `XZ_OPT` before its arguments, and the empty environment removes both.
-  `xz` needs no other variable, because argv[0] is the absolute path that `findProgram` returns.
-  `removeEnvironmentVariable` is wrong here. It copies the whole parent environment into the step, and the Zig build cache hashes each variable. So a change of `PWD` or `TERM_SESSION_ID` would run all 29 commands again.
-  In the spike, an inherited `XZ_OPT=--block-size=1MiB` changed 12 of 29 streams.
-- Each flag has a reason:
+- The commit is the tag `v5.8.5` of XZ Utils. The release page <https://github.com/tukaani-project/xz/releases/tag/v5.8.5> marks it "Latest" and "stable", released on 2026-12-03, and the tag has a verified signature of Lasse Collin.
+  5.8.5 fixes "a data corruption bug in the LZMA2 encoder" (GHSA-vhhh-g38j-pr8q). bbr runs exactly that encoder, so 5.8.5 is the right choice over 5.8.4.
+  It also comes well after 5.6.0 and 5.6.1, whose release tarballs held the backdoor of 2024.
+- The source is the Git commit, not the release tarball.
+  The maintainer's page <https://tukaani.org/xz-backdoor/> says that "XZ Utils 5.6.0 and 5.6.1 release tarballs contain a backdoor" and that the trigger code "was never included in the Git repository".
+  The review <https://tukaani.org/xz-backdoor/review.html> says that a "Modified build-to-host.m4 had the backdoor trigger".
+  The build compiles only C files of `src/liblzma` and runs no Autotools or CMake file of the package.
+- The Git URL ends in the full commit, so `tools/check_dependency_pins.py` accepts it with no change.
+  The spike built the GitHub archive of the tag. Later, `diff -rq` showed that the `src/` tree and `COPYING.0BSD` of the Git package equal those of the archive.
+- The package has no `build.zig` and no `build.zig.zon`. Zig 0.16 accepts it, and `b.lazyDependency("xz", .{})` with `dep.path(...)` reads its files.
 
-  | Flag | Reason |
+The build:
+
+- `addXzPack` in `build.zig` compiles 25 C files of `src/liblzma` as a static library for `b.graph.host`, in `ReleaseFast` whatever the optimize mode of bbr is.
+  The files are the common stream, block, index, and filter encoders, `check/check.c` and `check/crc32_fast.c`, the LZ encoder and match finder, the LZMA and LZMA2 encoders, and the range coder price table.
+  [measurements.md](measurements.md) lists them.
+- The include folders are `src/liblzma/api`, `src/liblzma/common`, `src/liblzma/check`, `src/liblzma/lz`, `src/liblzma/lzma`, `src/liblzma/rangecoder`, `src/common`, `src/liblzma/simple`, and `src/liblzma/delta`.
+  The last two only give headers that the filter table includes. No C file of them is compiled.
+- Macros replace `config.h`: `HAVE_STDBOOL_H`, `HAVE__BOOL`, `HAVE_STDINT_H`, `HAVE_INTTYPES_H`, `HAVE_CHECK_CRC32`, `HAVE_ENCODERS`, `HAVE_ENCODER_LZMA1`, `HAVE_ENCODER_LZMA2`, `HAVE_MF_BT4`, `NDEBUG`, and `LZMA_API_STATIC`.
+  `TUKLIB_FAST_UNALIGNED_ACCESS` is set when the host CPU is `x86_64` or `aarch64`. It turns on the wide-load match comparison of upstream.
+  On macOS arm64, an earlier spike run without it also gave the reference bytes, and it took 13.1 s against 9.7 s for the 29 libraries.
+  That run also used another encoder API, so the time difference is not an exact measure of the macro.
+  On a Linux host, `_POSIX_C_SOURCE=200809L` is also set, because the C99 headers then declare `sigset_t`.
+- The flag is `-std=c99`. No decoder, no CRC64, no SHA-256, no BCJ or delta filter, and no thread code is compiled.
+- The host tool `tools/xz_pack.zig` links the library through `@cImport` of `lzma.h`.
+  It calls `lzma_lzma_preset(&options, 9 | LZMA_PRESET_EXTREME)`, sets `options.dict_size = 16 << 20`, and calls `lzma_stream_encoder` with one LZMA2 filter and `LZMA_CHECK_NONE`.
+  It runs `lzma_code` with `LZMA_FINISH` until `LZMA_STREAM_END`, and it fails on every other status.
+- The build runs the tool once per GrammarLibrary with `addRunArtifact`, the library as a file argument, and an output file argument for the stream.
+  So the Zig build cache keeps each stream, and the build runs the tool only for a library that changed.
+  The tool reads no environment variable.
+- Each setting has a reason:
+
+  | Setting | Reason |
   | --- | --- |
-  | `--format=xz` | `std.compress.xz` reads only the `.xz` container. |
-  | `--check=none` | The std decoder skips the check value, and the SHA-256 pin covers the bytes. |
-  | `--threads=1` | The manual says that 1 selects the single-threaded encoder and that other values select the multi-threaded encoder, which writes other bytes. In the spike with 5.8.4, `-T0` and no `-T` made each of the 29 streams 8 bytes longer and different. |
-  | `--lzma2=preset=9e,dict=16MiB` | One LZMA2 filter and no BCJ filter, because the std decoder accepts only one LZMA2 filter. The 16 MiB dictionary gives the same stream sizes as `-9e` for all 29 libraries, and it lowers the peak memory of the `sql` compression from 176 MB to 143 MB. |
-  | `--no-adjust` | `xz` fails instead of a silent change of the settings when a memory limit is too low. |
-  | `--stdout` | The stream goes to the captured stdout. |
+  | `lzma_stream_encoder` | It writes the `.xz` container, the only one that `std.compress.xz` reads. It is the single-threaded encoder. |
+  | `LZMA_CHECK_NONE` | The std decoder skips the check value, and the SHA-256 pin covers the bytes. |
+  | One LZMA2 filter | The std decoder accepts only one filter, and it must be LZMA2. So no BCJ filter. |
+  | Preset 9 with `LZMA_PRESET_EXTREME`, dictionary 16 MiB | The same stream sizes as `xz -9e` for all 29 libraries, with less compressor memory. |
 
 - The dictionary must hold the whole library to find matches across it.
   The largest library, `sql`, is 11.8 MB.
-  The pack tool fails the build for a library larger than 16 MiB, with a message that names the Grammar and the dictionary flag.
+  The pack tool fails the build for a library larger than 16 MiB, with a message that names the Grammar and the dictionary size.
   So a larger parser cannot lose compression without notice.
-
-How the build finds `xz`:
-
-- The build calls `b.findProgram(&.{"xz"}, &.{})` once, at configure time.
-  `findProgram` searches `<prefix>/bin` of each `--search-prefix`, then `PATH`.
-  It adds no fixed folder, so a Homebrew `xz` must be on `PATH`.
-- When `findProgram` fails, the build uses `"xz"` as argv[0], adds one `b.addFail` step with the text below, and makes each `xz` step depend on it.
-  `build.zig` cannot know which steps the user asked for, but only the steps that need the streams run the Fail step.
-  So `zig build -Dgrammar-delivery=linked` and every `linked` test step work without `xz`.
-- The build runner prints `error:` before the text of a Fail step, so the text itself starts with no `error:`.
-
-  ```text
-  -Dgrammar-delivery=embedded needs the program `xz` from XZ Utils, and the build found no `xz` on PATH or in a --search-prefix.
-  Install it: macOS `brew install xz`. Debian and Ubuntu `sudo apt-get install xz-utils`. Fedora `sudo dnf install xz`. Arch `sudo pacman -S xz`. Alpine `apk add xz`.
-  Or build the larger executable with `-Dgrammar-delivery=linked`, which needs no xz.
-  ```
 
 Byte-equal streams:
 
-- The single-threaded encoder with fixed flags and a cleared environment writes the same bytes on each run.
-  In the spike, two runs gave equal streams for all 58 libraries of `macos-aarch64` and `linux-x86_64`.
-- The `xz` manual says in the section "Compressed output may vary" that the output can change between XZ Utils versions and builds, also with the same options.
-  So no flag can promise byte-equal streams across all future versions.
-- The spike compressed the same 58 libraries with XZ Utils 5.2.5, 5.4.5, 5.8.1, 5.8.4, and 5.8.5 on arm64, and with 5.4.5 on amd64.
-  All 290 streams equal the streams of 5.8.4.
-- A changed stream changes only the executable.
-  The pin and `file_name` come from the unpacked bytes, so the store and the package folder stay valid.
-  The decode check of the pack tool fails the build if a future `xz` writes a stream that std cannot read.
-- The build does not check the `xz` version. "Questions for the operator" asks about this.
+- The pin of the source removes the version of an outside program from the inputs of the stream.
+  A new XZ Utils version reaches bbr only through a change of `build.zig.zon`.
+- In the spike, the tool gave the same 58 streams as the `xz` 5.8.4 program with `--format=xz --check=none --threads=1 --lzma2=preset=9e,dict=16MiB`, for the libraries of `macos-aarch64` and `linux-x86_64`.
+  The spike had 3 host setups. A tool built on macOS arm64 and a tool built in a Linux arm64 container gave equal bytes. A cross-built Linux amd64 tool, run in an emulated amd64 container, also gave equal bytes.
+- A native build of the tool in the amd64 container failed in Zig's `translate-c` helper with `rosetta error: bss_size overflow`.
+  I infer that the x86_64 emulation of the Apple host caused it, not liblzma. I did not prove it.
+  bbr already uses `@cImport` in `src/highlight/` and `src/persist/`, and CI builds bbr on real x86_64 runners, so the same helper works there.
+- The step `test-grammar-libraries` compresses the fixture `tests/fixtures/xz_pack_input.bin` and compares the SHA-256 of the stream with a value pinned in `build.zig`.
+  The fixture is a dedicated file, so no vendor update changes it. Ticket 03 makes the value with the tool and checks it with the `xz` 5.8.4 program.
+  CI runs the step on all four runners, so it checks equal bytes on each host of CI, also on real x86_64 hardware.
+- The encoder does not depend on the optimize mode of bbr, because the tool is always `ReleaseFast`.
 
-`xz` on the CI runners:
+Licence:
 
-- `ubuntu-24.04` and `ubuntu-24.04-arm`: the runner image inventories list `xz-utils 5.6.1+really5.4.5-1ubuntu0.4`.
-  The sources are `images/ubuntu/Ubuntu2404-Readme.md` in `actions/runner-images` and the ARM inventory that the run log of CI run 49115559799 names.
-- `macos-15` and `macos-15-intel`: the inventories have no `xz` line.
-  `images/macos/toolsets/toolset-15.json` in `actions/runner-images` installs the Homebrew formula `zstd`. On the host, `brew deps zstd` printed `lz4` and `xz`, and Homebrew links a dependency that is not keg-only, as `xz` is, into its `bin` folder.
-  So `xz` is very likely on `PATH`, but no run log proves it.
-- Ticket 03 adds a CI step to each job that needs the streams: `command -v xz || brew install xz` on macOS, then `xz --version` on every runner.
-  The first CI run then proves the program and records its version in the log.
+- Each of the 25 compiled files has `SPDX-License-Identifier: 0BSD`.
+  `COPYING` at `v5.8.5` says "liblzma is under the BSD Zero Clause License (0BSD)".
+  The GPL files of the package belong to the Autotools build, which bbr does not run.
+- The encoder runs only in the build. The bbr executable holds the streams that it wrote, not its code.
+- `requireListed` in `build.zig` fails for a Zig package that `zig_packages` does not list, as ticket 16 of M27 decided.
+  So `zig_packages` gets `.{ .name = "xz", .licence = "COPYING.0BSD" }`, and `THIRD_PARTY_NOTICES` gets the 0BSD text.
+  0BSD asks for no notice, but the list keeps one rule for every Zig package.
+
+Cost:
+
+- `zig build test` compiles no liblzma file, because no test step depends on the pack step.
+  Ticket 06 gives the tests their own `linked` executable, so this stays true after `embedded` becomes the default.
+- Every build fetches the package once into the Zig cache.
+  It is an eager dependency in `build.zig.zon`, and `addNotices` resolves each entry of `zig_packages`, so `.lazy = true` would not help.
+  The spike did not measure the Git fetch. The archive of the same tag is 1,856,657 bytes.
 
 ### GrammarLibrary store
 
@@ -283,6 +310,56 @@ $XDG_CACHE_HOME/bbr/grammar-libraries/                   mode 0700
 - The store holds the files of the builds that the user ran in the last 30 days, and only for the Grammars that those builds loaded.
 - The package folder has the same file names. bbr only reads it.
 
+### Temp store
+
+The temp store is a second GrammarLibrary store in the temporary folder.
+bbr uses it only when the store and, on Linux, the Memory load cannot give a loaded GrammarLibrary.
+
+```text
+<temp root>/bbr-grammar-libraries-<euid>/   mode 0700, owned by the user that runs bbr
+  <target_name>/                            mode 0700, owned by the user that runs bbr
+    bbr-grammar-<name>-<sha16>.<ext>        mode 0600, the file_name
+    .partial-...                            mode 0600, an unpack in progress
+```
+
+- The temp root is `$TMPDIR` when it is set, absolute, and a folder. Else it is `/tmp`.
+  One helper in `src/xdg.zig` resolves it, and `src/tui/presentation_adapter.zig` uses the same helper instead of its own `TMPDIR orelse "/tmp"`.
+  On macOS, `$TMPDIR` is a per-user folder such as `/var/folders/<xx>/<id>/T/`. On Linux, `$TMPDIR` is often unset, and `/tmp` is shared by all users.
+- `GrammarLibraries` takes the temp root as a parameter, next to the store folder. `main` resolves both from the environment, and tests pass temporary folders.
+- The folder name holds the effective user ID, such as `bbr-grammar-libraries-501`.
+  The operator named `bbr-grammar-libraries`. Without the user ID, the first user of a shared `/tmp` would own the folder, and every other user of the machine would get `temp_store_foreign`.
+  A `sudo` run would also leave a folder of root in the user's `$TMPDIR`. The user ID gives each user and root their own folder.
+- The temp store has the same rules as the store: the same file names, the pin check before each `dlopen`, `.partial-` files and an atomic rename, the modification time on each load, and the age rule.
+  It is the same code with another root and the owner check below.
+- Only the first process that needs a Grammar pays the unpack. Later processes find the file, as they do in the store.
+
+The steps of the temp store, in this order:
+
+1. bbr opens the temp root with `O_DIRECTORY`, following symlinks, because `/tmp` on macOS is a symlink to `/private/tmp`.
+   It calls `fstat` on the open root.
+   The owner of the root must be the effective user ID or 0.
+   Group and others must have no write bit, unless the root has the sticky bit, as `/tmp` has.
+   A root that fails this rule gives `temp_store_foreign`, with the kind `root_open`.
+   A root that cannot be opened gives `store_io`.
+2. For `bbr-grammar-libraries-<euid>` and then for `<target_name>`, bbr calls `mkdirat` on the open parent with mode 0700 and accepts `EEXIST`.
+   Then it opens the folder with `openat` and `O_DIRECTORY | O_NOFOLLOW` and calls `fstat` on the open folder.
+   Another failure of `mkdirat` or `openat`, such as `EACCES` on a read-only root, gives `store_io`.
+3. The folder must be a folder, not a symlink. `O_NOFOLLOW` makes `openat` fail with `ELOOP` on a symlink, which gives `temp_store_foreign` with the kind `symlink`.
+   Its owner must be the effective user ID, else `temp_store_foreign` with the kind `owner` and the owner's user ID.
+   Its mode must give no access to group and others (`mode & 0o077 == 0`), else `temp_store_foreign` with the kind `open`.
+4. bbr asks `LoaderOs.forbidsExec` on the checked `<target_name>` folder. A noexec temp root gives `store_noexec`.
+5. bbr reads, writes, and renames files with `openat` and `renameat` on the open folder, and opens each file with `O_NOFOLLOW`.
+6. bbr gives `dlopen` the path `<real root>/bbr-grammar-libraries-<euid>/<target_name>/<file_name>`.
+   `<real root>` is the path of the open root: `fcntl(F_GETPATH)` on macOS and `readlink("/proc/self/fd/<fd>")` on Linux.
+   No other user can change that path between the check and the `dlopen`.
+   The root belongs to the user or to root, and other users cannot write it, or its sticky bit stops them from renaming entries that they do not own.
+   Both folders below it belong to the user and have mode 0700.
+
+- bbr does not read, write, change the mode of, rename, or delete a folder that fails the check.
+- So a user who makes another user's folder `/tmp/bbr-grammar-libraries-<euid>` first can stop that user's temp store on Linux.
+  The user then sees plain text and one status message that names the folder and its owner.
+  The store in the cache home and the Memory load do not depend on the temp root.
+
 ### Lookup order
 
 For each attempt, the loader takes the first step that gives a loaded GrammarLibrary:
@@ -291,6 +368,7 @@ For each attempt, the loader takes the first step that gives a loaded GrammarLib
 2. The store is usable, it holds `file_name`, its size and SHA-256 match the pin, and the open succeeds.
 3. The store is usable, and step 2 found no file or a file that failed its check. The loader unpacks into the store, checks the new file as in step 2, and opens it.
 4. Linux only: a Memory load, as the section "Load from memory" describes.
+5. The temp store passes the owner check and allows executable mappings. It holds a good `file_name`, or the loader unpacks into it, as steps 2 and 3 do for the store.
 
 - The store is usable when a cache home resolves and the file system of the store folder allows executable mappings.
   The loader asks `LoaderOs.forbidsExec` on the store folder, or on its nearest existing parent before the folder exists.
@@ -303,8 +381,24 @@ For each attempt, the loader takes the first step that gives a loaded GrammarLib
 - `missing_symbol`, `null_language`, and `abi_mismatch` end the attempt at any step, because the pinned bytes themselves are wrong.
 - Step 4 runs only when steps 2 and 3 end with `no_store`, `store_noexec`, `store_io`, or `open_failed`.
   These reasons come from the place of the file, so the same bytes from memory can still load.
-- Where no step 4 exists, as on macOS, the reason of the last step is the result.
+- Step 5 runs only when steps 2 and 3, and on Linux also step 4, end with one of these reasons, or with `memory_denied`.
+- `out_of_memory` ends the attempt at any step, because a later step needs memory too.
+  On macOS, step 4 does not exist, so step 5 follows step 3.
+- When step 5 also fails, the attempt fails with a `Failure` that holds the reason of each step that ran.
   The Grammar shows plain text, and Presentation shows one status message, as the section "Readiness event" says.
+
+Linux also gets step 5, after step 4:
+
+- A Memory load fails in cases where a file still loads.
+  `vm.memfd_noexec=2` forbids executable memfds, not executable files.
+  A process without a mounted `/proc` cannot `dlopen` `/proc/self/fd/<fd>`.
+  An LSM rule can deny the executable mapping of a memfd. Whether it allows a file in the temporary folder depends on the policy. Under SELinux, a confined domain often cannot run `tmp_t` files either. The spike did not test an LSM.
+- Step 5 adds no code for Linux, because macOS needs the same temp store code.
+- Step 4 comes first on Linux, because a Memory load writes nothing into `/tmp`, which all users share.
+  So the owner check and a folder that another user made first matter only after step 4 failed.
+  The cost of this order: a Memory load decodes again in each process, but the temp store decodes once for all processes of the user.
+  It applies only while the store in the cache home cannot load, which is rare.
+- bbr does not go around a rule of the administrator. A `noexec` temporary folder fails `forbidsExec`, and step 5 then fails with `store_noexec`.
 - The diagnostic log gets the reason and the `dlerror` text or the file system error of each step that failed, also when a later step succeeds.
 - The executable directory comes from `std.process.executableDirPath`, which resolves symlinks.
   So a Homebrew link in `bin/` finds the package folder of its Cellar prefix.
@@ -323,6 +417,8 @@ The findings per OS decide where it exists.
 /// What the loader needs from the OS. The executable passes `native`. Tests pass a counting wrapper of `native`.
 pub const LoaderOs = struct {
     ctx: *anyopaque,
+    /// The effective user ID for the owner check of the temp store. `native` reads `geteuid`.
+    euid: std.posix.uid_t,
     /// `dlopen` of a checked file.
     openFile: *const fn (ctx: *anyopaque, path: [:0]const u8, diag: *Diagnostic) OpenError!*anyopaque,
     /// A Memory load of checked bytes. Null where the OS has none.
@@ -416,9 +512,9 @@ So `native.openMemory` is null on macOS.
   `statfs` reports `MNT_NOEXEC` for real noexec volumes such as `/System/Volumes/VM`.
   So a noexec store on macOS needs a custom mount, and the host shows no such mount.
 
-So on macOS, a store that is missing or forbids executable mappings gives plain text and one status message.
-A package can fill the package folder instead.
-"Questions for the operator" asks whether macOS should unpack into `$TMPDIR` in that case.
+So on macOS, a store that is missing or cannot load gets no Memory load.
+The loader goes on to the temp store in `$TMPDIR`, as the section "Temp store" describes.
+On the host, a dylib in the per-user `$TMPDIR` loaded.
 
 ### Loader states
 
@@ -436,9 +532,36 @@ pub const LibraryState = union(enum) {
     /// Checked and loaded. Never unloaded before the process ends.
     ready: *const c.TSLanguage,
     /// The last attempt failed. The next request starts a new attempt.
-    failed: FailureReason,
+    failed: Failure,
 };
 
+/// The reason of each step of the lookup order that ran and failed in the last attempt.
+pub const Failure = struct {
+    /// Steps 1 to 3: the package folder and the store.
+    store: FailureReason,
+    /// Step 4, the Memory load. Null when step 4 did not run.
+    memory: ?FailureReason = null,
+    /// Step 5, the temp store. Null when step 5 did not run.
+    temp_store: ?FailureReason = null,
+    /// Set when `temp_store` is `temp_store_foreign`.
+    foreign: ?Foreign = null,
+};
+
+pub const Foreign = union(enum) {
+    /// The temp root belongs to another user, or others can write it and it has no sticky bit.
+    root_open,
+    /// The folder is a symlink.
+    symlink,
+    /// The folder belongs to this user ID.
+    owner: std.posix.uid_t,
+    /// The folder gives access to group or others.
+    open,
+};
+```
+
+- `GrammarLibraries` exposes the store folder and the temp store folder of the process, so Presentation can name them in the status message.
+
+```zig
 pub const FailureReason = enum {
     no_store,        // no cache home resolves, and the package folder has no good file
     store_noexec,    // the file system of the store forbids executable mappings
@@ -447,6 +570,7 @@ pub const FailureReason = enum {
     memory_denied,   // Linux: memfd_create failed, for example with vm.memfd_noexec=2
     out_of_memory,
     open_failed,     // dlopen failed, of a file or of /proc/self/fd/<fd>
+    temp_store_foreign, // a temp store folder fails the owner check, or the temp root lets other users rename it
     missing_symbol,  // tree_sitter_<name> is missing
     null_language,   // tree_sitter_<name> returned null
     abi_mismatch,    // ts_language_abi_version is outside the runtime's range
@@ -463,7 +587,7 @@ Transitions:
 | `loading` | A request | `loading`. No new task starts |
 | `ready` | A request | `ready` |
 | `loading` | The open and the checks succeed | `ready`, readiness event `ready` |
-| `loading` | A step fails | `failed(reason)`, readiness event `failed(reason)` |
+| `loading` | The attempt fails | `failed(failure)`, readiness event `failed(failure)` |
 
 - A request comes from `BuiltInPackages.get` when a Highlighting needs a Grammar that is not ready.
   The Highlighting caller passes the kind:
@@ -583,7 +707,7 @@ pub const EnrichmentNeed = enum { none, enrich, rehighlight };
 // In AppEvent (src/tui/app.zig):
 grammar_library: struct {
     grammar: BuiltInGrammar,
-    outcome: union(enum) { ready, failed: FailureReason },
+    outcome: union(enum) { ready, failed: Failure },
 },
 ```
 
@@ -592,13 +716,13 @@ grammar_library: struct {
   Then it runs the focus queue and the speculative queue.
   It also clears the Review Search `acquired` mark of each File that now needs a re-highlight.
   Review Search sets `done` from `enrichmentNeed`, so it waits for these Files.
-- On `failed`, Presentation shows one status message, such as `sql highlighting unavailable: GrammarLibrary failed to load (open_failed)`.
-  For `store_noexec`, the message names the store folder, such as `sql highlighting unavailable: the GrammarLibrary store /path forbids executable files (store_noexec)`.
-  For `no_store`, it says that neither `XDG_CACHE_HOME` nor `HOME` is set.
-  When step 4 ran and failed, the message names the reason of the store step and the reason of step 4, such as `(store_noexec, then memory_denied)`.
-  So the user still sees the store problem that the user can fix.
+- On `failed`, Presentation shows one status message with the reason of each step that ran, in the order of the lookup.
+  An example on Linux is `sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64 forbids executable files (store_noexec), memory load denied (memory_denied), temp store /tmp/bbr-grammar-libraries-1000 belongs to uid 1001 (temp_store_foreign)`.
+  For `no_store`, the store part says that neither `XDG_CACHE_HOME` nor `HOME` is set.
+  For `temp_store_foreign`, the temp store part uses `Failure.foreign`. It names the folder and its owner, or says that the folder is a symlink, is open to other users, or sits in a temp root that lets other users rename it.
+  So the user sees each problem that the user can fix.
   The diagnostic log gets the `dlerror` text or the file system error of each step that failed.
-  It shows the message for the first failure of a Grammar in the process, and again only when the reason changes.
+  It shows the message for the first failure of a Grammar in the process, and again only when the `Failure` changes.
   So repeated attempts from many Files give one message.
 - Code highlighting blocks (`src/tui/code_highlighting.zig`) keep the `awaiting` set of their result.
   On `ready`, each ready block whose `awaiting` meets the ready set goes back to the state that queues its Highlighting.
@@ -612,12 +736,14 @@ M33 adds one verb:
 | --- | --- |
 | `bbr grammar status` | One line per BuiltInGrammar with its state, its embedded and unpacked sizes, the file path that a load would use, and the license of the parser |
 
-- The states are `linked`, `package`, `unpacked`, `not unpacked`, `damaged`, and `package damaged`.
-  `package` and `unpacked` mean that the package folder or the store holds a file that matches the pin.
-  `damaged` means that the store holds `file_name` with other bytes. The next load replaces it.
+- The states are `linked`, `package`, `unpacked`, `temp unpacked`, `not unpacked`, `damaged`, `temp damaged`, and `package damaged`.
+  `package`, `unpacked`, and `temp unpacked` mean that the package folder, the store, or the temp store holds a file that matches the pin. The state names the first of them in the lookup order.
+  `damaged` and `temp damaged` mean that the store or the temp store holds `file_name` with other bytes. The next load that uses that store replaces it.
   `package damaged` means that the package folder holds `file_name` with other bytes. bbr skips it, and the line also shows the store state.
 - Before the Grammar lines, `status` prints one line with the store folder and one of `usable`, `no cache home`, or `forbids executable files`.
   On Linux, the two last values add `, tries memory`, because `status` never creates a memfd and cannot know that a Memory load works.
+- A second line shows the temp store folder and one of `usable`, `not made`, `forbids executable files`, `belongs to uid <n>`, `symlink`, `open to other users`, or `temp root open to other users`.
+  `status` runs the owner check, but it never makes a folder.
 - `status` reads and checks files. It never unpacks and never calls `dlopen`.
 - `status` earns its place, because it is the only view outside the TUI of where a Grammar's file comes from and whether it matches its pin.
   A packager also uses it to check the package folder.
@@ -634,32 +760,52 @@ M33 adds one verb:
 - One build step builds an `embedded` capture dump.
   It runs with an empty temporary `XDG_CACHE_HOME`, unpacks each GrammarLibrary, and highlights one fixture per Grammar.
   Its output must equal the output of the `linked` capture dump. CI runs it on each runner.
-- On Linux runners, the same step runs the `embedded` capture dump once more with `XDG_CACHE_HOME` and `HOME` unset.
-  So no cache home resolves, and every GrammarLibrary takes the Memory load.
-  Its output must equal the output of the `linked` capture dump, and no store folder appears.
+- The same step runs the `embedded` capture dump once more with `XDG_CACHE_HOME` and `HOME` unset and `TMPDIR` set to an empty temporary folder.
+  So no cache home resolves.
+  On Linux, every GrammarLibrary takes the Memory load, and no folder appears in `TMPDIR`.
+  On macOS, every GrammarLibrary takes the temp store, and `TMPDIR` then holds `bbr-grammar-libraries-<euid>/<target_name>/` with 29 files.
+  The output must equal the output of the `linked` capture dump on each runner.
 - The pack tool decodes every Embedded GrammarLibrary in memory and compares the size and the SHA-256 with the pin, in every build.
+- The step `test-grammar-libraries` compresses `tests/fixtures/xz_pack_input.bin` with the pinned encoder and compares the SHA-256 of the stream with a value pinned in `build.zig`. CI runs it on all four runners.
 - Loader tests run in `zig build test` with a temporary store and package folder, the fixture table, and the counting `LoaderOs` of the section "Delivery".
   They cover a damaged store file, a damaged package file, a missing cache home, the age rule, request kinds, and concurrent requests.
   The counting `LoaderOs` proves that no open ran on a file or on bytes that failed their check.
-- Loader tests for the fallback order use the counting `LoaderOs`:
+- Loader tests for the fallback order use the counting `LoaderOs` and a temporary folder as the temp root.
+  The counting `forbidsExec` answers per folder, so a test can make the store or the temp root unusable.
+  Unless a case says otherwise, `forbidsExec` returns true for the temp root, so step 5 fails with `store_noexec`:
   - `forbidsExec` returns true for the store. No file is written in the store, `openMemory` runs once with the pinned bytes, and the state becomes `ready`.
   - No cache home resolves. `openMemory` runs once, and the state becomes `ready`.
   - `openFile` fails on a good store file. `openMemory` runs once, the store file stays, and the state becomes `ready`.
-  - `openMemory` is null, as on macOS, and the store forbids executable mappings. No file is written, and the state becomes `failed(store_noexec)`.
-  - `openMemory` is null, and no cache home resolves. The state becomes `failed(no_store)`.
-  - `openMemory` fails with a denial. The state becomes `failed(memory_denied)`.
-  - The store forbids executable mappings, and the fixture entry's stream decodes to bytes that differ from its pin. The state becomes `failed(unpack_mismatch)`, and `openMemory` runs 0 times.
+  - `openMemory` is null, as on macOS, and the store forbids executable mappings. No file is written, and the state becomes `failed(.{ .store = .store_noexec, .temp_store = .store_noexec })`.
+  - `openMemory` is null, and no cache home resolves. The state becomes `failed(.{ .store = .no_store, .temp_store = .store_noexec })`.
+  - `openMemory` fails with a denial. The state becomes `failed(.{ .store = .store_noexec, .memory = .memory_denied, .temp_store = .store_noexec })`.
+  - The store forbids executable mappings, and the fixture entry's stream decodes to bytes that differ from its pin. The state becomes `failed(.{ .store = .unpack_mismatch })`, and neither `openMemory` nor the temp store runs.
+  - `openMemory` fails with `out_of_memory`. The temp store does not run.
   - The Linux `memfd_create` parameter returns `EINVAL`, then success. The loader calls it twice, the second time with `MFD_CLOEXEC` only.
-  - The Linux `memfd_create` parameter returns `EACCES`. The loader calls it once, and the state becomes `failed(memory_denied)`.
-  - A store file loads but has no `tree_sitter_<name>`. `openMemory` does not run, and the state becomes `failed(missing_symbol)`.
+  - The Linux `memfd_create` parameter returns `EACCES`. The loader calls it once, and the Failure holds `memory_denied`.
+  - A store file loads but has no `tree_sitter_<name>`. `openMemory` does not run, and the state becomes `failed(.{ .store = .missing_symbol })`.
+  - `openMemory` succeeds. No temp store folder appears.
+- Loader tests for the temp store use the counting `LoaderOs`, a temporary folder as the temp root with `forbidsExec` false, and a store that forbids executable mappings:
+  - `openMemory` is null, as on macOS. The loader unpacks into the temp store with folder modes 0700 and file mode 0600, and the state becomes `ready`.
+  - `openMemory` fails with a denial, as on Linux at `vm.memfd_noexec=2`. The loader unpacks into the temp store, and the state becomes `ready`.
+  - A second `GrammarLibraries` value with the same temp root loads the same Grammar with no decode and no write.
+  - The temp store folder exists, and `LoaderOs.euid` names another user than its owner. No file is read or written, the folder stays as it was, and the `Failure` holds `temp_store_foreign` with `.owner`.
+  - The temp store folder has mode 0755. The `Failure` holds `temp_store_foreign` with `.open`, and the folder stays as it was.
+  - The temp store folder is a symlink to a folder of the user. The `Failure` holds `temp_store_foreign` with `.symlink`, and the target folder gets no file.
+  - The temp root has mode 0777 and no sticky bit. The `Failure` holds `temp_store_foreign` with `.root_open`.
+  - The temp root has mode 0555. The `Failure` holds `store_io`.
+  - The age rule deletes an old file of another digest in the temp store, as in the store.
+  - Every step fails. One status message names the store folder, the Memory load, and the temp store folder with its reason.
 - OS tests run in `zig build test` with `LoaderOs.native`:
   - On Linux, `openMemory` loads the bytes of the `bbr-user-grammar-fixture` library, and `tree_sitter_javascript` returns a `TSLanguage` that is not null.
   - On Linux, `forbidsExec` returns for `/proc` what the `noexec` option of `/proc` in `/proc/self/mounts` says, and false for a temporary folder.
   - On macOS, `openMemory` is null, and `forbidsExec` returns false for a temporary folder.
+  - The owner check accepts a folder that the test makes with mode 0700, and refuses a symlink to it.
 - Storage tests for re-highlight use a fake Highlighter whose result sets `awaiting`. They need no GrammarLibrary.
 - Every test process that runs an `embedded` bbr sets `XDG_CACHE_HOME` to a temporary folder.
 - Each new guard gets an entry in `MUTATIONS` in `tools/check_guard_mutations.py`.
-  The guards are the pin check before `openFile`, the pin check before `openMemory`, and the stale check in `admissible`.
+  The guards are the pin check before `openFile`, the pin check before `openMemory`, the owner check of the temp store, and the stale check in `admissible`.
+  The entry for the owner check names the `temp_store_foreign` test with another owner.
   The entry for the pin check before `openMemory` names the `unpack_mismatch` test of the fallback cases.
 
 ## Out of scope
@@ -672,21 +818,4 @@ M33 adds one verb:
 
 ## Questions for the operator
 
-Each question has a default. The tickets follow the default until the operator answers.
-
-1. **Should macOS unpack into `$TMPDIR` when the store cannot load?**
-   macOS has no load from memory, as the section "Load from memory" shows.
-   On the host, the per-user `$TMPDIR` allows executable mappings, and a dylib there loaded.
-   `src/highlight/user_grammar.zig` already copies a UserGrammar library to a folder under `/tmp` before it opens it.
-   Default: no fallback. The Grammar shows plain text with one status message, and a package can fill the package folder.
-   Instead, the loader could unpack into a private folder under `$TMPDIR` for the process and delete it at exit.
-   That costs a full first use in every process, about 150 ms for `sql`, because each process makes a new file, and the first `dlopen` of a new file is most of that time.
-   Or the loader could use `$TMPDIR/bbr-grammar-libraries/<target>/` as a second store with the same rules.
-   On macOS, `$TMPDIR` is per user, so the store keeps its owner rule, and only the first process pays the first use.
-2. **Should the build check the `xz` version?**
-   The flags make the stream depend only on the `xz` version.
-   The spike found equal streams for XZ Utils 5.2.5, 5.4.5, 5.8.1, 5.8.4, and 5.8.5, but the `xz` manual makes no such promise.
-   A changed stream changes the executable bytes, not the pin, so no store file goes bad.
-   Default: no check. The CI log records the version with `xz --version`.
-   Instead, the build could fail for an `xz` version outside a tested list, so a release build is byte-equal to a local build.
-   That list needs an update for each new XZ Utils version.
+None open. The operator answered every question of this SPEC on 2026-12-13.

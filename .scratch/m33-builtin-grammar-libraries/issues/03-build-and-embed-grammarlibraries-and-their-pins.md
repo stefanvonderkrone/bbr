@@ -16,21 +16,18 @@ Follow the SPEC sections "Delivery", "Embedded GrammarLibrary table", and "Compr
 - In `embedded` mode, the executable module gets the runtime and the queries from `addTreeSitter`, but no parser source.
   Each manifest entry gets a `b.addLibrary(.{ .linkage = .dynamic })` named `bbr-grammar-<name>`.
   It uses the target and the optimize mode of the executable, `.strip = true`, `-ffile-prefix-map=<build root>=.`, and `link_libc = true`.
-- Find `xz` with `b.findProgram(&.{"xz"}, &.{})` once, at configure time.
-  When it fails, use `"xz"` as argv[0], add one `b.addFail` step with the text of the SPEC section "Compression with xz", and make each `xz` step depend on it.
-  The text starts with no `error:`, because the build runner prints that prefix.
-  `zig build test` and `zig build -Dgrammar-delivery=linked` must still work on a machine without `xz`.
-- Add one `b.addSystemCommand` per GrammarLibrary with the exact `xz` command of the SPEC.
-  Pass the library with `setStdIn(.{ .lazy_path = ... })`, take the stream with `captureStdOut`, and call `clearEnvironment`.
-  Do not use `removeEnvironmentVariable`. The SPEC says why.
+- Add the `xz` package of the SPEC section "Compression with xz" to `build.zig.zon`: the Git URL with the commit of `v5.8.5` and its hash.
+  Add `.{ .name = "xz", .licence = "COPYING.0BSD" }` to `zig_packages`, so `requireListed` passes and `THIRD_PARTY_NOTICES` gets the 0BSD text.
+- Add `addXzPack`. It compiles the 25 liblzma files of the SPEC with its macros and flags into a static library for `b.graph.host`, always `ReleaseFast`.
+  Set `TUKLIB_FAST_UNALIGNED_ACCESS` only for an `x86_64` or `aarch64` host, and `_POSIX_C_SOURCE=200809L` only for a Linux host.
+- Add the host tool `tools/xz_pack.zig`. It links the library through `@cImport` of `lzma.h` and writes one stream with the settings of the SPEC.
+- Run the tool once per GrammarLibrary with `addRunArtifact`, the library as a file argument, and an output file argument.
+  No test step depends on these steps.
 - Add the host tool `tools/pack_grammar_libraries.zig`.
   It takes each library and its stream, hashes the library, copies the stream to `<name>.xz`, and writes the `grammar_libraries` Zig file of the SPEC.
   It decodes each stream with `std.compress.xz.Decompress` and fails the build when the size or the SHA-256 differs from the pin.
-  It fails the build for a library larger than 16 MiB, with a message that names the Grammar and the dictionary flag.
+  It fails the build for a library larger than 16 MiB, with a message that names the Grammar and the dictionary size.
   The build runs it with `addRunArtifact` and an output directory, and imports the Zig file as the module `grammar_libraries`.
-- In `.github/workflows/ci.yml` and `.github/workflows/release.yml`, add a step before the first build in each job that needs the streams.
-  On macOS it runs `command -v xz || brew install xz`. On every runner it then runs `xz --version`.
-  The SPEC says why: the Ubuntu runner inventories list `xz-utils`, but the macOS inventories do not.
 - The executable maps `entries` to `std.EnumArray(BuiltInGrammar, *const EmbeddedGrammarLibrary)` at comptime. A missing or extra name is a compile error.
 - `language()` in `src/highlight/tree_sitter_highlighter.zig` is the only reader of the parser symbols today.
   In `embedded` mode it must not reference `tree_sitter_<name>`.
@@ -47,11 +44,14 @@ Follow the SPEC sections "Delivery", "Embedded GrammarLibrary table", and "Compr
   `.github/workflows/ci.yml` runs it on each runner, as it runs `test-user-grammar-load`.
   Record the time of the step on the host, cold and warm cache, in the ticket comments. CI has a 45-minute job limit.
   Change one byte of one stream in a scratch run and see the step fail with the Grammar's name. Record the run in the ticket comments.
-- Run the build with `PATH` set to a folder without `xz` and with `-Dgrammar-delivery=embedded`. It fails with the SPEC's error text.
-  `zig build test` with the same `PATH` passes. Record both runs in the ticket comments.
-- Run the build twice, with `XZ_OPT=--block-size=1MiB` set and unset, each with its own empty `--cache-dir`. The `<name>.xz` outputs are byte-equal.
-- Run the build twice with one `--cache-dir` and a changed `PWD` or another unrelated variable. The second run starts no `xz` command.
-- The first CI run after this ticket prints `xz --version` on all four runners. Record the versions in [measurements.md](../measurements.md).
+- Run `zig build test-grammar-libraries` with `PATH` set to a folder that holds `zig` and `python3` but no `xz`. It passes, so no outside `xz` program takes part.
+- `zig build test --summary all` lists no step of `addXzPack` or `tools/xz_pack.zig`.
+- Compare the streams of the host target with the streams of the `xz` 5.8.4 program and the flags of [measurements.md](../measurements.md). All 29 are byte-equal.
+- Add the dedicated fixture `tests/fixtures/xz_pack_input.bin`, about 1 MB with repeats, so it does not depend on the target or on a vendor update.
+  Compress it with the tool and with the `xz` 5.8.4 program and the flags of [measurements.md](../measurements.md). Both SHA-256 values must be equal. Pin the value in `build.zig`, and record both in measurements.md.
+- The step `test-grammar-libraries` compresses the fixture and compares the SHA-256 of the stream with the pinned value.
+  CI runs the step on all four runners, so the tool gives the same bytes on every host, also on real `x86_64` hardware, where the emulated spike build failed.
+  Change the dictionary size in a scratch run and see the step fail. Record the run in the ticket comments.
 - `zig build -Doptimize=ReleaseSafe -Dgrammar-delivery=embedded -Dinstall-grammar-libraries=true` installs 29 files in `zig-out/lib/bbr/grammar-libraries/<target_name>/`.
   The `shasum -a 256` of each file starts with the 16 hex digits in its name and equals its pin.
 - `nm` on the `embedded` executable finds no `tree_sitter_sql` symbol.
