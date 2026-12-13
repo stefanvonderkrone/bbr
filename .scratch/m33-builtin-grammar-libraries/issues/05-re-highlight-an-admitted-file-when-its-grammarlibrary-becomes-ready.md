@@ -14,7 +14,8 @@ This is option A of [ticket 01](01-decide-how-a-ready-grammarlibrary-reaches-an-
 Follow the SPEC section "File side state for re-highlight".
 
 - Add `authored` and `awaiting` to `OwnedSide`, `rehighlighting` to `StoredFile`, and `ready_grammars` to `Storage`.
-  `Storage.init` copies the ready set from `GrammarLibraries`.
+  `Storage.init` takes the ready set as a parameter. A `linked` build passes the full set.
+- After each admission, Presentation queues the File when `enrichmentNeed` returns `rehighlight`. This covers a readiness event that arrives between the highlight and the admission.
 - Replace `Storage.needsEnrichment` with `Storage.enrichmentNeed`, which returns `EnrichmentNeed`.
   Migrate every caller in `src/tui/presentation.zig` in the same change and delete `needsEnrichment`.
   The callers are the focus queue, the speculative queue, the Review Search acquisition and its `done` check, and the version select.
@@ -28,7 +29,8 @@ Follow the SPEC section "File side state for re-highlight".
 - Reset `rehighlighting` on each outcome: admitted, dropped, canceled, discarded by `discardQueuedSearchEnrichments` or `pauseQueuedSpeculativeEnrichment`, failed, and `OutOfMemory`.
 - Add the `grammar_library` readiness event to `AppEvent`. The loader posts it through a callback that the TUI installs.
   - On `ready`, Presentation adds the Grammar to `ready_grammars`, runs the focus queue and the speculative queue, and clears the Review Search `acquired` mark of each File that now needs a re-highlight.
-  - On `failed` with `attempt == .first`, Presentation requests the Grammar once more when an admitted File awaits it.
+  - On `failed`, Presentation shows one status message per Grammar, as the SPEC section "Readiness event" says.
+    It makes no request of its own. The next highlight that needs the Grammar starts the next attempt.
 - Code highlighting blocks in `src/tui/code_highlighting.zig` keep the `awaiting` set of their result.
   On `ready`, a ready block whose `awaiting` meets the ready set goes back to the state that queues its Highlighting.
 
@@ -46,6 +48,9 @@ Follow the SPEC section "File side state for re-highlight".
   - A Session made after the readiness event re-highlights a File whose result awaited that Grammar.
   - Open Review Search finishes only after the awaiting Files have their re-highlight.
   - A code block with an awaited Grammar gets Spans after the event.
+  - Ten `failed` events for one Grammar with the same reason show one status message. A new reason shows a second one.
+  - A `failed` event queues no re-highlight.
+  - A readiness event that arrives before the admission of a File that awaits that Grammar still re-highlights the File after the admission.
 - `tools/check_guard_mutations.py` gets an entry for the stale check in `admissible`. The entry fails when the check is removed.
-- In a `library` build, set `BBR_GRAMMAR_DIR` and open a C++ File in the TUI on a machine that never loaded that library.
+- In an `embedded` build, set `XDG_CACHE_HOME` to an empty folder and open a C++ File in the TUI.
   See plain text turn into Spans. Use the `verify-bbr` control skill and record the terminal evidence.

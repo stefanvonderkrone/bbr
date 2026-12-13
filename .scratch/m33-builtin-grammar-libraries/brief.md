@@ -15,6 +15,10 @@ The user chose option B on 2026-11-02.
 The grilling ran on 2026-12-13, and its answers are at the end.
 The [SPEC](SPEC.md) builds on this brief.
 
+On 2026-12-13 the operator replaced the download with an embed. The executable carries each GrammarLibrary compressed, and bbr unpacks it on first use.
+The SPEC section "Operator answers that change the brief" lists the answers below that this change replaces.
+The download, mirror, publication, and fetch parts of this brief are history.
+
 ## Problem
 
 M27 added 21 BuiltInGrammars to the 8 BuiltInGrammars of M13.

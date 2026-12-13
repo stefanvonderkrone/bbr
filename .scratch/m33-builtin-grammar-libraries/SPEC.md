@@ -3,9 +3,11 @@
 Status: ready-for-agent
 Milestone: M33
 
-The [M33 brief](brief.md) records the design.
-Its section "Answers from the grilling, 2026-12-13" is binding.
-This SPEC turns the brief into buildable form.
+The [M33 brief](brief.md) records the first design and the grilling answers of 2026-12-13.
+On 2026-12-13 the operator changed the delivery, and bbr now downloads nothing.
+The build compresses each GrammarLibrary and embeds it in the executable.
+On first use, bbr unpacks it into a per-user store and loads it with `dlopen`.
+The section "Operator answers that change the brief" lists which brief answers this change replaces.
 The implementation tickets live in [issues](issues/).
 The decision is [ADR-0020](../../docs/adr/0020-builtin-grammar-parsers-ship-as-pinned-grammarlibraries.md).
 It changes the delivery model of [ADR-0009](../../docs/adr/0009-built-in-grammars-now-user-grammars-later.md).
@@ -14,47 +16,78 @@ The measurements are in [measurements.md](measurements.md).
 ## Problem Statement
 
 The bbr executable carries the parser code of all 29 BuiltInGrammars.
-A ReleaseSafe executable for `macos-aarch64` is 58,420,384 bytes.
-Its `__TEXT,__const` section holds the parse tables and is 47,014,584 bytes.
-Every reviewer downloads and stores every parser, also for the languages that the reviewer never opens.
+A ReleaseSafe executable for `macos-aarch64` is 58,419,472 bytes, and one for `linux-x86_64` is 101,662,920 bytes.
+On `macos-aarch64`, `__TEXT,__const` holds the parse tables and is 47,014,584 bytes.
+The parse tables are sparse and compress 12 times with flate, but the executable stores them raw.
 
 ## Solution
 
-The parser code of each BuiltInGrammar leaves the executable and becomes a GrammarLibrary.
-The release publishes one GrammarLibrary per BuiltInGrammar and target.
-bbr downloads a GrammarLibrary in the background on first use, checks its SHA-256 pin, and loads it.
-Until then the File shows plain text.
-When the GrammarLibrary is ready, bbr highlights the admitted File again in place.
+The build compiles the parser of each BuiltInGrammar as a shared library, a GrammarLibrary.
+It compresses each GrammarLibrary with `std.compress.flate` and embeds the compressed bytes and a SHA-256 pin in the executable.
+The executable links no parser code.
+
+The first time a File needs a Grammar, a loader task finds or makes the GrammarLibrary file.
+It reads a read-only package folder first, then the per-user store.
+If neither holds a file that matches the pin, it unpacks the embedded bytes into the store.
+It checks the SHA-256 of the file against the pin before each `dlopen`.
+Until the GrammarLibrary is ready, the File shows plain text.
+When it is ready, bbr highlights the admitted File again in place.
 
 The executable keeps the identity of each BuiltInGrammar.
-That identity is the name, the GrammarMatch rules, the queries, the Capture map, the Injection catalog, and the pin.
-So a BuiltInGrammar keeps its precedence rules and its Injection rights.
+That identity is the name, the GrammarMatch rules, the queries, the Capture map, the Injection catalog, the pin, and the compressed GrammarLibrary.
+So a BuiltInGrammar keeps its precedence rules and its Injection rights, and bbr works offline.
 
-A spike gives the lower bound of the result on `macos-aarch64`.
-An executable without parser code and without the loader is 8,608,960 bytes, down from 58,420,384 bytes.
-The loader, the downloader, and the pin table add to that. Ticket 09 measures the real size.
-A reviewer who reads Go, TypeScript, JSON, and YAML stores 2,027,496 bytes of GrammarLibraries on that target.
+A spike measured the result on `macos-aarch64`.
+The embedded executable is 12,976,448 bytes, down from 58,419,472 bytes.
+The 29 compressed GrammarLibraries and their table add 4,368,096 bytes to it.
+On `linux-x86_64`, the embedded executable is 54,800,760 bytes, and 40,699,620 bytes of that are DWARF sections.
+A separate ticket outside M33 strips them.
+
+## Operator answers that change the brief
+
+The operator answered on 2026-12-13. These answers are binding:
+
+- The executable embeds the compressed GrammarLibraries.
+  bbr has no download, no mirror, no `grammar_download` or `grammar_mirror` setting, no release upload of GrammarLibraries, and no network code for them.
+  This replaces brief answer 3, the download parts of answer 4, and answer 5.
+  The package folder below replaces answer 10, where a packager filled the store.
+- The SHA-256 pin of the unpacked bytes stays.
+  bbr checks it before each `dlopen`.
+  A damaged or foreign file in the store is replaced by a fresh unpack.
+- Each File that opens gets a new load attempt, with at most one attempt in flight per GrammarLibrary.
+  This replaces the retry rule of answer 4. The SPEC section "Loader states" says which highlights count as a File that opens.
+- bbr reads a read-only package folder `<exe dir>/../lib/bbr/grammar-libraries/<target>/` before the store.
+- Stripping the release debug information and `-Dcpu=baseline` are a separate ticket outside M33.
+- Option A of [ticket 01](issues/01-decide-how-a-ready-grammarlibrary-reaches-an-admitted-file.md) still applies, because the unpack and the first `dlopen` take time.
+  The steps of the first use of `sql` on macOS sum to about 100 ms in the spike.
+
+The brief answers 1, 2, 6, 7, 9, 11, and 12 stand.
+Answer 8 names `BBR_GRAMMAR_DIR` and `zig-out/lib` for a development build.
+Question 2 asks the operator to confirm that the package folder replaces both.
 
 ## Terms
 
 **GrammarLibrary**:
-The shared library that holds the parser of one BuiltInGrammar for one release target.
-The executable pins its SHA-256.
-bbr downloads it on first use, or the reviewer fetches or imports it in advance.
+The shared library that holds the parser of one BuiltInGrammar for one target.
+The executable embeds it compressed and pins the SHA-256 of its unpacked bytes.
 _Avoid_: plugin, parser download, grammar bundle.
 
-**GrammarLibrary pin**: the record in the executable that names one GrammarLibrary by asset name, size, and SHA-256.
+**Embedded GrammarLibrary**: the record in the executable that holds the file name, the size, the SHA-256 pin, and the compressed bytes of one GrammarLibrary.
 
-**GrammarLibrary store**: the folder that holds the downloaded GrammarLibraries of one target.
+**GrammarLibrary store**: the per-user folder that holds the unpacked GrammarLibraries of one target. It is a cache. Deleting it loses nothing.
+
+**Package folder**: the read-only folder `<exe dir>/../lib/bbr/grammar-libraries/<target>/` that a package can fill. bbr never writes it.
+
+**Unpack**: decompress an Embedded GrammarLibrary into a file in the GrammarLibrary store.
 
 **Readiness event**: the message from the GrammarLibrary loader to Presentation that a BuiltInGrammar became ready or failed.
 
-**Re-highlight**: a new Highlighting of the retained blob of an admitted File.
+**Re-highlight**: a new Highlighting of the retained authored bytes of an admitted File.
 It runs after a GrammarLibrary that the first Highlighting awaited becomes ready.
 
 A GrammarLibrary is not a UserGrammar.
 A UserGrammar comes from the user, needs a trust prompt, and takes no part in Injection.
-A GrammarLibrary comes from the bbr release, needs no prompt, and keeps every BuiltInGrammar right.
+A GrammarLibrary comes from the same build as the executable, needs no prompt, and keeps every BuiltInGrammar right.
 The doc comments in `src/highlight/` get the term GrammarLibrary in ticket 04.
 
 ## Data shapes
@@ -62,135 +95,144 @@ The doc comments in `src/highlight/` get the term GrammarLibrary in ticket 04.
 ### Delivery
 
 ```zig
-pub const ReleaseTarget = enum { macos_x86_64, macos_aarch64, linux_x86_64, linux_aarch64 };
-
-pub const Delivery = union(enum) {
-    /// `-Dgrammar-delivery=linked`. Every parser is in the executable, as in M27.
+/// `-Dgrammar-delivery=linked|embedded`, in the generated build options.
+pub const GrammarDelivery = enum {
+    /// Every parser is in the executable, as in M27.
     linked,
-    /// `-Dgrammar-delivery=library`.
-    library: struct {
-        /// `-Drelease-tag=v<version>`. Null in a development build, which downloads nothing.
-        release_tag: ?[]const u8,
-        target: ReleaseTarget,
-        pins: std.EnumArray(BuiltInGrammar, Pin),
-    },
+    /// The executable embeds each GrammarLibrary compressed and loads it with `dlopen`.
+    embedded,
 };
 ```
 
-- `build.zig` generates the `library` value into a Zig file that the executable imports.
-- `ReleaseTarget` prints as `macos-x86_64`, `macos-aarch64`, `linux-x86_64`, or `linux-aarch64` in asset names and folders.
-- The build fails in `library` mode for any other target, with a message that names `-Dgrammar-delivery=linked`.
-- The build fails when `-Drelease-tag` does not equal `v` plus the version before `+`.
-  This rule ties the tag to the version check in `.github/workflows/release.yml`.
+- `embedded` works for targets whose OS is `macos` or `linux` with a dynamic libc.
+  The build fails in `embedded` mode for any other target, with a message that names `-Dgrammar-delivery=linked`.
+  A static Linux executable cannot call `dlopen`, so it stays `linked`.
+- The default is `linked` until ticket 06.
+  Ticket 06 makes `embedded` the default for the targets that support it.
+- The hermetic Capture tests and every test module that calls `addTreeSitter` stay `linked`, as answer 9 says.
+- `GrammarLibraries` compiles in both modes, so `zig build test` runs its tests.
+  Its table of Embedded GrammarLibraries and its open function are parameters.
+  The executable passes the generated table and `dlopen` in `embedded` mode.
+  Tests pass a table built from the `bbr-user-grammar-fixture` library of `build.zig` and a counting open function.
+- A GrammarLibrary uses the same resolved target and the same optimize mode as the executable.
+  The separate `-Dcpu=baseline` ticket changes the executable and its GrammarLibraries together.
 
-### GrammarLibrary identity and pin
+### Embedded GrammarLibrary table
+
+A host tool, `tools/pack_grammar_libraries.zig`, writes this Zig file in the build.
+The executable imports it as the module `grammar_libraries`.
 
 ```zig
-pub const Pin = struct {
-    /// `bbr-grammar-<name>-<target>-<first 16 hex digits of sha256>.<dylib|so>`.
-    asset_name: []const u8,
+/// `<os>-<arch>` of the build target, such as `macos-aarch64` or `linux-x86_64`.
+pub const target_name: []const u8 = "macos-aarch64";
+
+pub const EmbeddedGrammarLibrary = struct {
+    /// The tag of `BuiltInGrammar`, which is the nvim-treesitter name, such as `c_sharp`.
+    name: []const u8,
+    /// `bbr-grammar-<name>-<first 16 hex digits of sha256>.<dylib|so>`.
+    file_name: []const u8,
+    /// Bytes of the unpacked GrammarLibrary.
     size: u64,
+    /// SHA-256 of the unpacked GrammarLibrary. This is the pin.
     sha256: [32]u8,
+    /// A raw deflate stream from `std.compress.flate.Compress` at level `best`.
+    compressed: []const u8,
+};
+
+pub const entries = [_]EmbeddedGrammarLibrary{
+    .{ .name = "sql", .file_name = "bbr-grammar-sql-c2c07369....dylib", .size = 11790728, .sha256 = .{ ... }, .compressed = @embedFile("sql.deflate") },
+    // one entry per BuiltInGrammar
 };
 ```
 
-- `<name>` is the tag of `BuiltInGrammar`, which is the nvim-treesitter name, such as `c_sharp`.
-- The build computes `size` and `sha256` from the linked library after the link step.
-  A small host tool reads the library files and writes the generated Zig file.
+- The tool reads each linked library, computes its SHA-256, compresses it, and writes `<name>.deflate` next to the Zig file.
   No hand-edited checksum exists.
-- The executable and its pins come from the same build, so a pin always matches the library of that build.
+- The executable maps `entries` to `std.EnumArray(BuiltInGrammar, *const EmbeddedGrammarLibrary)` at comptime.
+  A missing or extra name is a compile error.
+- The build compiles each GrammarLibrary with `.strip = true`, `-ffile-prefix-map=<build root>=.`, and `link_libc = true`.
+  [measurements.md](measurements.md) shows that without these settings, the libraries hold object paths, modification times, and the absolute build path.
 - The built library keeps the file name `libbbr-grammar-<name>.<ext>`.
-  Its install name and its macOS signature identifier hold that file name, so the file cannot hold its own digest.
-  The asset name adds the digest after the build.
-  `dlopen` does not depend on the file name.
-
-The build compiles each GrammarLibrary with these settings:
-
-- `.strip = true`. Without it, macOS libraries hold the path and the modification time of each object file.
-- `-ffile-prefix-map=<build root>=.`. Without it, the `assert` calls in 9 scanners store the absolute source path on Linux.
-- A named target with the baseline CPU and a minimum OS version that `build.zig` states as a constant.
-  The target is never `native`, because a native target follows the CPU and the OS version of the build machine.
-  For macOS, the constant is the 15.0 minimum that `build.zig` already sets.
-  For Linux, it is the default glibc version of Zig 0.16.
-- `link_libc = true` and no other library.
-
-[measurements.md](measurements.md) shows the result on one host.
-With these settings, two builds of the same parser sources were byte-equal for all four targets.
-The builds used other cache folders, another Worktree path, and an unrelated source change.
-All builds ran on one Mac with one Zig, so the equality between release runners is not measured yet.
-Ticket 08 compares a runner build with a local build.
-If they are equal, the asset name changes only when the parser source, its compile flags, or the Zig version change.
+  On macOS, its install name and its ad hoc signature hold that name, so the file cannot hold its own digest.
+  `file_name` adds the digest. `dlopen` does not depend on the file name.
+- The tool uses only std. Question 1 asks the operator about xz, which needs a program outside std.
+- `THIRD_PARTY_NOTICES` does not change, because every executable still ships every parser.
+- `-Dinstall-grammar-libraries=true` installs every GrammarLibrary under its `file_name` into `<prefix>/lib/bbr/grammar-libraries/<target_name>/`.
+  That is the package folder of `<prefix>/bin/bbr`.
+  The default is false.
 
 ### GrammarLibrary store
 
 ```text
-$XDG_DATA_HOME/bbr/grammar-libraries/          mode 0700
-  <target>/                                    mode 0700
-    bbr-grammar-<name>-<target>-<sha16>.<ext>  mode 0600, the asset name
-    .partial-<asset name>-<random hex>         mode 0600, a download in progress
+$XDG_CACHE_HOME/bbr/grammar-libraries/                   mode 0700
+  <target_name>/                                         mode 0700
+    bbr-grammar-<name>-<sha16>.<ext>                     mode 0600, the file_name
+    .partial-bbr-grammar-<name>-<sha16>.<ext>-<16 hex>   mode 0600, an unpack in progress
 ```
 
-- Only `src/xdg.zig` reads the XDG variables, as `tools/check_xdg_reads.py` checks.
-- The asset name keys the store.
-  A file is the GrammarLibrary of a pin when its name, its size, and its SHA-256 match the pin.
-- A download writes a `.partial-` file in the same folder and checks its size and its SHA-256.
-  Then it renames the file into place.
-  A failed download deletes its `.partial-` file and never replaces a good file.
-- bbr never deletes a pinned file on its own.
-  `bbr grammar prune` deletes the files that the current executable does not pin, and stale `.partial-` files.
-- A damaged file has the name of a pin but other bytes.
-  A download replaces a damaged file through the `.partial-` file and the rename, because the pin protects the new bytes.
-  With downloads off, the damaged file stays, and the Grammar becomes `failed(digest_mismatch)`.
+- `src/xdg.zig` gets `cacheHome`: `$XDG_CACHE_HOME`, else `$HOME/.cache`, else null.
+  `tools/check_xdg_reads.py` adds `XDG_CACHE_HOME` to its list.
+- The store is a cache, because the executable can make each file again.
+  So it lives under the cache home, not the data home that the brief named.
+- The `file_name` keys the store.
+  A file is the GrammarLibrary of a pin when its name matches and its size and SHA-256 match the pin.
+- An unpack streams the decoder output into a new `.partial-` file and renames it to `file_name`.
+  The rename replaces a damaged file in one step.
+  The unpack never deletes the file of the current pin before the rename.
+- Each successful load sets the modification time of the file that it opened in the store to now.
+- After a rename, the unpack deletes the files in the same folder that no bbr used for a long time:
+  - each other `bbr-grammar-<name>-*.<ext>` file with a modification time older than 30 days, and
+  - each `.partial-` file older than 1 hour, from a crash during an unpack.
+  So a Debug and a ReleaseSafe build, or two bbr versions, can share a store and never delete each other's files.
+  A file that a process opened in the last 30 days stays, so no process loses a file between its check and its `dlopen`.
+- The store holds the files of the builds that the user ran in the last 30 days, and only for the Grammars that those builds loaded.
+- The package folder has the same file names. bbr only reads it.
 
 ### Lookup order
 
-The loader looks for the file of a pin in this order.
-It takes the first file whose size and SHA-256 match.
+For each attempt, the loader takes the first step that gives a good file:
 
-| Build | Order |
-| --- | --- |
-| Release build (`release_tag` is set) | The GrammarLibrary store, then the package folder `<exe dir>/../lib/bbr/grammar-libraries/<target>/`, then a download if `grammar_download = "auto"` |
-| Development build (`release_tag` is null) | `$BBR_GRAMMAR_DIR`, then `zig-out/lib` next to the executable (`<exe dir>/../lib`), then the GrammarLibrary store. No download |
+1. The package folder holds `file_name`, and its size and SHA-256 match the pin.
+2. The store holds `file_name`, and its size and SHA-256 match the pin.
+3. The loader unpacks into the store. Then it checks the new file as in step 2.
 
-- The package folder lets a package manager install GrammarLibraries, as answer 10 says.
-  bbr only reads it. Question 5 asks the operator to confirm it.
-- In a development build, `zig-out/lib` holds the libraries under their built name `libbbr-grammar-<name>.<ext>`.
-  `$BBR_GRAMMAR_DIR` can hold either name.
-- The pin check is the same for every place.
+- A file that fails the check in step 1 is skipped. bbr cannot replace it.
+- A file that fails the check in step 2 is replaced in step 3.
+- A file that fails the check after step 3 gives `failed(unpack_mismatch)`. That means the build or the store is broken.
+- The executable directory comes from `std.process.executableDirPath`, which resolves symlinks.
+  So a Homebrew link in `bin/` finds the package folder of its Cellar prefix.
+- The loader opens the file with `std.c.dlopen` right after the check of the same file.
+  It reads `std.c.dlerror` on failure and keeps the text for the status message and the diagnostic log.
+  `std.DynLib.open` maps every failure to `error.FileNotFound`, so it would lose the reason.
+- `src/highlight/user_grammar.zig` already opens a UserGrammar library, looks up its symbol, and checks a null `TSLanguage` and the ABI version.
+  The loader follows the same steps.
 
 ### Loader states
 
 A `linked` build has no loader. `BuiltInPackages` reads the linked parser symbols, as in M27.
 
-A `library` build has one `GrammarLibraries` value per process.
+An `embedded` build has one `GrammarLibraries` value per process.
 It owns one state per BuiltInGrammar:
 
 ```zig
 pub const LibraryState = union(enum) {
-    /// No use asked for this Grammar yet in this process.
+    /// No highlight asked for this Grammar since the process started.
     idle,
-    /// The loader task looks the file up, downloads it, checks it, or loads it.
-    loading: Attempt,
+    /// One loader task runs the lookup order, the check, and the open.
+    loading,
     /// Checked and loaded. Never unloaded before the process ends.
     ready: *const c.TSLanguage,
-    /// The attempt failed.
-    failed: struct { reason: FailureReason, attempt: Attempt },
-    /// Downloads are off or the build is a development build, and no place holds a good file.
-    unavailable,
+    /// The last attempt failed. The next request starts a new attempt.
+    failed: FailureReason,
 };
 
-pub const Attempt = enum { first, retry };
-
 pub const FailureReason = enum {
-    // A retry can fix these.
-    network,         // connect, TLS, proxy, timeout, or a redirect away from https
-    http_status,     // a status other than 200 after redirects
-    too_large,       // the body grew past the pinned size
-    digest_mismatch, // the size or the SHA-256 differs from the pin
-    store_io,        // the store folder or the file could not be written or read
-    // A retry of the same pinned bytes cannot fix these.
+    no_store,        // no cache home resolves, and the package folder has no good file
+    store_io,        // a folder or a file could not be made, written, renamed, or read
+    unpack_mismatch, // the unpacked file does not match its pin
+    out_of_memory,
     open_failed,     // std.DynLib.open failed
     missing_symbol,  // tree_sitter_<name> is missing
+    null_language,   // tree_sitter_<name> returned null
     abi_mismatch,    // ts_language_abi_version is outside the runtime's range
 };
 ```
@@ -199,30 +241,44 @@ Transitions:
 
 | From | Event | To |
 | --- | --- | --- |
-| `idle` | A request | `loading(first)` |
-| `loading(a)` | A place holds a good file, and the open and the checks succeed | `ready`, readiness event `ready` |
-| `loading(a)` | No place holds a good file, and downloads are off | `unavailable`, readiness event `failed` |
-| `loading(first)` | A step fails with a reason that a retry can fix | `failed(reason, first)`, readiness event `failed` |
-| `loading(a)` | A step fails with `open_failed`, `missing_symbol`, or `abi_mismatch` | `failed(reason, retry)`, readiness event `failed` |
-| `failed(_, first)` | A request | `loading(retry)`, with a download |
-| `loading(retry)` | A step fails | `failed(reason, retry)`, readiness event `failed` |
-| `failed(_, retry)` or `unavailable` | A request | `loading(retry)` without a download. It finds the file that `bbr grammar fetch` stored in the meantime, or it goes back to the same state with no readiness event |
+| `idle` | A request of either kind | `loading`, and a new loader task starts |
+| `failed(_)` | A request of kind `open` | `loading`, and a new loader task starts |
+| `failed(_)` | A request of kind `passive` | `failed(_)`. No task starts |
+| `loading` | A request | `loading`. No new task starts |
+| `ready` | A request | `ready` |
+| `loading` | The open and the checks succeed | `ready`, readiness event `ready` |
+| `loading` | A step fails | `failed(reason)`, readiness event `failed(reason)` |
 
+- A request comes from `BuiltInPackages.get` when a Highlighting needs a Grammar that is not ready.
+  The Highlighting caller passes the kind:
+
+  ```zig
+  pub const RequestKind = enum {
+      /// The File Enrichment of the File that the reviewer opens, also for its injected regions.
+      open,
+      /// A speculative Enrichment, a Review Search Enrichment, a re-highlight, a code block, or a CLI caller other than `wait`.
+      passive,
+  };
+  ```
+
+  So each File that opens gives a failed Grammar a new attempt, as the operator rule says.
+  A speculative Enrichment or a code block starts a first attempt but never repeats a failed one.
+  A store that always fails, such as one on a file system that forbids executable mappings, costs one attempt per opened File, not one per highlight.
+- `wait` makes a request of kind `open`.
 - A request never blocks and never reads the disk.
-  It moves the state and starts the loader task, or it returns the current state.
-- At most one loader task runs per Grammar.
-  A request for a Grammar in `loading` starts nothing, so one Grammar never downloads twice at once.
 - The loader task never runs on the input or paint path.
-- A CLI caller, such as `bbr grammar fetch` or the capture dump, uses `wait`.
-  `wait` blocks until the state leaves `loading`.
-- The loader opens the library with `std.DynLib.open` right after the check of the same file.
-  It keeps the handle until the process ends, because a prepared `RuntimePackage` holds the `TSLanguage` pointer.
+  `GrammarLibraries` owns an `std.Io.Group` and starts each loader task in it.
+  `deinit` cancels the group and awaits it. A canceled unpack leaves a `.partial-` file, which the age rule above deletes later.
+- The TUI installs the readiness callback after Presentation starts and removes it before Presentation's `deinit`.
+  The callback only posts an `AppEvent`, so a late event after the removal is dropped.
+- A CLI caller, such as the capture dump, uses `wait`.
+  `wait` makes a request and blocks until the state leaves `loading`.
+- The loader keeps each `std.DynLib` handle until the process ends, because a prepared `RuntimePackage` holds the `TSLanguage` pointer.
 - A mutex in `GrammarLibraries` guards each state change.
   The loader publishes `ready` with a release store of the `TSLanguage` pointer.
   The highlighter reads the pointer with an acquire load and no lock.
 - `BuiltInPackages.get` prepares a package slot only after it reads `ready`.
   Ticket 02 gives each slot its own once-state, so a prepared Grammar never waits for another Grammar.
-  `get` never downloads, so its wait stays at the query preparation.
 
 ### Highlighting result
 
@@ -242,8 +298,7 @@ pub const Result = struct {
 - If the host Grammar of a File is not ready, the result has no Spans and sets the host bit in `awaiting`.
 - If an injected Grammar is not ready, the host Spans stay and the injected region is plain.
   The result sets the injected bit in `awaiting`.
-- `idle`, `loading`, and `failed(_, first)` set the bit.
-  `failed(_, retry)` and `unavailable` also set the bit, because a later request can still find a fetched file.
+- `idle`, `loading`, and `failed` all set the bit, because a later attempt can succeed.
 - An active UserGrammar keeps its precedence. A UserGrammar never injects, so its result has an empty `awaiting`.
 
 ### File side state for re-highlight
@@ -268,7 +323,7 @@ const StoredFile = struct {
 pub const Storage = struct {
     // ...existing fields...
     /// Every BuiltInGrammar that is ready in this process.
-    /// `Storage.init` copies it from `GrammarLibraries`, and each readiness event `ready` adds to it.
+    /// `Storage.init` takes it as a parameter, and each readiness event `ready` adds to it.
     ready_grammars: bbr.highlight.GrammarSet,
 };
 
@@ -280,8 +335,11 @@ pub const EnrichmentNeed = enum { none, enrich, rehighlight };
   - It returns `rehighlight` when a content side's `awaiting` meets `ready_grammars` and `rehighlighting` is false.
   - It returns `none` in every other case.
   Each queue site in Presentation switches on the enum, so a new queue site cannot forget the re-highlight.
-- `Storage.init` copies the ready set from the loader.
+- `Storage.init(allocator, diff_files, ready)` gets the ready set from Presentation, which reads it from `GrammarLibraries`.
+  A `linked` build passes the full set.
   So a Refresh after a readiness event still re-highlights a File whose worker read `loading`.
+- A worker can read `loading`, then the readiness event arrives, then Presentation admits the File with `awaiting`.
+  So after each admission, Presentation queues the File when `enrichmentNeed` returns `rehighlight`.
 - `authored` is needed because ADR-0019 stores the visible text in `blob`.
   The highlighter must read the authored bytes, and `sanitizeBlob` keeps them in the same arena.
 - A re-highlight request carries the File index and a retained reference to each content side to highlight.
@@ -300,6 +358,8 @@ pub const EnrichmentNeed = enum { none, enrich, rehighlight };
   It also goes back to false when the task fails, also with `OutOfMemory`.
 - A focused File gets its Spans without a refetch and without a `pending` state.
 - The same rule covers an injected Grammar, because the host side's `awaiting` holds the injected bit.
+- A re-highlight only follows a `ready` event, so a failed Grammar never loops.
+  Its next attempt comes from the next highlight that needs it.
 
 ### Readiness event
 
@@ -307,7 +367,7 @@ pub const EnrichmentNeed = enum { none, enrich, rehighlight };
 // In AppEvent (src/tui/app.zig):
 grammar_library: struct {
     grammar: BuiltInGrammar,
-    outcome: enum { ready, failed },
+    outcome: union(enum) { ready, failed: FailureReason },
 },
 ```
 
@@ -316,123 +376,89 @@ grammar_library: struct {
   Then it runs the focus queue and the speculative queue.
   It also clears the Review Search `acquired` mark of each File that now needs a re-highlight.
   Review Search sets `done` from `enrichmentNeed`, so it waits for these Files.
-- On `failed` with `attempt == .first`, Presentation makes one new request for that Grammar when an admitted File awaits it.
-  That request starts the one automatic retry.
-- On `failed` after the retry, or for `unavailable`, Presentation shows one status message for that Grammar.
-  An example is `sql highlighting unavailable: download failed (run bbr grammar fetch sql)`.
-  It shows the message once per Grammar and state, not once per File.
+- On `failed`, Presentation shows one status message, such as `sql highlighting unavailable: GrammarLibrary failed to load (open_failed)`.
+  The diagnostic log gets the `dlerror` text or the file system error.
+  It shows the message for the first failure of a Grammar in the process, and again only when the reason changes.
+  So repeated attempts from many Files give one message.
 - Code highlighting blocks (`src/tui/code_highlighting.zig`) keep the `awaiting` set of their result.
   On `ready`, each ready block whose `awaiting` meets the ready set goes back to the state that queues its Highlighting.
-
-### Settings
-
-```toml
-[highlight]
-grammar_download = "auto"   # or "never"
-grammar_mirror = ""         # an https base URL that serves the release asset names
-```
-
-The brief proposed a `[highlight.grammars]` table.
-The keys go into `[highlight]` instead, because `[grammars.<name>]` already names UserGrammar overrides.
-Two tables with `grammars` in the name would mean different things.
 
 ### Commands
 
 The `bbr grammar` verbs for UserGrammars do not change.
-M33 adds:
+M33 adds one verb:
 
 | Command | Effect |
 | --- | --- |
-| `bbr grammar status` | One line per BuiltInGrammar: `linked`, `ready`, `missing`, or `damaged`. It also prints the license of each parser |
-| `bbr grammar fetch <name>...` | Downloads the named GrammarLibraries. Exit code 0 only when each one ends checked |
-| `bbr grammar fetch --all` | Downloads every pinned GrammarLibrary |
-| `bbr grammar fetch --from <folder> [<name>... \| --all]` | Imports files from a local folder. Each file must match its pin. Either name form is accepted |
-| `bbr grammar prune` | Deletes the files of the current target folder that the executable does not pin, and stale `.partial-` files |
+| `bbr grammar status` | One line per BuiltInGrammar with its state, its embedded and unpacked sizes, the file path that a load would use, and the license of the parser |
 
-- In `status`, `ready` means that a place holds a good file.
-  `damaged` means that a file has the name of a pin and fails its check.
-  The loader reports such a file as `failed(digest_mismatch)`.
-- `fetch` ignores `grammar_download = "never"`, because the reviewer asks for it.
-- In a `linked` build, each verb prints that the build links every parser and exits with code 0.
-
-## Download rules
-
-- The URL is `https://github.com/<owner>/bbr/releases/download/<release_tag>/<asset_name>`.
-  With a mirror, it is `<grammar_mirror>/<asset_name>`.
-  `<owner>` is the public repository owner that the README names.
-- The request carries no `Authorization` header and no Bitbucket Credential.
-  It uses its own HTTP client setup, not the Bitbucket client.
-- Each redirect must stay on `https`. A redirect to another scheme fails with `network`.
-- The request uses the proxy policy of M19 and the system certificates.
-- The request has a connect timeout and a total timeout.
-- The body limit is the pinned size. A larger body stops the download with `too_large`.
-- bbr writes the body as raw bytes. No archive reader or decompressor sees it.
-- bbr checks the size and the SHA-256 of the `.partial-` file and renames it into place.
-  Then the loader checks the file again and opens it.
-
-## Release publication
-
-- Ticket 08 adds a release step that builds the GrammarLibraries and their pins with `-Drelease-tag=<tag>`.
-  The archive stays `linked` until ticket 09.
-- Each build uploads its 29 GrammarLibraries under their asset names with its archive.
-- `tools/publish_release.py` expects the four archives, `SHA256SUMS`, and the 116 GrammarLibraries that the four builds report.
-  `SHA256SUMS` lists each GrammarLibrary.
-  The final check compares the remote asset names with that set.
-- Publication never deletes an asset.
-  Each tag has its own assets, so the GrammarLibraries of older releases stay.
-- A second run for the same tag must build the same asset names.
-  A different digest gives an asset that the check does not expect, and publication fails with the name of that asset.
-- `THIRD_PARTY_NOTICES` keeps the license of each parser, because the release still ships every parser.
+- The states are `linked`, `package`, `unpacked`, `not unpacked`, `damaged`, and `package damaged`.
+  `package` and `unpacked` mean that the package folder or the store holds a file that matches the pin.
+  `damaged` means that the store holds `file_name` with other bytes. The next load replaces it.
+  `package damaged` means that the package folder holds `file_name` with other bytes. bbr skips it, and the line also shows the store state.
+- `status` reads and checks files. It never unpacks and never calls `dlopen`.
+- `status` earns its place, because it is the only view outside the TUI of where a Grammar's file comes from and whether it matches its pin.
+  A packager also uses it to check the package folder.
+  The reason of a failed `dlopen` is in the TUI status message and the diagnostic log, not in `status`.
+- M33 has no `fetch`, no import, and no `prune`.
+  `fetch` and the import served the download. Each build now carries its own bytes.
+  `prune` is not needed, because each unpack deletes the files that no bbr used for 30 days.
+  One build fills at most 50,954,624 bytes of store on `macos-aarch64`, the raw sum of its 29 GrammarLibraries.
 
 ## Tests
 
 - The hermetic Capture tests keep the `linked` build, as answer 9 says.
-  `zig build test` builds `linked`.
-- One build step loads the real GrammarLibraries of the host target in a `library` build.
-  It highlights one fixture per Grammar. CI runs it on each runner.
-- Download tests use a fake transport behind the downloader seam. No test reaches the network.
+  `zig build test` builds every test module `linked`.
+- One build step builds an `embedded` capture dump.
+  It runs with an empty temporary `XDG_CACHE_HOME`, unpacks each GrammarLibrary, and highlights one fixture per Grammar.
+  Its output must equal the output of the `linked` capture dump. CI runs it on each runner.
+- A build check decodes every Embedded GrammarLibrary in memory and compares the bytes with the library file that the build linked.
+- Loader tests run in `zig build test` with a temporary store and package folder, the fixture table, and the counting open function of the section "Delivery".
+  They cover a damaged store file, a damaged package file, a missing cache home, the age rule, request kinds, and concurrent requests.
+  The counting open function proves that no open ran on a file that failed its check.
 - Storage tests for re-highlight use a fake Highlighter whose result sets `awaiting`. They need no GrammarLibrary.
+- Every test process that runs an `embedded` bbr sets `XDG_CACHE_HOME` to a temporary folder.
 - Each new guard gets an entry in `MUTATIONS` in `tools/check_guard_mutations.py`.
-  The guards are the pin check before `std.DynLib.open`, the body size limit, the `https` redirect rule, and the stale check in `admissible`.
+  The guards are the pin check before `std.DynLib.open` and the stale check in `admissible`.
 
 ## Out of scope
 
 - A musl or static Linux build.
 - A signature check on GrammarLibraries.
 - A GrammarLibrary for a UserGrammar.
-- Compressed downloads, unless the operator answers question 2 with yes.
+- Stripping the release debug information, and `-Dcpu=baseline`. A separate ticket handles both.
+- Any download or network access for GrammarLibraries.
 
 ## Questions for the operator
 
 Each question has a default. The tickets follow the default until the operator answers.
 
-1. **When does the one automatic retry run?**
-   Answer 4 says that bbr retries a failed download once per process.
-   Default: the retry starts when the `failed` event arrives and an admitted File awaits that Grammar.
-   Without such a File, it starts on the next request for the Grammar. No timer exists.
-   Instead, the retry could wait a fixed time, or only the command could retry.
-2. **Should a GrammarLibrary download compressed?**
-   `gzip -9` makes `sql` 14 times smaller: 11,751,912 bytes become 849,279 bytes.
-   The brief forbids a decoder, because the std decompressor can panic on hostile input.
-   A second pin on the compressed bytes, checked before the decoder runs, gives the decoder only bytes that the release built.
-   Default: raw files, as the brief says.
-   Instead, the release could publish `.gz` assets with two pins each.
-   The store keeps raw files either way.
-3. **Should the Linux release executable drop its debug sections?**
-   The Linux executables carry about 41 MB of DWARF, also after M33.
-   On `linux-x86_64`, the spike `library` executable is 50,511,456 bytes, and its other sections sum to 9,809,650 bytes.
-   macOS keeps no DWARF in the executable.
-   Default: M33 does not change it, because it changes what a crash report on Linux shows.
-   Instead, a follow-up ticket could strip the Linux release executable.
-4. **Should the release executable also use a named target?**
-   The release builds the executable for `native`, so its CPU features and its minimum OS version follow the runner.
-   M33 builds GrammarLibraries for a named target, as the byte-equal measurement needs.
-   Default: M33 changes only the GrammarLibraries.
-   Instead, a follow-up ticket could build the executable for the same named targets.
-   This is an inference from `build.zig` and `release.yml`. No run on a release runner checked it.
-5. **Is the read-only package folder right for answer 10?**
-   Answer 10 says that a packager can fill the store in advance.
-   But the store is under `$XDG_DATA_HOME` of each user, and a package manager installs for all users.
-   Default: a release build also reads `<exe dir>/../lib/bbr/grammar-libraries/<target>/`, after the store.
-   bbr never writes there.
-   Instead, packagers could ship a `linked` build, or a setting could name the folder.
+1. **Should the build compress with xz instead of std flate?**
+   Only flate has an encoder in Zig 0.16 std. zstd and xz have only decoders.
+   With `xz -9e`, the 29 blobs on `macos-aarch64` are 2,448,316 bytes instead of 4,366,663 bytes.
+   The executable would be about 11.1 MB instead of 13.0 MB. I computed this. I did not build it.
+   The cost is an `xz` program on every machine that builds `embedded`, or a vendored xz encoder for the build.
+   The std xz decoder is also slower. It took 29.2 ms for `sql` against 10.1 ms for flate, median of 35 decodes.
+   So xz adds about 19 ms to the first use of `sql`, which sums to about 100 ms with flate. The first `dlopen` is most of it in both cases.
+   The size change needs no build to confirm it. The spike executable grew by the blob sum plus 1,433 bytes, so the linker adds each blob as it is.
+   Default: std flate, because it adds no build dependency.
+   Instead, the build could call `xz` and the loader could use `std.compress.xz`.
+2. **Can the package folder replace `BBR_GRAMMAR_DIR` and `zig-out/lib` of answer 8?**
+   Answer 8 gave a development build a place to find GrammarLibraries, because a development build had no release to download from.
+   Now each build embeds its own GrammarLibraries, so a development build needs no outside file.
+   `BBR_GRAMMAR_DIR` could only serve files whose bytes equal the embedded ones, because the pin check rejects all others.
+   `zig build -Dinstall-grammar-libraries=true` fills `zig-out/lib/bbr/grammar-libraries/<target>/`, which is the package folder of `zig-out/bin/bbr`.
+   Default: no `BBR_GRAMMAR_DIR`. The package folder covers `zig-out/lib`.
+   Instead, bbr could read `BBR_GRAMMAR_DIR` before the package folder.
+3. **Is the cache home the right place for the store?**
+   The brief put the store under the data home.
+   The SPEC moves it to `$XDG_CACHE_HOME`, because bbr can make each file again from the executable.
+   Tools that clean caches then delete it, and the next first use of each Grammar unpacks again.
+   Default: the cache home.
+   Instead, the store could stay under the data home, as the brief said.
+4. **Should bbr fall back to a temporary folder when the store cannot load?**
+   A store fails when no cache home resolves, or when its file system forbids executable mappings.
+   `src/highlight/user_grammar.zig` already copies a UserGrammar library to `/tmp` before it opens it.
+   Default: no fallback. The Grammar shows plain text with one status message, and a package can fill the package folder.
+   Instead, the loader could unpack into a private folder under `/tmp` for the process and delete it at exit.
+   That costs the unpack again in every process.

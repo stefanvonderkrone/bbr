@@ -4,4 +4,4 @@ M13 ships a fixed set of pinned `BuiltInGrammar`s compiled at build time so high
 
 M17 owns runtime installation, trust, ABI compatibility, and cache lifecycle without changing M13's hermetic built-in delivery model.
 
-[ADR-0020](0020-builtin-grammar-parsers-ship-as-pinned-grammarlibraries.md) changes the delivery: BuiltInGrammar parsers now ship as pinned GrammarLibraries that bbr loads on first use.
+[ADR-0020](0020-builtin-grammar-parsers-ship-as-pinned-grammarlibraries.md) changes the delivery: the executable embeds each BuiltInGrammar parser as a compressed, pinned GrammarLibrary, and bbr unpacks and loads it on first use.

@@ -402,18 +402,18 @@ M23 shows an image label, alternative text, and the authored destination.
 ## M33 - BuiltInGrammar libraries on demand  ·  L  ·  needs M27
 Make the bbr executable small again. M27 grew the ReleaseSafe executable from 13 MB to 57.5 MB,
 and the parser tables of the BuiltInGrammars cause almost all of that growth. Each BuiltInGrammar
-parser moves into a GrammarLibrary, a shared library that the release publishes for each target.
-bbr downloads a GrammarLibrary on first use, checks it against a SHA-256 pinned in the executable,
-and loads it. The queries, GrammarMatch rules, and Injection rules stay in the executable. The
-full write-up is [the M33 brief](.scratch/m33-builtin-grammar-libraries/brief.md).
+parser moves into a GrammarLibrary, a shared library that the build compresses and embeds in the
+executable. On first use, bbr unpacks it into a per-user store, checks it against a SHA-256 pinned
+in the executable, and loads it. bbr downloads nothing. The queries, GrammarMatch rules, and
+Injection rules stay in the executable. The [M33 SPEC](.scratch/m33-builtin-grammar-libraries/SPEC.md)
+holds the design, and the [M33 brief](.scratch/m33-builtin-grammar-libraries/brief.md) holds its history.
 
-- [ ] Grill the brief, then write the SPEC and the ADR that replaces the compiled-in parser delivery of ADR-0009 and ADR-0017.
-- [ ] Build each BuiltInGrammar parser as a GrammarLibrary per release target. Pin the SHA-256 of each GrammarLibrary in the executable that the same build makes.
-- [ ] Publish the GrammarLibraries with each release. Change the release publication rules and their tests to the new asset set.
-- [ ] Download, verify, store, and load a GrammarLibrary on first use, off the input and paint path. Show plain text until the Spans arrive. Never send a Bitbucket Credential with a GrammarLibrary request.
-- [ ] Keep Injection for every BuiltInGrammar. An unavailable injected GrammarLibrary leaves the host Spans and shows the injected region as plain text.
-- [ ] Add `bbr grammar` commands to fetch, show the state of, and prune GrammarLibraries, an offline import from a folder, a mirror setting, and a setting that turns downloads off. The existing UserGrammar verbs stay as they are.
-- [ ] Add hermetic tests with a loopback server for download, digest mismatch, redirect, proxy, timeout, partial write, concurrent first use, and offline behavior. Measure the executable size, the first-use latency, and the steady-state Highlighting cost before and after.
+- [x] Grill the brief, then write the SPEC and the ADR that replaces the compiled-in parser delivery of ADR-0009 and ADR-0017.
+- [ ] Build each BuiltInGrammar parser as a GrammarLibrary, compress it, and embed it with its SHA-256 pin in the executable that the same build makes.
+- [ ] Unpack, verify, store, and load a GrammarLibrary on first use, off the input and paint path. Show plain text until the Spans arrive, then highlight the admitted File again in place.
+- [ ] Keep Injection for every BuiltInGrammar. An injected GrammarLibrary that is not ready leaves the host Spans and shows the injected region as plain text.
+- [ ] Add `bbr grammar status`. The existing UserGrammar verbs stay as they are.
+- [ ] Add hermetic tests for unpack, digest mismatch, the package folder, and concurrent first use. Measure the executable size, the first-use latency, and the steady-state Highlighting cost before and after.
 
 ### Closed historical deferrals
 

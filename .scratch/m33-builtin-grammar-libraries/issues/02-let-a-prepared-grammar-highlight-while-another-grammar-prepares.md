@@ -10,8 +10,8 @@ Spec: [M33 brief](../brief.md)
 The first preparation of one Grammar holds that mutex.
 Every other highlight waits for it, also a highlight with a Grammar that is already prepared.
 Today the wait is the query preparation, up to about 80 ms for C++.
-M33 makes the first use of a Grammar cost a download, a check, a load, and the query preparation.
-With the current lock, one slow download stops highlighting of every language.
+M33 makes the first use of a Grammar cost an unpack, a check, a load, and the query preparation.
+With the current lock, one slow first use stops highlighting of every language.
 
 ## Evidence
 
@@ -87,3 +87,6 @@ For M33 that means two downloads of the same GrammarLibrary, so the per-slot onc
 ## Comments
 
 Triage, 2026-12-13: ticket 01 chose option A, so a separate loader downloads a GrammarLibrary and `get` only reads a ready one. The wait in `get` stays at the query preparation, and it does not need to be cancelable. The guard entry `m27-lazy-init` on `main` already matches `init`. Use the per-slot once-state.
+
+Embed design, 2026-12-13: the loader unpacks the embedded GrammarLibrary instead of a download, and it still runs outside `get`.
+So the triage above stands. The download in the open points now reads as the unpack and the first `dlopen`, about 100 ms for `sql` on macOS.
