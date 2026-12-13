@@ -1,6 +1,6 @@
 # 02: Let a prepared Grammar highlight while another Grammar prepares
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 Spec: [M33 brief](../brief.md)
 
@@ -85,3 +85,5 @@ For M33 that means two downloads of the same GrammarLibrary, so the per-slot onc
   The existing test "M27 lazy concurrent first uses of one BuiltInGrammar give the eager output" (`src/highlight/tree_sitter_highlighter.zig:1064`) must still pass.
 
 ## Comments
+
+Triage, 2026-12-13: ticket 01 chose option A, so a separate loader downloads a GrammarLibrary and `get` only reads a ready one. The wait in `get` stays at the query preparation, and it does not need to be cancelable. The guard entry `m27-lazy-init` on `main` already matches `init`. Use the per-slot once-state.

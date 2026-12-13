@@ -1,6 +1,6 @@
 # M33 BuiltInGrammar libraries on demand: brief
 
-Status: needs-triage
+Status: ready-for-agent
 Milestone: M33
 Blocked by: none
 
@@ -286,3 +286,20 @@ Their size depends on the language, from about 20 KB for HTML to about 12 MB for
 10. Does Homebrew or another package manager need all GrammarLibraries in the package?
 11. M33's own ADR takes number 0020. `main` holds 0017 (M27), 0018 (M22), and 0019 (TUI text filter). M32 plans 0015 and M28 has 0016.
 12. How does a ready GrammarLibrary add Spans to a File that the Session already admitted? Today a File takes one Enrichment result, so it keeps plain text. [Ticket 01](issues/01-decide-how-a-ready-grammarlibrary-reaches-an-admitted-file.md) lists the evidence and four options. Answered 2026-12-13: option A, the File is highlighted again in place.
+
+## Answers from the grilling, 2026-12-13
+
+1. All 29 BuiltInGrammars move. No core stays linked.
+2. `GrammarLibrary` is the term.
+3. A missing GrammarLibrary downloads automatically. A setting turns downloads off.
+4. A failed download is retried once per process. A command retries it by hand.
+5. A GrammarLibrary comes from the release of the same tag. The store is keyed by the digest in the file name, so a new bbr release downloads a GrammarLibrary again only when its bytes change. A new Grammar version reaches users only with a new bbr release, because the queries in the executable must match the parser. Publication never deletes an asset, so an older bbr keeps its downloads.
+6. The SHA-256 pin is enough. No signature check.
+7. No musl or static Linux build in M33.
+8. A development build reads `BBR_GRAMMAR_DIR` first, then `zig-out/lib`.
+9. The hermetic Capture tests keep the `linked` build. One more test loads the real GrammarLibraries.
+10. A package manager does not need every GrammarLibrary. A packager can fill the store in advance.
+11. M33's ADR is 0020.
+12. Option A of ticket 01: the File is highlighted again in place.
+
+The byte-equal question in Storage is a measurement for the SPEC, not a decision.
