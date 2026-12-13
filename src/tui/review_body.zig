@@ -1746,6 +1746,33 @@ test "M23 literal unclosed fences close for display without adding authored byte
     }
 }
 
+test "terminal text: a control sequence at a line start leaves block-level Markdown as without it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_][2][]const u8{
+        .{ "\x1b[31m# Title\nbody", "# Title\nbody" },
+        .{ "\x1b]0;x\x07    code\n\nafter", "    code\n\nafter" },
+        .{ "\u{9b}m- item\n\x1bPx\x07y\x1b\\- next", "- item\n- next" },
+        .{ "\u{9d}t\x07```\ncode\n\x1b[0m```", "```\ncode\n```" },
+        .{ "> quote\n\x1b]0;x\u{85}y\x07> more", "> quote\n> more" },
+        .{ "Title\n\x1b[m===", "Title\n===" },
+        .{ "\u{98}one\x1b]x\u{9c}- end\n\n\u{98}two\x1b]y\x07# end", "one- end\n\ntwo# end" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("raw {any}\n", .{case[0]});
+        const filtered = try ReviewBody.parse(a, try terminal_text.sanitize(a, case[0]));
+        const plain = try ReviewBody.parse(a, try terminal_text.sanitize(a, case[1]));
+        try testing.expectEqualStrings(plain.text.visible, filtered.text.visible);
+        try testing.expectEqual(plain.blocks.len, filtered.blocks.len);
+        for (plain.blocks, filtered.blocks) |expected, actual| {
+            try testing.expectEqual(std.meta.activeTag(expected.kind), std.meta.activeTag(actual.kind));
+            try testing.expectEqual(expected.spans.len, actual.spans.len);
+            for (expected.spans, actual.spans) |want, got| try testing.expectEqualStrings(want.text, got.text);
+        }
+    }
+}
+
 test "M23 literal indented code removes four columns and preserves remaining whitespace" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
