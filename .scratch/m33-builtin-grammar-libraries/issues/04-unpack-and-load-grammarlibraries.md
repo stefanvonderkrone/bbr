@@ -1,6 +1,6 @@
 # 04: Unpack and load GrammarLibraries
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 02, 03
 Spec: [M33 SPEC](../SPEC.md)
 
@@ -96,3 +96,113 @@ Follow the SPEC sections "GrammarLibrary store", "Temp store", "Lookup order", "
 - `tools/check_guard_mutations.py` gets an entry for the pin check before `openFile`, one for the pin check before `openMemory`, and one for the owner check of the temp store. Each entry names the build step that runs the loader tests, and it fails when its check is removed. The entry for `openMemory` names the `unpack_mismatch` fallback test. The entry for the owner check names the `.owner` test.
 - The entries `m27-lazy-reuse` and `m27-lazy-init` still match the code after this ticket and ticket 02. Update their snippets when the code moves.
 - `python3 tools/check_agent_docs.py` and `python3 tools/check_xdg_reads.py` pass.
+
+## Comments
+
+Measurements, 2026-12-13, on the host of [measurements.md](../measurements.md) (Apple M5 Pro, 18 cores, macOS 27.2.1, Zig 0.16.0), commit `d81ca371`.
+The builds are ReleaseSafe with the defaults of PR #81: the baseline CPU and a stripped bbr executable.
+The load average was between 2.7 and 5.0 from other agents.
+
+- A `linked` `macos-aarch64` executable is 57,161,568 bytes. An `embedded` executable is 9,858,688 bytes, 17.2% of `linked`.
+  Ticket 03 measured 10,930,784 bytes for `embedded` before PR #81, not stripped and with the native CPU.
+  `nm` on the `embedded` executable finds no `tree_sitter_sql`.
+- First use of `sql`: a temporary patch of the `embedded` capture dump timed `wait(.sql)` alone, from the request to `ready`, with the awake clock. The patch is not committed.
+  The fixture is one SQL line. Each run is a new process. The runs alternated between a cold store (a new empty `XDG_CACHE_HOME`) and a warm store (the file is in the store from an earlier process).
+  Every run printed the same 12 output lines, and each cold store held exactly one file afterwards, `bbr-grammar-sql-c2c07369d3c458fc.dylib` with 11,790,728 bytes, mode 0600, in folders with mode 0700.
+
+  | Store | Run | Median | Range | Samples |
+  | --- | --- | --- | --- | --- |
+  | Cold: decode, write, check, `dlopen` | 1, commit `01381ade` | 131.3 ms | 122.0 to 151.7 ms | 7 |
+  | Cold | 2, commit `d81ca371` | 148.9 ms | 124.3 to 189.1 ms | 7 |
+  | Warm: read and check, `dlopen` | 1 | 5.4 ms | 5.0 to 51.1 ms | 7 |
+  | Warm | 2 | 5.8 ms | 5.0 to 57.7 ms | 7 |
+
+  The cold value matches the spike median of 148 ms in [measurements.md](../measurements.md). The spike found that the first `dlopen`, the symbol lookup, and the call took 113 ms and the decode 27 ms. I did not profile this build, so that split is an inference from the spike.
+  The warm value is the read and SHA-256 of 11.8 MB plus a `dlopen` of a file that the page cache holds. 3 of 14 warm samples took about 51 to 58 ms. A guess is a cold page cache or the load of other agents. I did not find the cause.
+  The ranges of the two cold runs overlap from 124 to 152 ms. So the difference of the medians is noise, not a change of the code.
+- `zig build test-grammar-libraries -Doptimize=ReleaseSafe` with the measuring patch failed with `component.tsx has no captures`, because the patch waits only for `sql`. So the delivery checker fails when a GrammarLibrary is not ready. Without the patch the step passes.
+
+OCR round 1, 2026-12-13, on `b7f85e35..770effdb`:
+
+- Fixed: the temp store checked the root and its two folders, but not the folders above the root. `dlopen` gets a path, so another user who can write a parent folder could rename the root. Each folder above the real root now follows the rule of the root. Guard `m33-temp-store-ancestors`.
+- Fixed: the age rule of another process could delete a store file between the pin check and the `dlopen`. The loader now sets the modification time after the pin check and before the open.
+- Fixed: the listener ran under the state mutex. It now runs under its own mutex, after the state change.
+- Dismissed, operator question 1: the `dlerror` text and the errno name do not reach the diagnostic log. The log takes only closed causes. It forbids free text and paths, and `dlerror` text holds paths.
+
+OCR round 2, 2026-12-13:
+
+- Fixed: `finish` unlocked the state before it took the listener mutex, so a stale `failed` event could follow a `ready` event. `finish` now takes the listener mutex first.
+- Fixed: the store folders had no owner, mode, or symlink check. `grammar-libraries` and `<target_name>` now follow the rule of the temp store folders. A failure gives `store_io`. Guard `m33-store-owner`.
+- Fixed: the status path of the temp store came from the raw temp root, so it could differ from the load path. Both now come from the real root.
+- Fixed: tests with a read-only `TMPDIR` skip for root. The `/tmp` test folders are cleaned up after a failure and before a rerun.
+- Dismissed: the age rule of an old process can read an old modification time, and then delete a file of another digest that a new process just touched. The attempt then falls back to the next step, and the next opened File retries. It is rare and costs no safety.
+
+OCR round 3, 2026-12-13:
+
+- Fixed: another user who can write `<cache home>/bbr` or a folder above it could swap the checked store folders. `<cache home>/bbr` and each folder above its real path now follow the rule of the temp root, and `dlopen` gets a path built from that real path. Guard `m33-store-ancestors`.
+- Fixed: `bbr grammar status` showed `usable` for a store that cannot be opened. It now shows `cannot be opened`.
+- Fixed: `GrammarLibraries.init` caught `error.Canceled` in an `else` prong. It now names it and calls `recancel`.
+- Fixed: the `Listener` doc says that the callback must not block and must not call `wait` or `setListener`. Ticket 05 installs it.
+- Dismissed: `request` holds the state mutex while it starts a loader task. The mutex also guards the `std.Io.Group`, and the start does not wait for the task.
+
+## Completion notes
+
+2026-12-13, branch `m33-builtin-grammar-libraries`, commits `220c928a` to `d81ca371` and the commit of these notes.
+
+### Data shapes
+
+- `src/highlight/grammar_libraries.zig`: `Entry`, `Table` (`std.EnumArray(BuiltInGrammar, Entry)`), `Folders` (`package`, `store`, `temp_root`, `target_name`), `LibraryState`, `Failure`, `Foreign`, `FailureReason`, `Outcome`, and `Listener`, as the SPEC defines them.
+- The lookup order is a table, `lookup_order = [_]Place{ .package, .store, .memory, .temp_store }`. One loop applies the stop rules of the SPEC section "Lookup order". So the order is one line, and the guard `m33-lookup-order` swaps that line.
+- `src/highlight/grammar_library_os.zig`: `LoaderOs`, `OpenError`, `Diagnostic`, and `native()`. `native` is a function, because it reads `geteuid` at run time. The Linux Memory load takes the `memfd_create` syscall as a parameter.
+- Status: `StoreStatus` (`usable`, `no_cache_home`, `forbids_exec`, `foreign`, `cannot_open`), `TempStoreStatus` (`usable`, `not_made`, `forbids_exec`, `foreign: Foreign`), and `FileStatus` with `FileState` (`package`, `store: StoreFile`, `package_damaged: StoreFile`).
+- The core seam: `bbr.highlight.RequestKind` (`open`, `passive`), `GrammarSet = std.bit_set.IntegerBitSet(64)`, `Result.awaiting`, and `Highlighter.withRequestKind`.
+- `src/highlight/grammar_library_delivery.zig` maps the generated table to `Table` at comptime and fails the build when a manifest symbol is not `tree_sitter_<name>`. It resolves `Folders` for `main` and the capture dump.
+
+### Change
+
+- `xdg.cacheHome` and `xdg.tempRoot`. `tools/check_xdg_reads.py` names `XDG_CACHE_HOME` and `TMPDIR`, and `presentation_adapter.zig` uses `tempRoot`.
+- `GrammarLibraries` runs the lookup order of the SPEC on `std.Io.Group` tasks. A request never blocks. `wait` blocks. The pin check of a file reads it through the open folder fd. The Memory load checks the decoded bytes before `openMemory`.
+- Beyond the SPEC text at the start of the ticket, after OCR: the store and the temp store check the folders above their real roots, the store checks the owner and mode of its folders, and the modification time is set before the open. The SPEC now says so.
+- `BuiltInPackages.get(grammar, kind)` returns null for a Grammar that is not ready. The host Grammar then gives no Spans and sets its bit in `awaiting`. An injected Grammar keeps the host Spans and sets its bit.
+- The File Enrichment of the opened File passes `open`. A speculative or Review Search Enrichment passes `passive`.
+- `main` makes one `GrammarLibraries` in an `embedded` build. A `linked` build makes none. The capture dump waits for all 29 Grammars, so its Injections do not depend on timing.
+- `bbr grammar status` prints the store line, the temp store line, and one line per BuiltInGrammar with the state, the sizes, the path, and the parser licence. It works without a data home. `skills/bbr/VERBS.md` lists it.
+- `test-grammar-libraries` builds an `embedded` capture dump and an `embedded` bbr. `tools/check_grammar_library_delivery.py` compares the Captures of all 29 Grammars with the `linked` dump, with an empty cache home and with no cache home and an empty `TMPDIR`, and runs the `bbr grammar status` checks of the ticket.
+- The loader tests run in the step `test-grammar-library-loader`, which `zig build test` runs. Only that test artifact gets the path of the fixture library.
+
+### Tests and fail-before proof
+
+- xdg: 2 of 6 failed before the code, with `expected: <tmp path>, found: /tmp` for the temp root.
+- Loader: 41 of 56 failed against stubbed bodies, for example `expected ready, found .{ .failed = .{ .store = .no_store, ... } }`.
+  "a deinit during an unpack" passed against the stub, so it now waits for the `.partial-` file before the `deinit`. "the native openFile keeps the dlerror text" passed, because its code was real from the start. "status lines use the words of the SPEC" was written after the code.
+- The integration tests failed to compile before the seam change (`use of undeclared identifier 'GrammarSet'`, and a vtable with 6 arguments instead of 7). `bbr grammar status` without a data home failed with `NoDataHome`. The request-kind forwarding and the licence test have no separate fail-before run.
+- OCR fixes: each new test failed first. The ancestor test of the temp root failed with `expected .foreign, found .not_made`. The listener test failed with "the listener call blocks on the state mutex". The listener order test failed at `expect(state(.javascript) == .loading)`. The store folder tests failed because the attempt returned `ready`. The store ancestor test failed with `found .{ .ready = ... }`. The `cannot be opened` test failed with `found .usable`.
+- The Linux-only loader tests (memfd, `/proc` noexec) passed in a Linux arm64 container and a Linux x86_64 container. CI runs them on the Linux runners through `zig build test`.
+
+### Guard entries
+
+Each entry was proved with `python3 tools/check_guard_mutations.py --only <id> --jobs 1` after the last change, and each reported `caught`.
+
+| Entry | Mutation | Test that fails |
+| --- | --- | --- |
+| `m33-pin-before-open-file` | Remove the pin check before `openFile` | "a damaged store file is replaced and never opened" |
+| `m33-pin-before-open-memory` | Remove the pin check before `openMemory` | "an unpack_mismatch ends the attempt before the Memory load and the temp store" |
+| `m33-temp-store-owner` | Remove the owner check of the temp store | "a temp store folder of another owner gives temp_store_foreign with .owner" |
+| `m33-temp-store-ancestors` | Remove the check of the folders above the temp root | "a folder above the temp root that others can write without a sticky bit" |
+| `m33-store-owner` | Open `<target_name>` of the store with no owner check | The 0755 and the symlink store folder tests |
+| `m33-store-ancestors` | Remove the check of the folders above the store | "a folder above the cache home that others can write without a sticky bit" |
+| `m33-lookup-order` | Swap the package folder and the store | "a good package file is used, and the store stays empty" |
+
+`m27-lazy-reuse`, `m27-lazy-init`, and `m33-ready-after-prepare` got new snippets. These three and `m33-per-slot-lock`, `m33-one-preparation-lock`, and `m33-one-preparation-recheck` all reported `caught`.
+
+### Verification
+
+- `zig build test` through the slot script exited 0 at `d81ca371`.
+- `zig build test-grammar-libraries` exited 0, Debug and ReleaseSafe.
+- `zig fmt --check src build.zig tests`, `python3 tools/check_agent_docs.py`, and `python3 tools/check_xdg_reads.py` pass.
+
+### Operator questions
+
+1. The `dlerror` text and the errno name stay in the loader. The diagnostic log takes no free text. Ticket 05 can show them in the status message, or the SPEC can drop the sentence that puts them in the log.
+2. A cache home or a temp root under a folder that its group can write, such as a home with mode 0775 under umask 002, now fails the folder rule. On Linux each process then takes the Memory load. On macOS bbr takes the temp store. The rule accepts no group write, so it does not trust a shared group.
+3. The SPEC section "Loader states" does not say that the listener runs after the state change under its own mutex. Ticket 05 needs that order.
