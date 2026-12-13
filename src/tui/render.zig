@@ -1322,7 +1322,7 @@ fn drawReviewSourcePreview(scratch: std.mem.Allocator, header: Canvas, preview: 
                     offset += hidden;
                     continue;
                 }
-                offset += terminal_text.scalarLen(line[offset..]);
+                offset += terminal_text.visibleScalarLen(line[offset..]);
                 skipped += 1;
             }
             const style = theme.picker;
