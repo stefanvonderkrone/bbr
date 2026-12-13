@@ -97,12 +97,29 @@ pub const Filter = struct {
     }
 
     pub fn next(self: *Filter) ?Scalar {
+        const plain = self.takePlain(1);
+        if (plain.len == 1) return .{ .at = self.src.src.src.src.i - 1, .len = 1, .code_point = plain[0] };
         while (self.src.next()) |item| switch (item.c) {
             '\t', '\n' => return item.scalar(),
             0...0x08, 0x0b...0x1f, 0x7f...0x9f, 0x202a...0x202e, 0x2066...0x2069 => {},
             else => return item.scalar(),
         };
         return null;
+    }
+
+    /// Up to `limit` printable ASCII bytes, TAB, and LF at the read position,
+    /// which `next` would return one by one. Between two calls no pass holds
+    /// a partial sequence, and every pass hands on such a byte as it is.
+    pub fn takePlain(self: *Filter, limit: usize) []const u8 {
+        const decoder = &self.src.src.src.src;
+        const start = decoder.i;
+        const end = @min(decoder.text.len, start +| limit);
+        while (decoder.i < end) switch (decoder.text[decoder.i]) {
+            '\t', '\n', 0x20...0x7e => decoder.i += 1,
+            else => break,
+        };
+        if (builtin.is_test) decoded += decoder.i - start;
+        return decoder.text[start..decoder.i];
     }
 };
 

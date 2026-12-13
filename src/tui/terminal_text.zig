@@ -57,7 +57,9 @@ const Runs = struct {
         if (first.at != self.end) self.skipped += 1;
         self.end = first.end();
         if (first.code_point == null) return .invalid;
-        while (self.filter.next()) |scalar| {
+        while (true) {
+            self.end += self.filter.takePlain(std.math.maxInt(usize)).len;
+            const scalar = self.filter.next() orelse break;
             if (scalar.code_point == null or scalar.at != self.end) {
                 self.pending = scalar;
                 break;
