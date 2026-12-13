@@ -34,6 +34,7 @@ TERMINAL_TEXT = "src/terminal_text.zig"
 REJECTION = "src/bitbucket/client.zig"
 OUTPUT = "src/api/output.zig"
 PACK = "tools/pack_grammar_libraries.zig"
+LOADER = "src/highlight/grammar_libraries.zig"
 MUTATIONS = [
     Mutation("m27-parent-range-clip", HIGHLIGHTER,
              "if (parent.ranges.len == 0) return",
@@ -134,6 +135,22 @@ MUTATIONS = [
              "if (library.len > dictionary_size) return error.LibraryTooLarge;",
              "",
              "test-grammar-library-pack"),
+    Mutation("m33-pin-before-open-file", LOADER,
+             "            .damaged => return .damaged,\n            .matches => {},",
+             "            .damaged, .matches => {},",
+             "test-grammar-library-loader"),
+    Mutation("m33-pin-before-open-memory", LOADER,
+             "if (decoded.len != entry.size or !pinMatches(decoded, entry)) return run.note(.unpack_mismatch, .validate, error.PinMismatch, @src());",
+             "",
+             "test-grammar-library-loader"),
+    Mutation("m33-temp-store-owner", LOADER,
+             "if (found.uid != loader.os.euid) return closeTempStore(io, dir, .{ .foreign = .{ .owner = found.uid } });",
+             "",
+             "test-grammar-library-loader"),
+    Mutation("m33-lookup-order", LOADER,
+             "const lookup_order = [_]Place{ .package, .store, .memory, .temp_store };",
+             "const lookup_order = [_]Place{ .store, .package, .memory, .temp_store };",
+             "test-grammar-library-loader"),
 ]
 
 # A fixed version keeps the build independent of Git, which the scratch copy lacks.
