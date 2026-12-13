@@ -107,8 +107,8 @@ fn dispatchView(presentation: *Presentation, input: presentation_mod.OwnedInput)
     }
 }
 
-fn headlessWindow(screen: *vaxis.Screen) vaxis.Window {
-    return .{
+fn headlessWindow(screen: *vaxis.Screen) @import("terminal_text.zig").Canvas {
+    return .init(.{
         .x_off = 0,
         .y_off = 0,
         .parent_x_off = 0,
@@ -116,7 +116,7 @@ fn headlessWindow(screen: *vaxis.Screen) vaxis.Window {
         .width = screen.width,
         .height = screen.height,
         .screen = screen,
-    };
+    });
 }
 
 fn renderedFrameFingerprint(review: presentation_mod.ReviewProjection) !u64 {

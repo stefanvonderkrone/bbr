@@ -2,6 +2,7 @@
 //! mechanics and the coherent review state the renderer projects (ADR-0012).
 
 const std = @import("std");
+const terminal_text = @import("terminal_text.zig");
 const builtin = @import("builtin");
 const bbr = @import("bbr");
 const session_mod = @import("session.zig");
@@ -4608,7 +4609,14 @@ fn loadFileReads(
     store: ?bbr.review.FileReadStore,
     identity: bbr.review.ReviewIdentity,
     diff: bbr.diff.Diff,
+    raw_lines: *const session_mod.RawLines,
 ) error{OutOfMemory}!FileReadState {
+    const Authored = struct {
+        raw_lines: *const session_mod.RawLines,
+        pub fn text(self: @This(), line: *const bbr.diff.Line) []const u8 {
+            return self.raw_lines.get(line) orelse line.text;
+        }
+    };
     var scratch = std.heap.ArenaAllocator.init(scratch_backing);
     defer scratch.deinit();
     var shared: std.StringHashMapUnmanaged(bool) = .empty;
@@ -4619,7 +4627,7 @@ fn loadFileReads(
     }
     const entries = try allocator.alloc(FileReadEntry, diff.files.len);
     for (entries, diff.files) |*entry, file| entry.* = .{
-        .fingerprint = if (shared.get(file.displayPath()).?) null else bbr.review.file_read.fingerprint(file),
+        .fingerprint = if (shared.get(file.displayPath()).?) null else bbr.review.file_read.fingerprintAuthored(file, Authored{ .raw_lines = raw_lines }),
     };
     const reads = store orelse return .{ .entries = entries };
     const receipts = reads.load(scratch.allocator(), identity) catch |err| switch (err) {
@@ -4887,7 +4895,7 @@ const Published = struct {
                 .unavailable;
             try published.scope_projection.append(published.review_arena.allocator(), .{ .temp_id = draft.local_id, .resolution = resolution });
         }
-        published.file_reads = try loadFileReads(published.review_arena.allocator(), allocator, file_reads, published.key.identity(), session.diff);
+        published.file_reads = try loadFileReads(published.review_arena.allocator(), allocator, file_reads, published.key.identity(), session.diff, &session.raw_lines);
         published.buffers = ArenaRing(2).init(allocator);
         published.trees = ArenaRing(2).init(allocator);
         errdefer published.trees.deinit();
@@ -5589,17 +5597,17 @@ const Published = struct {
         var order: usize = 0;
         for (self.session.threads) |thread| {
             if (!thread.root.deleted) {
-                const body = try review_card.ReviewBody.parseWithMentions(allocator, thread.root.body, self.session.mention_names);
+                const body = try review_card.ReviewBody.parseWithMentions(allocator, try terminal_text.sanitize(allocator, thread.root.body), self.session.mention_names);
                 try search.appendReviewBodyCandidates(allocator, body, .{ .comment = thread.root.id }, self.epoch, &order, &candidates);
             }
             for (thread.replies) |reply| {
                 if (reply.deleted) continue;
-                const body = try review_card.ReviewBody.parseWithMentions(allocator, reply.body, self.session.mention_names);
+                const body = try review_card.ReviewBody.parseWithMentions(allocator, try terminal_text.sanitize(allocator, reply.body), self.session.mention_names);
                 try search.appendReviewBodyCandidates(allocator, body, .{ .comment = reply.id }, self.epoch, &order, &candidates);
             }
         }
         for (self.review.drafts.items) |draft| {
-            const body = try review_card.ReviewBody.parseWithMentions(allocator, draft.body, self.session.mention_names);
+            const body = try review_card.ReviewBody.parseWithMentions(allocator, try terminal_text.sanitize(allocator, draft.body), self.session.mention_names);
             try search.appendReviewBodyCandidates(allocator, body, .{ .draft = draft.local_id }, self.epoch, &order, &candidates);
         }
         return BufferSearchCorpus.create(candidates.items);
@@ -8346,6 +8354,7 @@ pub const Presentation = struct {
         // source; a RemoteReview invents no snapshot.
         const snapshot = if (published.key.isRemote()) null else captureAnchorSnapshot(
             published.review_arena.allocator(),
+            published.session,
             published.session.diff.files[candidate.file_index],
             candidate.lines.items(),
         ) catch |err| switch (err) {
@@ -12756,7 +12765,7 @@ pub const Presentation = struct {
             std.fmt.allocPrint(allocator, "{s} {s}:{d}", .{ noun, path, bottom })) catch |err| switch (err) {
             error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
         };
-        const snapshot = if (!published.key.isRemote()) captureAnchorSnapshot(allocator, file, lines.items) catch |err| switch (err) {
+        const snapshot = if (!published.key.isRemote()) captureAnchorSnapshot(allocator, published.session, file, lines.items) catch |err| switch (err) {
             error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
         } else null;
         published.composer = Composer.init(allocator, .{
@@ -12775,7 +12784,7 @@ pub const Presentation = struct {
                         return self.failAction(.composer, .prepare, err, @src());
                     },
                 };
-                seed.appendSlice(allocator, line.text) catch |err| switch (err) {
+                seed.appendSlice(allocator, published.session.rawText(line)) catch |err| switch (err) {
                     error.OutOfMemory => {
                         published.composer = null;
                         return self.failAction(.composer, .prepare, err, @src());
@@ -12968,7 +12977,7 @@ pub const Presentation = struct {
         while (index < storage.bodies.items.len) {
             const body = storage.bodies.items[index];
             const source = codeBodySource(published, body.owner);
-            if (source == null or !std.mem.eql(u8, source.?, body.parsed.source) or !code_highlighting.samePath(body.suggestion_path, suggestionPath(published, body.owner))) {
+            if (source == null or !std.mem.eql(u8, source.?, body.parsed.text.raw) or !code_highlighting.samePath(body.suggestion_path, suggestionPath(published, body.owner))) {
                 storage.remove(index);
                 continue;
             }
@@ -12985,8 +12994,8 @@ pub const Presentation = struct {
             var arena = std.heap.ArenaAllocator.init(self.allocator);
             defer arena.deinit();
             const geometry = frame_mod.reviewSearchGeometry(self.geometry) orelse return;
-            const comment: bbr.review.Comment = .{ .id = if (body.owner == .comment) body.owner.comment else 0, .author = "", .body = body.parsed.source };
-            const draft: bbr.review.Draft = .{ .local_id = if (body.owner == .draft) body.owner.draft else 0, .kind = .comment, .body = body.parsed.source };
+            const comment: bbr.review.Comment = .{ .id = if (body.owner == .comment) body.owner.comment else 0, .author = "", .body = body.parsed.text.raw };
+            const draft: bbr.review.Draft = .{ .local_id = if (body.owner == .draft) body.owner.draft else 0, .kind = .comment, .body = body.parsed.text.raw };
             const rows = review_card.projectPreview(arena.allocator(), body.parsed, .{
                 .owner = body.owner,
                 .source = if (body.owner == .draft) .{ .draft = &draft } else .{ .comment = &comment },
@@ -13042,7 +13051,7 @@ pub const Presentation = struct {
                 .session_epoch = published.epoch,
                 .owner = body.owner,
                 .block = eligible.ordinal,
-                .body_hash = std.hash.Wyhash.hash(0, body.parsed.source),
+                .body_hash = std.hash.Wyhash.hash(0, body.parsed.text.raw),
                 .context_hash = std.hash.Wyhash.hash(0, eligible.path),
             };
             const command = code_highlighting.Analyze.create(std.heap.page_allocator, identity, eligible.block, eligible.path) catch |err| {
@@ -13076,7 +13085,7 @@ pub const Presentation = struct {
         const source = codeBodySource(published, completed.identity.owner) orelse return;
         if (std.hash.Wyhash.hash(0, source) != completed.identity.body_hash) return;
         for (published.code_highlighting.bodies.items) |body| {
-            if (!std.meta.eql(body.owner, completed.identity.owner) or !std.mem.eql(u8, body.parsed.source, source)) continue;
+            if (!std.meta.eql(body.owner, completed.identity.owner) or !std.mem.eql(u8, body.parsed.text.raw, source)) continue;
             if (!code_highlighting.samePath(body.suggestion_path, suggestionPath(published, body.owner))) return;
             if (completed.identity.block >= body.blocks.len) return;
             const state = &body.blocks[completed.identity.block];
@@ -13735,7 +13744,7 @@ pub const Presentation = struct {
             if (index > 0) bytes.append(self.allocator, '\n') catch |err| switch (err) {
                 error.OutOfMemory => return self.failAction(.clipboard, .prepare, err, @src()),
             };
-            bytes.appendSlice(self.allocator, candidate.line.text) catch |err| switch (err) {
+            bytes.appendSlice(self.allocator, published.session.rawText(candidate.line)) catch |err| switch (err) {
                 error.OutOfMemory => return self.failAction(.clipboard, .prepare, err, @src()),
             };
         }
@@ -13754,7 +13763,7 @@ pub const Presentation = struct {
             switch (row) {
                 .source => |source| try appendYankContribution(self.allocator, &contributions, &seen, .{
                     .key = .{ .source = .{ .file = source.file, .number = source.candidate.number } },
-                    .text = source.candidate.line.text,
+                    .text = published.session.rawText(source.candidate.line),
                 }),
                 .label => |label| try appendYankContribution(self.allocator, &contributions, &seen, .{
                     .key = .{ .label = label.key },
@@ -13764,7 +13773,7 @@ pub const Presentation = struct {
                     var lines = CardYankLines.init(card, &line_cache);
                     while (lines.next()) |range| try appendYankContribution(self.allocator, &contributions, &seen, .{
                         .key = .{ .body = .{ .owner = card.owner, .start = range.start } },
-                        .text = card.source.body()[range.start..range.end],
+                        .text = card.body.raw[card.body.toSource(range.start)..card.body.toSource(range.end)],
                     });
                 },
             }
@@ -14332,7 +14341,7 @@ fn staleSubtreeEligible(published: *const Published, selected: bbr.review.TempId
     };
 }
 
-fn captureAnchorSnapshot(allocator: Allocator, file: bbr.diff.File, selected: []const *const bbr.diff.Line) !?bbr.review.AnchorSnapshot {
+fn captureAnchorSnapshot(allocator: Allocator, session: *const Session, file: bbr.diff.File, selected: []const *const bbr.diff.Line) !?bbr.review.AnchorSnapshot {
     if (selected.len == 0) return null;
     for (file.hunks) |hunk| {
         var first: ?usize = null;
@@ -14347,9 +14356,9 @@ fn captureAnchorSnapshot(allocator: Allocator, file: bbr.diff.File, selected: []
         const start = first.? -| 3;
         const end = @min(hunk.lines.len, last.? + 4);
         var text: std.ArrayList(u8) = .empty;
-        for (hunk.lines[start..end], 0..) |line, index| {
+        for (hunk.lines[start..end], 0..) |*line, index| {
             if (index > 0) try text.append(allocator, '\n');
-            try text.appendSlice(allocator, line.text);
+            try text.appendSlice(allocator, session.rawText(line));
         }
         return .{
             .text = try text.toOwnedSlice(allocator),
@@ -15168,7 +15177,7 @@ fn yankRefusal(published: *const Published) ?YankRefusal {
         const row = published.visual_rows[index];
         if (selectionYankRow(published, row)) |content| switch (content) {
             .source => |source| {
-                if (source.candidate.line.text.len > 0) return null;
+                if (published.session.rawText(source.candidate.line).len > 0) return null;
                 if (empty_source) |existing| {
                     if (existing.file != source.file or existing.number != source.candidate.number) return null;
                 }
@@ -15236,7 +15245,7 @@ const CardYankLines = struct {
     last_definition: ?review_card.SourceRange = null,
 
     fn init(card: review_card.ReviewCardRow, cache: *CardYankLineCache) CardYankLines {
-        const raw = card.source.body();
+        const raw = card.body.visible;
         var start = raw.len;
         var end: usize = 0;
         for (card.segments) |segment| {
@@ -15262,7 +15271,7 @@ const CardYankLines = struct {
     }
 
     fn next(self: *CardYankLines) ?review_card.SourceRange {
-        const raw = self.card.source.body();
+        const raw = self.card.body.visible;
         if (self.end > 0 and self.fence_index == 0) {
             self.fence_index = 1;
             if (self.card.fences) |fences| return fences[0];
@@ -23093,7 +23102,7 @@ test "M23 emoji search navigates exact authored owners and keeps counts and raw 
             for (card.segments) |segment| if (segment.atomic) {
                 found = true;
                 try testing.expectEqualStrings("👩🏻‍💻", segment.text);
-                try testing.expectEqualStrings(compound, raw[segment.source.start..segment.source.end]);
+                try testing.expectEqualStrings(compound, card.body.visible[segment.source.start..segment.source.end]);
             };
             try testing.expect(found);
             try presentation.dispatch(.{ .action = .toggle_select });
@@ -23113,7 +23122,10 @@ test "M23 emoji search navigates exact authored owners and keeps counts and raw 
         const result = presentation.projection().review_search.?.results[0];
         try testing.expectEqual(@as(u32, 4), result.occurrence.location.review_body.logical_line);
         try testing.expectEqual(@as(usize, 1), result.occurrence.column);
-        try testing.expectEqualStrings(":mask: :white_check_mark:", raw[result.occurrence.ranges[0].start..result.occurrence.ranges[0].end]);
+        // Review Search ranges are offsets in the visible text, which has no CR.
+        const text = try terminal_text.sanitize(testing.allocator, raw);
+        defer text.deinit(testing.allocator);
+        try testing.expectEqualStrings(":mask: :white_check_mark:", text.visible[result.occurrence.ranges[0].start..result.occurrence.ranges[0].end]);
         try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
         try completeDisclosureBuild(&presentation);
         const review = presentation.projection().review.?;
@@ -23732,8 +23744,10 @@ test "M23 literal yank selected code adds existing fences without unselected lin
         if (layout == .side_by_side) try dispatchView(&presentation, .{ .action = .toggle_layout });
         var first: ?usize = null;
         var last: ?usize = null;
-        const content = std.mem.indexOf(u8, example.raw, "\tfirst").?;
-        const content_end = if (example.second) std.mem.indexOf(u8, example.raw, "third").? else content + "\tfirst  ".len;
+        const text = try terminal_text.sanitize(testing.allocator, example.raw);
+        defer text.deinit(testing.allocator);
+        const content = std.mem.indexOf(u8, text.visible, "\tfirst").?;
+        const content_end = if (example.second) std.mem.indexOf(u8, text.visible, "third").? else content + "\tfirst  ".len;
         for (presentation.projection().review.?.frame.visual_rows, 0..) |visual, index| {
             const row = presentation.projection().review.?.buffer.rows[visual.buffer_index];
             if (row != .comment or row.comment.source_range.start < content or row.comment.source_range.start >= content_end) continue;

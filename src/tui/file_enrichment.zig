@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const bbr = @import("bbr");
+const terminal_text = @import("terminal_text.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -393,6 +394,7 @@ fn enrichSide(backing: Allocator, source: BlobSource, highlighter: bbr.highlight
         return .{ .unavailable = .{ .unavailable = .{ .reason = .invalid_utf8, .byte_size = byte_size } } };
     }
     if (max_file_bytes != 0 and side.blob.len > max_file_bytes) {
+        side.blob = (try sanitizeBlob(allocator, side.blob, &.{})).blob;
         side.highlighting = .skipped_too_large;
         side.retained_bytes = retainedBytes(side);
         return .{ .owned = side };
@@ -403,14 +405,62 @@ fn enrichSide(backing: Allocator, source: BlobSource, highlighter: bbr.highlight
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             _ = diagnostic.forContext(.highlighting, diagnostic.context).failure(.execute, .{ .zig = err }, @src());
+            side.blob = (try sanitizeBlob(allocator, side.blob, &.{})).blob;
             side.highlighting = .{ .failed = err };
             side.retained_bytes = retainedBytes(side);
             return .{ .owned = side };
         },
     };
-    side.highlighting = .{ .ready = highlights };
+    const visible = try sanitizeBlob(allocator, side.blob, @constCast(highlights.spans));
+    side.blob = visible.blob;
+    side.highlighting = .{ .ready = .{ .spans = visible.spans } };
     side.retained_bytes = retainedBytes(side);
     return .{ .owned = side };
+}
+
+const VisibleBlob = struct { blob: []const u8, spans: []const bbr.highlight.Span };
+
+/// File content enters the TUI here. The highlighter reads the authored
+/// bytes. Each line then keeps only its visible text, and each span moves to
+/// the visible columns of its line. A line is filtered alone, so a Hidden Run
+/// never joins two lines, and the visible line equals the visible diff Line.
+/// `spans` must be sorted by line. Content with nothing to filter stays as is.
+pub fn sanitizeBlob(allocator: Allocator, blob: []const u8, spans: []bbr.highlight.Span) Allocator.Error!VisibleBlob {
+    var out: ?std.ArrayList(u8) = null;
+    var kept: usize = 0;
+    var next_span: usize = 0;
+    var start: usize = 0;
+    var number: u32 = 1;
+    while (true) : (number += 1) {
+        const end = std.mem.indexOfScalarPos(u8, blob, start, '\n') orelse blob.len;
+        const line = try terminal_text.sanitize(allocator, blob[start..end]);
+        defer line.deinit(allocator);
+        if (!line.unchanged() and out == null) {
+            out = try .initCapacity(allocator, blob.len);
+            out.?.appendSliceAssumeCapacity(blob[0..start]);
+        }
+        while (next_span < spans.len and spans[next_span].line <= number) : (next_span += 1) {
+            var span = spans[next_span];
+            if (span.line == number) {
+                span.start = @intCast(line.toVisible(span.start));
+                span.end = @intCast(line.toVisible(span.end));
+            }
+            if (span.start == span.end) continue;
+            spans[kept] = span;
+            kept += 1;
+        }
+        if (out) |*text| {
+            try text.appendSlice(allocator, line.visible);
+            if (end < blob.len) try text.append(allocator, '\n');
+        }
+        if (end == blob.len) break;
+        start = end + 1;
+    }
+    while (next_span < spans.len) : (next_span += 1) {
+        spans[kept] = spans[next_span];
+        kept += 1;
+    }
+    return .{ .blob = if (out) |*text| try text.toOwnedSlice(allocator) else blob, .spans = spans[0..kept] };
 }
 
 fn retainedBytes(side: *const OwnedSide) usize {
@@ -1057,6 +1107,36 @@ fn retainedTerminalSide(side: StoredSide) StoredSide {
 }
 
 const testing = std.testing;
+
+test "File content enters the TUI line by line with spans on visible columns" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const capture = bbr.highlight.Capture.init(0, "keyword");
+    // An OSC that runs past its LF hides only its introducer, so each line keeps its own text.
+    var spans = [_]bbr.highlight.Span{
+        .{ .line = 1, .start = 0, .end = 3, .capture = capture },
+        .{ .line = 1, .start = 2, .end = 4, .capture = capture },
+        .{ .line = 1, .start = 4, .end = 6, .capture = capture },
+        .{ .line = 2, .start = 1, .end = 2, .capture = capture },
+        .{ .line = 3, .start = 0, .end = 4, .capture = capture },
+    };
+    const visible = try sanitizeBlob(a, "a\x1b[1mb\r\n\x1b]0;x\ny\x07\nkeep\n", &spans);
+    try testing.expectEqualStrings("ab\n]0;x\ny\nkeep\n", visible.blob);
+    // A span inside the CSI sequence has no visible column left, so it goes.
+    try testing.expectEqualSlices(bbr.highlight.Span, &.{
+        .{ .line = 1, .start = 0, .end = 1, .capture = capture },
+        .{ .line = 1, .start = 1, .end = 2, .capture = capture },
+        .{ .line = 2, .start = 0, .end = 1, .capture = capture },
+        .{ .line = 3, .start = 0, .end = 1, .capture = capture },
+    }, visible.spans);
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    const blob = "plain\n\tcode \xe2\x80\x9cq\xe2\x80\x9d\n";
+    var plain_spans = [_]bbr.highlight.Span{.{ .line = 2, .start = 1, .end = 5, .capture = capture }};
+    const plain = try sanitizeBlob(failing.allocator(), blob, &plain_spans);
+    try testing.expect(plain.blob.ptr == blob.ptr);
+    try testing.expectEqualSlices(bbr.highlight.Span, &plain_spans, plain.spans);
+}
 
 test "remote File Enrichment bounds rate-limit retry delays" {
     try testing.expectEqual(@as(i64, 1000), rateLimitRetryMs(null));
