@@ -15,6 +15,13 @@ const xz_pack_fixture_sha256 = "a75381698afb542a4577d81c4245c28039be6f97a8efd585
 
 pub fn build(b: *std.Build) void {
     var target = b.standardTargetOptions(.{});
+    const requested_cpu = target.query.cpu_model;
+    // Without -Dcpu, Zig targets the CPU of the build machine, and a release binary from a
+    // newer CI runner can stop with an illegal instruction on an older CPU of its target.
+    if (requested_cpu == .determined_by_arch_os) {
+        target.query.cpu_model = .baseline;
+        target = b.resolveTargetQuery(target.query);
+    }
     if (target.query.os_tag == null and
         target.query.os_version_min == null and
         target.result.os.tag == .macos and
@@ -73,6 +80,8 @@ pub fn build(b: *std.Build) void {
         // needs libc). The pure `bbr` module stays C-free so its tests run with
         // no C toolchain — the persistence seam is faked there (ADR-0003, 0006).
         .link_libc = true,
+        // A release binary carries no DWARF debug info.
+        .strip = optimize != .Debug,
         .imports = &.{
             .{ .name = "bbr", .module = mod },
             .{ .name = "vaxis", .module = vaxis.module("vaxis") },
@@ -90,6 +99,10 @@ pub fn build(b: *std.Build) void {
 
     const exe = b.addExecutable(.{ .name = "bbr", .root_module = exe_mod });
     b.installArtifact(exe);
+    // The release workflow runs the test step before the release build, so this also stops a release.
+    if (exe.root_module.resolved_target.?.query.isNativeCpu() and requested_cpu != .native) test_step.dependOn(&b.addFail(
+        "bbr targets the CPU of the build machine, so a release binary can fail on an older CPU of its target. Resolve the target with .cpu_model = .baseline in build.zig, or pass -Dcpu=native on purpose.",
+    ).step);
 
     // No step of `zig build test` depends on these tools, so the test step compiles no liblzma file.
     const pack_tools: PackTools = .{ .xz_pack = addXzPack(b), .pack = addPackTool(b) };
