@@ -300,6 +300,14 @@ $XDG_CACHE_HOME/bbr/grammar-libraries/                   mode 0700
   `tools/check_xdg_reads.py` adds `XDG_CACHE_HOME` to its list.
 - The store is a cache, because the executable can make each file again.
   So it lives under the cache home, not the data home that the brief named. The operator confirmed this.
+- bbr makes `<cache home>/bbr` with mode 0700 when it is missing. Other features share this folder, so bbr does not check it.
+- `grammar-libraries` and `<target_name>` belong to this feature. They get the rule of the temp store folders in steps 2 and 3 of "Temp store".
+  bbr calls `mkdirat` with mode 0700 and accepts `EEXIST`. Then it opens the folder with `openat` and `O_DIRECTORY | O_NOFOLLOW`.
+  The owner must be `LoaderOs.euid`, and the mode must give no access to group and others.
+- A folder that fails this rule gives `store_io`, and the diagnostic log records `StoreForeign`.
+  The Memory load and the temp store then follow, as for each other `store_io`.
+  Without this rule, another user who can write a misconfigured cache home could swap the folder between the pin check and the `dlopen`.
+- `bbr grammar status` never makes a store folder. When the folders exist and fail the rule, the store line shows `belongs to another user or is open to other users`.
 - The `file_name` keys the store.
   A file is the GrammarLibrary of a pin when its name matches and its size and SHA-256 match the pin.
 - An unpack streams the decoder output into a new `.partial-` file and renames it to `file_name`.
@@ -747,8 +755,8 @@ M33 adds one verb:
   `package`, `unpacked`, and `temp unpacked` mean that the package folder, the store, or the temp store holds a file that matches the pin. The state names the first of them in the lookup order.
   `damaged` and `temp damaged` mean that the store or the temp store holds `file_name` with other bytes. The next load that uses that store replaces it.
   `package damaged` means that the package folder holds `file_name` with other bytes. bbr skips it, and the line also shows the store state.
-- Before the Grammar lines, `status` prints one line with the store folder and one of `usable`, `no cache home`, or `forbids executable files`.
-  On Linux, the two last values add `, tries memory`, because `status` never creates a memfd and cannot know that a Memory load works.
+- Before the Grammar lines, `status` prints one line with the store folder and one of `usable`, `no cache home`, `forbids executable files`, or `belongs to another user or is open to other users`.
+  On Linux, each value except `usable` adds `, tries memory`, because `status` never creates a memfd and cannot know that a Memory load works.
 - A second line shows the temp store folder and one of `usable`, `not made`, `forbids executable files`, `belongs to uid <n>`, `symlink`, `open to other users`, or `temp root open to other users`.
   `status` runs the owner check, but it never makes a folder.
 - `status` reads and checks files. It never unpacks and never calls `dlopen`.
