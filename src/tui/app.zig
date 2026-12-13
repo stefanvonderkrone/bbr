@@ -1043,12 +1043,13 @@ fn enrichFileInput(
 ) error{Canceled}!presentation.OwnedInput {
     var request = command.request();
     request.diagnostic = sink_context.handle();
+    const request_highlighter = highlighter.withRequestKind(if (command.speculative or command.search_acquisition) .passive else .open);
     const enriched = switch (command.source) {
-        .remote => file_enrichment.enrichConcurrent(io, std.heap.page_allocator, sink_context.bitbucket(client.?), highlighter, request),
+        .remote => file_enrichment.enrichConcurrent(io, std.heap.page_allocator, sink_context.bitbucket(client.?), request_highlighter, request),
         .local => blk: {
             var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, io);
             var source: file_enrichment.GitBlobSource = .{ .client = git.gitClient() };
-            break :blk file_enrichment.enrichFrom(std.heap.page_allocator, source.source(), highlighter, request);
+            break :blk file_enrichment.enrichFrom(std.heap.page_allocator, source.source(), request_highlighter, request);
         },
     };
     var evidence: ?bbr.diagnostic.Failure = null;
@@ -1735,6 +1736,56 @@ fn testBoundedText(comptime T: type, value: []const u8) T {
     var text: T = .{ .len = value.len };
     @memcpy(text.bytes[0..value.len], value);
     return text;
+}
+
+test "M33 File Enrichment passes open only for the opened File" {
+    const testing = std.testing;
+    const Adapter = struct {
+        expected: bbr.highlight.RequestKind,
+        calls: std.atomic.Value(usize) = .init(0),
+        wrong: std.atomic.Value(bool) = .init(false),
+
+        const vtable: bbr.highlight.Highlighter.VTable = .{ .highlight = highlight };
+
+        fn highlight(ptr: *anyopaque, _: std.mem.Allocator, _: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, kind: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            _ = self.calls.fetchAdd(1, .monotonic);
+            if (kind != self.expected) self.wrong.store(true, .monotonic);
+            return .{ .spans = &.{} };
+        }
+    };
+    const cases = [_]struct { speculative: bool, search: bool, expected: bbr.highlight.RequestKind }{
+        .{ .speculative = false, .search = false, .expected = .open },
+        .{ .speculative = true, .search = false, .expected = .passive },
+        .{ .speculative = false, .search = true, .expected = .passive },
+        .{ .speculative = true, .search = true, .expected = .passive },
+    };
+    for (cases) |case| {
+        var adapter: Adapter = .{ .expected = case.expected };
+        const highlighter: bbr.highlight.Highlighter = .{ .ptr = &adapter, .vtable = &Adapter.vtable };
+        var fake: bbr.http.FakeHttpClient = .{ .body = "const answer = 1;\n" };
+        const client = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws" });
+        var sink_context: PresentationSinkContext = .{ .loop = undefined, .work_id = 9, .diagnostic = .{} };
+        const Command = presentation.EnrichFile;
+        var input = try enrichFileInput(&sink_context, testing.io, client, highlighter, .{
+            .work_id = 9,
+            .session_epoch = 1,
+            .file_index = 0,
+            .speculative = case.speculative,
+            .search_acquisition = case.search,
+            .source = .{ .remote = testBoundedText(@FieldType(@FieldType(Command, "source"), "remote"), "repo") },
+            .source_commit = testBoundedText(@FieldType(Command, "source_commit"), "source"),
+            .destination_commit = testBoundedText(@FieldType(Command, "destination_commit"), "destination"),
+            .old_path = testBoundedText(@FieldType(Command, "old_path"), "file.js"),
+            .new_path = testBoundedText(@FieldType(Command, "new_path"), "file.js"),
+            .status = .modified,
+            .max_file_bytes = 4096,
+        });
+        defer input.deinit();
+        try testing.expect(input.file_enrichment_completed.outcome == .completed);
+        try testing.expectEqual(@as(usize, 2), adapter.calls.load(.monotonic));
+        try testing.expect(!adapter.wrong.load(.monotonic));
+    }
 }
 
 test "diagnostics a canceled File Enrichment worker keeps its retirement completion and rearms cancellation" {

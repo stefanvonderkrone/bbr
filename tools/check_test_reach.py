@@ -12,7 +12,7 @@ from source_lines import line_facts
 
 # The GrammarLibrary loader is the root of its own test artifact, `test-grammar-library-loader`,
 # because only that artifact gets the path of the fixture GrammarLibrary.
-ROOTS = ("src/root.zig", "src/main.zig", "src/highlight/grammar_libraries.zig")
+ROOTS = ("src/root.zig", "src/main.zig", "src/highlight/grammar_libraries_test.zig")
 
 
 def violations(root):

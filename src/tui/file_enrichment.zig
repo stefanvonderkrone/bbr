@@ -1289,7 +1289,7 @@ const ScriptedHighlighter = struct {
 
     const vtable: bbr.highlight.Highlighter.VTable = .{ .highlight = highlight };
 
-    fn highlight(ptr: *anyopaque, allocator: std.mem.Allocator, scratch_allocator: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle) anyerror!bbr.highlight.HighlightResult {
+    fn highlight(ptr: *anyopaque, allocator: std.mem.Allocator, scratch_allocator: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, _: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
         const self: *ScriptedHighlighter = @ptrCast(@alignCast(ptr));
         self.calls += 1;
         const scratch = try scratch_allocator.alloc(u8, self.scratch_bytes);
@@ -1312,7 +1312,7 @@ const FailingHighlighter = struct {
 
     const vtable: bbr.highlight.Highlighter.VTable = .{ .highlight = highlight };
 
-    fn highlight(_: *anyopaque, _: std.mem.Allocator, _: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle) anyerror!bbr.highlight.HighlightResult {
+    fn highlight(_: *anyopaque, _: std.mem.Allocator, _: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, _: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
         return error.InvalidCapture;
     }
 };

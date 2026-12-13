@@ -1,4 +1,3 @@
-//! C-backed Highlighter adapter for the vendored BuiltInGrammars.
 //! Only this adapter does Injection. No other Highlighter and no caller of the seam injects a Grammar.
 
 const std = @import("std");
@@ -8,15 +7,18 @@ const Allocator = std.mem.Allocator;
 const predicate_mod = @import("query_predicates.zig");
 const grammar_match = @import("grammar_match.zig");
 const user_grammar = @import("user_grammar.zig");
+const GrammarLibraries = @import("grammar_libraries.zig").GrammarLibraries;
 const RuntimePackage = @import("runtime_package.zig").RuntimePackage;
 const InjectionQuery = @import("runtime_package.zig").InjectionQuery;
 const c = predicate_mod.c;
 const diagnostics = bbr.diagnostics;
 
 const BuiltInGrammar = grammar_match.BuiltInGrammar;
+const RequestKind = bbr.highlight.RequestKind;
+const GrammarSet = bbr.highlight.GrammarSet;
 
-/// `addTreeSitter` in `build.zig` compiles `.sources` and embeds `<tag>_highlights`,
-/// `<tag>_injections`, and `<tag>_locals` for every manifest entry.
+/// `addTreeSitter` supplies these queries in both delivery modes, so a GrammarLibrary keeps
+/// the same queries and Injection rights as a linked BuiltInGrammar.
 inline fn embeddedQuery(comptime grammar: BuiltInGrammar, comptime kind: []const u8) []const u8 {
     const path: ?[]const u8 = comptime @field(grammar.entry(), kind);
     return if (path == null) "" else @embedFile(@tagName(grammar) ++ "_" ++ kind);
@@ -48,6 +50,7 @@ const BuiltInPackages = struct {
     allocator: Allocator,
     io: std.Io,
     diagnostic: diagnostics.Handle,
+    libraries: ?*GrammarLibraries,
     slots: [std.meta.tags(BuiltInGrammar).len]Slot = @splat(.{}),
     prepare_hook: if (builtin.is_test) ?PrepareHook else void = if (builtin.is_test) null else {},
 
@@ -67,14 +70,15 @@ const BuiltInPackages = struct {
     };
 
     /// A failed preparation leaves the slot empty, so the next use tries again.
-    fn get(self: *BuiltInPackages, grammar: BuiltInGrammar) !*const RuntimePackage {
+    fn get(self: *BuiltInPackages, grammar: BuiltInGrammar, kind: RequestKind) !?*const RuntimePackage {
         const slot = &self.slots[@intFromEnum(grammar)];
         if (slot.ready.load(.acquire)) return &slot.package;
+        const loaded = if (self.libraries) |libraries| libraries.request(grammar, kind) orelse return null else null;
         slot.lock.lockUncancelable(self.io);
         defer slot.lock.unlock(self.io);
         if (slot.ready.load(.monotonic)) return &slot.package;
         if (builtin.is_test) if (self.prepare_hook) |hook| hook.call(hook.context, grammar);
-        slot.package = try prepare(self.allocator, grammarSource(grammar) orelse return error.MissingBuiltInGrammar, self.diagnostic);
+        slot.package = try prepare(self.allocator, grammarSource(grammar, loaded) orelse return error.MissingBuiltInGrammar, self.diagnostic);
         slot.ready.store(true, .release);
         return &slot.package;
     }
@@ -103,9 +107,9 @@ pub const TreeSitterHighlighter = struct {
 
     /// `allocator` must be thread-safe, because highlight workers prepare BuiltInGrammars with it.
     /// `diagnostic_handle` records a failed BuiltInGrammar preparation and is the default for a highlight request without a Sink.
-    pub fn init(allocator: Allocator, io: std.Io, registry: ?*user_grammar.Registry, diagnostic_handle: diagnostics.Handle) TreeSitterHighlighter {
+    pub fn init(allocator: Allocator, io: std.Io, registry: ?*user_grammar.Registry, libraries: ?*GrammarLibraries, diagnostic_handle: diagnostics.Handle) TreeSitterHighlighter {
         // Highlight workers record through this handle, so it must not share the evidence slot of the caller's thread.
-        return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null) } };
+        return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null), .libraries = libraries } };
     }
 
     pub fn deinit(self: *TreeSitterHighlighter) void {
@@ -119,7 +123,7 @@ pub const TreeSitterHighlighter = struct {
 
     const vtable: bbr.highlight.Highlighter.VTable = .{ .highlight = highlightImpl };
 
-    fn highlightImpl(ptr: *anyopaque, result_allocator: Allocator, scratch_allocator: Allocator, path: []const u8, content: []const u8, request: diagnostics.Handle) anyerror!bbr.highlight.HighlightResult {
+    fn highlightImpl(ptr: *anyopaque, result_allocator: Allocator, scratch_allocator: Allocator, path: []const u8, content: []const u8, request: diagnostics.Handle, request_kind: RequestKind) anyerror!bbr.highlight.HighlightResult {
         const self: *TreeSitterHighlighter = @ptrCast(@alignCast(ptr));
         const diagnostic = if (request.sink != null) request else self.packages.diagnostic;
         if (self.registry) |registry| {
@@ -129,15 +133,15 @@ pub const TreeSitterHighlighter = struct {
                         error.Reported => {},
                         else => _ = diagnostic.failure(.prepare, .{ .zig = err }, @src()),
                     }
-                    return self.highlightBuiltIn(result_allocator, scratch_allocator, path, content) catch |fallback_err| {
+                    return self.highlightBuiltIn(result_allocator, scratch_allocator, path, content, request_kind) catch |fallback_err| {
                         recordHighlightFailure(diagnostic, fallback_err);
                         return .{ .spans = &.{} };
                     };
                 };
                 if (grammar) |selected| {
-                    return highlightWithPackage(result_allocator, scratch_allocator, selected.package, null, content, null) catch |err| {
+                    return highlightWithPackage(result_allocator, scratch_allocator, selected.package, null, content, null, request_kind) catch |err| {
                         recordHighlightFailure(diagnostic, err);
-                        return self.highlightBuiltIn(result_allocator, scratch_allocator, path, content) catch |fallback_err| {
+                        return self.highlightBuiltIn(result_allocator, scratch_allocator, path, content, request_kind) catch |fallback_err| {
                             recordHighlightFailure(diagnostic, fallback_err);
                             return .{ .spans = &.{} };
                         };
@@ -145,12 +149,17 @@ pub const TreeSitterHighlighter = struct {
                 }
             }
         }
-        return self.highlightBuiltIn(result_allocator, scratch_allocator, path, content);
+        return self.highlightBuiltIn(result_allocator, scratch_allocator, path, content, request_kind);
     }
 
-    fn highlightBuiltIn(self: *TreeSitterHighlighter, result_allocator: Allocator, scratch_allocator: Allocator, path: []const u8, content: []const u8) !bbr.highlight.HighlightResult {
+    fn highlightBuiltIn(self: *TreeSitterHighlighter, result_allocator: Allocator, scratch_allocator: Allocator, path: []const u8, content: []const u8, request_kind: RequestKind) !bbr.highlight.HighlightResult {
         const selected = grammar_match.selectBuiltIn(path, content) orelse return .{ .spans = &.{} };
-        return highlightWithPackage(result_allocator, scratch_allocator, try self.packages.get(selected), &self.packages, content, null);
+        const package = (try self.packages.get(selected, request_kind)) orelse {
+            var awaiting: GrammarSet = .initEmpty();
+            awaiting.set(@intFromEnum(selected));
+            return .{ .spans = &.{}, .awaiting = awaiting };
+        };
+        return highlightWithPackage(result_allocator, scratch_allocator, package, &self.packages, content, null, request_kind);
     }
 
     fn recordHighlightFailure(diagnostic: diagnostics.Handle, err: anyerror) void {
@@ -161,16 +170,16 @@ pub const TreeSitterHighlighter = struct {
     }
 };
 
-fn grammarSource(selected: BuiltInGrammar) ?GrammarSource {
+fn grammarSource(selected: BuiltInGrammar, loaded: ?*const c.TSLanguage) ?GrammarSource {
     return switch (selected) {
         // The upstream TypeScript and TSX queries extend the JavaScript queries.
         inline .tsx, .typescript => |grammar| .{
-            .language = language(grammar) orelse return null,
+            .language = loaded orelse language(grammar) orelse return null,
             .query = javascript_query ++ "\n" ++ embeddedQuery(grammar, "highlights"),
             .locals_query = combined_typescript_locals_query,
         },
         inline else => |grammar| .{
-            .language = language(grammar) orelse return null,
+            .language = loaded orelse language(grammar) orelse return null,
             .query = embeddedQuery(grammar, "highlights"),
             .locals_query = embeddedQuery(grammar, "locals"),
             .injections_query = embeddedQuery(grammar, "injections"),
@@ -190,15 +199,22 @@ fn highlightWithQueryLimit(allocator: Allocator, grammar_language: *const c.TSLa
     var diagnostic: predicate_mod.Diagnostic = undefined;
     var package = try RuntimePackage.init(allocator, grammar_language, query_source, locals_query_source, "", &diagnostic);
     defer package.deinit();
-    return highlightWithPackage(allocator, allocator, &package, null, content, match_limit);
+    return highlightWithPackage(allocator, allocator, &package, null, content, match_limit, .passive);
 }
 
-fn highlightWithPackage(result_allocator: Allocator, scratch_allocator: Allocator, package: *const RuntimePackage, built_ins: ?*BuiltInPackages, content: []const u8, match_limit: ?u32) !bbr.highlight.HighlightResult {
-    const intervals = try collectCaptureIntervals(scratch_allocator, package, built_ins, content, match_limit);
+const InjectionRequest = struct {
+    packages: *BuiltInPackages,
+    kind: RequestKind = .passive,
+    awaiting: GrammarSet = .initEmpty(),
+};
+
+fn highlightWithPackage(result_allocator: Allocator, scratch_allocator: Allocator, package: *const RuntimePackage, built_ins: ?*BuiltInPackages, content: []const u8, match_limit: ?u32, request_kind: RequestKind) !bbr.highlight.HighlightResult {
+    var injections: ?InjectionRequest = if (built_ins) |packages| .{ .packages = packages, .kind = request_kind } else null;
+    const intervals = try collectCaptureIntervals(scratch_allocator, package, if (injections) |*request| request else null, content, match_limit);
     defer scratch_allocator.free(intervals);
     const spans = try mergeCaptureIntervals(scratch_allocator, content, intervals);
     defer scratch_allocator.free(spans);
-    return .{ .spans = try result_allocator.dupe(bbr.highlight.Span, spans) };
+    return .{ .spans = try result_allocator.dupe(bbr.highlight.Span, spans), .awaiting = if (injections) |request| request.awaiting else .initEmpty() };
 }
 
 const CaptureInterval = struct {
@@ -224,7 +240,7 @@ const Layer = struct {
 };
 
 /// `built_ins` is null for a UserGrammar, so it never hosts an Injection.
-fn collectCaptureIntervals(allocator: Allocator, package: *const RuntimePackage, built_ins: ?*BuiltInPackages, content: []const u8, match_limit: ?u32) ![]CaptureInterval {
+fn collectCaptureIntervals(allocator: Allocator, package: *const RuntimePackage, built_ins: ?*InjectionRequest, content: []const u8, match_limit: ?u32) ![]CaptureInterval {
     if (content.len > std.math.maxInt(u32)) return error.FileTooLarge;
     if (!std.unicode.utf8ValidateSlice(content)) return error.InvalidUtf8;
     const parser = c.ts_parser_new() orelse return error.ParserInitFailed;
@@ -322,7 +338,7 @@ const CombinedRanges = struct {
 fn collectInjectionLayers(
     allocator: Allocator,
     layers: *std.ArrayList(Layer),
-    packages: *BuiltInPackages,
+    request: *InjectionRequest,
     injection: InjectionQuery,
     parent: Layer,
     tree: *c.TSTree,
@@ -369,17 +385,20 @@ fn collectInjectionLayers(
         } else {
             ranges.clearRetainingCapacity();
             try appendContentRanges(allocator, &ranges, node, settings, parent, content, lines);
-            try appendLayer(allocator, layers, packages, grammar, ranges.items, parent.depth + 1);
+            try appendLayer(allocator, layers, request, grammar, ranges.items, parent.depth + 1);
         }
     }
     if (c.ts_query_cursor_did_exceed_match_limit(cursor)) return error.QueryMatchLimitExceeded;
-    for (combined.items) |group| try appendLayer(allocator, layers, packages, group.grammar, group.ranges.items, parent.depth + 1);
+    for (combined.items) |group| try appendLayer(allocator, layers, request, group.grammar, group.ranges.items, parent.depth + 1);
 }
 
 /// Sorts and joins the ranges, because a combined layer can collect them out of order.
-fn appendLayer(allocator: Allocator, layers: *std.ArrayList(Layer), packages: *BuiltInPackages, grammar: BuiltInGrammar, ranges: []c.TSRange, depth: u8) !void {
+fn appendLayer(allocator: Allocator, layers: *std.ArrayList(Layer), request: *InjectionRequest, grammar: BuiltInGrammar, ranges: []c.TSRange, depth: u8) !void {
     if (ranges.len == 0) return;
-    const package = try packages.get(grammar);
+    const package = (try request.packages.get(grammar, request.kind)) orelse {
+        request.awaiting.set(@intFromEnum(grammar));
+        return;
+    };
     std.mem.sort(c.TSRange, ranges, {}, rangeLessThan);
     var count: usize = 1;
     for (ranges[1..]) |range| {
@@ -657,7 +676,7 @@ test "diagnostics retain UserGrammar load and fallback allocation failures witho
     var registry = try user_grammar.Registry.init(testing.allocator, io, &entries, &.{}, "test-build", sink.handle(.grammar, .{}));
     defer registry.deinit();
     try testing.expect(sink.sequence > 0);
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, &registry, sink.handle(.highlighting, .{}));
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, &registry, null, sink.handle(.highlighting, .{}));
     defer highlighter.deinit();
 
     const built_in = try highlighter.highlighter().highlight(testing.allocator, "src/a.js", "const answer = 1;\n");
@@ -706,7 +725,7 @@ test "diagnostics expected BuiltInGrammar content limits return their errors wit
     defer env.deinit();
     var sink = try privateSink(tmp, &env);
     defer sink.deinit();
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, sink.handle(.highlighting, .{}));
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, sink.handle(.highlighting, .{}));
     defer highlighter.deinit();
     try testing.expectError(error.InvalidUtf8, highlighter.highlighter().highlight(testing.allocator, "private.js", "\xff"));
     if (@sizeOf(usize) > @sizeOf(u32)) {
@@ -825,7 +844,7 @@ fn diagnosticBytes(tmp: testing.TmpDir) ![]u8 {
 }
 
 test "JavaScript tracer produces ordered non-overlapping Captures" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/a.js", "const answer = \"yes\";\n");
     defer {
@@ -839,7 +858,7 @@ test "JavaScript tracer produces ordered non-overlapping Captures" {
 }
 
 test "JavaScript BuiltInGrammar executes conditional Captures" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/a.js", "Widget widget SCREAM console require other\n");
     defer freeResult(result);
@@ -859,7 +878,7 @@ test "JavaScript BuiltInGrammar rejects built-in Captures for local bindings" {
         \\require("x");
         \\function g(require) { require("y"); }
     ;
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/a.js", source);
     defer freeResult(result);
@@ -889,7 +908,7 @@ test "JavaScript and TypeScript BuiltInGrammars track inherited and shadowed loc
         \\}
         \\console; require();
     ;
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     for ([_][]const u8{ "src/a.js", "src/a.ts", "src/a.tsx" }) |path| {
         const result = try highlighter.highlighter().highlight(testing.allocator, path, source);
@@ -911,7 +930,7 @@ test "JavaScript and TypeScript BuiltInGrammars track inherited and shadowed loc
 
 test "TypeScript BuiltInGrammars track optional parameter locals" {
     const source = "function f(console?: unknown) { console; }\nconsole;\n";
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     for ([_][]const u8{ "src/a.ts", "src/a.tsx" }) |path| {
         const result = try highlighter.highlighter().highlight(testing.allocator, path, source);
@@ -925,7 +944,7 @@ test "TypeScript BuiltInGrammars track optional parameter locals" {
 
 test "local filtering keeps UTF-8 byte offsets" {
     const source = "function f(console) { const π = 0; console; }\nconsole;\n";
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/a.js", source);
     defer freeResult(result);
@@ -941,7 +960,7 @@ test "TypeScript and TSX BuiltInGrammars load their queries" {
         .{ .path = "src/a.ts", .source = "interface User { name: string }\n" },
         .{ .path = "src/a.tsx", .source = "const App = () => <main>Hello</main>;\n" },
     };
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     for (cases) |case| {
         const result = try highlighter.highlighter().highlight(testing.allocator, case.path, case.source);
@@ -960,7 +979,7 @@ test "remaining BuiltInGrammars load their queries and produce Captures" {
         .{ .path = "data.json", .source = "{\"ready\": true}\n" },
         .{ .path = "config.yaml", .source = "ready: true\n" },
     };
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     for (cases) |case| {
         const result = try highlighter.highlighter().highlight(testing.allocator, case.path, case.source);
@@ -1010,12 +1029,13 @@ const builtin_fixtures = [_]struct { path: []const u8, source: []const u8 }{
 };
 
 test "interval merge matches byte planes for every BuiltInGrammar fixture" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     for (builtin_fixtures) |case| {
         const grammar = grammar_match.selectBuiltIn(case.path, case.source).?;
-        const package = try highlighter.packages.get(grammar);
-        const intervals = try collectCaptureIntervals(testing.allocator, package, &highlighter.packages, case.source, null);
+        const package = (try highlighter.packages.get(grammar, .passive)).?;
+        var injections: InjectionRequest = .{ .packages = &highlighter.packages };
+        const intervals = try collectCaptureIntervals(testing.allocator, package, &injections, case.source, null);
         defer testing.allocator.free(intervals);
         const expected = try spansFromBytePlanes(testing.allocator, case.source, intervals);
         defer testing.allocator.free(expected);
@@ -1026,10 +1046,10 @@ test "interval merge matches byte planes for every BuiltInGrammar fixture" {
 }
 
 test "M27 grammar every BuiltInGrammar loads its queries" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     inline for (comptime std.meta.tags(BuiltInGrammar)) |grammar| {
-        const package = try highlighter.packages.get(grammar);
+        const package = (try highlighter.packages.get(grammar, .passive)).?;
         try testing.expect(c.ts_query_pattern_count(package.highlight.query) > 0);
         const injections: ?[]const u8 = grammar.entry().injections;
         try testing.expectEqual(injections != null, package.injection != null);
@@ -1038,15 +1058,15 @@ test "M27 grammar every BuiltInGrammar loads its queries" {
 
 test "M27 lazy init prepares no BuiltInGrammar query" {
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
-    var highlighter = TreeSitterHighlighter.init(failing.allocator(), testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(failing.allocator(), testing.io, null, null, .{});
     defer highlighter.deinit();
     try testing.expectEqual(@as(usize, 0), failing.alloc_index);
 }
 
 fn eagerHighlighter() !TreeSitterHighlighter {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     errdefer highlighter.deinit();
-    for (std.meta.tags(BuiltInGrammar)) |grammar| _ = try highlighter.packages.get(grammar);
+    for (std.meta.tags(BuiltInGrammar)) |grammar| _ = (try highlighter.packages.get(grammar, .passive)).?;
     return highlighter;
 }
 
@@ -1057,7 +1077,7 @@ test "M27 lazy every BuiltInGrammar fixture highlights as after eager preparatio
     for (builtin_fixtures) |case| {
         const expected = try eager.highlighter().highlight(testing.allocator, case.path, case.source);
         defer freeResult(expected);
-        var lazy = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+        var lazy = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
         defer lazy.deinit();
         const actual = try lazy.highlighter().highlight(testing.allocator, case.path, case.source);
         defer freeResult(actual);
@@ -1077,7 +1097,7 @@ test "M27 lazy a failed preparation fails only that highlight and the next use s
     var fail_index: usize = 0;
     while (true) : (fail_index += 1) {
         var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = fail_index });
-        var lazy = TreeSitterHighlighter.init(failing.allocator(), testing.io, null, .{});
+        var lazy = TreeSitterHighlighter.init(failing.allocator(), testing.io, null, null, .{});
         defer lazy.deinit();
         try testing.expectEqual(@as(usize, 0), failing.alloc_index);
         if (lazy.highlighter().highlight(testing.allocator, "index.html", html_fixture)) |result| {
@@ -1097,7 +1117,7 @@ test "M27 lazy concurrent first uses of one BuiltInGrammar give the eager output
     defer eager.deinit();
     const expected = try eager.highlighter().highlight(testing.allocator, "box.cpp", cpp_fixture);
     defer freeResult(expected);
-    var lazy = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var lazy = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer lazy.deinit();
     const highlight = struct {
         fn run(highlighter: bbr.highlight.Highlighter) anyerror!bbr.highlight.HighlightResult {
@@ -1153,7 +1173,7 @@ fn highlightCpp(highlighter: bbr.highlight.Highlighter) anyerror!bbr.highlight.H
 }
 
 test "M27 lazy a prepared and a new BuiltInGrammar highlight while the first preparation of another BuiltInGrammar is blocked" {
-    var lazy = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var lazy = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer lazy.deinit();
     const expected = try lazy.highlighter().highlight(testing.allocator, "main.zig", zig_fixture);
     defer freeResult(expected);
@@ -1182,7 +1202,7 @@ test "M27 lazy a prepared and a new BuiltInGrammar highlight while the first pre
 }
 
 test "M27 lazy concurrent first uses of one BuiltInGrammar run one preparation" {
-    var lazy = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var lazy = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer lazy.deinit();
     var blocked: BlockedPreparation = .{ .grammar = .cpp };
     lazy.packages.prepare_hook = blocked.hook();
@@ -1285,7 +1305,7 @@ const zig_fixture =
 ;
 
 test "M27 grammar Zig fixture has comment, string, keyword, function, and type roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/main.zig", zig_fixture);
     defer freeResult(result);
@@ -1567,10 +1587,10 @@ test "M27 grammar every Capture name in the M13 queries keeps its role" {
         .{ "variable.parameter", .variable },
     };
     var seen = [_]bool{false} ** golden.len;
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     for ([_]grammar_match.BuiltInGrammar{ .javascript, .typescript, .tsx, .css, .go, .bash, .json, .yaml }) |grammar| {
-        const package = try highlighter.packages.get(grammar);
+        const package = (try highlighter.packages.get(grammar, .passive)).?;
         next_name: for (package.capture_names, package.captures) |name, capture| {
             for (golden, &seen) |entry, *found| {
                 const golden_name, const role = entry;
@@ -1715,7 +1735,7 @@ const argument_name_injection =
 ;
 
 test "M27 injection highlights CSS in a JavaScript template string" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     try useJavaScriptQueries(&highlighter, javascript_query, javascript_locals_query, template_css_injection);
     const source = "const s = `a { color: red; }`;\n";
@@ -1729,7 +1749,7 @@ test "M27 injection highlights CSS in a JavaScript template string" {
 }
 
 test "M27 injection combined ranges form one injected tree" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const source = "[`a`, `{}`];\n";
 
@@ -1756,10 +1776,10 @@ test "M27 injection combined ranges form one injected tree" {
 }
 
 test "M27 injection without include-children leaves child node ranges to the host" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
-    const host_number = packageCapture(try highlighter.packages.get(.javascript), "number");
-    const json_number = packageCapture(try highlighter.packages.get(.json), "number");
+    const host_number = packageCapture((try highlighter.packages.get(.javascript, .passive)).?, "number");
+    const json_number = packageCapture((try highlighter.packages.get(.json, .passive)).?, "number");
     try testing.expect(!std.meta.eql(host_number, json_number));
     const source = "const a = [1];\n";
     const array_injection =
@@ -1778,7 +1798,7 @@ test "M27 injection without include-children leaves child node ranges to the hos
 }
 
 test "M27 injection offset moves the range and an invalid offset drops only its Injection" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     try useJavaScriptQueries(&highlighter, javascript_query, javascript_locals_query,
         \\((string) @injection.content (#set! injection.language "css") (#set! injection.include-children) (#offset! @injection.content 0 1 0 -1))
@@ -1796,13 +1816,14 @@ test "M27 injection offset moves the range and an invalid offset drops only its 
 }
 
 test "M27 injection an offset that ends inside a UTF-8 sequence drops its Injection" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const source = "<a title=\"${x}é\">t</a>\n";
     const value_start = std.mem.indexOf(u8, source, "${").?;
     const value_end = std.mem.indexOf(u8, source, "\">").?;
-    const html = try highlighter.packages.get(.html);
-    const intervals = try collectCaptureIntervals(testing.allocator, html, &highlighter.packages, source, null);
+    const html = (try highlighter.packages.get(.html, .passive)).?;
+    var injections: InjectionRequest = .{ .packages = &highlighter.packages };
+    const intervals = try collectCaptureIntervals(testing.allocator, html, &injections, source, null);
     defer testing.allocator.free(intervals);
     for (intervals) |interval| {
         if (interval.depth > 0) try testing.expect(interval.end <= value_start or interval.start >= value_end);
@@ -1819,7 +1840,7 @@ test "M27 injection an offset that ends inside a UTF-8 sequence drops its Inject
 }
 
 test "M27 injection depth stops at 4 for a self-injecting query" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     try useJavaScriptQueries(&highlighter,
         \\(program (expression_statement (parenthesized_expression "(" @keyword)))
@@ -1839,7 +1860,7 @@ test "M27 injection depth stops at 4 for a self-injecting query" {
 }
 
 test "M27 injection a deeper layer wins at equal priority" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     try useJavaScriptQueries(&highlighter,
         \\(identifier) @variable
@@ -1877,7 +1898,7 @@ test "M27 injection a higher host priority wins over a deeper layer" {
 }
 
 test "M27 precedence a nested Capture wins over a later pattern on its parent, as in Neovim" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     // The lines come from the Files of the ticket 13 comparison: apache/groovy, python/cpython, redis/redis, and pgvector/pgvector.
     const cases = [_]struct { path: []const u8, source: []const u8, needle: []const u8, role: bbr.highlight.CaptureRole }{
@@ -1895,7 +1916,7 @@ test "M27 precedence a nested Capture wins over a later pattern on its parent, a
 }
 
 test "M27 injection Dockerfile, Make, and Rust inject Bash, Rust, and JSON as nvim-treesitter does" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const cases = [_]struct { path: []const u8, source: []const u8, needle: []const u8, role: bbr.highlight.CaptureRole }{
         .{ .path = "Dockerfile", .source = "RUN set -eux; \\\n\tnow=\"$(date '+%s')\"; \\\n\techo done\n", .needle = "'+%s'", .role = .string },
@@ -1923,7 +1944,7 @@ fn highlightNanoseconds(highlighter: *TreeSitterHighlighter, path: []const u8, s
 }
 
 test "M27 injection a large fenced Zig block costs about as much as the same Zig File" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     var markdown: std.ArrayList(u8) = .empty;
     defer markdown.deinit(testing.allocator);
@@ -1941,7 +1962,7 @@ test "M27 injection a large fenced Zig block costs about as much as the same Zig
 }
 
 test "M27 grammar a long line of many Spans costs about as much as the same Spans on many lines" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     var one_line: std.ArrayList(u8) = .empty;
     defer one_line.deinit(testing.allocator);
@@ -1961,7 +1982,7 @@ test "M27 grammar a long line of many Spans costs about as much as the same Span
 }
 
 test "M27 injection a combined PHP text layer costs about as much as the same HTML File" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     var source: std.ArrayList(u8) = .empty;
     defer source.deinit(testing.allocator);
@@ -2005,7 +2026,7 @@ test "M27 injection merged Spans match the byte planes for random overlapping in
 }
 
 test "M27 injection resolves a captured Grammar name" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     try useJavaScriptQueries(&highlighter, javascript_query, javascript_locals_query, argument_name_injection);
     const source = "f(\"text/javascript\", `x(1)`);\n";
@@ -2016,7 +2037,7 @@ test "M27 injection resolves a captured Grammar name" {
 }
 
 test "M27 injection an unknown Grammar name gives no Injection and no failure" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const source = "f(\"nope\", `a { color: red; }`);\nconst s = `b { }`;\n";
     const plain = try highlighter.highlighter().highlight(testing.allocator, "src/a.js", source);
@@ -2070,7 +2091,7 @@ test "M27 injection ignores UserGrammars" {
     var registry = try user_grammar.Registry.init(testing.allocator, io, &entries, &.{}, "test-build", .{});
     defer registry.deinit();
     try testing.expectEqualStrings("fixture", registry.matchName("injection.css", "").?);
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, &registry, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, &registry, null, .{});
     defer highlighter.deinit();
     try useJavaScriptQueries(&highlighter, javascript_query, javascript_locals_query, template_css_injection);
 
@@ -2079,7 +2100,7 @@ test "M27 injection ignores UserGrammars" {
     defer freeResult(result);
     try expectRoleAt(result, source, "color", .property);
     try testing.expectEqual(
-        packageCapture(try highlighter.packages.get(.css), "property"),
+        packageCapture((try highlighter.packages.get(.css, .passive)).?, "property"),
         captureOver(result, source, std.mem.indexOf(u8, source, "color").?).?,
     );
 }
@@ -2090,12 +2111,13 @@ test "M27 injection Spans stay ordered and inside their layer ranges" {
         .{ .injections = template_javascript_injection ++ "\n((template_string (string_fragment) @injection.content) (#set! injection.language \"css\") (#set! injection.combined))", .source = "[`a`, `{}`];\n[`é`, `y\n{ color: red }`];\n" },
         .{ .injections = "((template_string) @injection.content (#set! injection.language \"css\") (#set! injection.include-children) (#offset! @injection.content 0 1 0 -1))", .source = "f(`a { color: red; }`, `é {}`);\n" },
     };
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     for (cases) |case| {
         try useJavaScriptQueries(&highlighter, javascript_query, javascript_locals_query, case.injections);
-        const package = try highlighter.packages.get(.javascript);
-        const intervals = try collectCaptureIntervals(testing.allocator, package, &highlighter.packages, case.source, null);
+        const package = (try highlighter.packages.get(.javascript, .passive)).?;
+        var injections: InjectionRequest = .{ .packages = &highlighter.packages };
+        const intervals = try collectCaptureIntervals(testing.allocator, package, &injections, case.source, null);
         defer testing.allocator.free(intervals);
         var injected: usize = 0;
         for (intervals) |interval| {
@@ -2128,7 +2150,7 @@ test "M27 injection Spans stay ordered and inside their layer ranges" {
 }
 
 test "M27 injection a nested Injection stays out of the gaps between its parent layer ranges" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     try useJavaScriptQueries(&highlighter, javascript_query, javascript_locals_query,
         \\((template_string (string_fragment) @injection.content) (#set! injection.language "javascript") (#set! injection.combined))
@@ -2137,8 +2159,9 @@ test "M27 injection a nested Injection stays out of the gaps between its parent 
     const source = "[`f(1,`, `2)`];\n";
     const gap_start = std.mem.indexOf(u8, source, "`, `").?;
     const gap_end = gap_start + "`, `".len;
-    const package = try highlighter.packages.get(.javascript);
-    const intervals = try collectCaptureIntervals(testing.allocator, package, &highlighter.packages, source, null);
+    const package = (try highlighter.packages.get(.javascript, .passive)).?;
+    var injections: InjectionRequest = .{ .packages = &highlighter.packages };
+    const intervals = try collectCaptureIntervals(testing.allocator, package, &injections, source, null);
     defer testing.allocator.free(intervals);
     var nested: usize = 0;
     for (intervals) |interval| {
@@ -2275,7 +2298,7 @@ test "M27 grammar GrammarMatch selects C for .c and C++ for headers" {
 }
 
 test "M27 grammar C fixture has comment, string, keyword, function, and type roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/point.c", c_fixture);
     defer freeResult(result);
@@ -2293,7 +2316,7 @@ test "M27 grammar C fixture has comment, string, keyword, function, and type rol
 }
 
 test "M27 grammar C field declaration proves has-ancestor and not-has-ancestor" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/point.c", c_fixture);
     defer freeResult(result);
@@ -2305,7 +2328,7 @@ test "M27 grammar C field declaration proves has-ancestor and not-has-ancestor" 
 }
 
 test "M27 grammar C++ fixture has comment, string, keyword, function, and type roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/box.cpp", cpp_fixture);
     defer freeResult(result);
@@ -2320,7 +2343,7 @@ test "M27 grammar C++ fixture has comment, string, keyword, function, and type r
 }
 
 test "M27 grammar C++ gets the include and comment Captures from the inherited C query" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/box.cpp", cpp_fixture);
     defer freeResult(result);
@@ -2331,7 +2354,7 @@ test "M27 grammar C++ gets the include and comment Captures from the inherited C
 }
 
 test "M27 grammar C++ gives a pure C header the roles that C gives a .c File" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const header = try highlighter.highlighter().highlight(testing.allocator, "include/point.h", c_header_fixture);
     defer freeResult(header);
@@ -2358,7 +2381,7 @@ test "M27 grammar C++ gives a pure C header the roles that C gives a .c File" {
 }
 
 test "M27 grammar Rust fixture has comment, string, keyword, function, and type roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/main.rs", rust_fixture);
     defer freeResult(result);
@@ -2373,7 +2396,7 @@ test "M27 grammar Rust fixture has comment, string, keyword, function, and type 
 }
 
 test "M27 grammar Odin fixture has comment, string, keyword, function, and type roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/main.odin", odin_fixture);
     defer freeResult(result);
@@ -2433,7 +2456,7 @@ const java_fixture =
 ;
 
 test "M27 grammar Java fixture has comment, string, keyword, function, and type roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/Greeter.java", java_fixture);
     defer freeResult(result);
@@ -2459,7 +2482,7 @@ const kotlin_fixture =
 ;
 
 test "M27 grammar Kotlin fixture has comment, string, keyword, function, and type roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/Greeter.kt", kotlin_fixture);
     defer freeResult(result);
@@ -2486,7 +2509,7 @@ const groovy_fixture =
 ;
 
 test "M27 grammar Groovy fixture has comment, string, keyword, function, and type roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "build.gradle", groovy_fixture);
     defer freeResult(result);
@@ -2513,7 +2536,7 @@ const c_sharp_fixture =
 ;
 
 test "M27 grammar C# fixture has comment, string, keyword, function, and type roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/Greeter.cs", c_sharp_fixture);
     defer freeResult(result);
@@ -2529,7 +2552,7 @@ test "M27 grammar C# fixture has comment, string, keyword, function, and type ro
 }
 
 test "M27 grammar C# namespace module Capture has the type role" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "src/Greeter.cs", c_sharp_fixture);
     defer freeResult(result);
@@ -2575,7 +2598,7 @@ const python_fixture =
 ;
 
 test "M27 grammar Python fixture has shebang, comment, string, keyword, function, and constant roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "scripts/run", python_fixture);
     defer freeResult(result);
@@ -2602,7 +2625,7 @@ const ruby_fixture =
 ;
 
 test "M27 grammar Ruby fixture has comment, string, keyword, function, and constant roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "lib/add.rb", ruby_fixture);
     defer freeResult(result);
@@ -2629,7 +2652,7 @@ const swift_fixture =
 ;
 
 test "M27 grammar Swift fixture has comment, string, keyword, function, and type roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "Sources/App.swift", swift_fixture);
     defer freeResult(result);
@@ -2652,7 +2675,7 @@ const sql_fixture =
 ;
 
 test "M27 grammar SQL fixture has comment, string, keyword, function, and type roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "db/migrations/001_users.sql", sql_fixture);
     defer freeResult(result);
@@ -2718,7 +2741,7 @@ test "M27 grammar GrammarMatch selects TOML, Dockerfile, and Make" {
 }
 
 test "M27 grammar TOML fixture has comment, string, keyword, property, and constant roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "Cargo.toml", toml_fixture);
     defer freeResult(result);
@@ -2731,7 +2754,7 @@ test "M27 grammar TOML fixture has comment, string, keyword, property, and const
 }
 
 test "M27 grammar Dockerfile fixture has comment, string, keyword, and property roles, and Bash in a heredoc" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "Dockerfile", dockerfile_fixture);
     defer freeResult(result);
@@ -2746,7 +2769,7 @@ test "M27 grammar Dockerfile fixture has comment, string, keyword, and property 
 }
 
 test "M27 grammar Make fixture has comment, string, keyword, and function roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "Makefile", make_fixture);
     defer freeResult(result);
@@ -2799,7 +2822,7 @@ test "M27 grammar docker and make ReviewBody fences highlight with the new Built
     };
     for (cases) |case| try testing.expectEqualStrings(case.path["review.".len..], bbr.highlight.grammar_name.extension(case.fence).?);
 
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const dockerfile = try highlighter.highlighter().highlight(testing.allocator, "review.dockerfile", dockerfile_fixture);
     defer freeResult(dockerfile);
@@ -2840,7 +2863,7 @@ test "M27 grammar GrammarMatch selects HTML and XML" {
 }
 
 test "M27 grammar HTML fixture has tag, property, string, and comment roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "web/index.html", html_fixture);
     defer freeResult(result);
@@ -2854,7 +2877,7 @@ test "M27 grammar HTML fixture has tag, property, string, and comment roles" {
 }
 
 test "M27 grammar XML fixture has tag, property, string, and comment roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "assets/logo.svg", xml_fixture);
     defer freeResult(result);
@@ -2867,12 +2890,12 @@ test "M27 grammar XML fixture has tag, property, string, and comment roles" {
 }
 
 test "M27 injection HTML script and style content get JavaScript and CSS Spans" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "web/index.html", html_fixture);
     defer freeResult(result);
-    const javascript = try highlighter.packages.get(.javascript);
-    const css = try highlighter.packages.get(.css);
+    const javascript = (try highlighter.packages.get(.javascript, .passive)).?;
+    const css = (try highlighter.packages.get(.css, .passive)).?;
 
     try expectSpan(result, 3, 8, 11, "keyword");
     try testing.expectEqual(packageCapture(javascript, "keyword"), captureOver(result, html_fixture, std.mem.indexOf(u8, html_fixture, "let").?).?);
@@ -2882,11 +2905,11 @@ test "M27 injection HTML script and style content get JavaScript and CSS Spans" 
 }
 
 test "M27 injection HTML style attribute value gets CSS Spans" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "web/index.html", html_fixture);
     defer freeResult(result);
-    const css = try highlighter.packages.get(.css);
+    const css = (try highlighter.packages.get(.css, .passive)).?;
 
     // tree-sitter-css parses a bare declaration as a selector, so `color` gets the CSS tag Capture, as in Neovim.
     try expectSpan(result, 2, 19, 24, "tag");
@@ -2900,12 +2923,12 @@ test "M27 injection HTML script type selects JavaScript or JSON" {
         \\<script type="importmap">{"imports": {}}</script>
         \\
     ;
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "web/index.html", source);
     defer freeResult(result);
-    const javascript = try highlighter.packages.get(.javascript);
-    const json = try highlighter.packages.get(.json);
+    const javascript = (try highlighter.packages.get(.javascript, .passive)).?;
+    const json = (try highlighter.packages.get(.json, .passive)).?;
 
     try expectSpan(result, 1, 31, 34, "keyword");
     try testing.expectEqual(packageCapture(javascript, "keyword"), captureOver(result, source, std.mem.indexOf(u8, source, "let a").?).?);
@@ -2917,7 +2940,7 @@ test "M27 injection HTML script type selects JavaScript or JSON" {
 }
 
 test "M27 grammar a highlight pattern without Captures produces no Span and no failure" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     try useJavaScriptQueries(&highlighter, "(identifier)\n(number) @number", "", "");
     const source = "let n = 1;\n";
@@ -2985,11 +3008,11 @@ test "M27 grammar GrammarMatch selects Markdown and no path selects Markdown inl
 }
 
 test "M27 grammar Markdown fixture has keyword, punctuation, and string roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "README.md", markdown_fixture);
     defer freeResult(result);
-    const markdown = try highlighter.packages.get(.markdown);
+    const markdown = (try highlighter.packages.get(.markdown, .passive)).?;
 
     try expectSpan(result, 4, 0, 7, "keyword");
     try testing.expectEqual(packageCapture(markdown, "markup.heading.1"), markdownCaptureAt(result, 4, 0).?);
@@ -3001,11 +3024,11 @@ test "M27 grammar Markdown fixture has keyword, punctuation, and string roles" {
 }
 
 test "M27 injection Markdown inline gives inline code and links the string role and keeps emphasis default" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "README.md", markdown_fixture);
     defer freeResult(result);
-    const inline_package = try highlighter.packages.get(.markdown_inline);
+    const inline_package = (try highlighter.packages.get(.markdown_inline, .passive)).?;
 
     try expectSpan(result, 6, 4, 10, "string");
     try testing.expectEqual(packageCapture(inline_package, "markup.raw"), markdownCaptureAt(result, 6, 4).?);
@@ -3018,23 +3041,23 @@ test "M27 injection Markdown inline gives inline code and links the string role 
 }
 
 test "M27 injection Markdown pipe table cells get Markdown inline Spans" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "README.md", markdown_fixture);
     defer freeResult(result);
-    const inline_package = try highlighter.packages.get(.markdown_inline);
+    const inline_package = (try highlighter.packages.get(.markdown_inline, .passive)).?;
 
     try expectSpan(result, 33, 2, 5, "string");
     try testing.expectEqual(packageCapture(inline_package, "markup.raw"), markdownCaptureAt(result, 33, 2).?);
 }
 
 test "M27 injection Markdown fenced zig and js blocks get Zig and JavaScript Spans" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "README.md", markdown_fixture);
     defer freeResult(result);
-    const zig = try highlighter.packages.get(.zig);
-    const javascript = try highlighter.packages.get(.javascript);
+    const zig = (try highlighter.packages.get(.zig, .passive)).?;
+    const javascript = (try highlighter.packages.get(.javascript, .passive)).?;
 
     try expectSpan(result, 11, 0, 5, "keyword");
     try testing.expectEqual(packageCapture(zig, "keyword"), markdownCaptureAt(result, 11, 0).?);
@@ -3043,11 +3066,11 @@ test "M27 injection Markdown fenced zig and js blocks get Zig and JavaScript Spa
 }
 
 test "M27 injection Markdown fenced block with an unknown info string has no injected Spans" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "README.md", markdown_fixture);
     defer freeResult(result);
-    const markdown = try highlighter.packages.get(.markdown);
+    const markdown = (try highlighter.packages.get(.markdown, .passive)).?;
 
     var line_spans: usize = 0;
     for (result.spans) |span| if (span.line == 19) {
@@ -3060,12 +3083,12 @@ test "M27 injection Markdown fenced block with an unknown info string has no inj
 }
 
 test "M27 injection Markdown fenced block in a block quote has no injected Span on the quote marker" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "README.md", markdown_fixture);
     defer freeResult(result);
-    const markdown = try highlighter.packages.get(.markdown);
-    const zig = try highlighter.packages.get(.zig);
+    const markdown = (try highlighter.packages.get(.markdown, .passive)).?;
+    const zig = (try highlighter.packages.get(.zig, .passive)).?;
 
     try expectSpan(result, 23, 0, 2, "punctuation");
     try testing.expectEqual(packageCapture(markdown, "punctuation.special"), markdownCaptureAt(result, 23, 0).?);
@@ -3075,11 +3098,11 @@ test "M27 injection Markdown fenced block in a block quote has no injected Span 
 }
 
 test "M27 injection Markdown HTML block and inline HTML get HTML Spans" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "README.md", markdown_fixture);
     defer freeResult(result);
-    const html = try highlighter.packages.get(.html);
+    const html = (try highlighter.packages.get(.html, .passive)).?;
 
     try expectSpan(result, 26, 1, 4, "tag");
     try testing.expectEqual(packageCapture(html, "tag"), markdownCaptureAt(result, 26, 1).?);
@@ -3090,12 +3113,12 @@ test "M27 injection Markdown HTML block and inline HTML get HTML Spans" {
 }
 
 test "M27 injection Markdown YAML and TOML front matter get YAML and TOML Spans" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const yaml_result = try highlighter.highlighter().highlight(testing.allocator, "README.md", markdown_fixture);
     defer freeResult(yaml_result);
-    const yaml = try highlighter.packages.get(.yaml);
-    const toml = try highlighter.packages.get(.toml);
+    const yaml = (try highlighter.packages.get(.yaml, .passive)).?;
+    const toml = (try highlighter.packages.get(.toml, .passive)).?;
 
     try expectSpan(yaml_result, 2, 0, 5, "property");
     try testing.expectEqual(packageCapture(yaml, "property"), markdownCaptureAt(yaml_result, 2, 0).?);
@@ -3147,12 +3170,12 @@ test "M27 injection Markdown fenced js block uses the JavaScript BuiltInGrammar 
     var registry = try user_grammar.Registry.init(testing.allocator, io, &entries, &.{}, "test-build", .{});
     defer registry.deinit();
     try testing.expectEqualStrings("fixture", registry.matchName("injection.js", "").?);
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, &registry, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, &registry, null, .{});
     defer highlighter.deinit();
 
     const result = try highlighter.highlighter().highlight(testing.allocator, "README.md", markdown_fixture);
     defer freeResult(result);
-    const javascript = try highlighter.packages.get(.javascript);
+    const javascript = (try highlighter.packages.get(.javascript, .passive)).?;
     try expectSpan(result, 15, 0, 3, "keyword");
     try testing.expectEqual(packageCapture(javascript, "keyword"), markdownCaptureAt(result, 15, 0).?);
 }
@@ -3195,7 +3218,7 @@ test "M27 grammar GrammarMatch selects PHP" {
 }
 
 test "M27 grammar PHP fixture has comment, string, keyword, function, and variable roles" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "web/index.php", php_fixture);
     defer freeResult(result);
@@ -3210,12 +3233,12 @@ test "M27 grammar PHP fixture has comment, string, keyword, function, and variab
 }
 
 test "M27 injection PHP text around the PHP code gets HTML Spans and the PHP code gets none" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "web/index.php", php_fixture);
     defer freeResult(result);
-    const html = try highlighter.packages.get(.html);
-    const php = try highlighter.packages.get(.php);
+    const html = (try highlighter.packages.get(.html, .passive)).?;
+    const php = (try highlighter.packages.get(.php, .passive)).?;
 
     try expectSpan(result, 1, 1, 4, "tag");
     try testing.expectEqual(packageCapture(html, "tag"), captureOver(result, php_fixture, std.mem.indexOf(u8, php_fixture, "div").?).?);
@@ -3229,22 +3252,22 @@ test "M27 injection PHP text around the PHP code gets HTML Spans and the PHP cod
 }
 
 test "M27 injection PHP script reaches JavaScript through the HTML Injection" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "web/index.php", php_fixture);
     defer freeResult(result);
-    const javascript = try highlighter.packages.get(.javascript);
+    const javascript = (try highlighter.packages.get(.javascript, .passive)).?;
 
     try expectSpan(result, 9, 8, 11, "keyword");
     try testing.expectEqual(packageCapture(javascript, "keyword"), captureOver(result, php_fixture, std.mem.indexOf(u8, php_fixture, "let").?).?);
 }
 
 test "M27 injection PHP heredoc with the closing name HTML gets HTML Spans" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "web/index.php", php_heredoc_fixture);
     defer freeResult(result);
-    const html = try highlighter.packages.get(.html);
+    const html = (try highlighter.packages.get(.html, .passive)).?;
 
     try expectSpan(result, 3, 1, 3, "tag");
     try testing.expectEqual(packageCapture(html, "tag"), captureOver(result, php_heredoc_fixture, std.mem.indexOf(u8, php_heredoc_fixture, "em").?).?);
@@ -3253,11 +3276,11 @@ test "M27 injection PHP heredoc with the closing name HTML gets HTML Spans" {
 }
 
 test "M27 injection PHP joins the HTML text around PHP code into one combined HTML tree" {
-    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const result = try highlighter.highlighter().highlight(testing.allocator, "web/index.php", php_split_tag_fixture);
     defer freeResult(result);
-    const html = try highlighter.packages.get(.html);
+    const html = (try highlighter.packages.get(.html, .passive)).?;
 
     try expectSpan(result, 1, 15, 19, "keyword");
     try expectSpan(result, 1, 28, 29, "string");

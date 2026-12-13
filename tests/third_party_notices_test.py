@@ -30,6 +30,21 @@ def generate(root, output, *arguments):
 
 
 class RepositoryNoticesTest(unittest.TestCase):
+    def test_grammar_status_mit_label_matches_every_pinned_parser_license(self):
+        grammars = check_vendored_grammars.load_manifest(ROOT)["grammars"]
+        terms = (
+            "permission is hereby granted, free of charge",
+            "to deal in the software without restriction",
+            'the software is provided "as is", without warranty of any kind',
+        )
+        for grammar, entry in grammars.items():
+            licenses = [file["path"] for file in entry["files"] if Path(file["path"]).name == "LICENSE"]
+            with self.subTest(grammar=grammar):
+                self.assertEqual(len(licenses), 1)
+                text = " ".join((ROOT / "vendors/tree-sitter" / licenses[0]).read_text().lower().split())
+                for term in terms:
+                    self.assertIn(term, text, "Update the parser license label in bbr grammar status.")
+
     def test_every_vendored_licence_is_in_the_notices(self):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "THIRD_PARTY_NOTICES"

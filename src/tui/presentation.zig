@@ -108,7 +108,7 @@ test "M23 highlighting RemoteReview outdated Reply Suggestions use authored cont
                 try testing.expect(job != null);
                 try testing.expectEqualStrings("before.js", job.?.path);
                 try testing.expectEqualStrings(if (kind == 0) "const reply = 1;\n" else "const draft = 2;\n", job.?.content);
-                var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+                var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
                 defer highlighter.deinit();
                 try state.dispatch(.{ .code_highlight_completed = job.?.execute(highlighter.highlighter()) });
                 try testing.expect(state.projection().review_search.?.code_highlights[kind].spans.len > 0);
@@ -527,7 +527,7 @@ test "M23 highlighting uses real GrammarMatch shebang fallback and retains autho
     defer store.deinit();
     var state = try codeTestPresentation(testing.allocator, store.store(), &.{"> ```python extra\n> #!/bin/bash\n> echo hi\n> ```"}, 0, 40);
     defer state.deinit();
-    var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const before = state.projection().review.?.frame;
     const job = state.takeCommand().?.highlight_code;
@@ -558,7 +558,7 @@ test "M27 grammar a fenced zig block in a ReviewBody gets Zig Spans" {
     defer store.deinit();
     var state = try codeTestPresentation(testing.allocator, store.store(), &.{"```zig\nconst x = \"y\"; // why\n```"}, 0, 40);
     defer state.deinit();
-    var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const job = state.takeCommand().?.highlight_code;
     try testing.expectEqualStrings("review.zig", job.path);
@@ -575,7 +575,7 @@ test "M27 injection a fenced html block in a ReviewBody gets HTML and injected J
     defer store.deinit();
     var state = try codeTestPresentation(testing.allocator, store.store(), &.{"```html\n<p>x</p><script>let n = 1;</script>\n```"}, 0, 40);
     defer state.deinit();
-    var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const job = state.takeCommand().?.highlight_code;
     try testing.expectEqualStrings("review.html", job.path);
@@ -21380,7 +21380,7 @@ const PersistenceTestHighlighter = struct {
 
     const vtable: bbr.highlight.Highlighter.VTable = .{ .highlight = highlight };
 
-    fn highlight(_: *anyopaque, allocator: Allocator, _: Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle) anyerror!bbr.highlight.HighlightResult {
+    fn highlight(_: *anyopaque, allocator: Allocator, _: Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, _: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
         const spans = try allocator.alloc(bbr.highlight.Span, 1);
         spans[0] = .{
             .line = 1,
@@ -31516,7 +31516,7 @@ const TestNoopHighlighter = struct {
 
     const vtable: bbr.highlight.Highlighter.VTable = .{ .highlight = highlight };
 
-    fn highlight(_: *anyopaque, _: Allocator, _: Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle) anyerror!bbr.highlight.HighlightResult {
+    fn highlight(_: *anyopaque, _: Allocator, _: Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, _: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
         return .{ .spans = &.{} };
     }
 };

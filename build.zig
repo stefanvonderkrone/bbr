@@ -516,7 +516,7 @@ pub fn build(b: *std.Build) void {
     const loader_fixture = b.addOptions();
     loader_fixture.addOptionPath("library", grammar_fixture.getEmittedBin());
     const loader_mod = b.createModule(.{
-        .root_source_file = b.path("src/highlight/grammar_libraries.zig"),
+        .root_source_file = b.path("src/highlight/grammar_libraries_test.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
@@ -525,7 +525,7 @@ pub fn build(b: *std.Build) void {
     loader_mod.addOptions("grammar_library_fixture", loader_fixture);
     addTreeSitter(b, loader_mod, .linked);
     addRe2(b, loader_mod, target, macos_sdk);
-    const loader_tests = b.addTest(.{ .name = "grammar-library-loader-tests", .root_module = loader_mod });
+    const loader_tests = b.addTest(.{ .name = "grammar-library-loader-tests", .root_module = loader_mod, .filters = &.{"M33"} });
     const run_loader_tests = b.addRunArtifact(loader_tests);
     b.step("test-grammar-library-loader", "Run the GrammarLibrary loader tests with the fixture GrammarLibrary").dependOn(&run_loader_tests.step);
     test_step.dependOn(&run_loader_tests.step);

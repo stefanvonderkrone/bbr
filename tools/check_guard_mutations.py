@@ -62,10 +62,12 @@ MUTATIONS = [
              "test-builtin-grammars"),
     Mutation("m27-lazy-reuse", HIGHLIGHTER,
              "if (slot.ready.load(.acquire)) return &slot.package;\n"
+             "        const loaded = if (self.libraries) |libraries| libraries.request(grammar, kind) orelse return null else null;\n"
              "        slot.lock.lockUncancelable(self.io);\n"
              "        defer slot.lock.unlock(self.io);\n"
              "        if (slot.ready.load(.monotonic)) return &slot.package;",
-             "slot.lock.lockUncancelable(self.io);\n"
+             "const loaded = if (self.libraries) |libraries| libraries.request(grammar, kind) orelse return null else null;\n"
+             "        slot.lock.lockUncancelable(self.io);\n"
              "        defer slot.lock.unlock(self.io);",
              "test-builtin-grammars"),
     Mutation("m33-per-slot-lock", HIGHLIGHTER,
@@ -77,19 +79,19 @@ MUTATIONS = [
              "",
              "test-builtin-grammars"),
     Mutation("m33-ready-after-prepare", HIGHLIGHTER,
-             "slot.package = try prepare(self.allocator, grammarSource(grammar) orelse return error.MissingBuiltInGrammar, self.diagnostic);\n"
+             "slot.package = try prepare(self.allocator, grammarSource(grammar, loaded) orelse return error.MissingBuiltInGrammar, self.diagnostic);\n"
              "        slot.ready.store(true, .release);",
              "slot.ready.store(true, .release);\n"
-             "        slot.package = try prepare(self.allocator, grammarSource(grammar) orelse return error.MissingBuiltInGrammar, self.diagnostic);",
+             "        slot.package = try prepare(self.allocator, grammarSource(grammar, loaded) orelse return error.MissingBuiltInGrammar, self.diagnostic);",
              "test-builtin-grammars"),
     Mutation("m33-one-preparation-recheck", HIGHLIGHTER,
              "if (slot.ready.load(.monotonic)) return &slot.package;",
              "if (false) return &slot.package;",
              "test-builtin-grammars"),
     Mutation("m27-lazy-init", HIGHLIGHTER,
-             "return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null) } };",
-             "var self: TreeSitterHighlighter = .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null) } }; "
-             "for (std.meta.tags(BuiltInGrammar)) |grammar| _ = self.packages.get(grammar) catch {}; return self;",
+             "return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null), .libraries = libraries } };",
+             "var self: TreeSitterHighlighter = .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null), .libraries = libraries } }; "
+             "for (std.meta.tags(BuiltInGrammar)) |grammar| _ = self.packages.get(grammar, .passive) catch null; return self;",
              "test-builtin-grammars"),
     Mutation("m27-predicate-negation", PREDICATES,
              "== predicate.negated) return false;",

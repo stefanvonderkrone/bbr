@@ -46,6 +46,7 @@ pub const highlight = struct {
     pub const Span = highlighter.Span;
     pub const HighlightResult = highlighter.Result;
     pub const RequestKind = highlighter.RequestKind;
+    pub const GrammarSet = highlighter.GrammarSet;
     pub const FileHighlights = highlighter.FileHighlights;
     pub const SideState = highlighter.SideState;
     pub const FileHighlightStatus = highlighter.FileHighlightStatus;

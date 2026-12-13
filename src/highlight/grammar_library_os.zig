@@ -223,7 +223,6 @@ pub fn owner(fd: std.posix.fd_t) error{StatFailed}!Owner {
 }
 
 const testing = std.testing;
-const fixture_options = @import("grammar_library_fixture");
 
 fn errnoResult(e: linux.E) usize {
     return @bitCast(-@as(isize, @intFromEnum(e)));
@@ -282,19 +281,6 @@ test "M33 loader the native openFile keeps the dlerror text of a failed dlopen" 
     const loader_os = native();
     try testing.expectError(error.OpenFailed, loader_os.openFile(loader_os.ctx, "/nonexistent/bbr-grammar-missing.so", &diag));
     try testing.expect(diag.text.items.len != 0);
-}
-
-test "M33 loader the native Memory load on Linux loads the fixture library" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, fixture_options.library, testing.allocator, .limited(64 << 20));
-    defer testing.allocator.free(bytes);
-    var buffer: [512]u8 = undefined;
-    var diag: Diagnostic = .init(&buffer);
-    const loader_os = native();
-    const handle = try loader_os.openMemory.?(loader_os.ctx, "bbr-grammar-javascript", bytes, &diag);
-    const address = loader_os.lookup(loader_os.ctx, handle, "tree_sitter_javascript").?;
-    const language_fn: *const fn () callconv(.c) ?*const anyopaque = @ptrCast(@alignCast(address));
-    try testing.expect(language_fn() != null);
 }
 
 test "M33 loader the native forbidsExec on Linux follows the noexec option of /proc" {

@@ -21,12 +21,7 @@ const completion_cli = @import("completion.zig");
 const presentation = @import("tui/presentation.zig");
 const buffer_mod = @import("tui/buffer.zig");
 const grammar_delivery = @import("grammar_delivery").delivery;
-
-/// The Embedded GrammarLibraries of an `embedded` build, by BuiltInGrammar.
-const embedded_grammar_libraries = switch (grammar_delivery) {
-    .linked => {},
-    .embedded => @import("highlight/grammar_library_table.zig").byGrammar(@import("grammar_libraries")),
-};
+const grammar_library_delivery = @import("highlight/grammar_library_delivery.zig");
 
 /// Single-pass view over already-collected argv, after the global `--profile`
 /// flag is filtered out. Subcommands read their arguments with `next()`.
@@ -42,8 +37,6 @@ const ArgSlice = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    // No loader reads the table yet, so this keeps the linker from dropping the compressed GrammarLibraries.
-    if (grammar_delivery == .embedded) std.mem.doNotOptimizeAway(&embedded_grammar_libraries);
     var snapshot = bbr.config_source.Snapshot.load(init.gpa, init.io, init.environ_map);
     defer snapshot.deinit(init.gpa);
     var sink = bbr.diagnostics.Sink.init(init.gpa, init.io, init.environ_map);
@@ -414,7 +407,9 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
         try grammar_data_store.validateOverrideNames(grammar_overrides);
         grammar_registry = try @import("highlight/user_grammar.zig").Registry.init(gpa, init.io, grammar_entries, grammar_overrides, grammar_cli.bbr_identity, diagnostic.forContext(.grammar, .{}));
     }
-    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, diagnostic.forContext(.highlighting, .{}));
+    var libraries = if (grammar_delivery == .embedded) try grammar_library_delivery.init(gpa, a, init.io, init.environ_map, diagnostic) else {};
+    defer if (grammar_delivery == .embedded) libraries.deinit();
+    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, if (grammar_delivery == .embedded) &libraries else null, diagnostic.forContext(.highlighting, .{}));
     defer tree_sitter_highlighter.deinit();
 
     try app.run(.{
@@ -529,7 +524,9 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
         try grammar_data_store.validateOverrideNames(grammar_overrides);
         grammar_registry = try @import("highlight/user_grammar.zig").Registry.init(gpa, init.io, grammar_entries, grammar_overrides, grammar_cli.bbr_identity, diagnostic.forContext(.grammar, .{}));
     }
-    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, diagnostic.forContext(.highlighting, .{}));
+    var libraries = if (grammar_delivery == .embedded) try grammar_library_delivery.init(gpa, a, init.io, init.environ_map, diagnostic) else {};
+    defer if (grammar_delivery == .embedded) libraries.deinit();
+    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, if (grammar_delivery == .embedded) &libraries else null, diagnostic.forContext(.highlighting, .{}));
     defer tree_sitter_highlighter.deinit();
     try app.run(.{
         .diagnostic = diagnostic,
@@ -1432,6 +1429,7 @@ const usage_text =
     \\  bbr external-edit-smoke          interactive PTY External Edit check
     \\  bbr demo                         open the TUI with synthetic data (no network)
     \\  bbr grammar <command> ...        manage trusted local UserGrammars
+    \\  bbr grammar status               inspect BuiltInGrammar GrammarLibraries
     \\  bbr api [--workspace SLUG] [--json] VERB [options]
     \\  bbr api --help                   list all verbs (no credentials needed)
     \\  bbr api VERB --help              options for one verb

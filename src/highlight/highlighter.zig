@@ -86,8 +86,13 @@ pub const Span = struct {
     capture: Capture,
 };
 
+/// Bit i names the BuiltInGrammar with ordinal i. The executable checks that each ordinal fits.
+pub const GrammarSet = std.bit_set.IntegerBitSet(64);
+
 pub const Result = struct {
     spans: []const Span,
+    /// BuiltInGrammars whose GrammarLibrary was not ready for this Highlighting.
+    awaiting: GrammarSet = .initEmpty(),
 };
 
 /// Who asks for the GrammarLibrary of a BuiltInGrammar. A failed GrammarLibrary gets a new
@@ -118,9 +123,10 @@ pub const Highlighter = struct {
     vtable: *const VTable,
     /// The request that asks for Highlighting. An adapter records its failures here.
     diagnostic: diagnostics.Handle = .{},
+    request_kind: RequestKind = .passive,
 
     pub const VTable = struct {
-        highlight: *const fn (ptr: *anyopaque, result_allocator: Allocator, scratch_allocator: Allocator, path: []const u8, content: []const u8, diagnostic: diagnostics.Handle) anyerror!Result,
+        highlight: *const fn (ptr: *anyopaque, result_allocator: Allocator, scratch_allocator: Allocator, path: []const u8, content: []const u8, diagnostic: diagnostics.Handle, request_kind: RequestKind) anyerror!Result,
     };
 
     pub fn withDiagnostics(self: Highlighter, diagnostic: diagnostics.Handle) Highlighter {
@@ -129,12 +135,18 @@ pub const Highlighter = struct {
         return bound;
     }
 
+    pub fn withRequestKind(self: Highlighter, kind: RequestKind) Highlighter {
+        var bound = self;
+        bound.request_kind = kind;
+        return bound;
+    }
+
     pub fn highlight(self: Highlighter, allocator: Allocator, path: []const u8, content: []const u8) !Result {
         return self.highlightWithScratch(allocator, allocator, path, content);
     }
 
     pub fn highlightWithScratch(self: Highlighter, result_allocator: Allocator, scratch_allocator: Allocator, path: []const u8, content: []const u8) !Result {
-        return self.vtable.highlight(self.ptr, result_allocator, scratch_allocator, path, content, self.diagnostic);
+        return self.vtable.highlight(self.ptr, result_allocator, scratch_allocator, path, content, self.diagnostic, self.request_kind);
     }
 };
 
@@ -146,7 +158,7 @@ pub const PlainHighlighter = struct {
 
     const vtable: Highlighter.VTable = .{ .highlight = highlightImpl };
 
-    fn highlightImpl(_: *anyopaque, _: Allocator, _: Allocator, _: []const u8, _: []const u8, _: diagnostics.Handle) anyerror!Result {
+    fn highlightImpl(_: *anyopaque, _: Allocator, _: Allocator, _: []const u8, _: []const u8, _: diagnostics.Handle, _: RequestKind) anyerror!Result {
         return .{ .spans = &.{} };
     }
 };
@@ -203,4 +215,36 @@ test "PlainHighlighter satisfies the seam with no Spans" {
     var plain: PlainHighlighter = .{};
     const result = try plain.highlighter().highlight(testing.allocator, "src/main.go", "package main\n");
     try testing.expectEqual(@as(usize, 0), result.spans.len);
+}
+
+test "M33 Highlighting defaults to complete and a passive request" {
+    var plain: PlainHighlighter = .{};
+    const seam = plain.highlighter();
+    try testing.expectEqual(RequestKind.passive, seam.request_kind);
+    try testing.expectEqual(RequestKind.open, seam.withRequestKind(.open).request_kind);
+    const result = try seam.highlight(testing.allocator, "file.js", "const value = 1;");
+    try testing.expect(result.awaiting.count() == 0);
+    var awaiting: GrammarSet = .initEmpty();
+    awaiting.set(63);
+    try testing.expect(awaiting.isSet(63));
+}
+
+test "M33 Highlighter passes the request kind to the adapter" {
+    const Adapter = struct {
+        kind: RequestKind = .passive,
+
+        const vtable: Highlighter.VTable = .{ .highlight = highlight };
+
+        fn highlight(ptr: *anyopaque, _: Allocator, _: Allocator, _: []const u8, _: []const u8, _: diagnostics.Handle, kind: RequestKind) anyerror!Result {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.kind = kind;
+            return .{ .spans = &.{} };
+        }
+    };
+    var adapter: Adapter = .{};
+    const seam: Highlighter = .{ .ptr = &adapter, .vtable = &Adapter.vtable };
+    _ = try seam.withRequestKind(.open).highlight(testing.allocator, "file.js", "");
+    try testing.expectEqual(RequestKind.open, adapter.kind);
+    _ = try seam.highlight(testing.allocator, "file.js", "");
+    try testing.expectEqual(RequestKind.passive, adapter.kind);
 }
