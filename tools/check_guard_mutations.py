@@ -59,8 +59,24 @@ MUTATIONS = [
              "if (false and settings.combined) {",
              "test-builtin-grammars"),
     Mutation("m27-lazy-reuse", HIGHLIGHTER,
-             "if (slot.*) |*package| return package;",
-             "if (false) return &slot.*.?;",
+             "if (slot.ready.load(.acquire)) return &slot.package;\n"
+             "        slot.lock.lockUncancelable(self.io);\n"
+             "        defer slot.lock.unlock(self.io);\n"
+             "        if (slot.ready.load(.monotonic)) return &slot.package;",
+             "slot.lock.lockUncancelable(self.io);\n"
+             "        defer slot.lock.unlock(self.io);",
+             "test-builtin-grammars"),
+    Mutation("m33-per-slot-lock", HIGHLIGHTER,
+             "slot.lock.lockUncancelable(self.io);\n        defer slot.lock.unlock(self.io);",
+             "self.slots[0].lock.lockUncancelable(self.io);\n        defer self.slots[0].lock.unlock(self.io);",
+             "test-builtin-grammars"),
+    Mutation("m33-one-preparation-lock", HIGHLIGHTER,
+             "slot.lock.lockUncancelable(self.io);\n        defer slot.lock.unlock(self.io);",
+             "",
+             "test-builtin-grammars"),
+    Mutation("m33-one-preparation-recheck", HIGHLIGHTER,
+             "if (slot.ready.load(.monotonic)) return &slot.package;",
+             "if (false) return &slot.package;",
              "test-builtin-grammars"),
     Mutation("m27-lazy-init", HIGHLIGHTER,
              "return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null) } };",

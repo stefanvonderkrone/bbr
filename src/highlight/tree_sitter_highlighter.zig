@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const bbr = @import("bbr");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const predicate_mod = @import("query_predicates.zig");
 const grammar_match = @import("grammar_match.zig");
@@ -38,28 +39,46 @@ const GrammarSource = struct {
 };
 
 /// Prepares each BuiltInGrammar on its first use, because preparing all of them takes about 0.4 s.
-/// Highlight workers share the packages, so the mutex guards every slot.
-/// A prepared package never changes or moves until `deinit`.
+/// Highlight workers share the packages. Each slot has its own lock, so the first preparation
+/// of one BuiltInGrammar does not block a highlight with another BuiltInGrammar.
 const BuiltInPackages = struct {
     allocator: Allocator,
     io: std.Io,
     diagnostic: diagnostics.Handle,
-    mutex: std.Io.Mutex = .init,
-    slots: [std.meta.tags(BuiltInGrammar).len]?RuntimePackage = @splat(null),
+    slots: [std.meta.tags(BuiltInGrammar).len]Slot = @splat(.{}),
+    prepare_hook: if (builtin.is_test) ?PrepareHook else void = if (builtin.is_test) null else {},
+
+    /// A slot is empty, preparing while a task holds `lock` and `ready` is false, or ready.
+    /// Only the task that holds `lock` writes `package`, and it publishes `ready` after the write.
+    /// A ready package never changes or moves until `deinit`.
+    const Slot = struct {
+        ready: std.atomic.Value(bool) = .init(false),
+        lock: std.Io.Mutex = .init,
+        package: RuntimePackage = undefined,
+    };
+
+    /// Tests block or count a preparation with this hook. It runs while the task holds the slot lock.
+    const PrepareHook = struct {
+        context: *anyopaque,
+        call: *const fn (context: *anyopaque, grammar: BuiltInGrammar) void,
+    };
 
     /// A failed preparation leaves the slot empty, so the next use tries again.
     fn get(self: *BuiltInPackages, grammar: BuiltInGrammar) !*const RuntimePackage {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
         const slot = &self.slots[@intFromEnum(grammar)];
-        if (slot.*) |*package| return package;
-        slot.* = try prepare(self.allocator, grammarSource(grammar) orelse return error.MissingBuiltInGrammar, self.diagnostic);
-        return &slot.*.?;
+        if (slot.ready.load(.acquire)) return &slot.package;
+        slot.lock.lockUncancelable(self.io);
+        defer slot.lock.unlock(self.io);
+        if (slot.ready.load(.monotonic)) return &slot.package;
+        if (builtin.is_test) if (self.prepare_hook) |hook| hook.call(hook.context, grammar);
+        slot.package = try prepare(self.allocator, grammarSource(grammar) orelse return error.MissingBuiltInGrammar, self.diagnostic);
+        slot.ready.store(true, .release);
+        return &slot.package;
     }
 
     fn deinit(self: *BuiltInPackages) void {
         for (&self.slots) |*slot| {
-            if (slot.*) |*package| package.deinit();
+            if (slot.ready.raw) slot.package.deinit();
         }
     }
 };
@@ -1041,7 +1060,7 @@ test "M27 lazy every BuiltInGrammar fixture highlights as after eager preparatio
         defer freeResult(actual);
         try testing.expectEqualDeep(expected.spans, actual.spans);
         for (lazy.packages.slots, 0..) |slot, index| {
-            if (slot != null) used.insert(@enumFromInt(index));
+            if (slot.ready.raw) used.insert(@enumFromInt(index));
         }
     }
     try testing.expectEqual(std.meta.tags(BuiltInGrammar).len, used.count());
@@ -1097,6 +1116,88 @@ test "M27 lazy concurrent first uses of one BuiltInGrammar give the eager output
         if (result) |ok| freeResult(ok) else |_| {}
     };
     for (results) |result| try testing.expectEqualDeep(expected.spans, (try result).spans);
+}
+
+const BlockedPreparation = struct {
+    grammar: BuiltInGrammar,
+    started: std.Io.Event = .unset,
+    release: std.Io.Event = .unset,
+    preparations: std.atomic.Value(usize) = .init(0),
+
+    fn hook(self: *BlockedPreparation) BuiltInPackages.PrepareHook {
+        return .{ .context = self, .call = call };
+    }
+
+    fn call(context: *anyopaque, grammar: BuiltInGrammar) void {
+        const self: *BlockedPreparation = @ptrCast(@alignCast(context));
+        if (grammar != self.grammar) return;
+        _ = self.preparations.fetchAdd(1, .monotonic);
+        self.started.set(testing.io);
+        self.release.waitUncancelable(testing.io);
+    }
+};
+
+fn highlightCpp(highlighter: bbr.highlight.Highlighter) anyerror!bbr.highlight.HighlightResult {
+    return highlighter.highlight(testing.allocator, "box.cpp", cpp_fixture);
+}
+
+test "M27 lazy a prepared and a new BuiltInGrammar highlight while the first preparation of another BuiltInGrammar is blocked" {
+    var lazy = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    defer lazy.deinit();
+    const expected = try lazy.highlighter().highlight(testing.allocator, "main.zig", zig_fixture);
+    defer freeResult(expected);
+    var blocked: BlockedPreparation = .{ .grammar = .cpp };
+    lazy.packages.prepare_hook = blocked.hook();
+    var cpp = testing.io.concurrent(highlightCpp, .{lazy.highlighter()}) catch return error.SkipZigTest;
+    defer if (cpp.await(testing.io)) |result| freeResult(result) else |_| {};
+    defer blocked.release.set(testing.io);
+    blocked.started.waitUncancelable(testing.io);
+
+    const highlight = struct {
+        fn run(highlighter: bbr.highlight.Highlighter, done: *std.Io.Event) anyerror!bbr.highlight.HighlightResult {
+            defer done.set(testing.io);
+            freeResult(try highlighter.highlight(testing.allocator, "data.json", "{\"a\": 1}\n"));
+            return highlighter.highlight(testing.allocator, "main.zig", zig_fixture);
+        }
+    }.run;
+    var done: std.Io.Event = .unset;
+    var zig = testing.io.concurrent(highlight, .{ lazy.highlighter(), &done }) catch return error.SkipZigTest;
+    var waited_ms: usize = 0;
+    while (!done.isSet() and waited_ms < 5000) : (waited_ms += 10) testing.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    const highlighted_while_blocked = done.isSet();
+    blocked.release.set(testing.io);
+    const actual = try zig.await(testing.io);
+    defer freeResult(actual);
+    try testing.expect(highlighted_while_blocked);
+    try testing.expectEqualDeep(expected.spans, actual.spans);
+}
+
+test "M27 lazy concurrent first uses of one BuiltInGrammar run one preparation" {
+    var lazy = TreeSitterHighlighter.init(testing.allocator, testing.io, null, .{});
+    defer lazy.deinit();
+    var blocked: BlockedPreparation = .{ .grammar = .cpp };
+    lazy.packages.prepare_hook = blocked.hook();
+    var futures: [4]std.Io.Future(anyerror!bbr.highlight.HighlightResult) = undefined;
+    for (&futures, 0..) |*future, started| {
+        future.* = testing.io.concurrent(highlightCpp, .{lazy.highlighter()}) catch {
+            blocked.release.set(testing.io);
+            for (futures[0..started]) |*running| {
+                if (running.await(testing.io)) |result| freeResult(result) else |_| {}
+            }
+            return error.SkipZigTest;
+        };
+    }
+    blocked.started.waitUncancelable(testing.io);
+    // The other first uses get this time to reach the slot lock.
+    testing.io.sleep(.fromMilliseconds(50), .awake) catch {};
+    blocked.release.set(testing.io);
+    var results: [futures.len]anyerror!bbr.highlight.HighlightResult = undefined;
+    for (&futures, &results) |*future, *result| result.* = future.await(testing.io);
+    defer for (results) |result| {
+        if (result) |ok| freeResult(ok) else |_| {}
+    };
+    for (results) |result| _ = try result;
+    try testing.expectEqual(@as(usize, 1), blocked.preparations.load(.monotonic));
 }
 
 test "M27 grammar every BuiltInGrammar ABI is compatible with the vendored runtime" {
@@ -2046,8 +2147,9 @@ fn useJavaScriptQueries(highlighter: *TreeSitterHighlighter, highlight_query: []
     var diagnostic: predicate_mod.Diagnostic = undefined;
     const replacement = try RuntimePackage.init(testing.allocator, language(.javascript).?, highlight_query, locals_query, injections_query, &diagnostic);
     const slot = &highlighter.packages.slots[@intFromEnum(BuiltInGrammar.javascript)];
-    if (slot.*) |*package| package.deinit();
-    slot.* = replacement;
+    if (slot.ready.raw) slot.package.deinit();
+    slot.package = replacement;
+    slot.ready.raw = true;
 }
 
 fn packageCapture(package: *const RuntimePackage, name: []const u8) bbr.highlight.Capture {
