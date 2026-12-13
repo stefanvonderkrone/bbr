@@ -6,7 +6,7 @@ const BuiltInGrammar = @import("grammar_match.zig").BuiltInGrammar;
 
 const grammar_count = std.meta.tags(BuiltInGrammar).len;
 
-/// The first entry name that keeps the generated entries from naming each BuiltInGrammar once.
+/// Why the generated entries do not name each BuiltInGrammar exactly once.
 pub const Mismatch = union(enum) {
     missing: BuiltInGrammar,
     duplicate: BuiltInGrammar,
@@ -86,4 +86,19 @@ test "M33 table maps a generated module at comptime" {
     const table = byGrammar(generated);
     try std.testing.expectEqualStrings("c_sharp", table.get(.c_sharp).name);
     try std.testing.expectEqual(&generated.entries[@intFromEnum(BuiltInGrammar.sql)], table.get(.sql));
+}
+
+test "M33 table maps the generated GrammarLibraries of an embedded build" {
+    if (@import("grammar_delivery").delivery == .linked) return error.SkipZigTest;
+    const generated = @import("grammar_libraries");
+    const table = byGrammar(generated);
+    for (std.meta.tags(BuiltInGrammar)) |grammar| {
+        const entry = table.get(grammar);
+        try std.testing.expectEqualStrings(@tagName(grammar), entry.name);
+        const prefix = try std.fmt.allocPrint(std.testing.allocator, "bbr-grammar-{s}-{x}.", .{ entry.name, entry.sha256[0..8] });
+        defer std.testing.allocator.free(prefix);
+        try std.testing.expect(std.mem.startsWith(u8, entry.file_name, prefix));
+        try std.testing.expect(entry.size > 0);
+        try std.testing.expect(std.mem.startsWith(u8, entry.compressed, &.{ 0xFD, '7', 'z', 'X', 'Z', 0x00 }));
+    }
 }

@@ -104,3 +104,15 @@ OCR round 1, 2026-12-13, on `ea49b00c..23713d06`:
 - Dismissed: `src/highlight/xz_stored_stream.zig` is the root of a module of the pack tool test and a file of the exe module. These are two separate compilations of two targets, so no compilation holds the file twice. The loader tests of ticket 04 live in the exe module and import it by path.
 - Dismissed: a test for the two configure checks. They run before any step, the runs above show both messages, and a test would configure the whole build twice in `zig build test`.
 - Dismissed: no LZMA-compressed stream in the unit tests. `test-grammar-libraries` decodes all 29 real streams on every run, and the scratch run above shows that it fails on one changed byte.
+
+OCR round 2, 2026-12-13, on `ea49b00c..09c900cc`:
+
+- Fixed: `test-grammar-libraries` packed the streams but compiled no code that reads the generated table.
+  The step now also builds the test `M33 table maps the generated GrammarLibraries of an embedded build` with the generated module and runs it on a native target.
+  The test maps the table with `byGrammar` and checks each name, file name prefix, size, and xz magic.
+  A scratch patch of the pack tool that dropped the last entry made the step fail with `grammar_libraries has no entry for BuiltInGrammar php`. I removed the patch.
+  In `zig build test`, the linked exe tests skip this one test.
+- Fixed: the doc comment of `Mismatch`.
+- Ticket 06: `zig build test -Dgrammar-delivery=embedded` builds the exe tests `embedded`, because they share `exe.root_module`. The SPEC gives the fix to ticket 06. The default `zig build test` stays `linked`.
+- Dismissed: `dictionary_size` is in both tools. The pack tool's message names both files, and the fixture pin fails when the encoder value changes.
+- Dismissed: no README change. Ticket 06 updates `README.md` and `FEATURES.md` when `embedded` becomes the default.

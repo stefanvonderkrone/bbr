@@ -108,6 +108,24 @@ pub fn build(b: *std.Build) void {
     const grammar_libraries_step = b.step("test-grammar-libraries", "Build, compress, and check the GrammarLibraries of the target, and check the pinned xz encoder");
     if (grammar_libraries) |libraries| {
         grammar_libraries_step.dependOn(&libraries.pack.step);
+        const table_mod = b.createModule(.{
+            .root_source_file = b.path("src/highlight/grammar_library_table.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "bbr", .module = mod },
+                .{ .name = "grammar_libraries", .module = libraries.module },
+            },
+        });
+        table_mod.addAnonymousImport("builtin_grammar_manifest", .{ .root_source_file = b.path("vendors/tree-sitter/manifest.zig.zon") });
+        const embedded_options = b.addOptions();
+        embedded_options.addOption(GrammarDelivery, "delivery", .embedded);
+        table_mod.addOptions("grammar_delivery", embedded_options);
+        const table_tests = b.addTest(.{ .name = "grammar-library-table-tests", .root_module = table_mod, .filters = &.{"M33 table"} });
+        // A cross target compiles the table and the mapping but cannot run them.
+        const host = b.graph.host.result;
+        const runs_here = host.os.tag == target.result.os.tag and host.cpu.arch == target.result.cpu.arch;
+        grammar_libraries_step.dependOn(if (runs_here) &b.addRunArtifact(table_tests).step else &table_tests.step);
     } else {
         grammar_libraries_step.dependOn(&b.addFail("test-grammar-libraries needs a macOS target or a Linux target with a dynamic glibc.").step);
     }
