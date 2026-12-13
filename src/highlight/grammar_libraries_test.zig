@@ -157,7 +157,8 @@ const Counting = struct {
     exec_checks: std.ArrayList([]u8) = .empty,
 
     const Memory = enum { none, file, deny, out_of_memory, fail, memfd_eacces };
-    const Opened = struct { path: []u8, sha256: [32]u8 };
+    /// `mtime` is the modification time of the file when `openFile` ran.
+    const Opened = struct { path: []u8, sha256: [32]u8, mtime: std.Io.Timestamp = .{ .nanoseconds = 0 } };
 
     fn loaderOs(self: *Counting) LoaderOs {
         return .{
@@ -179,18 +180,19 @@ const Counting = struct {
         self.exec_checks.deinit(testing.allocator);
     }
 
-    fn record(self: *Counting, list: *std.ArrayList(Opened), path: []const u8, bytes: []const u8) void {
+    fn record(self: *Counting, list: *std.ArrayList(Opened), path: []const u8, bytes: []const u8, mtime: std.Io.Timestamp) void {
         self.mutex.lockUncancelable(testing.io);
         defer self.mutex.unlock(testing.io);
         const owned = testing.allocator.dupe(u8, path) catch |err| panicOn(err);
-        list.append(testing.allocator, .{ .path = owned, .sha256 = testSha256(bytes) }) catch |err| panicOn(err);
+        list.append(testing.allocator, .{ .path = owned, .sha256 = testSha256(bytes), .mtime = mtime }) catch |err| panicOn(err);
     }
 
     fn openFile(ctx: *anyopaque, path: [:0]const u8, diag: *Diagnostic) OpenError!*anyopaque {
         const self: *Counting = @ptrCast(@alignCast(ctx));
         const bytes = std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(1 << 30)) catch |err| panicOn(err);
         defer testing.allocator.free(bytes);
-        self.record(&self.files, path, bytes);
+        const stat = std.Io.Dir.cwd().statFile(testing.io, path, .{}) catch |err| panicOn(err);
+        self.record(&self.files, path, bytes, stat.mtime);
         if (self.fail_file_opens) {
             diag.set("injected openFile failure");
             return error.OpenFailed;
@@ -200,7 +202,7 @@ const Counting = struct {
 
     fn openMemory(ctx: *anyopaque, name: [:0]const u8, bytes: []const u8, diag: *Diagnostic) OpenError!*anyopaque {
         const self: *Counting = @ptrCast(@alignCast(ctx));
-        self.record(&self.memories, name, bytes);
+        self.record(&self.memories, name, bytes, .{ .nanoseconds = 0 });
         switch (self.memory) {
             .none => unreachable,
             .deny => {
@@ -530,6 +532,25 @@ test "M33 loader the age rule deletes another digest after 30 days and a partial
     try testing.expect(exists(other_grammar));
     try testing.expect(!exists(old_partial));
     try testing.expect(exists(new_partial));
+}
+
+test "M33 loader a 31-day-old file in the store and the temp store is fresh before its open, so no age rule deletes it" {
+    const store = try Harness.create(.{});
+    defer store.destroy();
+    const temp = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
+    defer temp.destroy();
+    try std.Io.Dir.cwd().createDir(testing.io, temp.userFolder(), .fromMode(0o700));
+    try std.Io.Dir.cwd().createDir(testing.io, temp.path(&.{ temp.userFolder(), test_target }), .fromMode(0o700));
+    for ([_]struct { *Harness, []const u8 }{ .{ store, store.storeFile(.javascript) }, .{ temp, temp.tempFile(.javascript) } }) |item| {
+        const h, const file = item;
+        try writePath(file, h.fixture.library);
+        try setAge(file, days(31));
+        const start = std.Io.Clock.real.now(testing.io);
+        try expectReady(h.libraries.wait(.javascript));
+        try testing.expectEqual(1, h.counting.files.items.len);
+        try testing.expectEqualStrings(file, h.counting.files.items[0].path);
+        try testing.expect(h.counting.files.items[0].mtime.nanoseconds >= start.nanoseconds - std.time.ns_per_s);
+    }
 }
 
 test "M33 loader without a Memory load, a cache home, or a package file fails, and only an open request retries" {

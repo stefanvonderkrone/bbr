@@ -675,13 +675,8 @@ const Run = struct {
             .damaged => return .damaged,
             .matches => {},
         }
-        var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
-        const path = std.fmt.bufPrintSentinel(&path_buffer, "{s}/{s}", .{ folder.path, entry.file_name }, 0) catch |err| return .{ .step = run.note(.store_io, .open, err, @src()) };
-        var diag_buffer: [512]u8 = undefined;
-        var diag: Diagnostic = .init(&diag_buffer);
-        const handle = run.loader.os.openFile(run.loader.os.ctx, path, &diag) catch |err| return .{ .step = run.openFailure(err) };
-        const step = run.finishLoad(handle);
-        if (step == .loaded and time == .touch) folder.dir.setTimestamps(io, entry.file_name, .{
+        // Before the open, so the age rule of another process cannot delete the file in between.
+        if (time == .touch) folder.dir.setTimestamps(io, entry.file_name, .{
             .follow_symlinks = false,
             .access_timestamp = .now,
             .modify_timestamp = .now,
@@ -689,7 +684,12 @@ const Run = struct {
             error.Canceled => return error.Canceled,
             else => |e| _ = run.diagnostic.failure(.write, .{ .zig = e }, @src()),
         };
-        return .{ .step = step };
+        var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrintSentinel(&path_buffer, "{s}/{s}", .{ folder.path, entry.file_name }, 0) catch |err| return .{ .step = run.note(.store_io, .open, err, @src()) };
+        var diag_buffer: [512]u8 = undefined;
+        var diag: Diagnostic = .init(&diag_buffer);
+        const handle = run.loader.os.openFile(run.loader.os.ctx, path, &diag) catch |err| return .{ .step = run.openFailure(err) };
+        return .{ .step = run.finishLoad(handle) };
     }
 
     /// Looks up `tree_sitter_<name>`, calls it, and checks the language. Every open ends here.
