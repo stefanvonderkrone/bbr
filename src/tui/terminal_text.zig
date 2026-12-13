@@ -4,11 +4,10 @@
 //! text keeps every byte: Comment anchors, Draft bodies, and External Edit
 //! still see the original bytes.
 //!
-//! A Hidden Run is a whole CSI, OSC, DCS, SOS, PM, or APC sequence in its
-//! 7-bit or UTF-8 C1 form, any other C0 control except TAB and LF, DEL, any
-//! other C1 control, or a bidi control in U+202A..U+202E and U+2066..U+2069.
-//! An unterminated sequence hides only its introducer. `hiddenLen` holds
-//! these rules, and every other function here reads them through it.
+//! A Hidden Run is a run of source bytes that `bbr.terminal_text.Filter`
+//! hides: control sequences, controls, and bidi controls. That filter holds
+//! the one rule for the TUI and `bbr api`, and every function here reads it
+//! through `Runs`.
 //!
 //! `Canvas` is the backstop: it paints and measures without Hidden Runs, so a
 //! short string painted as is, such as a path or a status message, also puts
@@ -17,89 +16,59 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const vaxis = @import("vaxis");
+const bbr = @import("bbr");
 
-/// A string sequence longer than this hides only its introducer.
-const max_string_len = 4096;
+const rule = bbr.terminal_text;
 
-/// The byte length of the Hidden Run at the start of `text`, or 0.
-/// The first byte decides most text, so hot loops skip the call for it.
-pub inline fn hiddenLen(text: []const u8) usize {
-    if (text.len == 0 or !mayStart(text[0])) return 0;
-    return hiddenRun(text);
-}
+/// A maximal run of `text` that the rule shows as it is, or one byte outside
+/// valid UTF-8, which shows as U+FFFD.
+const Run = union(enum) {
+    text: []const u8,
+    invalid,
+};
 
-/// False when no Hidden Run can start with `byte`.
-inline fn mayStart(byte: u8) bool {
-    return byte < 0x20 or (byte >= 0x7f and byte <= 0x9f) or byte == 0xc2 or byte == 0xe2;
-}
+/// The visible runs of a text, in source order. Plain text is one run.
+const Runs = struct {
+    text: []const u8,
+    filter: rule.Filter,
+    pending: ?rule.Scalar = null,
+    /// The end of the last run. A gap before a run is a Hidden Run.
+    end: usize = 0,
+    /// The Hidden Runs passed so far.
+    skipped: usize = 0,
+    plain: bool,
 
-fn hiddenRun(text: []const u8) usize {
-    switch (text[0]) {
-        '\t', '\n' => return 0,
-        0x1b => return switch (byteAt(text, 1)) {
-            '[' => csi(text, 2),
-            ']' => string(text, 2, true),
-            'P', 'X', '^', '_' => string(text, 2, false),
-            else => 1,
-        },
-        0x00...0x08, 0x0b...0x1a, 0x1c...0x1f, 0x7f => return 1,
-        // A C1 byte outside a UTF-8 sequence.
-        0x9b => return csi(text, 1),
-        0x80...0x9a, 0x9c...0x9f => return 1,
-        0xc2 => return switch (byteAt(text, 1)) {
-            0x9b => csi(text, 2),
-            0x9d => string(text, 2, true),
-            0x90, 0x98, 0x9e, 0x9f => string(text, 2, false),
-            0x80...0x8f, 0x91...0x97, 0x99...0x9a, 0x9c => 2,
-            else => 0,
-        },
-        0xe2 => return if (isBidi(byteAt(text, 1), byteAt(text, 2))) 3 else 0,
-        else => return 0,
+    fn init(text: []const u8) Runs {
+        return .{ .text = text, .filter = .init(text), .plain = rule.isPlain(text) };
     }
-}
 
-fn isBidi(second: u8, third: u8) bool {
-    return (second == 0x80 and third >= 0xaa and third <= 0xae) or (second == 0x81 and third >= 0xa6 and third <= 0xa9);
-}
-
-fn byteAt(text: []const u8, index: usize) u8 {
-    return if (index < text.len) text[index] else 0;
-}
-
-/// A CSI sequence: parameter bytes, intermediate bytes, then one final byte.
-fn csi(text: []const u8, introducer: usize) usize {
-    var index = introducer;
-    while (index < text.len and text[index] >= 0x30 and text[index] <= 0x3f) index += 1;
-    while (index < text.len and text[index] >= 0x20 and text[index] <= 0x2f) index += 1;
-    if (index < text.len and text[index] >= 0x40 and text[index] <= 0x7e) return index + 1;
-    return 1;
-}
-
-/// A string sequence up to ST, as ESC \\ or C1 ST, or BEL where `bel`
-/// allows it. Another introducer ends the search, like a terminal cancels the
-/// string, so a run of introducers costs linear time.
-fn string(text: []const u8, introducer: usize, bel: bool) usize {
-    const end = @min(text.len, introducer + max_string_len);
-    var index = introducer;
-    while (index < end) : (index += 1) {
-        const byte = text[index];
-        if (bel and byte == 0x07) return index + 1;
-        const next = byteAt(text, index + 1);
-        if (byte == 0x1b) return if (next == '\\') index + 2 else 1;
-        if (byte == 0xc2 and next == 0x9c) return index + 2;
-        if (byte == 0xc2 and next >= 0x80 and next <= 0x9f) return 1;
+    fn next(self: *Runs) ?Run {
+        if (self.plain) {
+            if (self.end == self.text.len) return null;
+            self.end = self.text.len;
+            return .{ .text = self.text };
+        }
+        const first = self.pending orelse self.filter.next() orelse {
+            if (self.end != self.text.len) self.skipped += 1;
+            self.end = self.text.len;
+            return null;
+        };
+        self.pending = null;
+        if (first.at != self.end) self.skipped += 1;
+        self.end = first.end();
+        if (first.code_point == null) return .invalid;
+        while (self.filter.next()) |scalar| {
+            if (scalar.code_point == null or scalar.at != self.end) {
+                self.pending = scalar;
+                break;
+            }
+            self.end = scalar.end();
+        }
+        return .{ .text = self.text[first.at..self.end] };
     }
-    return 1;
-}
+};
 
-/// The length of the valid UTF-8 scalar at the start of `text`, or 0.
-fn scalarLen(text: []const u8) usize {
-    if (text[0] < 0x80) return 1;
-    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch |err| switch (err) {
-        error.Utf8InvalidStartByte => return 0,
-    };
-    return if (len <= text.len and std.unicode.utf8ValidateSlice(text[0..len])) len else 0;
-}
+const replacement = "\u{fffd}";
 
 /// A text and its visible form: no Hidden Run, and U+FFFD for each byte that
 /// is not valid UTF-8. Layout, Markdown, and Search read `visible`.
@@ -180,32 +149,23 @@ pub const Sanitized = struct {
 /// Filter `raw` once, where it enters the TUI model. Text with nothing to
 /// filter returns `raw` itself and allocates nothing.
 pub fn sanitize(allocator: std.mem.Allocator, raw: []const u8) std.mem.Allocator.Error!Sanitized {
-    if (!mayHide(raw)) return .{ .raw = raw, .visible = raw };
+    if (rule.isPlain(raw)) return .{ .raw = raw, .visible = raw };
     var visible: std.ArrayList(u8) = try .initCapacity(allocator, raw.len);
     errdefer visible.deinit(allocator);
     var pieces: std.ArrayList(Sanitized.Piece) = .empty;
     errdefer pieces.deinit(allocator);
-    var at: usize = 0;
-    var copying = false;
-    while (at < raw.len) {
-        const hidden = hiddenLen(raw[at..]);
-        if (hidden > 0) {
-            at += hidden;
-            copying = false;
-            continue;
+    var runs: Runs = .init(raw);
+    while (runs.next()) |run| {
+        switch (run) {
+            .invalid => {
+                try pieces.append(allocator, .{ .visible = visible.items.len, .source = runs.end - 1, .replacement = true });
+                try visible.appendSlice(allocator, replacement);
+            },
+            .text => |text| {
+                try pieces.append(allocator, .{ .visible = visible.items.len, .source = runs.end - text.len });
+                try visible.appendSlice(allocator, text);
+            },
         }
-        const len = scalarLen(raw[at..]);
-        if (len == 0) {
-            try pieces.append(allocator, .{ .visible = visible.items.len, .source = at, .replacement = true });
-            try visible.appendSlice(allocator, "\u{fffd}");
-            at += 1;
-            copying = false;
-            continue;
-        }
-        if (!copying) try pieces.append(allocator, .{ .visible = visible.items.len, .source = at });
-        copying = true;
-        try visible.appendSlice(allocator, raw[at .. at + len]);
-        at += len;
     }
     if (pieces.items.len == 0) {
         visible.deinit(allocator);
@@ -222,20 +182,12 @@ pub fn width(text: []const u8) usize {
 }
 
 fn measure(text: []const u8, method: vaxis.gwidth.Method) usize {
-    if (!mayHide(text)) return vaxis.gwidth.gwidth(text, method);
     var total: usize = 0;
-    var offset: usize = 0;
-    while (offset < text.len) {
-        const hidden = hiddenLen(text[offset..]);
-        if (hidden > 0) {
-            offset += hidden;
-            continue;
-        }
-        var graphemes = vaxis.unicode.graphemeIterator(text[offset..]);
-        const grapheme = (graphemes.next() orelse break).bytes(text[offset..]);
-        total += vaxis.gwidth.gwidth(grapheme, method);
-        offset += @max(grapheme.len, 1);
-    }
+    var runs: Runs = .init(text);
+    while (runs.next()) |run| total += vaxis.gwidth.gwidth(switch (run) {
+        .text => |visible| visible,
+        .invalid => replacement,
+    }, method);
     return total;
 }
 
@@ -296,38 +248,37 @@ pub const Canvas = struct {
         return self.print(&.{segment}, opts);
     }
 
-    /// `vaxis.Window.print` with `.wrap = .none`, without the Hidden Runs.
-    /// It walks graphemes like vaxis and checks each grapheme's first byte,
-    /// so plain text pays one switch per grapheme and no extra scan.
+    /// `vaxis.Window.print` with `.wrap = .none` on the visible runs of
+    /// each Segment. A byte outside valid UTF-8 paints U+FFFD. Plain text is
+    /// one run, so it pays one vector scan and then walks graphemes as vaxis
+    /// does.
     pub fn print(self: Canvas, segments: []const vaxis.Segment, opts: Options) vaxis.Window.PrintResult {
         const win = self.window;
         var col = opts.col_offset;
         const overflow = blk: for (segments) |segment| {
-            var base: usize = 0;
-            var graphemes = vaxis.unicode.graphemeIterator(segment.text);
-            while (graphemes.next()) |grapheme| {
-                if (col >= win.width) break :blk true;
-                const at = base + grapheme.start;
-                const hidden = hiddenLen(segment.text[at..]);
-                if (hidden > 0) {
-                    if (builtin.is_test) skipped_runs += 1;
-                    // A Hidden Run can end inside a grapheme, as CR does in CR LF, or after it.
-                    if (hidden != grapheme.len) {
-                        base = at + hidden;
-                        graphemes = vaxis.unicode.graphemeIterator(segment.text[base..]);
-                    }
-                    continue;
+            var runs: Runs = .init(segment.text);
+            defer if (builtin.is_test) {
+                skipped_runs += runs.skipped;
+            };
+            while (runs.next()) |run| {
+                const source = switch (run) {
+                    .text => |visible| visible,
+                    .invalid => replacement,
+                };
+                var graphemes = vaxis.unicode.graphemeIterator(source);
+                while (graphemes.next()) |grapheme| {
+                    if (col >= win.width) break :blk true;
+                    const bytes = grapheme.bytes(source);
+                    if (std.mem.eql(u8, bytes, "\n")) break :blk true;
+                    const w = win.gwidth(bytes);
+                    if (w == 0) continue;
+                    if (opts.commit) win.writeCell(col, opts.row_offset, .{
+                        .char = .{ .grapheme = bytes, .width = @intCast(w) },
+                        .style = segment.style,
+                        .link = segment.link,
+                    });
+                    col +|= w;
                 }
-                const bytes = segment.text[at .. at + grapheme.len];
-                if (std.mem.eql(u8, bytes, "\n")) break :blk true;
-                const w = win.gwidth(bytes);
-                if (w == 0) continue;
-                if (opts.commit) win.writeCell(col, opts.row_offset, .{
-                    .char = .{ .grapheme = bytes, .width = @intCast(w) },
-                    .style = segment.style,
-                    .link = segment.link,
-                });
-                col +|= w;
             }
         } else false;
         return .{ .row = opts.row_offset, .col = col, .overflow = overflow };
@@ -336,82 +287,63 @@ pub const Canvas = struct {
 
 /// True when `sanitize` returns `text` unchanged.
 pub fn isVisible(text: []const u8) bool {
-    return !mayHide(text);
-}
-
-/// True when `sanitize` changes `text`: it holds a Hidden Run or a byte that
-/// is not valid UTF-8. Lead bytes count only with the C1 or bidi code point
-/// they start, so curly quotes and dashes stay on the fast path.
-fn mayHide(text: []const u8) bool {
-    var start: usize = 0;
-    if (comptime std.simd.suggestVectorLength(u8)) |len| {
-        const Vector = @Vector(len, u8);
-        while (start + len <= text.len) : (start += len) {
-            const bytes: Vector = text[start..][0..len].*;
-            const control = (bytes < @as(Vector, @splat(0x20))) & (bytes != @as(Vector, @splat('\t'))) & (bytes != @as(Vector, @splat('\n')));
-            if (@reduce(.Or, control | (bytes >= @as(Vector, @splat(0x7f))))) break;
-        }
-    }
-    var ascii = true;
-    for (text[start..], start..) |byte, index| switch (byte) {
-        0x00...0x08, 0x0b...0x1f, 0x7f => return true,
-        0xc2 => {
-            ascii = false;
-            const next = byteAt(text, index + 1);
-            if (next >= 0x80 and next <= 0x9f) return true;
-        },
-        0xe2 => {
-            ascii = false;
-            if (isBidi(byteAt(text, index + 1), byteAt(text, index + 2))) return true;
-        },
-        0x80...0xc1, 0xc3...0xe1, 0xe3...0xff => ascii = false,
-        else => {},
-    };
-    return !ascii and !std.unicode.utf8ValidateSlice(text);
+    return rule.isPlain(text);
 }
 
 const testing = std.testing;
 
-test "hiddenLen covers whole sequences and single controls" {
-    const cases = [_]struct { []const u8, usize }{
-        .{ "\x1b[2Jafter", 4 },
-        .{ "\x1b[38;5;196mred", 11 },
-        .{ "\x1b]0;title\x07after", 10 },
-        .{ "\x1b]8;;https://x\x1b\\link", 16 },
-        .{ "\x1bPq#0\x1b\\rest", 7 },
-        .{ "\x1b_apc\xc2\x9crest", 7 },
-        .{ "\x1bP no end", 1 },
-        .{ "\x1b]0;no end", 1 },
-        .{ "\x1b[12", 1 },
-        .{ "\x1bc", 1 },
-        .{ "\x1b]0;\xe2\x80\x9ct\xe2\x80\x9d\x07x", 12 },
-        .{ "\x1b]0;a\x1b]0;b\x07", 1 },
-        .{ "\x1bPa\x07b\x1b\\", 7 },
-        .{ "\xc2\x90a\x07b\x1b\\", 7 },
-        .{ "\x9dx\x07", 1 },
-        .{ "\xc2\x9b31mred", 5 },
-        .{ "\x9b31mred", 4 },
-        .{ "\xc2\x9d0;t\x07x", 6 },
-        .{ "\xc2\x85x", 2 },
-        .{ "\x07", 1 },
-        .{ "\x00", 1 },
-        .{ "\r\n", 1 },
-        .{ "\x7f", 1 },
-        .{ "\xe2\x80\xaeevil", 3 },
-        .{ "\xe2\x80\xaa", 3 },
-        .{ "\xe2\x81\xa6", 3 },
-        .{ "\xe2\x81\xa9", 3 },
-        .{ "\t", 0 },
-        .{ "\n", 0 },
-        .{ "\xe2\x80\x99", 0 },
-        .{ "\xe2\x81\xa5", 0 },
-        .{ "\xc2\xa9", 0 },
-        .{ "plain", 0 },
-        .{ "", 0 },
-    };
-    for (cases) |case| {
-        errdefer std.debug.print("text {any}\n", .{case[0]});
-        try testing.expectEqual(case[1], hiddenLen(case[0]));
+/// The inputs of the filter unification ticket, and what the TUI shows for
+/// each. The `bbr api` path checks the same inputs in
+/// `src/terminal_text.zig`.
+const rule_cases = [_][2][]const u8{
+    .{ "a\x1b[2Jb", "ab" },
+    .{ "a\x1b]0;title\x07b", "ab" },
+    .{ "a\x1b]8;;https://x\x1b\\b", "ab" },
+    .{ "a\x1b_apc\u{9c}b", "ab" },
+    .{ "a\x1bP no end", "aP no end" },
+    .{ "a\x1b[12", "a[12" },
+    .{ "a\u{9b}31mb", "ab" },
+    .{ "a\u{85}b\x07c\x00d\x7fe", "abcde" },
+    .{ "a\u{202e}b\u{202a}c\u{2066}d\u{2069}e", "abcde" },
+    // Only OSC ends at BEL, in 7-bit and C1 form.
+    .{ "a\u{9d}x\x07b", "ab" },
+    .{ "a\x1bPx\x07y\x1b\\b", "ab" },
+    .{ "a\u{90}x\x07y\u{9c}b", "ab" },
+    .{ "a\u{98}x\x07y\x1b\\b", "ab" },
+    .{ "a\u{9e}x\x07y\u{9c}b", "ab" },
+    .{ "a\u{9f}x\x07b", "axb" },
+    // A 7-bit OSC inside a C1 SOS string goes first.
+    .{ "\u{98}one\x1b]x\u{9c}end", "oneend" },
+    .{ "\u{98}one\x1b]x\x07end", "oneend" },
+    // A C1 code point inside a string is payload.
+    .{ "a\x1b]0;x\u{85}y\x07b", "ab" },
+    .{ "a\x1bPx\u{85}y\x1b\\b", "ab" },
+    .{ "a\x1b]0;x\x1b]0;y\x07b", "ab" },
+    // A body filters an OSC that crosses a line break whole.
+    .{ "\x1b]0;title\npayload\x07suffix", "suffix" },
+    // A string longer than the cap loses only its introducer.
+    .{ "a\x1b]" ++ "x" ** (rule.max_string_len - 3) ++ "\x07b", "ab" },
+    .{ "a\x1b]" ++ "x" ** (rule.max_string_len - 2) ++ "\x07b", "a]" ++ "x" ** (rule.max_string_len - 2) ++ "b" },
+};
+
+test "terminal text: sanitize, width, and print hide what the rule hides" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 8192, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(testing.allocator);
+    const canvas = Canvas.init(headless(&screen));
+    const buffer = try arena.allocator().alloc(u8, 8192);
+    for (rule_cases) |case| {
+        errdefer std.debug.print("raw {any}\n", .{case[0][0..@min(case[0].len, 40)]});
+        try testing.expectEqualStrings(case[1], (try sanitize(arena.allocator(), case[0])).visible);
+        try testing.expectEqual(vaxis.gwidth.gwidth(case[1], .unicode), width(case[0]));
+        screen.clear();
+        const one_line = std.mem.indexOfScalar(u8, case[1], '\n') == null;
+        const printed = canvas.print(&.{.{ .text = case[0] }}, .{});
+        if (one_line) {
+            try testing.expectEqual(@as(u16, @intCast(case[1].len)), printed.col);
+            try testing.expectEqualStrings(case[1], std.mem.trimEnd(u8, rowText(canvas.window, buffer), " "));
+        }
     }
 }
 
@@ -423,7 +355,7 @@ test "sanitize removes Hidden Runs and replaces invalid bytes" {
         .{ "OSC\x1b]0;pwned\x07after", "OSCafter" },
         .{ "BIDI\xe2\x80\xaeevil\xe2\x80\xacend", "BIDIevilend" },
         .{ "C1\xc2\x9b31mred", "C1red" },
-        .{ "C1\x9b31mred", "C1red" },
+        .{ "C1\x9b31mred", "C1\u{fffd}31mred" },
         .{ "DEL\x7fx BEL\x07y\r", "DELx BELy" },
         .{ "ab\r\ncd", "ab\ncd" },
         .{ "OSC]0;pw\x1b", "OSC]0;pw" },
@@ -433,8 +365,8 @@ test "sanitize removes Hidden Runs and replaces invalid bytes" {
         .{ "\xe9\x1b[31mx", "\u{fffd}x" },
         .{ "\xd0\x9b**bold**", "\xd0\x9b**bold**" },
         .{ "\x1b[m\x1b[m", "" },
-        // The continuation bytes of a cut scalar are stray C1 bytes.
-        .{ "\xf0\x9f\x98", "\u{fffd}" },
+        // Each byte of a cut scalar shows as U+FFFD, also a C1 byte.
+        .{ "\xf0\x9f\x98", "\u{fffd}\u{fffd}\u{fffd}" },
         .{ "\xf0\xa0\xa0", "\u{fffd}\u{fffd}\u{fffd}" },
     };
     for (cases) |case| {
@@ -492,9 +424,9 @@ test "the offset map is monotonic and covers the source once for random text" {
         const text = try sanitize(a, raw.items);
         errdefer std.debug.print("raw {any}\n", .{raw.items});
         try testing.expect(std.unicode.utf8ValidateSlice(text.visible));
-        try testing.expectEqual(mayHide(raw.items), text.pieces.len > 0 or text.visible.len != raw.items.len);
+        try testing.expectEqual(!isVisible(raw.items), text.pieces.len > 0 or text.visible.len != raw.items.len);
         for (text.visible) |byte| try testing.expect(byte >= 0x20 or byte == '\t' or byte == '\n');
-        try testing.expectEqual(@as(usize, 0), hiddenRunIn(text.visible));
+        try testing.expect(isVisible(text.visible));
         try testing.expectEqual(raw.items.len, text.toSource(text.visible.len));
         try testing.expectEqual(text.visible.len, text.toVisible(raw.items.len));
         // Each visible byte range maps to a source range, and the ranges of
@@ -524,15 +456,7 @@ test "the offset map is monotonic and covers the source once for random text" {
     }
 }
 
-/// The Hidden Runs that start at a scalar of valid UTF-8 `text`.
-fn hiddenRunIn(text: []const u8) usize {
-    var count: usize = 0;
-    var offset: usize = 0;
-    while (offset < text.len) : (offset += scalarLen(text[offset..])) count += @intFromBool(hiddenLen(text[offset..]) > 0);
-    return count;
-}
-
-test "a string sequence ends its search at the next introducer" {
+test "an unterminated string sequence hides only its introducer" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const text = try sanitize(arena.allocator(), "\x1b]0;" ** 8192);
@@ -540,12 +464,29 @@ test "a string sequence ends its search at the next introducer" {
     try testing.expectEqual(@as(usize, 8192), text.pieces.len);
 }
 
+test "terminal text: sanitize and width read 1 MiB of unterminated introducers in linear time" {
+    const size = 1 << 20;
+    const text = try testing.allocator.alloc(u8, size);
+    defer testing.allocator.free(text);
+    for (rule.linear_time_patterns) |pattern| {
+        const whole = rule.fillPattern(text, pattern);
+        errdefer std.debug.print("pattern {any} decoded {d}\n", .{ pattern, rule.decoded });
+        rule.decoded = 0;
+        const sanitized = try sanitize(testing.allocator, whole);
+        sanitized.deinit(testing.allocator);
+        try testing.expect(rule.decoded <= 8 * whole.len);
+        rule.decoded = 0;
+        _ = width(whole);
+        try testing.expect(rule.decoded <= 8 * whole.len);
+    }
+}
+
 test "width skips Hidden Runs and keeps visible text" {
     try testing.expectEqual(@as(usize, 8), width("CLR\x1b[2Jafter"));
     try testing.expectEqual(@as(usize, 8), width("OSC\x1b]0;pwned\x07after"));
     try testing.expectEqual(@as(usize, 11), width("BIDI\xe2\x80\xaeevil\xe2\x80\xacend"));
     try testing.expectEqual(@as(usize, 5), width("C1\xc2\x9b31mred"));
-    try testing.expectEqual(vaxis.gwidth.gwidth("a\xffb", .unicode), width("a\xffb\x9b31m"));
+    try testing.expectEqual(vaxis.gwidth.gwidth("a\u{fffd}b\u{fffd}31m", .unicode), width("a\xffb\x9b31m"));
     try testing.expectEqual(@as(usize, 8), width("OSC]0;pw\x1b"));
     try testing.expectEqual(@as(usize, 4), width("界e\xcc\x81!"));
     try testing.expectEqual(vaxis.gwidth.gwidth("plain ‘quote’ ©", .unicode), width("plain ‘quote’ ©"));
@@ -553,17 +494,17 @@ test "width skips Hidden Runs and keeps visible text" {
 
 test "only a hidden code point or invalid UTF-8 leaves the fast path" {
     for ([_][]const u8{ "plain", "a\tb\n", "\xe2\x80\x9cquoted\xe2\x80\x9d \xe2\x80\x94 \xe2\x80\xa6", "\xc2\xa0\xc2\xa9 Gr\xc3\xbc\xc3\x9fe", "\xe7\x95\x8c\xe2\x81\xa5" }) |text| {
-        try testing.expect(!mayHide(text));
+        try testing.expect(isVisible(text));
     }
     for ([_][]const u8{ "\x1b", "\x7f", "a\xc2\x9b", "a\xe2\x80\xae", "\xe2\x81\xa9", "\x9b", "\xc2", "\xe2\x80", "\r" }) |text| {
-        try testing.expect(mayHide(text));
+        try testing.expect(!isVisible(text));
     }
     // Long inputs cross the vector chunks and the scalar tail.
     const pad = "a" ** 40;
-    try testing.expect(!mayHide(pad ++ "\xe2\x80\x9cq\xe2\x80\x9d" ++ pad));
-    try testing.expect(!mayHide(pad ++ pad ++ "\t\n"));
+    try testing.expect(isVisible(pad ++ "\xe2\x80\x9cq\xe2\x80\x9d" ++ pad));
+    try testing.expect(isVisible(pad ++ pad ++ "\t\n"));
     for ([_][]const u8{ pad ++ "\x1b", "a" ** 15 ++ "\xc2\x9b", "a" ** 14 ++ "\xe2\x80\xae", "a" ** 31 ++ "\xe2\x81\xa6", pad ++ "\x9b" ++ pad }) |text| {
-        try testing.expect(mayHide(text));
+        try testing.expect(!isVisible(text));
     }
 }
 
@@ -653,7 +594,12 @@ test "print restarts after a Hidden Run inside a row and at the edge" {
     try testing.expectEqualStrings("ab  ", rowText(canvas.window, &buffer));
     try testing.expectEqual(@as(u16, 2), marked.col);
     screen.clear();
+    // Overflow counts visible text only, as vaxis does for the visible text.
     const edge = canvas.print(&.{.{ .text = "abcd\x1b]0;" ++ "t" ** 100 ++ "\x07" }}, .{});
-    try testing.expect(edge.overflow);
+    try testing.expect(!edge.overflow);
+    try testing.expectEqualStrings("abcd", rowText(canvas.window, &buffer));
+    screen.clear();
+    const past = canvas.print(&.{.{ .text = "abcd\x1b]0;" ++ "t" ** 100 ++ "\x07e" }}, .{});
+    try testing.expect(past.overflow);
     try testing.expectEqualStrings("abcd", rowText(canvas.window, &buffer));
 }

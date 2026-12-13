@@ -602,6 +602,31 @@ test "a loaded Session holds only visible diff Line text and keeps the authored 
     try testing.expectEqual(@as(u32, 2), s.raw_lines.count());
 }
 
+test "terminal text: a diff filters each Line alone, so an OSC across a Line break shows its payload" {
+    const pr_json =
+        \\{ "id": 7, "title": "T", "state": "OPEN",
+        \\  "author": { "display_name": "Ada", "uuid": "{ada}" },
+        \\  "source": { "branch": { "name": "feature/x" }, "commit": { "hash": "aaaa" } },
+        \\  "destination": { "branch": { "name": "main" }, "commit": { "hash": "bbbb" } },
+        \\  "participants": [] }
+    ;
+    const diff_text = "diff --git a/f.zig b/f.zig\n--- a/f.zig\n+++ b/f.zig\n@@ -0,0 +1,2 @@\n+\x1b]0;title\n+payload\x07suffix\n";
+    const responses = [_]Canned{
+        .{ .request_key = "/user", .status = 200, .body = "{ \"uuid\": \"{ada}\" }" },
+        .{ .request_key = "/pullrequests/7/diff", .status = 200, .body = diff_text },
+        .{ .request_key = "/pullrequests/7/comments", .status = 200, .body = "{ \"values\": [] }" },
+        .{ .request_key = "/pullrequests/7", .status = 200, .body = pr_json },
+    };
+    var fake: FakeHttpClient = .{ .responses = &responses };
+    const bb = Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws" });
+    const s = try loadWith(testing.io, std.heap.page_allocator, bb, "repo", 7);
+    defer s.destroy();
+    const lines = s.diff.files[0].hunks[0].lines;
+    try testing.expectEqual(@as(usize, 2), lines.len);
+    try testing.expectEqualStrings("]0;title", lines[0].text);
+    try testing.expectEqualStrings("payloadsuffix", lines[1].text);
+}
+
 test "remote Session resolves each prose mention once and retains failed mentions" {
     const base = testRemoteResponses(200);
     const responses = [_]Canned{
