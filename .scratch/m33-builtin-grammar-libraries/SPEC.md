@@ -1,6 +1,6 @@
 # M33 BuiltInGrammar libraries on demand
 
-Status: ready-for-agent
+Status: resolved
 Milestone: M33
 
 The [M33 brief](brief.md) records the first design and the grilling answers of 2026-12-13.

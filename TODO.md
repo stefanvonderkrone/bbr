@@ -409,11 +409,11 @@ Injection rules stay in the executable. The [M33 SPEC](.scratch/m33-builtin-gram
 holds the design, and the [M33 brief](.scratch/m33-builtin-grammar-libraries/brief.md) holds its history.
 
 - [x] Grill the brief, then write the SPEC and the ADR that replaces the compiled-in parser delivery of ADR-0009 and ADR-0017.
-- [ ] Build each BuiltInGrammar parser as a GrammarLibrary, compress it, and embed it with its SHA-256 pin in the executable that the same build makes.
-- [ ] Unpack, verify, store, and load a GrammarLibrary on first use, off the input and paint path. Show plain text until the Spans arrive, then highlight the admitted File again in place.
-- [ ] Keep Injection for every BuiltInGrammar. An injected GrammarLibrary that is not ready leaves the host Spans and shows the injected region as plain text.
-- [ ] Add `bbr grammar status`. The existing UserGrammar verbs stay as they are.
-- [ ] Add hermetic tests for unpack, digest mismatch, the package folder, and concurrent first use. Measure the executable size, the first-use latency, and the steady-state Highlighting cost before and after.
+- [x] Build each BuiltInGrammar parser as a GrammarLibrary, compress it, and embed it with its SHA-256 pin in the executable that the same build makes.
+- [x] Unpack, verify, store, and load a GrammarLibrary on first use, off the input and paint path. Show plain text until the Spans arrive, then highlight the admitted File again in place.
+- [x] Keep Injection for every BuiltInGrammar. An injected GrammarLibrary that is not ready leaves the host Spans and shows the injected region as plain text.
+- [x] Add `bbr grammar status`. The existing UserGrammar verbs stay as they are.
+- [x] Add hermetic tests for unpack, digest mismatch, the package folder, and concurrent first use. Measure the executable size, the first-use latency, and the steady-state Highlighting cost before and after.
 
 ### Closed historical deferrals
 
