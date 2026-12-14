@@ -805,8 +805,8 @@ const Run = struct {
             .matches => |mtime| mtime,
         };
         // A new modification time makes the next `dlopen` of the file slow on macOS, so a file
-        // gets one at most once a day. The age rule deletes only files older than 30 days, so a
-        // file in use stays, also when the age rule of another process runs before the open.
+        // gets one at most once a day. The age rule deletes only files older than 30 days, so it
+        // never deletes a file that a process used in the last 29 days.
         const now = run.loader.os.now(run.loader.os.ctx, io);
         if (time == .touch and now.nanoseconds - mtime.nanoseconds > std.time.ns_per_day) folder.dir.setTimestamps(io, entry.file_name, .{
             .follow_symlinks = false,
@@ -903,8 +903,8 @@ const Run = struct {
         return null;
     }
 
-    /// Deletes, in the same folder only, each other file of this Grammar that no bbr used for
-    /// 30 days and each `.partial-` file older than 1 hour.
+    /// Deletes, in the same folder only, each other file of this Grammar whose modification time
+    /// is older than 30 days and each `.partial-` file older than 1 hour.
     fn applyAgeRule(run: Run, folder: Folder) std.Io.Cancelable!void {
         const io = run.loader.io;
         const now = run.loader.os.now(run.loader.os.ctx, io);

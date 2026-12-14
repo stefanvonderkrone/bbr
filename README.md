@@ -479,9 +479,10 @@ You can delete it at any time, and `bbr` unpacks each GrammarLibrary again on it
 A file of the wrong size or with other bytes gets a fresh unpack.
 
 Two builds, such as a Debug build and a ReleaseSafe build, can share the store.
-`bbr` sets the modification time of a file that it loads, at most once a day.
-After each unpack, `bbr` deletes the files of other builds in the same folder whose modification time is older than 30 days.
-So a file of another build goes about 29 to 30 days after its last use.
+`bbr` sets the modification time of a store or temp store file that it loads, at most once a day.
+When `bbr` unpacks a Grammar, it deletes the other files of that Grammar in the same folder whose modification time is older than 30 days.
+`bbr` does not delete the files of a Grammar that it does not unpack again.
+So after an upgrade, the files of the old build can stay. Delete the store to remove them.
 
 #### The package folder
 
