@@ -417,11 +417,12 @@ Linux also gets step 5, after step 4:
   The cost of this order: a Memory load decodes again in each process, but the temp store decodes once for all processes of the user.
   It applies only while the store in the cache home cannot load, which is rare.
 - bbr does not go around a rule of the administrator. A `noexec` temporary folder fails `forbidsExec`, and step 5 then fails with `store_noexec`.
-- The diagnostic log gets the reason and the `dlerror` text or the file system error of each step that failed, also when a later step succeeds.
+- The diagnostic log gets the reason and the closed cause of each step that failed, also when a later step succeeds.
+  The log takes no free text and no paths, so the `dlerror` text and the errno name go only to the status message, as the section "Readiness event" says.
 - The executable directory comes from `std.process.executableDirPath`, which resolves symlinks.
   So a Homebrew link in `bin/` finds the package folder of its Cellar prefix.
 - The loader opens a file with `std.c.dlopen` right after the check of the same file.
-  It reads `std.c.dlerror` on failure and keeps the text for the status message and the diagnostic log.
+  It reads `std.c.dlerror` on failure and keeps the text for the status message.
   `std.DynLib.open` maps every failure to `error.FileNotFound`, so it would lose the reason.
 - `src/highlight/user_grammar.zig` already opens a UserGrammar library, looks up its symbol, and checks a null `TSLanguage` and the ABI version.
   The loader follows the same steps after each open, also after a Memory load.
@@ -478,7 +479,7 @@ pub const Diagnostic = struct { text: std.ArrayList(u8) };
 4. When the call fails with `EACCES` or `EPERM`, the administrator forbids executable memfds, for example with `vm.memfd_noexec=2`.
    The loader stops with `failed(memory_denied)`.
    It does not retry with `MFD_NOEXEC_SEAL`. In the spike, that flag still let `dlopen` map the code at `vm.memfd_noexec=2`, so it would go around the administrator's rule.
-   `ENOSYS`, `EMFILE`, and `ENFILE` also give `failed(memory_denied)`, and the log keeps the errno name. `ENOMEM` gives `failed(out_of_memory)`.
+   `ENOSYS`, `EMFILE`, and `ENFILE` also give `failed(memory_denied)`, and the status message shows the errno name. `ENOMEM` gives `failed(out_of_memory)`.
 5. It writes all bytes to the memfd, then calls `dlopen("/proc/self/fd/<fd>", RTLD_NOW | RTLD_LOCAL)`.
    A failure gives `failed(open_failed)` with the `dlerror` text. Without a mounted `/proc`, the text is `cannot open shared object file`.
 6. It keeps the memfd open until the process ends, as it keeps the `dlopen` handle.
@@ -563,6 +564,16 @@ pub const Failure = struct {
     temp_store: ?FailureReason = null,
     /// Set when `temp_store` is `temp_store_foreign`.
     foreign: ?Foreign = null,
+    /// The `dlerror` text or the errno name of each step, for the status message only.
+    detail: std.EnumArray(FailureStep, Detail) = .initFill(.{}),
+};
+
+pub const FailureStep = enum { store, memory, temp_store };
+
+/// A copy of the `dlerror` text or the errno name, cut to the buffer.
+pub const Detail = struct {
+    bytes: [200]u8 = undefined,
+    len: u8 = 0,
 };
 
 pub const Foreign = union(enum) {
@@ -628,10 +639,16 @@ Transitions:
   `GrammarLibraries` owns an `std.Io.Group` and starts each loader task in it.
   `deinit` cancels the group and awaits it. A canceled unpack leaves a `.partial-` file, which the age rule above deletes later.
 - The TUI installs the readiness callback after Presentation starts and removes it before Presentation's `deinit`.
-  The callback only posts an `AppEvent`, so a late event after the removal is dropped.
+  The callback never blocks, as the section "Readiness event" says, so a late event after the removal is dropped.
 - A CLI caller, such as the capture dump, uses `wait`.
   `wait` makes a request and blocks until the state leaves `loading`.
 - The loader keeps each `dlopen` handle, and on Linux each memfd, until the process ends, because a prepared `RuntimePackage` holds the `TSLanguage` pointer.
+- The listener runs after the state change, under its own listener mutex, not under the state mutex.
+  `finish` takes the listener mutex before the state mutex and calls the listener after it releases the state mutex.
+  So a listener call never blocks a request, and the events of one Grammar reach the listener in the order of its state changes.
+  When the listener sees `ready`, `request` and the highlighter already read `ready` for that Grammar.
+  Ticket 05 relies on this order: a re-highlight that the event queues finds the Grammar ready, and a stale `failed` event never follows a `ready` event.
+  The operator confirmed this rule on 2026-12-14.
 - A mutex in `GrammarLibraries` guards each state change.
   The loader publishes `ready` with a release store of the `TSLanguage` pointer.
   The highlighter reads the pointer with an acquire load and no lock.
@@ -722,14 +739,28 @@ pub const EnrichmentNeed = enum { none, enrich, rehighlight };
 ### Readiness event
 
 ```zig
-// In AppEvent (src/tui/app.zig):
-grammar_library: struct {
-    grammar: BuiltInGrammar,
-    outcome: union(enum) { ready, failed: Failure },
-},
+// In src/tui/app.zig. The listener writes it, and the event loop drains it.
+const GrammarMailbox = struct {
+    mutex: std.Io.Mutex = .init,
+    /// The newest Outcome of each Grammar that the loop has not drained yet.
+    outcomes: std.EnumArray(BuiltInGrammar, ?Outcome) = .initFill(null),
+};
+
+// In AppEvent (src/tui/app.zig). A wakeup with no payload.
+grammar_libraries,
+
+// In the Presentation input:
+grammar_library: struct { grammar: BuiltInGrammar, outcome: Outcome },
 ```
 
-- The loader posts it through a callback that the TUI installs. A CLI process installs none.
+- The loader calls a listener that the TUI installs. A CLI process installs none.
+- The listener writes the Outcome into the mailbox and posts the wakeup with `tryPostEvent`. It never blocks on the event queue.
+  A blocking post could wait forever: at teardown, the loop no longer drains the queue, and `setListener(null)` waits on the listener mutex that the blocked listener holds.
+- The loop drains the mailbox after each event of any kind, and dispatches one Presentation input per Outcome.
+  So when the queue is full and the wakeup is lost, one of the queued events drains the mailbox.
+- The newest Outcome of a Grammar replaces an older one that the loop has not drained. A `ready` state never changes, so a `ready` Outcome is never lost.
+- The TUI reads the ready set from `GrammarLibraries` after it installs the listener, and dispatches each ready Grammar as a `ready` Outcome.
+  A Grammar that became ready before the install is then not lost. Adding a Grammar to the ready set twice changes nothing.
 - On `ready`, Presentation adds the Grammar to `Storage.ready_grammars`.
   Then it runs the focus queue and the speculative queue.
   It also clears the Review Search `acquired` mark of each File that now needs a re-highlight.
@@ -739,8 +770,12 @@ grammar_library: struct {
   For `no_store`, the store part says that neither `XDG_CACHE_HOME` nor `HOME` is set.
   For `temp_store_foreign`, the temp store part uses `Failure.foreign`. It names the folder and its owner, or says that the folder is a symlink, is open to other users, or sits in a temp root that lets other users rename it.
   So the user sees each problem that the user can fix.
-  The diagnostic log gets the `dlerror` text or the file system error of each step that failed.
-  It shows the message for the first failure of a Grammar in the process, and again only when the `Failure` changes.
+- The message also shows the `dlerror` text of each step that failed with `open_failed`, and the errno name of a Memory load that failed with `memory_denied`, after the reason of that step.
+  The operator asked for this on 2026-12-14.
+  `Failure` holds the text of each step in a fixed buffer, `Failure.detail`, so the Outcome owns no memory. A longer text is cut.
+  The message passes the terminal text filter like all TUI text, because `dlerror` text can hold any byte of a path.
+  The diagnostic log takes only the closed cause of each step, with no free text and no path.
+- Presentation shows the message for the first failure of a Grammar in the process, and again only when the `Failure` changes. `Failure.eql` compares the reasons, `foreign`, and the text of each `detail`.
   So repeated attempts from many Files give one message.
 - Code highlighting blocks (`src/tui/code_highlighting.zig`) keep the `awaiting` set of their result.
   On `ready`, each ready block whose `awaiting` meets the ready set goes back to the state that queues its Highlighting.
