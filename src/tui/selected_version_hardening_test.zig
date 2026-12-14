@@ -26,7 +26,7 @@ const TestHighlighter = struct {
         return .{ .ptr = self, .vtable = &.{ .highlight = highlight } };
     }
 
-    fn highlight(_: *anyopaque, allocator: std.mem.Allocator, _: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle) anyerror!bbr.highlight.HighlightResult {
+    fn highlight(_: *anyopaque, allocator: std.mem.Allocator, _: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, _: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
         return .{ .spans = try allocator.dupe(bbr.highlight.Span, &.{.{
             .line = 1,
             .start = 0,
@@ -107,8 +107,8 @@ fn dispatchView(presentation: *Presentation, input: presentation_mod.OwnedInput)
     }
 }
 
-fn headlessWindow(screen: *vaxis.Screen) vaxis.Window {
-    return .{
+fn headlessWindow(screen: *vaxis.Screen) @import("terminal_text.zig").Canvas {
+    return .init(.{
         .x_off = 0,
         .y_off = 0,
         .parent_x_off = 0,
@@ -116,7 +116,7 @@ fn headlessWindow(screen: *vaxis.Screen) vaxis.Window {
         .width = screen.width,
         .height = screen.height,
         .screen = screen,
-    };
+    });
 }
 
 fn renderedFrameFingerprint(review: presentation_mod.ReviewProjection) !u64 {

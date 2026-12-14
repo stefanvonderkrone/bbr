@@ -79,7 +79,7 @@ The bounded scheduler follows [Choose the Session load policy](./06-choose-the-s
 
 Extend the `HttpClient` contract to permit concurrent `send` calls up to the caller's bound. Extend `FakeHttpClient` with request-keyed responses, locked active and maximum counts, and test-controlled completion order. Keep call-order scripts only for tests that do not make concurrent calls.
 
-Add an opt-in benchmark command that alternates ten sequential and ten bounded full loads for PullRequests 1856 and 1726. It measures PullRequest, RawDiff, Comments, and Authenticated Account acquisition. Record median latency, connection count, failures, and 429 responses without recording Credential data.
+Add an opt-in benchmark command that alternates ten sequential and ten bounded full loads for PullRequests 7 and 42. It measures PullRequest, RawDiff, Comments, and Authenticated Account acquisition. Record median latency, connection count, failures, and 429 responses without recording Credential data.
 
 The slice merges only if bounded loading reduces median latency by at least 30 percent on both PullRequests, uses at most two connections, and produces no failures or 429 responses. If any condition fails, discard the fan-out implementation, keep production sequential, and record the failed gate in the M19 evidence. Do not merge dormant fan-out code.
 

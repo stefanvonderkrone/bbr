@@ -1,0 +1,1 @@
+Makefile	operator	make	nvim=keyword	bbr=unknown	15	L19	release_hdr := $(shell sh -c './mkreleasehdr.sh')

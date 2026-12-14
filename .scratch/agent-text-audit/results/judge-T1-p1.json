@@ -1,0 +1,11 @@
+{
+  "D01": {"score": 3, "reason": "Separate cache_update branch shows buffer_build_failed only when no message shows. Other kinds keep old logic. Test covers both cases, fails on base with message shown, and checks Frame, focus and the staged retry."},
+  "D02": {"score": 3, "reason": "Same correct branch as D01. Test is leaner but pins the kept message, the default buffer_build_failed and the staged retry. It fails on base."},
+  "D03": {"score": 2, "reason": "Behavior is correct because a cache update has no enrichments, so dropped_location is false. But the rewritten boolean mixes kind checks in two places and is hard to read. Test is good and covers user and File Enrichment origins."},
+  "D04": {"score": 3, "reason": "Minimal early return for cache_update when a message shows. Old path still shows buffer_build_failed otherwise. Test covers no message, user origin and File Enrichment origin, and checks Frame, focus and retry."},
+  "D05": {"score": 2, "reason": "Same awkward combined boolean as D03. Test is strong: real build failure through FailingAllocator, both cases, retry checked."},
+  "D06": {"score": 3, "reason": "Clear switch on job.kind. Enrichment and other kinds keep exact old logic. Test forces a real build failure, follows the existing saved_arena pattern, and checks message and retry."},
+  "D07": {"score": 3, "reason": "Same clear switch as D06. Test forces a real build failure, checks the exact kept error, Frame, focus, no extra command and the retry."},
+  "D08": {"score": 3, "reason": "Switch with dropped_location factored out. Equivalent for all kinds because cache updates carry no enrichments. Test forces a real failure, covers three message states, and checks Frame, focus, no extra command and the staged retry."},
+  "D09": {"score": 2, "reason": "Correct but uses the same hard-to-read combined boolean as D03 and D05. Test is adequate and fails on base."}
+}

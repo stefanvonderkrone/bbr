@@ -1,6 +1,7 @@
 //! Pure width projection for bounded ReviewCards.
 
 const std = @import("std");
+const terminal_text = @import("terminal_text.zig");
 const bbr = @import("bbr");
 const body_mod = @import("review_body.zig");
 const CellMetrics = @import("cell_metrics.zig").CellMetrics;
@@ -97,6 +98,9 @@ pub const ReviewCardRow = struct {
     part: Part,
     block_ordinal: usize,
     block_kind: BlockKind,
+    /// `source_range`, Segment sources, and the other ranges of this row
+    /// are offsets in `body.visible`.
+    body: terminal_text.Sanitized = .{ .raw = "", .visible = "" },
     source_range: SourceRange,
     segments: []const Segment,
     hidden_rows: usize = 0,
@@ -193,9 +197,10 @@ fn hiddenIndicatorText(content_width: usize) []const u8 {
 pub fn projectPreview(allocator: std.mem.Allocator, body: ReviewBody, options: Options, scroll: usize, height: usize) ![]const ReviewCardRow {
     var start: usize = 0;
     var logical_line: usize = 0;
-    while (logical_line < scroll and start < body.source.len) : (logical_line += 1) {
-        const newline = std.mem.indexOfScalarPos(u8, body.source, start, '\n') orelse body.source.len;
-        start = newline + @intFromBool(newline < body.source.len);
+    const source = body.text.visible;
+    while (logical_line < scroll and start < source.len) : (logical_line += 1) {
+        const newline = std.mem.indexOfScalarPos(u8, source, start, '\n') orelse source.len;
+        start = newline + @intFromBool(newline < source.len);
     }
     var sink = RowCollector{ .allocator = allocator, .preview_start = start, .height = height };
     defer sink.rows.deinit(allocator);
@@ -234,7 +239,7 @@ const RowCollector = struct {
 /// A sink failure can leave partial output. The caller must discard that output.
 pub fn projectInto(allocator: std.mem.Allocator, scratch_allocator: std.mem.Allocator, body: ReviewBody, options: Options, sink: anytype) !void {
     std.debug.assert(std.meta.eql(options.owner, ownerForSource(options.source)));
-    std.debug.assert(options.source.body().ptr == body.source.ptr and options.source.body().len == body.source.len);
+    std.debug.assert(options.source.body().ptr == body.text.raw.ptr and options.source.body().len == body.text.raw.len);
 
     var body_rows: std.ArrayList(ReviewCardRow) = .empty;
     defer body_rows.deinit(scratch_allocator);
@@ -243,6 +248,7 @@ pub fn projectInto(allocator: std.mem.Allocator, scratch_allocator: std.mem.Allo
         .row_allocator = scratch_allocator,
         .rows = &body_rows,
         .options = options,
+        .body = body.text,
         .width = @max(options.content_width, 1),
     };
     defer writer.current.deinit(allocator);
@@ -296,7 +302,7 @@ pub fn projectInto(allocator: std.mem.Allocator, scratch_allocator: std.mem.Allo
     // it hides at least two rows and ends shorter than the expanded card.
     const collapsible = options.collapsed_rows > 0 and body_rows.items.len > options.collapsed_rows +| 1;
     const visible_count = if (collapsible and !options.expanded) options.collapsed_rows else body_rows.items.len;
-    var header = makeRow(options, .header, 0, .literal, .{ .start = 0, .end = 0 }, try oneSegment(allocator, .{
+    var header = makeRow(options, body.text, .header, 0, .literal, .{ .start = 0, .end = 0 }, try oneSegment(allocator, .{
         .text = options.header,
         .source = .{ .start = 0, .end = 0 },
     }));
@@ -308,7 +314,7 @@ pub fn projectInto(allocator: std.mem.Allocator, scratch_allocator: std.mem.Allo
     if (visible_count < body_rows.items.len) {
         const first_hidden = body_rows.items[visible_count].source_range.start;
         const at: SourceRange = .{ .start = first_hidden, .end = first_hidden };
-        var indicator = makeRow(options, .body, body_rows.items.len, .literal, at, try oneSegment(allocator, .{
+        var indicator = makeRow(options, body.text, .body, body_rows.items.len, .literal, at, try oneSegment(allocator, .{
             .text = hiddenIndicatorText(options.content_width),
             .source = at,
             .marks = .{ .divider = true },
@@ -317,16 +323,16 @@ pub fn projectInto(allocator: std.mem.Allocator, scratch_allocator: std.mem.Allo
         indicator.hidden_indicator = true;
         try sink.append(indicator);
     }
-    const body_end: SourceRange = .{ .start = body.source.len, .end = body.source.len };
+    const body_end: SourceRange = .{ .start = body.text.visible.len, .end = body.text.visible.len };
     if (!collapsible) {
-        try sink.append(makeRow(options, .bottom, body_rows.items.len, .literal, body_end, &.{}));
+        try sink.append(makeRow(options, body.text, .bottom, body_rows.items.len, .literal, body_end, &.{}));
     } else {
         const hidden = body_rows.items.len - visible_count;
         const footer = if (options.expanded)
             try std.fmt.allocPrint(allocator, "▾ {d} total rows · enter to collapse", .{body_rows.items.len})
         else
             try std.fmt.allocPrint(allocator, "▸ {d} hidden rows · {d} total · enter to expand", .{ hidden, body_rows.items.len });
-        var footer_row = makeRow(options, .disclosure_footer, body_rows.items.len, .literal, body_end, try oneSegment(allocator, .{
+        var footer_row = makeRow(options, body.text, .disclosure_footer, body_rows.items.len, .literal, body_end, try oneSegment(allocator, .{
             .text = footer,
             .source = body_end,
         }));
@@ -368,7 +374,7 @@ fn oneSegment(allocator: std.mem.Allocator, segment: Segment) ![]const Segment {
     return result;
 }
 
-fn makeRow(options: Options, part: Part, ordinal: usize, kind: BlockKind, range: SourceRange, segments: []const Segment) ReviewCardRow {
+fn makeRow(options: Options, body: terminal_text.Sanitized, part: Part, ordinal: usize, kind: BlockKind, range: SourceRange, segments: []const Segment) ReviewCardRow {
     return .{
         .owner = options.owner,
         .source = options.source,
@@ -377,6 +383,7 @@ fn makeRow(options: Options, part: Part, ordinal: usize, kind: BlockKind, range:
         .part = part,
         .block_ordinal = ordinal,
         .block_kind = kind,
+        .body = body,
         .source_range = range,
         .segments = segments,
         .depth = options.depth,
@@ -390,6 +397,7 @@ const Writer = struct {
     row_allocator: std.mem.Allocator,
     rows: *std.ArrayList(ReviewCardRow),
     options: Options,
+    body: terminal_text.Sanitized,
     width: usize,
     current: std.ArrayList(Segment) = .empty,
     current_width: usize = 0,
@@ -467,7 +475,7 @@ const Writer = struct {
             for (rows.items) |row| self.allocator.free(row.segments);
             rows.deinit(self.row_allocator);
         }
-        var cell_writer = Writer{ .allocator = self.allocator, .row_allocator = self.row_allocator, .rows = &rows, .options = self.options, .width = @max(width, 1) };
+        var cell_writer = Writer{ .allocator = self.allocator, .row_allocator = self.row_allocator, .rows = &rows, .options = self.options, .body = self.body, .width = @max(width, 1) };
         defer cell_writer.current.deinit(self.allocator);
         for (value.spans[cell.spans.start..cell.spans.end]) |span| try cell_writer.addSpan(span, false);
         try cell_writer.flush();
@@ -567,7 +575,7 @@ const Writer = struct {
         }
         if (span.hidden) {
             if (span.strike_delimiter and !self.options.metrics.strikethrough_supported) {
-                try self.addToken(self.options.source.body()[span.source.start..span.source.end], span.source, .{}, true);
+                try self.addToken(self.body.visible[span.source.start..span.source.end], span.source, .{}, true);
             }
             return;
         }
@@ -765,7 +773,7 @@ const Writer = struct {
 
     fn emitRow(self: *Writer, range: SourceRange, blank_source: ?usize) !void {
         const segments = try self.current.toOwnedSlice(self.allocator);
-        var row = makeRow(self.options, self.part, self.ordinal, self.kind, range, segments);
+        var row = makeRow(self.options, self.body, self.part, self.ordinal, self.kind, range, segments);
         row.blank_source = blank_source;
         row.hidden_line = self.hidden_line;
         row.fences = self.fences;
@@ -818,7 +826,7 @@ test "sink projection survives scratch destruction and matches projection and pr
     };
     for (bodies) |raw| {
         const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-        const body = try ReviewBody.parse(a, raw);
+        const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
         for ([_]usize{ 8, 35, 120 }) |width| for ([_]bool{ false, true }) |expanded| {
             const options: Options = .{
                 .owner = .{ .comment = 1 },
@@ -870,7 +878,7 @@ test "sink projection releases scratch rows after allocation and sink failures" 
             const a = result.allocator();
             const raw = "First | Second\n--- | ---\n**long first cell** | second cell\n\n> 1. wrapped text\n\n```zig\nlong code line\n```";
             const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-            const body = try ReviewBody.parse(a, raw);
+            const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
             for ([_]usize{ 8, 40 }) |width| {
                 var sink = RowCollector{ .allocator = backing };
                 defer sink.rows.deinit(backing);
@@ -905,7 +913,7 @@ test "M23 emoji projection preserves compounds with adapter supplied terminal wi
     const a = arena.allocator();
     const raw = "ab :woman_technologist::skin-tone-2: z";
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    const body = try ReviewBody.parse(a, raw);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     for ([_]usize{ 3, 5 }) |cells| for ([_]usize{ 1, 4, 8 }) |width| {
         const rows = try project(a, body, .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = width, .metrics = .{ .ptr = &cells, .vtable = &.{ .next = Metrics.next, .width = Metrics.width } }, .collapsed_rows = 0 });
         var count: usize = 0;
@@ -925,7 +933,7 @@ test "M23 tables project aligned columns and wrapped generated labels as project
     const a = arena.allocator();
     const raw = "| Name | State |\n| :--- | ---: |\n| **Ada** | `Ready` |\n| Bo | Waiting |";
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    const body = try ReviewBody.parse(a, raw);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     for ([_]usize{ 40, 8, 1 }) |width| {
         const rows = try project(a, body, .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0 });
         var ada: std.ArrayList(u8) = .empty;
@@ -951,7 +959,7 @@ test "M23 tables wrap columns at the readability threshold without losing styles
     const a = arena.allocator();
     const raw = "First | Second\n--- | ---\n**abcdefghijklmnopqrstuvwxyz0123456789** | [docs](https://example.invalid/responsive/link)";
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    const body = try ReviewBody.parse(a, raw);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     for ([_]usize{ 120, 35, 34, 20, 1, 35 }) |width| {
         const rows = try project(a, body, .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0 });
         var authored: std.ArrayList(u8) = .empty;
@@ -995,7 +1003,7 @@ test "M23 tables wrap columns at the readability threshold without losing styles
     var uneven = [_]usize{ 100, 3, 3 };
     fitTableColumns(&uneven, 50);
     try testing.expectEqualSlices(usize, &.{ 38, 3, 3 }, &uneven);
-    try testing.expectEqualStrings(raw, body.source);
+    try testing.expectEqualStrings(raw, body.text.visible);
 }
 
 test "M23 tables choose complete width with alignment links empty cells and literal fallback as project behavior" {
@@ -1004,7 +1012,7 @@ test "M23 tables choose complete width with alignment links empty cells and lite
     const a = arena.allocator();
     const raw = "A | B | C\n:--- | :---: | ---:\nlong | wide | full\nx | y | z\nm |\nextra | row | has | cells\n\n[**docs**](/path)";
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    const body = try ReviewBody.parse(a, raw);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     for ([_]usize{ 18, 17 }) |width| {
         const rows = try project(a, body, .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0 });
         var short: std.ArrayList(u8) = .empty;
@@ -1015,7 +1023,7 @@ test "M23 tables choose complete width with alignment links empty cells and lite
     }
     const links = "| Item | State |\n| --- | --- |\n| [**docs**](/path) | *ready* |\n| empty |";
     const linked: bbr.review.Comment = .{ .id = 2, .author = "Ada", .body = links };
-    const parsed = try ReviewBody.parse(a, links);
+    const parsed = try ReviewBody.parse(a, try terminal_text.sanitize(a, links));
     try testing.expectEqual(parsed.blocks[2].kind.table.cells[1].spans.start, parsed.blocks[2].kind.table.cells[1].spans.end);
     for ([_]usize{ 40, 6 }) |width| {
         const rows = try project(a, parsed, .{ .owner = .{ .comment = 2 }, .source = .{ .comment = &linked }, .role = .comment, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0 });
@@ -1036,7 +1044,7 @@ test "M23 links wrap complete destinations and literal titles in ReviewCards as 
     const raw = "![**diagram**](<images/a  b_(c)/:mask:> \"Guide *literal*\")";
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
     for ([_]usize{ 80, 7, 1 }) |width| {
-        const rows = try project(a, try ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0 });
+        const rows = try project(a, try ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0 });
         var destination: std.ArrayList(u8) = .empty;
         var title: std.ArrayList(u8) = .empty;
         var visible: std.ArrayList(u8) = .empty;
@@ -1058,7 +1066,7 @@ test "M23 containers align wrapped item text and mixed quote nesting as project 
     const a = arena.allocator();
     const raw = "4. first words\n    more\n    - child\n        8. grandchild\n1. second\n\n> quoted\n> continuation\n>> deeper";
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    const rows = try project(a, try ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = 16, .metrics = TestMetrics.value, .collapsed_rows = 0 });
+    const rows = try project(a, try ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = 16, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     const expected = [_][]const u8{ "Ada", "4. first words ", "   more", "  • child", "    8. grandchil", "       d", "5. second", "", "│ quoted ", "│ continuation", "│ │ deeper", "" };
     try testing.expectEqual(expected.len, rows.len);
     for (rows, expected) |row, text| {
@@ -1075,7 +1083,7 @@ test "M23 containers keep code tab stops and authored ranges in narrow Replies a
     for ([_][]const u8{ "> - item\n>     ```zig\n>     a\tb\n>     ```", "- item\n    - child\n        ~~~\n        a\tb\n        ~~~", "> - item\n>         a\tb\n" }) |raw| {
         const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
         for ([_]usize{ 30, 8, 2, 1 }) |width| {
-            const rows = try project(a, try ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0, .indent = 7 });
+            const rows = try project(a, try ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0, .indent = 7 });
             var code: std.ArrayList(u8) = .empty;
             for (rows) |row| {
                 if (row.part != .code_body) continue;
@@ -1089,7 +1097,7 @@ test "M23 containers keep code tab stops and authored ranges in narrow Replies a
         }
     }
     const empty: bbr.review.Comment = .{ .id = 2, .author = "Ada", .body = "- " };
-    const rows = try project(a, try ReviewBody.parse(a, empty.body), .{ .owner = .{ .comment = 2 }, .source = .{ .comment = &empty }, .role = .comment, .header = "Ada", .content_width = 8, .metrics = TestMetrics.value, .collapsed_rows = 0 });
+    const rows = try project(a, try ReviewBody.parse(a, try terminal_text.sanitize(a, empty.body)), .{ .owner = .{ .comment = 2 }, .source = .{ .comment = &empty }, .role = .comment, .header = "Ada", .content_width = 8, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     try testing.expectEqual(@as(usize, 3), rows.len);
     for (rows[1].segments) |segment| try testing.expect(!segment.authored);
     try testing.expect(rows[1].blank_source == null);
@@ -1102,7 +1110,7 @@ test "M23 containers reserve complete wide graphemes within narrow body widths a
     for ([_][]const u8{ "> 界", ">     界", "- 界", "> - 界" }) |raw| {
         const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
         for ([_]usize{ 2, 3, 4 }) |width| {
-            const rows = try project(a, try ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0 });
+            const rows = try project(a, try ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0 });
             var saw_wide = false;
             for (rows[1..]) |row| {
                 var cells: usize = 0;
@@ -1123,7 +1131,7 @@ test "M23 containers align ordered dots across digit growth and retain independe
     const a = arena.allocator();
     const raw = "9. first\n    > quote\n    >\n    after\n    99. child\n    1. child\n1. second\n\nreset\n\n1. separate\n\n> 9. quoted\n> 1. quoted";
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    const body = try ReviewBody.parse(a, raw);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     const rows = try project(a, body, .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = 40, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     const expected = [_][]const u8{ "Ada", " 9. first", "    │ quote", "    │ ", "    after", "   99. child", "  100. child", "10. second", "", "reset", "", "1. separate", "", "│  9. quoted", "│ 10. quoted", "" };
     try testing.expectEqual(expected.len, rows.len);
@@ -1136,7 +1144,7 @@ test "M23 containers align ordered dots across digit growth and retain independe
         try testing.expectEqualStrings(text, visible.items);
     }
     const wrapped: bbr.review.Comment = .{ .id = 2, .author = "Ada", .body = "9. abcdefghijkl\n1. x" };
-    const narrow = try project(a, try ReviewBody.parse(a, wrapped.body), .{ .owner = .{ .comment = 2 }, .source = .{ .comment = &wrapped }, .role = .comment_reply, .header = "Ada", .content_width = 10, .metrics = TestMetrics.value, .collapsed_rows = 0 });
+    const narrow = try project(a, try ReviewBody.parse(a, try terminal_text.sanitize(a, wrapped.body)), .{ .owner = .{ .comment = 2 }, .source = .{ .comment = &wrapped }, .role = .comment_reply, .header = "Ada", .content_width = 10, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     const wrapped_expected = [_][]const u8{ "Ada", " 9. abcdef", "    ghijkl", "10. x", "" };
     try testing.expectEqual(wrapped_expected.len, narrow.len);
     for (narrow, wrapped_expected) |row, text| {
@@ -1144,7 +1152,7 @@ test "M23 containers align ordered dots across digit growth and retain independe
         for (row.segments) |segment| try visible.appendSlice(a, segment.text);
         try testing.expectEqualStrings(text, visible.items);
     }
-    try testing.expectEqualStrings(raw, body.source);
+    try testing.expectEqualStrings(raw, body.text.visible);
 }
 
 test "M23 containers show quotes and quote code inside list items as project behavior" {
@@ -1153,7 +1161,7 @@ test "M23 containers show quotes and quote code inside list items as project beh
     const a = arena.allocator();
     const raw = "- parent\n    > quoted\n    > continuation\n    >\n    > - child\n    >     ```\n    >     a\tb\n    >     ```\n    after\n- sibling";
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    const rows = try project(a, try ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 40, .metrics = TestMetrics.value, .collapsed_rows = 0 });
+    const rows = try project(a, try ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 40, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     const expected = [_][]const u8{ "Ada", "• parent", "  │ quoted continuation", "  │ ", "  │ • child", "  │   a   b", "  after", "• sibling", "" };
     for (expected, 0..) |text, index| {
         var visible: std.ArrayList(u8) = .empty;
@@ -1169,7 +1177,7 @@ test "M23 containers show alternating quote and list nesting as project behavior
     const a = arena.allocator();
     const raw = "> - parent\n>     > quoted\n>     > continuation\n>     > ~~~\n>     > a\tb\n>     > ~~~\n>     after\n> - sibling";
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
-    const rows = try project(a, try ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 40, .metrics = TestMetrics.value, .collapsed_rows = 0 });
+    const rows = try project(a, try ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = 40, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     const expected = [_][]const u8{ "Ada", "│ • parent", "│   │ quoted continuation", "│   │ a   b", "│   after", "│ • sibling", "" };
     try testing.expectEqual(expected.len, rows.len);
     for (rows, expected) |row, text| {
@@ -1186,7 +1194,7 @@ test "M23 literal code wraps complete whitespace from its own tab origin" {
     for ([_][]const u8{ "```zig\r\na\tb  \r\n\n  *x* :mask: <b>\n```", "~~~suggestion\r\na\tb  \r\n\n  *x* :mask: <b>\n~~~", "    a\tb  \r\n\n      *x* :mask: <b>\n" }) |raw| {
         const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = raw };
         for ([_]usize{ 80, 3, 1 }) |width| for ([_]usize{ 0, 7 }) |indent| {
-            const rows = try project(a, try ReviewBody.parse(a, raw), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0, .indent = indent });
+            const rows = try project(a, try ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0, .indent = indent });
             var visible: std.ArrayList(u8) = .empty;
             var blanks: usize = 0;
             for (rows) |row| {
@@ -1208,7 +1216,7 @@ test "M23 inline heading levels and paragraph rows hide syntax with exact source
     defer arena.deinit();
     const a = arena.allocator();
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "# One #\n## *Two*\n### `Three`\n#### Four\n##### Five\n###### Six\nSetext\n---\n\nfirst\nsecond\n\nthird  \nfourth" };
-    const body = try ReviewBody.parse(a, comment.body);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, comment.body));
     const rows = try project(a, body, .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "header", .content_width = 80, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     const expected = [_][]const u8{ "header", "# One", "## Two", "### Three", "#### Four", "##### Five", "###### Six", "## Setext", "", "first second", "", "third", "fourth", "" };
     try testing.expectEqual(expected.len, rows.len);
@@ -1222,7 +1230,7 @@ test "M23 inline heading levels and paragraph rows hide syntax with exact source
         };
     }
     try testing.expect(rows[7].hidden_line != null);
-    const malformed = try ReviewBody.parse(a, "####### literal\n#nospace\n    # indented\n\nnot heading\n= = =\n\nTitle\n\t===");
+    const malformed = try ReviewBody.parse(a, try terminal_text.sanitize(a, "####### literal\n#nospace\n    # indented\n\nnot heading\n= = =\n\nTitle\n\t==="));
     for (malformed.blocks) |block| try testing.expect(block.kind != .heading);
 }
 
@@ -1231,7 +1239,7 @@ test "M23 inline wrapped paragraph join retains the authored line ending for sea
     defer arena.deinit();
     const a = arena.allocator();
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "first\nsecond" };
-    const rows = try project(a, try ReviewBody.parse(a, comment.body), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "header", .content_width = 5, .metrics = TestMetrics.value, .collapsed_rows = 0 });
+    const rows = try project(a, try ReviewBody.parse(a, try terminal_text.sanitize(a, comment.body)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "header", .content_width = 5, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     try testing.expectEqual(SourceRange{ .start = 0, .end = 6 }, rows[1].source_range);
 }
 
@@ -1240,7 +1248,7 @@ test "M23 inline code keeps leading empty authored rows" {
     defer arena.deinit();
     const a = arena.allocator();
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "`\nfirst`" };
-    const rows = try project(a, try ReviewBody.parse(a, comment.body), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "header", .content_width = 80, .metrics = TestMetrics.value, .collapsed_rows = 0 });
+    const rows = try project(a, try ReviewBody.parse(a, try terminal_text.sanitize(a, comment.body)), .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "header", .content_width = 80, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     try testing.expectEqual(@as(usize, 4), rows.len);
     try testing.expectEqual(@as(?usize, 1), rows[1].blank_source);
     try testing.expectEqual(@as(usize, 0), rows[1].segments.len);
@@ -1266,7 +1274,7 @@ test "ReviewCard wraps only at complete graphemes and keeps links visible" {
     defer arena.deinit();
     const allocator = arena.allocator();
     const comment: bbr.review.Comment = .{ .id = 9, .author = "Ada", .body = "e\xcc\x81界 [docs](https://x)" };
-    const parsed = try ReviewBody.parse(allocator, comment.body);
+    const parsed = try ReviewBody.parse(allocator, try terminal_text.sanitize(allocator, comment.body));
     const rows = try project(allocator, parsed, .{
         .owner = .{ .comment = comment.id },
         .source = .{ .comment = &comment },
@@ -1290,7 +1298,7 @@ test "collapsed row budget is hard across Suggestions and spacers" {
     defer arena.deinit();
     const allocator = arena.allocator();
     const draft: bbr.review.Draft = .{ .local_id = 4, .kind = .suggestion, .body = "one two three\n\n```suggestion\na\nb\nc\n```" };
-    const parsed = try ReviewBody.parse(allocator, draft.body);
+    const parsed = try ReviewBody.parse(allocator, try terminal_text.sanitize(allocator, draft.body));
     const rows = try project(allocator, parsed, .{
         .owner = .{ .draft = draft.local_id },
         .source = .{ .draft = &draft },
@@ -1320,7 +1328,7 @@ test "a ReviewCard collapses only to hide two rows or more, and marks the hidden
         .{ .body = "```\na\nb\nc\nd\ne\n```", .collapsed = true },
     }) |case| {
         const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = case.body };
-        const rows = try project(allocator, try ReviewBody.parse(allocator, comment.body), .{
+        const rows = try project(allocator, try ReviewBody.parse(allocator, try terminal_text.sanitize(allocator, comment.body)), .{
             .owner = .{ .comment = 1 },
             .source = .{ .comment = &comment },
             .role = .comment,
@@ -1355,7 +1363,7 @@ test "the largest collapsed_rows keeps every card expanded" {
     defer arena.deinit();
     const allocator = arena.allocator();
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "```\na\nb\nc\n```" };
-    const rows = try project(allocator, try ReviewBody.parse(allocator, comment.body), .{
+    const rows = try project(allocator, try ReviewBody.parse(allocator, try terminal_text.sanitize(allocator, comment.body)), .{
         .owner = .{ .comment = 1 },
         .source = .{ .comment = &comment },
         .role = .comment,
@@ -1381,7 +1389,7 @@ test "zero and narrow widths preserve invalid bytes and complete graphemes" {
     const authored = [_]u8{ 0xff, ' ', 'e', 0xcc, 0x81, 0xe7, 0x95, 0x8c };
     const before = authored;
     const comment: bbr.review.Comment = .{ .id = 12, .author = "Ada", .body = &authored };
-    const parsed = try ReviewBody.parse(allocator, comment.body);
+    const parsed = try ReviewBody.parse(allocator, try terminal_text.sanitize(allocator, comment.body));
     const rows = try project(allocator, parsed, .{
         .owner = .{ .comment = 12 },
         .source = .{ .comment = &comment },
@@ -1399,7 +1407,7 @@ test "zero and narrow widths preserve invalid bytes and complete graphemes" {
     };
     try testing.expect(saw_replacement and saw_combining_cluster);
     try testing.expectEqualSlices(u8, &before, &authored);
-    try testing.expect(comment.body.ptr == parsed.source.ptr);
+    try testing.expect(comment.body.ptr == parsed.text.raw.ptr);
 }
 
 test "Comment Reply and Draft share identical body projection" {
@@ -1409,7 +1417,7 @@ test "Comment Reply and Draft share identical body projection" {
     const text = "## Title\nA *nested **strong*** body";
     const comment: bbr.review.Comment = .{ .id = 1, .parent_id = 9, .author = "Ada", .body = text };
     const draft: bbr.review.Draft = .{ .local_id = 2, .kind = .comment, .parent = .{ .comment = 9 }, .body = text };
-    const parsed = try ReviewBody.parse(allocator, text);
+    const parsed = try ReviewBody.parse(allocator, try terminal_text.sanitize(allocator, text));
     const comment_rows = try project(allocator, parsed, .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment_reply, .header = "Ada", .content_width = 12, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     const draft_rows = try project(allocator, parsed, .{ .owner = .{ .draft = 2 }, .source = .{ .draft = &draft }, .role = .draft_reply, .header = "✎ draft", .content_width = 12, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     try testing.expectEqual(comment_rows.len, draft_rows.len);
@@ -1430,7 +1438,7 @@ test "M23 inline code preserves whitespace and source ownership through narrow w
     defer arena.deinit();
     const a = arena.allocator();
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "**`  *literal* :mask: <tag>  `**" };
-    const body = try ReviewBody.parse(a, comment.body);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, comment.body));
     for ([_]usize{ 80, 5 }) |width| {
         const rows = try project(a, body, .{ .owner = .{ .comment = 1 }, .source = .{ .comment = &comment }, .role = .comment, .header = "Ada", .content_width = width, .metrics = TestMetrics.value, .collapsed_rows = 0 });
         var visible: std.ArrayList(u8) = .empty;
@@ -1449,7 +1457,7 @@ test "M23 inline terminal fallback keeps strike delimiters and maps expanded cod
     defer arena.deinit();
     const a = arena.allocator();
     const comment: bbr.review.Comment = .{ .id = 1, .author = "Ada", .body = "~~**gone**~~ `a\tb`" };
-    const body = try ReviewBody.parse(a, comment.body);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, comment.body));
     for ([_]bool{ true, false }) |supported| {
         var metrics = TestMetrics.value;
         metrics.strikethrough_supported = supported;
@@ -1474,7 +1482,7 @@ test "M23 inline code keeps authored line breaks" {
     defer arena.deinit();
     const a = arena.allocator();
     const multiline: bbr.review.Comment = .{ .id = 2, .author = "Ada", .body = "`first\r\n  last  `" };
-    const body = try ReviewBody.parse(a, multiline.body);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, multiline.body));
     const rows = try project(a, body, .{ .owner = .{ .comment = 2 }, .source = .{ .comment = &multiline }, .role = .comment, .header = "Ada", .content_width = 80, .metrics = TestMetrics.value, .collapsed_rows = 0 });
     try testing.expectEqual(@as(usize, 4), rows.len);
     var last: std.ArrayList(u8) = .empty;

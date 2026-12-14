@@ -10,6 +10,7 @@
 //! models but remains network-free and vaxis-free.
 
 const std = @import("std");
+const terminal_text = @import("terminal_text.zig");
 const bbr = @import("bbr");
 const model = bbr.diff.model;
 const intraline = bbr.diff.intraline;
@@ -1503,14 +1504,14 @@ pub fn buildSearchCandidates(allocator: std.mem.Allocator, inputs: SearchCandida
         .comment => |card| {
             const comment = card.commentItem();
             if (!comment.deleted and !hasBodyOwner(candidates.items, .{ .comment = comment.id })) {
-                const body = try review_card.ReviewBody.parseWithMentions(allocator, comment.body, inputs.mention_names);
+                const body = try review_card.ReviewBody.parseWithMentions(allocator, try terminal_text.sanitize(allocator, comment.body), inputs.mention_names);
                 try search.appendReviewBodyCandidates(allocator, body, .{ .comment = comment.id }, session_epoch, &corpus_order, &candidates);
             }
         },
         .draft => |card| {
             const draft = card.draftItem();
             if (!hasBodyOwner(candidates.items, .{ .draft = draft.local_id })) {
-                const body = try review_card.ReviewBody.parseWithMentions(allocator, draft.body, inputs.mention_names);
+                const body = try review_card.ReviewBody.parseWithMentions(allocator, try terminal_text.sanitize(allocator, draft.body), inputs.mention_names);
                 try search.appendReviewBodyCandidates(allocator, body, .{ .draft = draft.local_id }, session_epoch, &corpus_order, &candidates);
             }
         },
@@ -1696,7 +1697,7 @@ const Weave = struct {
             if (c.deleted) "deleted" else null,
             if (c.suggestion() != null) "suggestion" else null,
         });
-        const parsed = try review_card.ReviewBody.parseWithMentions(w.a, c.body, w.opts.mention_names);
+        const parsed = try review_card.ReviewBody.parseWithMentions(w.a, try terminal_text.sanitize(w.a, c.body), w.opts.mention_names);
         try w.projectCard(parsed, .{
             .owner = owner,
             .source = .{ .comment = c },
@@ -1767,7 +1768,7 @@ const Weave = struct {
             },
             if (d.kind == .suggestion) "suggestion" else null,
         };
-        const parsed = try review_card.ReviewBody.parseWithMentions(w.a, d.body, w.opts.mention_names);
+        const parsed = try review_card.ReviewBody.parseWithMentions(w.a, try terminal_text.sanitize(w.a, d.body), w.opts.mention_names);
         const role: review_card.CardRole = if (d.state == .outcome_unknown)
             (if (is_reply) .outcome_unknown_reply else .outcome_unknown)
         else if (is_reply)

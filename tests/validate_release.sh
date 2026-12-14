@@ -95,22 +95,23 @@ done <build.zig.zon
 
 short_commit=$(printf '%.12s' "$head")
 expected="bbr $release+g$short_commit"
-zig build
-git_version=$(./zig-out/bin/bbr --version)
-[ "$git_version" = "$expected" ] || fail "Git build version '$git_version' does not equal '$expected'"
-
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bbr-release-source.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-git archive --format=tar HEAD | tar -xf - -C "$tmp"
-[ ! -e "$tmp/.git" ] || fail "source copy contains Git metadata"
+zig build
+git_version=$(XDG_CACHE_HOME="$tmp/cache" ./zig-out/bin/bbr --version)
+[ "$git_version" = "$expected" ] || fail "Git build version '$git_version' does not equal '$expected'"
+
+mkdir "$tmp/source"
+git archive --format=tar HEAD | tar -xf - -C "$tmp/source"
+[ ! -e "$tmp/source/.git" ] || fail "source copy contains Git metadata"
 (
-    cd "$tmp"
+    cd "$tmp/source"
     SOURCE_DATE_EPOCH=$epoch \
     BBR_VERSION_COMMIT=$head \
     BBR_VERSION_SEQUENCE=$sequence \
     BBR_VERSION_DIRTY=0 \
         zig build
 )
-explicit_version=$("$tmp/zig-out/bin/bbr" --version)
+explicit_version=$(XDG_CACHE_HOME="$tmp/cache" "$tmp/source/zig-out/bin/bbr" --version)
 [ "$explicit_version" = "$expected" ] \
     || fail "source-copy version '$explicit_version' does not equal '$expected'"

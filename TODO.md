@@ -32,12 +32,12 @@ Sizes are relative effort (S/M/L), not calendar estimates. Dependencies noted pe
 - [x] Thread builder: flat comments → nested `Thread`s (by `parent.id`). ✅ `src/review/thread.zig` — resolves each comment to its ultimate root, buckets replies in creation order, promotes orphans, handles out-of-order input. Zero-copy over the comment slice.
 - [x] ThreadPane: inline threads + PR-level comments; render ```suggestion``` blocks distinctly. ✅ woven in `buffer.buildWithComments` (PR-level section at top; inline threads under their anchored line; root/reply rows) and drawn in `render.zig` (`▸` root, `↳` reply, `±` suggestion with its own band). Multi-line bodies show the lead line + `…` (full markdown rendering is M11).
 - [x] `resolved` state + reveal-resolved toggle (whole thread). ✅ M15 replaced the global `show_resolved` toggle with an in-place, per-Thread disclosure row that reveals the *whole* thread; status and keymap behavior are Session-scoped.
-- [x] AnchorState display (current/moved/outdated from Bitbucket verdict); per-file Outdated grouping. ✅ outdated threads grouped in a per-file "Outdated (N)" section and **never hidden** (even when resolved). Outdated is derived from each comment's `links.code` revision vs the PR's current source/destination commits — the list endpoint omits `inline.outdated` and it can't be recomputed from line numbers (see `src/bitbucket/IMPLEMENTATION.md`). Verified live on PR 1726 (8 outdated roots). `moved` isn't produced remotely; local diff-walk ships in M14. M15 adds independent collapse/re-expand state for Outdated groups.
+- [x] AnchorState display (current/moved/outdated from Bitbucket verdict); per-file Outdated grouping. ✅ outdated threads grouped in a per-file "Outdated (N)" section and **never hidden** (even when resolved). Outdated is derived from each comment's `links.code` revision vs the PR's current source/destination commits. The list endpoint omits `inline.outdated`, and line numbers do not determine it. See `src/bitbucket/client.zig`. Verified live on PR 42 (8 outdated roots). `moved` isn't produced remotely; local diff-walk ships in M14. M15 adds independent collapse/re-expand state for Outdated groups.
 - [x] Tests: thread nesting, resolved toggle, outdated grouping. ✅ thread nesting/orphan/out-of-order (`thread.zig`), weaving + resolved toggle + outdated grouping (`buffer.zig`), headless comment/suggestion render (`render.zig`), paginated `getComments` (`client.zig`). Suite green 62/62.
 
 ## M4 — PR discovery & switching  ·  M  ·  ✅ done
 - [x] Minimal read-only `GitClient`: current branch + tracking Remote (SSH/HTTPS + `url.insteadof`). ✅ `src/git/remote.zig` (pure, allocation-free URL→workspace/repo parser handling scp/ssh/https forms and longest-alias insteadof rewrites) + `src/git/client.zig` (`GitClient` seam; `ShellGitClient` shells out via `std.process.run` reading `git config --get-regexp url\..*\.insteadof`; `FakeGitClient` for tests). Detached HEAD / no origin / non-repo each map to a distinct `GitError`.
-- [x] Bitbucket: list open PRs filtered by source branch. ✅ `Client.listPullRequests` follows `next` pagination, returns `[]PullRequestSummary`; optional `source_branch` filter via the `q` query language (`source.branch.name="…"`, percent-encoded). Verified live: paged through 71 open PRs of `pr-webapp`.
+- [x] Bitbucket: list open PRs filtered by source branch. ✅ `Client.listPullRequests` follows `next` pagination, returns `[]PullRequestSummary`; optional `source_branch` filter via the `q` query language (`source.branch.name="…"`, percent-encoded). Verified live: paged through 71 open PRs of `sample`.
 - [x] Startup resolution: arg → CWD auto-detect → picker; no-PR chooser; pre-filtered picker on multiple. ✅ `src/startup.zig` `resolve`: URL → explicit repo+id → auto-detect (repo from remote, adjacent PRs on the branch: 1 opens, >1 pre-filtered picker, 0 → all-open picker; empty repo → `empty`). Detached HEAD skips the branch filter.
 - [x] PR Picker overlay (zf); URL parser; switch PRs with Epoch cancellation. ✅ `src/tui/picker.zig` (pure zf-ranked, navigable state machine), `src/bitbucket/url.zig` (web+API PR URL parser), and an async switch: `p` opens the picker, Enter bumps an Epoch and spawns a load worker (`std.Io.concurrent`) that builds the new `Session` off `page_allocator` and posts a `load_done` event; only the current epoch's result is applied (stale discarded). Futures are awaited before teardown.
 - [x] Tests: remote URL parsing, branch detection (fake GitClient), resolution branches. ✅ remote parser (8), GitClient fakes (4), url parser (6), listPullRequests (4), resolution branches (7), picker (6), session loader over fake http (2), picker-overlay headless render (1). Suite green. `bbr detect [<repo>]` prints the resolution without the TUI (scriptable live check).
@@ -70,7 +70,7 @@ _Follow-through:_ `AnchorState.moved` via local diff-walk shipped in M14. Side-b
 _Follow-up:_ the scoped Picker tick and single-glyph spinner shipped in M15 without changing the blocking `nextEvent` model.
 
 ## M8 — File view scope (single-file)  ·  S/M  ·  ✅ done
-- [x] `only_file` scope in `BuildOptions`: project the Buffer to a single File's rows. ✅ `buffer.zig` `only_file: ?usize`; when set, only `diff.files[only_file]` is emitted (header, hunks, woven inline threads/drafts, outdated section) and the PR-level comment/pending sections plus other-file stranded drafts are suppressed (`draftInScope`). Reconciles the code with the domain language (`src/diff/GLOSSARY.md` Buffer entry updated: whole-Diff scroll by default, single-File isolate view as the canonical review unit).
+- [x] `only_file` scope in `BuildOptions`: project the Buffer to a single File's rows. ✅ `buffer.zig` `only_file: ?usize`; when set, only `diff.files[only_file]` is emitted (header, hunks, woven inline threads/drafts, outdated section) and the PR-level comment/pending sections plus other-file stranded drafts are suppressed (`draftInScope`). The Buffer supports whole-Diff scroll by default and a single-File isolate view.
 - [x] Make the Sidebar a selector, not just a position indicator. ✅ `o` isolates the focused file (captures `fileIndexForRow(cursor)` into `isolate_file`); the sidebar highlight then tracks `isolate_file` directly. `o` again exits and lands the cursor back on that file's header (`fileHeaderRow`).
 - [x] Jump-to-file motion: scroll the pane to a File's header within the all-files buffer. ✅ `[`/`]` jump the cursor to the prev/next `file_header` (`prevFileHeaderRow`/`nextFileHeaderRow` + `Nav.jumpTo`); in the isolate view they step which file is isolated instead. Both readings (jump vs. isolate) are offered.
 - [x] Treat File Enrichment as Epoch-stamped work once focus has a real payload. ✅ M9 (blobs) and M13 (highlighting) implement the seam; M8 correctly keeps isolation as an in-memory projection.
@@ -97,7 +97,7 @@ _Follow-through (M17):_ removed Files now use the old-side WholeFile splice, and
 _Follow-through (M16):_ async worker/event glue integration coverage and live `Retry-After` handling shipped in M16. Submission intentionally remains single-batch-at-a-time. Bitbucket exposes no idempotency key, so the duplicate guard remains best-effort (Anchor + exact body).
 
 ## M10b — Multi-line anchors, suggestion prefill & post-submit reconcile  ·  M  ·  ✅ done
-- [x] Multi-line anchors: thread `start_from`/`start_to` through the `Anchor` model, the client (send null-omitted + parse back), the `Poster` dedupe, and the SQLite store (v2 migration). ✅ Field names/roles verified by live probes on PR 1856 (`{start_to, to}` new-side, `{start_from, from}` old-side; start_* = range top).
+- [x] Multi-line anchors: thread `start_from`/`start_to` through the `Anchor` model, the client (send null-omitted + parse back), the `Poster` dedupe, and the SQLite store (v2 migration). ✅ Field names/roles verified by live probes on PR 7 (`{start_to, to}` new-side, `{start_from, from}` old-side; start_* = range top).
 - [x] Visual line selection: `Nav.mark` + `v` toggle and shift+arrow start/extend (one sticky model; plain motions extend, Esc clears); selection band tinted in the pane. ✅ shift+arrow is terminal-dependent so `v` is the robust primary — both drive the same state.
 - [x] Selection → anchor mapping (`spanFromLines`, pure/tested): new-side range for additions+context, old-side for deletions, single line stays single-sided; refuse mixed sides / hunk gaps / file borders / a suggestion over removed lines. ✅ `i`/`S` act on the selection when active, else the cursor line.
 - [x] Suggestion prefill: seed the composer with the anchored source lines so the reviewer edits real code in the fence (`Composer.seed`). ✅ plain comments stay empty.
@@ -201,7 +201,9 @@ Turn the remaining environment-dependent questions into measured decisions.
 
 M19 verification: the fan-out gate passed with 36% and 38% median reductions, two maximum
 connections, no failures, and no 429 responses. Required CI remains Credential-free, and release
-validation publishes no artifact. See `docs/m19-operations.md`.
+validation publishes no artifact. `zig build check-acquisition -- <repo> <id>...` measures the fan-out gate.
+`.github/workflows/ci.yml` runs the required CI. `.github/workflows/release.yml` and
+`tests/validate_release.sh` validate a release.
 
 ## M20 — Side-aware version inspection  ·  M  ·  ✅ done
 Make old-versus-new File version choice explicit after M15 establishes the Presentation contract
@@ -239,13 +241,13 @@ These measurements cover stage costs, not end-to-end input latency.
 ## M22 — Durable File read state  ·  M  ·  needs M15/M17
 Make review progress visible in the File Tree and preserve it locally without allowing a changed
 File to inherit an obsolete read decision.
-- [ ] Derive a deterministic File Review Fingerprint from the review-visible change: old/new path, change kind, side availability, and canonical old/new diff content (including the binary/removed-file representation completed by M17). The fingerprint must remain stable across an unchanged Session reload but change whenever what the reviewer must inspect changes; do not use the PullRequest SourceCommit alone, which would invalidate unrelated Files.
-- [ ] Add a reviewer-local File Read Receipt keyed by `ReviewIdentity` and canonical File path (new path when present, otherwise old path), carrying the File Review Fingerprint that was accepted. Persist receipts in SQLite through a narrow `FileReadStore` seam with an in-memory fake; add a forward `PRAGMA user_version` migration without coupling the state to PendingReview Draft rows.
-- [ ] Render every File without a matching receipt in bold in the File Tree. A File with a matching receipt renders at regular weight. Directory rows remain structural, but may summarize descendant progress without replacing the per-File distinction.
-- [ ] Add a configurable `toggle_file_read` Action, initially bound to `m`, for the focused File in either the Sidebar or DiffPane. Persist before publishing the regular-weight state; a failed write leaves the File bold and reports the error. Toggling a read File back to unread deletes its receipt so reviewers can correct accidental completion.
-- [ ] During Candidate Session preparation and explicit refresh, load receipts and compare them with the new File Review Fingerprints before atomic publication. A missing, mismatched, or unverifiable fingerprint is unread and therefore bold; discard stale receipts for changed or no-longer-participating Files. A receipt-load failure must not block the Review—publish conservatively with Files unread and a visible warning.
-- [ ] Preserve matching read state across quit/reopen, PullRequest switching, Session replacement, and LocalReview Ref refresh. Keep receipts isolated by full ReviewIdentity so equal paths or PullRequestIds in different Reviews never share progress.
-- [ ] Add fingerprint fixtures and fake/SQLite round-trip tests, plus Presentation coverage for initial bold styling, successful and failed toggles, unchanged reload retention, selective invalidation when only one File changes, rename/removal/binary cases, storage failure fallback, and ReviewIdentity isolation.
+- [x] Derive a deterministic File Review Fingerprint from the review-visible change: old/new path, change kind, side availability, and canonical old/new diff content (including the binary/removed-file representation completed by M17). The fingerprint must remain stable across an unchanged Session reload but change whenever what the reviewer must inspect changes; do not use the PullRequest SourceCommit alone, which would invalidate unrelated Files.
+- [x] Add a reviewer-local File Read Receipt keyed by `ReviewIdentity` and canonical File path (new path when present, otherwise old path), carrying the File Review Fingerprint that was accepted. Persist receipts in SQLite through a narrow `FileReadStore` seam with an in-memory fake; add a forward `PRAGMA user_version` migration without coupling the state to PendingReview Draft rows.
+- [x] Render every File without a matching receipt in bold in the File Tree. A File with a matching receipt renders at regular weight. Directory rows remain structural, but may summarize descendant progress without replacing the per-File distinction.
+- [x] Add a configurable `toggle_file_read` Action, initially bound to `m`, for the focused File in either the Sidebar or DiffPane. Persist before publishing the regular-weight state; a failed write leaves the File bold and reports the error. Toggling a read File back to unread deletes its receipt so reviewers can correct accidental completion.
+- [x] During Candidate Session preparation and explicit refresh, load receipts and compare them with the new File Review Fingerprints before atomic publication. A missing, mismatched, or unverifiable fingerprint is unread and therefore bold. Preparation only reads receipts and never deletes one. The next mark of a File replaces its stale receipt. A receipt-load failure must not block the Review—publish conservatively with Files unread and a visible warning.
+- [x] Preserve matching read state across quit/reopen, PullRequest switching, Session replacement, and LocalReview Ref refresh. Keep receipts isolated by full ReviewIdentity so equal paths or PullRequestIds in different Reviews never share progress.
+- [x] Add fingerprint fixtures and fake/SQLite round-trip tests, plus Presentation coverage for initial bold styling, successful and failed toggles, unchanged reload retention, selective invalidation when only one File changes, rename/removal/binary cases, storage failure fallback, and ReviewIdentity isolation.
 
 ## M23 — Comment thread and Markdown presentation fixes  ·  S  ·  needs M15
 - [x] Indent each Reply one level deeper than its parent, including when the parent is a Reply. Add Presentation coverage for nested Replies.
@@ -331,17 +333,21 @@ Research checked 2026-08-23: [OpenCode CLI auth](https://opencode.ai/docs/cli/#a
 [GitHub CLI logout](https://cli.github.com/manual/gh_auth_logout), and
 [Bitbucket Cloud authentication](https://developer.atlassian.com/cloud/bitbucket/rest/intro/#authentication).
 
-## M27 - UserGrammar sandbox research  ·  M  ·  needs M17
-Decide whether bbr can run a UserGrammar without giving its code bbr's memory and the user's
-permissions. M17 keeps trusted native UserGrammars in process. This milestone researches a safer
-replacement. It does not implement one before the evidence supports a design.
+## M27 - BuiltInGrammar expansion  ·  L  ·  needs M17
+Highlight common languages without a UserGrammar. Add Zig, C, C++, C#, PHP, Python, Rust, Odin, Swift,
+Kotlin, Java, Groovy, TOML, Dockerfile, Make, Ruby, HTML, XML, Markdown, and SQL as BuiltInGrammars
+with the same hermetic delivery as the M13 Grammars (ADR-0009).
 
-- [ ] Define the threat model. Include File content, Credentials, environment variables, config and data files, process memory, network access, denial of service, and native-library initialization.
-- [ ] Evaluate Wasm Grammars with the current tree-sitter runtime. Verify the Grammar build format, Highlighting and query compatibility, memory and execution limits, supported targets, runtime dependency cost, and migration from M17 bundles.
-- [ ] Evaluate a helper process with native Grammars. Compare crash isolation with real confinement on Linux, macOS, and Windows. Identify which filesystem, network, process, and memory restrictions each supported target can enforce.
-- [ ] Build only the minimum prototypes needed to test feasibility. Measure install validation, first-use load, steady-state Highlighting, memory use, and failure containment against the M17 native baseline.
-- [ ] Test hostile fixtures for filesystem and network access, infinite work, excessive memory, crashes, malformed Spans, and protocol corruption. Do not call an unconfined helper process a sandbox.
-- [ ] Record the decision in an ADR. Specify the bundle and trust migration, target support, fallback behavior, and removal policy for native UserGrammars. If neither option gives useful confinement at acceptable cost, retain M17's explicit native-code warning.
+- [x] Vendor each Grammar from the upstream repository that nvim-treesitter pins, at a pinned commit under `vendors/tree-sitter/<name>`. Record the repository, commit, and checksums in `manifest.zig.zon`. Commit generated `parser.c` sources; a Grammar that needs generation is generated once during vendoring, never during the build.
+- [x] Vendor the highlight and injection queries from nvim-treesitter at one pinned commit. Resolve `; inherits:` lines, and rewrite or remove Neovim-only predicates. A test fails on every unsupported predicate.
+- [x] Add language injection to `TreeSitterHighlighter` for BuiltInGrammars: Markdown inline content and fenced code, HTML `<script>` and `<style>`, and PHP with embedded HTML. Injected Spans must stay ordered and line-relative, and the `Highlighter` seam must not change.
+- [x] Check that every Grammar ABI is compatible with the vendored tree-sitter runtime.
+- [x] Add GrammarMatch rules for each new Grammar, including exact filenames such as `Dockerfile`, `Makefile`, and `Gemfile`. Confirm that an active UserGrammar still takes precedence.
+- [x] Map the new Captures to existing Theme Captures. Add no new Theme color unless a Capture has no reasonable existing match.
+- [x] Add a Capture fixture test for each Grammar, injection fixtures, and GrammarMatch tests.
+- [x] Record the binary size before and after. No Grammar is dropped for size.
+
+_Deferred:_ the UserGrammar sandbox research (threat model, Wasm runtime, confined helper process, ADR) is deferred without a milestone. M17's native-code warning stays.
 
 ## M28 - Full-Review File cache evaluation  ·  M/L  ·  needs M17/M21
 Decide whether large Reviews need a full-Review File cache in memory or on disk. M17 keeps a
@@ -399,6 +405,22 @@ M23 shows an image label, alternative text, and the authored destination.
 - [ ] Compare inline images with a separate image preview. Review sizing, aspect ratio, scrolling, Reply indentation, and ReviewCard disclosure with a human.
 - [ ] Evaluate acquisition latency, image decoding, memory limits, and cache lifetime. Record the selected behavior and evidence before planning implementation.
 
+## M33 - BuiltInGrammar libraries on demand  ·  L  ·  needs M27
+Make the bbr executable small again. M27 grew the ReleaseSafe executable from 13 MB to 57.5 MB,
+and the parser tables of the BuiltInGrammars cause almost all of that growth. Each BuiltInGrammar
+parser moves into a GrammarLibrary, a shared library that the build compresses and embeds in the
+executable. On first use, bbr unpacks it into a per-user store, checks it against a SHA-256 pinned
+in the executable, and loads it. bbr downloads nothing. The queries, GrammarMatch rules, and
+Injection rules stay in the executable. The [M33 SPEC](.scratch/m33-builtin-grammar-libraries/SPEC.md)
+holds the design, and the [M33 brief](.scratch/m33-builtin-grammar-libraries/brief.md) holds its history.
+
+- [x] Grill the brief, then write the SPEC and the ADR that replaces the compiled-in parser delivery of ADR-0009 and ADR-0017.
+- [x] Build each BuiltInGrammar parser as a GrammarLibrary, compress it, and embed it with its SHA-256 pin in the executable that the same build makes.
+- [x] Unpack, verify, store, and load a GrammarLibrary on first use, off the input and paint path. Show plain text until the Spans arrive, then highlight the admitted File again in place.
+- [x] Keep Injection for every BuiltInGrammar. An injected GrammarLibrary that is not ready leaves the host Spans and shows the injected region as plain text.
+- [x] Add `bbr grammar status`. The existing UserGrammar verbs stay as they are.
+- [x] Add hermetic tests for unpack, digest mismatch, the package folder, and concurrent first use. Measure the executable size, the first-use latency, and the steady-state Highlighting cost before and after.
+
 ### Closed historical deferrals
 
 The following notes remain in M0–M14 as implementation history but require no post-M14 work:
@@ -430,14 +452,15 @@ M0 ─ M1 ─ M2 ─┬─ M3 ─ M6 ─ M10    (authoring → submission)
               ├─ M15 ─ M23 ─ M32 (ReviewBody image rendering investigation)
               ├─ M4 ─ M15 ─ M24 ─ M25 (remote-first Browser and navigation)
               ├─ M19 ─ M26       (Credential login and logout)
-              ├─ M13 ─ M17 ─ M27 (UserGrammar sandbox research)
+              ├─ M13 ─ M17 ─ M27 (BuiltInGrammar expansion)
               ├─ M17 ─ M21 ─ M28 (full-Review File cache evaluation)
               ├─ M15 ─ M21 ─ M29 (Comment Overview)
-              └─ M15 ─ M30       (viewer scrollbars)
+              ├─ M15 ─ M30       (viewer scrollbars)
+              └─ M17 ─ M27 ─ M33 (BuiltInGrammar libraries on demand)
 ```
 
 **MVP line:** M0–M3 gives a usable read-only reviewer; M4 makes it ergonomic; M6+M10 make it
 write-capable (the headline). M5/M7/M8/M9/M11/M12/M13 are parallelizable polish once M2 lands; M14 is the
-largest standalone feature and depends only on read + authoring, not submission. M15–M32 gather
+largest standalone feature and depends only on read + authoring, not submission. M15–M33 gather
 all still-actionable follow-ups recorded by the completed milestones, design open questions,
 ADRs, domain docs, and the local issue tracker.

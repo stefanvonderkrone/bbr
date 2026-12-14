@@ -1,32 +1,30 @@
 #!/usr/bin/env python3
-"""Fail when a terminal painter other than src/tui/view_paint.zig writes a border corner, a junction, a thumb, or a Scroll Mark glyph."""
+"""Keep border corners, junctions, thumbs, and Scroll Marks in the shared View painter.
+
+One painter joins borders and draws scroll bars from the layout tree, so hit
+testing and paint use the same geometry instead of separate hand-written glyphs.
+"""
 
 from pathlib import Path
 import re
 import sys
 
 from source_lines import zig_files
+from source_lines import production
 
 PAINTERS = (Path("src/tui/render.zig"), Path("src/tui/app.zig"))
 GLYPHS = re.compile("[\u250c-\u254b\u2552-\u2570\u2503\u25c6\u2501]")
-TEST_START = re.compile(r"^test\b.*\{\s*$")
 FIX = (
     "Declare a border, a rule, or a Title on a View in src/tui/layouts.zig and paint it with view_paint.paint. "
     "To join a content row into a border, call view_paint.join. "
-    "To show a thumb, declare view.Scrollbar. To show a Scroll Mark, call view_paint.drawMarkColumn."
+    "To show a thumb, declare view.Scrollbar. To show a Scroll Mark, call view_paint.drawMarkColumn. "
+    "Shared geometry keeps paint and hit testing together."
 )
 
 
 def violations(root):
     for relative, lines in zig_files(root, PAINTERS, literals=True):
-        in_test = False
-        for number, line in enumerate(lines, 1):
-            if in_test:
-                in_test = line != "}"
-                continue
-            if TEST_START.match(line):
-                in_test = True
-                continue
+        for number, line in production(lines):
             match = GLYPHS.search(line)
             if match:
                 yield f"{relative}:{number}: writes the box glyph {match.group()}. {FIX}"

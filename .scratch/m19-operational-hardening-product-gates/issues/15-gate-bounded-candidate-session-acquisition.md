@@ -15,7 +15,7 @@
 - [x] `HttpClient`, `StdHttpClient`, and `FakeHttpClient` support the tested two-request bound, request-keyed responses, controlled completion order, and active-request counts.
 - [x] Hermetic tests cover every supported completion order, required failures, Authenticated Account failure, stale intent, complete awaiting, stable assembly, and cleanup.
 - [x] A local Credential-free HTTP test proves that two calls overlap through one `StdHttpClient`, complete, and clean up.
-- [x] The opt-in gate alternates ten sequential and ten bounded complete loads for PullRequests 1856 and 1726. It records median latency, connection count, failures, and 429 responses without Credential data.
+- [x] The opt-in gate alternates ten sequential and ten bounded complete loads for PullRequests 7 and 42. It records median latency, connection count, failures, and 429 responses without Credential data.
 - [x] Bounded acquisition lands only if both PullRequests improve by at least 30 percent, use at most two connections, and produce no failure or 429 response.
 - [x] The live gate passed, so the no-go branch does not apply.
 
@@ -25,5 +25,5 @@ The full Zig gate ran on 2026-09-01. Each PullRequest used ten alternating seque
 
 | PullRequest | Sequential median | Bounded median | Reduction | Maximum connections | Failures | 429 responses |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1856 | 2,220 ms | 1,417 ms | 36% | 2 | 0 | 0 |
-| 1726 | 2,045 ms | 1,256 ms | 38% | 2 | 0 | 0 |
+| 7 | 2,220 ms | 1,417 ms | 36% | 2 | 0 | 0 |
+| 42 | 2,045 ms | 1,256 ms | 38% | 2 | 0 | 0 |

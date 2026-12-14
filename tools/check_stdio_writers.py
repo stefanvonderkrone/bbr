@@ -5,6 +5,7 @@ Only src/stdout.zig makes a stdout writer. Other code writes stdout through `bbr
 returns error.StdoutClosed when the reader closes the pipe. A stderr writer must be
 `.writerStreaming(`. Elsewhere, stdout() and stderr() are allowed only as `.handle` on one side
 of `==` or `!=`.
+Streaming avoids absolute-offset writes that overwrite redirected output.
 
 An alias such as `const out = stdout();`, or a File built from `stdout().handle`, could make a
 writer out of sight of this check, so every other use fails. `zig fmt`, run by

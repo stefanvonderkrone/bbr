@@ -37,7 +37,7 @@ FUNCTION = re.compile(r"^\s*(?:pub\s+)?fn\s+(\w+)\s*\(")
 FIX = (
     "A rebuild uses sameSearchIndex or sameProjectedSearchIndex, which give null when the batch lost the occurrence. "
     "Use the nearest rule only for a move the user asked for or a list selection, "
-    "and add the function to NEAREST in tools/check_search_index.py with its reason."
+    "and add the function to NEAREST in tools/check_search_index.py with its reason. A rebuild must not move the cursor."
 )
 
 

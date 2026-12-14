@@ -7,6 +7,8 @@
 
 const std = @import("std");
 const vaxis = @import("vaxis");
+const terminal_text = @import("terminal_text.zig");
+const Canvas = terminal_text.Canvas;
 const bbr = @import("bbr");
 
 const render = @import("render.zig");
@@ -25,6 +27,9 @@ const presentation = @import("presentation.zig");
 const buffer_mod = @import("buffer.zig");
 const Session = session.Session;
 
+const grammar_libraries = @import("../highlight/grammar_libraries.zig");
+const BuiltInGrammar = @import("../highlight/grammar_match.zig").BuiltInGrammar;
+
 const PendingReviewStore = bbr.review.PendingReviewStore;
 const frame_arena_retained_limit = 4 * 1024 * 1024;
 
@@ -39,6 +44,7 @@ pub const RunCtx = struct {
     bitbucket: ?bbr.bitbucket.Client = null,
     repo: []const u8,
     store: PendingReviewStore,
+    file_reads: ?bbr.review.FileReadStore = null,
     theme: ThemeId,
     /// False for the demo, which must not change the reviewer's config.toml.
     persist_theme: bool = true,
@@ -53,6 +59,8 @@ pub const RunCtx = struct {
     external_edit_max_bytes: usize = 1024 * 1024,
     submission_locks: ?bbr.review.SubmissionLocks = null,
     online: bool = true,
+    /// The loader of an `embedded` build. Null in a `linked` build and in the demo.
+    grammar_libraries: ?*grammar_libraries.GrammarLibraries = null,
 };
 
 /// Terminal events plus the single typed completion channel used by every
@@ -63,6 +71,8 @@ const AppEvent = union(enum) {
     winsize: vaxis.Winsize,
     presentation_done: PresentationDone,
     picker_tick: PickerTickDone,
+    /// A wakeup with no payload: the GrammarMailbox holds an Outcome.
+    grammar_libraries,
 };
 
 const PickerTickDone = struct {
@@ -76,6 +86,68 @@ const PresentationDone = struct {
 };
 
 const Loop = vaxis.Loop(AppEvent);
+
+/// The readiness listener writes it, and the event loop drains it. The M33 SPEC section
+/// "Readiness event" defines it.
+const GrammarMailbox = struct {
+    loop: *Loop,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
+    /// The newest Outcome of each Grammar that the loop has not drained yet.
+    outcomes: std.EnumArray(BuiltInGrammar, ?grammar_libraries.Outcome) = .initFill(null),
+
+    fn listener(self: *GrammarMailbox) grammar_libraries.Listener {
+        return .{ .ctx = self, .call = receive };
+    }
+
+    /// Never blocks on the event queue. At teardown the loop no longer drains it, and
+    /// `setListener(null)` waits for this call. A lost wakeup is fine, because the loop drains
+    /// the mailbox after each event.
+    fn receive(ctx: *anyopaque, grammar: BuiltInGrammar, outcome: grammar_libraries.Outcome) void {
+        const self: *GrammarMailbox = @ptrCast(@alignCast(ctx));
+        self.mutex.lockUncancelable(self.io);
+        self.outcomes.set(grammar, outcome);
+        self.mutex.unlock(self.io);
+        _ = self.loop.tryPostEvent(.grammar_libraries) catch |err| switch (err) {
+            error.Canceled => self.io.recancel(),
+        };
+    }
+
+    fn take(self: *GrammarMailbox) ?presentation.GrammarLibraryEvent {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (std.enums.values(BuiltInGrammar)) |grammar| {
+            const slot = self.outcomes.getPtr(grammar);
+            const outcome = slot.* orelse continue;
+            slot.* = null;
+            return .{ .grammar = grammar, .outcome = outcome };
+        }
+        return null;
+    }
+
+    /// One Presentation input per Outcome. `state` has `dispatch(presentation.OwnedInput)`.
+    fn drain(self: *GrammarMailbox, state: anytype) !void {
+        while (self.take()) |event| try state.dispatch(.{ .grammar_library = event });
+    }
+};
+
+/// Installs the listener first and then reads the ready set, so a Grammar that became ready
+/// before the install still reaches Presentation.
+fn connectGrammarLibraries(libraries: *grammar_libraries.GrammarLibraries, mailbox: *GrammarMailbox, state: anytype) !void {
+    libraries.setListener(mailbox.listener());
+    const ready = libraries.readySet();
+    for (std.enums.values(BuiltInGrammar)) |grammar| {
+        if (ready.isSet(@intFromEnum(grammar))) try state.dispatch(.{ .grammar_library = .{ .grammar = grammar, .outcome = .ready } });
+    }
+}
+
+/// The next event. The mailbox drains on every event, so an Outcome whose wakeup a full queue
+/// lost arrives with the next event of any kind.
+fn nextEvent(loop: *Loop, mailbox: ?*GrammarMailbox, state: anytype) !AppEvent {
+    const event = try loop.nextEvent();
+    if (mailbox) |box| try box.drain(state);
+    return event;
+}
 
 const PresentationWork = struct {
     id: u64,
@@ -108,6 +180,7 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
     defer git_anchor_resolver.deinit();
     var state = presentation.Presentation.init(ctx.gpa, .{
         .reviews = ctx.store,
+        .file_reads = ctx.file_reads,
         .anchor_resolver = git_anchor_resolver.resolver(),
         .scope_resolver = git_anchor_resolver.scopeResolver(),
         .submission_locks = ctx.submission_locks,
@@ -124,8 +197,11 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
         .cell_metrics = vaxis_cell_metrics,
         .configured_theme = ctx.theme,
         .persist_theme = ctx.persist_theme,
+        .grammar_message_folders = if (ctx.grammar_libraries) |libraries| libraries.messageFolders() else null,
     }, .{
         .diagnostic_state = if (ctx.diagnostic.sink) |sink| sink.state() else .off,
+        // An `embedded` run learns each ready Grammar from `connectGrammarLibraries`.
+        .ready_grammars = if (ctx.grammar_libraries != null) .initEmpty() else .initFull(),
         .initial = if (initial) |loaded| .{
             .key = initial_key,
             .session = loaded,
@@ -172,11 +248,16 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
     var painted_revision: ?presentation.PaintRevision = null;
     var sent_geometry: ?presentation.FrameGeometry = null;
 
-    _ = try syncContentGeometry(&state, &frame_arena, vx.window(), &sent_geometry);
+    // Declared after `state` and `loop`, so the listener goes before them and before the mailbox.
+    var mailbox: GrammarMailbox = .{ .loop = &loop, .io = ctx.io };
+    defer if (ctx.grammar_libraries) |libraries| libraries.setListener(null);
+    if (ctx.grammar_libraries) |libraries| try connectGrammarLibraries(libraries, &mailbox, &state);
+
+    _ = try syncContentGeometry(&state, &frame_arena, Canvas.init(vx.window()), &sent_geometry);
     try drainPresentationCommands(&state, ctx, &loop, &futures, &next_work_id, &vx, &tty, &tty_active, &write_buf);
     try syncPickerTick(&state, ctx, &loop, &futures, &next_work_id, &picker_tick_work);
     while (true) {
-        const event = try loop.nextEvent();
+        const event = try nextEvent(&loop, if (ctx.grammar_libraries != null) &mailbox else null, &state);
         switch (event) {
             .key_press => |key| try state.dispatch(.{ .key = portableKey(key) }),
             .mouse => |mouse| if (portableMouse(mouse, ctx.io)) |input| try state.dispatch(.{ .mouse = input }),
@@ -195,6 +276,7 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
                     picker_tick_work = null;
                 try state.dispatch(.{ .picker_tick = done.scope });
             },
+            .grammar_libraries => {},
         }
 
         try drainPresentationCommands(&state, ctx, &loop, &futures, &next_work_id, &vx, &tty, &tty_active, &write_buf);
@@ -208,7 +290,7 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
             if (!std.meta.eql(actual, state.projection().diagnostic_state))
                 try state.dispatch(.{ .diagnostics_changed = .{ .state = actual } });
         }
-        if (try syncContentGeometry(&state, &frame_arena, vx.window(), &sent_geometry)) {
+        if (try syncContentGeometry(&state, &frame_arena, Canvas.init(vx.window()), &sent_geometry)) {
             // A taller DiffPane can expose Files outside the old Enrichment Range.
             if (state.projection().review != null) try state.dispatch(.ensure_focused_enrichment);
             try drainPresentationCommands(&state, ctx, &loop, &futures, &next_work_id, &vx, &tty, &tty_active, &write_buf);
@@ -221,7 +303,7 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
         const projection = state.projection();
         if (painted_revision) |revision| if (std.meta.eql(revision, projection.revision)) continue;
         const active_theme = theme.value(projection.theme);
-        const win = vx.window();
+        const win = Canvas.init(vx.window());
         const frame = frame_arena.allocator();
         const status_items = projectionStatusItems(frame, projection);
         const regions = windowRegions(win, statusRows(&status_items, win));
@@ -310,23 +392,23 @@ fn syncPickerTick(
 
 const vaxis_cell_metrics = render.terminal_cell_metrics;
 
-fn windowRegions(win: vaxis.Window, status_rows: u16) view.Rects(layouts.AppSlot) {
+fn windowRegions(win: Canvas, status_rows: u16) view.Rects(layouts.AppSlot) {
     return view.solve(layouts.AppSlot, layouts.app, status_rows, .{ .width = win.width, .height = win.height });
 }
 
-fn childRect(win: vaxis.Window, rect: view.Rect) vaxis.Window {
+fn childRect(win: Canvas, rect: view.Rect) Canvas {
     return win.child(.{ .x_off = rect.x, .y_off = rect.y, .width = rect.width, .height = rect.height });
 }
 
 /// Presentation lays out the content region. It keeps at least one row.
-fn contentGeometry(win: vaxis.Window, status_rows: u16) presentation.FrameGeometry {
+fn contentGeometry(win: Canvas, status_rows: u16) presentation.FrameGeometry {
     const content = windowRegions(win, status_rows).get(.content).content;
     return .{ .cols = content.width, .rows = @max(content.height, 1) };
 }
 
 /// The rows the status needs at the window width, leaving the content at
 /// least one row.
-fn statusRows(items: *const StatusItems, win: vaxis.Window) u16 {
+fn statusRows(items: *const StatusItems, win: Canvas) u16 {
     return @min(layouts.statusHeight(items.params(), win.width), win.height -| 1);
 }
 
@@ -339,7 +421,7 @@ fn statusRows(items: *const StatusItems, win: vaxis.Window) u16 {
 fn syncContentGeometry(
     state: *presentation.Presentation,
     frame_arena: *std.heap.ArenaAllocator,
-    win: vaxis.Window,
+    win: Canvas,
     sent: *?presentation.FrameGeometry,
 ) !bool {
     defer _ = frame_arena.reset(.{ .retain_with_limit = frame_arena_retained_limit });
@@ -472,6 +554,8 @@ fn presentationStatus(
             error.OutOfMemory => "Submission owned by another bbr instance",
         },
     };
+    // A Submission of the visible review shows `submitting…` through a null status.
+    if (projection.submission == null) if (projection.grammar_failure_message) |message| return message;
     if (projection.replacement_error) |err| return @tagName(err);
     return null;
 }
@@ -510,14 +594,14 @@ fn formatBufferSearchStatus(frame: std.mem.Allocator, width: u16, action_error: 
     const verbose_suffix = std.fmt.allocPrint(frame, "{s}{s}", .{ count, message }) catch |err| switch (err) {
         error.OutOfMemory => count,
     };
-    const suffix = if (vaxis.gwidth.gwidth(verbose_suffix, .unicode) + 2 <= width)
+    const suffix = if (terminal_text.width(verbose_suffix) + 2 <= width)
         verbose_suffix
     else
         count;
-    const fixed_width = vaxis.gwidth.gwidth(suffix, .unicode) + 2;
+    const fixed_width = terminal_text.width(suffix) + 2;
     const available = @as(usize, width) -| fixed_width;
     var query_start: usize = 0;
-    while (query_start < search_projection.query.len and vaxis.gwidth.gwidth(search_projection.query[query_start..], .unicode) > available) {
+    while (query_start < search_projection.query.len and terminal_text.width(search_projection.query[query_start..]) > available) {
         const length = std.unicode.utf8ByteSequenceLength(search_projection.query[query_start]) catch |err| switch (err) {
             error.Utf8InvalidStartByte => 1,
         };
@@ -625,6 +709,9 @@ fn actionErrorText(err: presentation.ActionError) []const u8 {
         .buffer_search_no_matches => "No matches",
         .buffer_search_hit_bottom => "Search hit BOTTOM, continuing at TOP",
         .buffer_search_hit_top => "Search hit TOP, continuing at BOTTOM",
+        .file_read_save_failed => "File read state not saved",
+        .file_read_load_failed => "File read state unavailable, all Files show unread",
+        .file_read_unverifiable => "File cannot be verified, so it stays unread",
         else => @tagName(err),
     };
 }
@@ -757,6 +844,13 @@ pub fn run(ctx: RunCtx, initial: ?*Session, initial_key: presentation.OwnedRevie
     return runPresentation(ctx, initial, initial_key);
 }
 
+/// Each sentence has its own row, so a narrow terminal still shows the key to press.
+fn drawSmokePassed(win: Canvas) void {
+    win.clear();
+    _ = win.printSegment(.{ .text = "External Edit PTY smoke passed." }, .{});
+    _ = win.printSegment(.{ .text = "Press q to verify recreated input." }, .{ .row_offset = 1 });
+}
+
 /// Opt-in interactive PTY check for the terminal behavior deterministic fakes
 /// cannot establish. The controlled editor validates inherited streams,
 /// canonical input, echo, and exact bytes while the handoff exercises the same
@@ -800,9 +894,7 @@ pub fn externalEditSmoke(io: std.Io, gpa: std.mem.Allocator, environment: *const
     if (completed.outcome != .changed or !std.mem.eql(u8, completed.outcome.changed, "bbr-pty-after"))
         return error.ExternalEditPtySmokeFailed;
 
-    const win = vx.window();
-    win.clear();
-    _ = win.printSegment(.{ .text = "External Edit PTY smoke passed. Press q to verify recreated input.", .style = .{} }, .{ .wrap = .word });
+    drawSmokePassed(Canvas.init(vx.window()));
     try vx.render(tty.writer());
     while (true) switch (try loop.nextEvent()) {
         .key_press => |key| if (key.matches('q', .{})) break,
@@ -1034,14 +1126,19 @@ fn enrichFileInput(
     highlighter: bbr.highlight.Highlighter,
     command: presentation.EnrichFile,
 ) error{Canceled}!presentation.OwnedInput {
+    if (command.rehighlight != null) {
+        var rehighlight = command;
+        return presentation.executeRehighlight(std.heap.page_allocator, &rehighlight, highlighter, sink_context.handle());
+    }
     var request = command.request();
     request.diagnostic = sink_context.handle();
+    const request_highlighter = highlighter.withRequestKind(if (command.speculative or command.search_acquisition) .passive else .open);
     const enriched = switch (command.source) {
-        .remote => file_enrichment.enrichConcurrent(io, std.heap.page_allocator, sink_context.bitbucket(client.?), highlighter, request),
+        .remote => file_enrichment.enrichConcurrent(io, std.heap.page_allocator, sink_context.bitbucket(client.?), request_highlighter, request),
         .local => blk: {
             var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, io);
             var source: file_enrichment.GitBlobSource = .{ .client = git.gitClient() };
-            break :blk file_enrichment.enrichFrom(std.heap.page_allocator, source.source(), highlighter, request);
+            break :blk file_enrichment.enrichFrom(std.heap.page_allocator, source.source(), request_highlighter, request);
         },
     };
     var evidence: ?bbr.diagnostic.Failure = null;
@@ -1225,8 +1322,7 @@ fn drainPresentationCommands(
             const diagnostic = presentation_runtime.commandHandle(command, ctx.diagnostic, null);
             const input = presentation_adapter.copyToClipboard(vx.*, tty.writer(), command.copy_clipboard);
             command = undefined;
-            presentation_runtime.recordFailures(diagnostic, input);
-            try state.dispatch(input);
+            try state.dispatch(presentation_runtime.recordFailures(diagnostic, input));
             continue;
         }
         // config.toml is at most 64 KiB, so the write runs on the terminal
@@ -1260,7 +1356,7 @@ fn drainPresentationCommands(
                 return err;
             };
             command = undefined;
-            presentation_runtime.recordFailures(diagnostic, .{ .external_edit_completed = completed });
+            _ = presentation_runtime.recordFailures(diagnostic, .{ .external_edit_completed = completed });
             const restoration_failed = completed.outcome == .restoration_failed;
             const retained_path = if (restoration_failed) completed.outcome.restoration_failed else null;
             if (retained_path) |path| {
@@ -1529,7 +1625,7 @@ fn loadingStatusItems(active_theme: theme.Theme, status_msg: ?[]const u8, diagno
 /// The status in its own window: each item in its rect from
 /// `layouts.statusRects`, and a separator in the gap between two items on
 /// one row.
-fn drawStatus(win: vaxis.Window, items: *const StatusItems) void {
+fn drawStatus(win: Canvas, items: *const StatusItems) void {
     if (win.height == 0) return;
     win.fill(.{ .char = .{ .grapheme = " ", .width = 1 }, .style = items.theme.statusStyle(.bar) });
     const rects = layouts.statusRects(items.params(), .{ .width = win.width, .height = win.height });
@@ -1541,9 +1637,9 @@ fn drawStatus(win: vaxis.Window, items: *const StatusItems) void {
         if (segments.len == 0 or rect.isEmpty()) continue;
         if (previous) |before| if (before.y == rect.y) {
             const x = before.x + before.width;
-            _ = childRect(win, .{ .x = x, .y = rect.y, .width = rect.x -| x, .height = 1 }).print(&separator, .{ .wrap = .none });
+            _ = childRect(win, .{ .x = x, .y = rect.y, .width = rect.x -| x, .height = 1 }).print(&separator, .{});
         };
-        _ = childRect(win, rect).print(segments, .{ .wrap = .none });
+        _ = childRect(win, rect).print(segments, .{});
         previous = rect;
     }
 }
@@ -1602,7 +1698,7 @@ const StatusLine = struct {
 };
 
 fn cellWidth(text: []const u8) u16 {
-    return @intCast(@min(vaxis.gwidth.gwidth(text, .unicode), std.math.maxInt(u16)));
+    return @intCast(@min(terminal_text.width(text), std.math.maxInt(u16)));
 }
 
 fn reviewerVerdictLabel(verdict: ?bbr.bitbucket.ReviewerVerdict) []const u8 {
@@ -1617,6 +1713,7 @@ fn reviewerVerdictLabel(verdict: ?bbr.bitbucket.ReviewerVerdict) []const u8 {
 test {
     _ = @import("cell_metrics.zig");
     _ = @import("terminal_cell_metrics.zig");
+    _ = @import("terminal_text.zig");
     _ = @import("buffer.zig");
     _ = @import("frame.zig");
     _ = @import("key_lists.zig");
@@ -1680,6 +1777,10 @@ test "pinned vaxis fixtures preserve Shift Arrow selection input" {
     }
 }
 
+test "M22 read the receipt load failure status names the unread fallback" {
+    try std.testing.expectEqualStrings("File read state unavailable, all Files show unread", actionErrorText(.file_read_load_failed));
+}
+
 var test_store_diagnostic: bbr.diagnostics.Handle = .{};
 
 fn failTestLoad(_: *anyopaque, _: std.mem.Allocator, _: bbr.review.RemoteReviewIdentity) anyerror![]bbr.review.Draft {
@@ -1724,6 +1825,56 @@ fn testBoundedText(comptime T: type, value: []const u8) T {
     var text: T = .{ .len = value.len };
     @memcpy(text.bytes[0..value.len], value);
     return text;
+}
+
+test "M33 File Enrichment passes open only for the opened File" {
+    const testing = std.testing;
+    const Adapter = struct {
+        expected: bbr.highlight.RequestKind,
+        calls: std.atomic.Value(usize) = .init(0),
+        wrong: std.atomic.Value(bool) = .init(false),
+
+        const vtable: bbr.highlight.Highlighter.VTable = .{ .highlight = highlight };
+
+        fn highlight(ptr: *anyopaque, _: std.mem.Allocator, _: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, kind: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            _ = self.calls.fetchAdd(1, .monotonic);
+            if (kind != self.expected) self.wrong.store(true, .monotonic);
+            return .{ .spans = &.{} };
+        }
+    };
+    const cases = [_]struct { speculative: bool, search: bool, expected: bbr.highlight.RequestKind }{
+        .{ .speculative = false, .search = false, .expected = .open },
+        .{ .speculative = true, .search = false, .expected = .passive },
+        .{ .speculative = false, .search = true, .expected = .passive },
+        .{ .speculative = true, .search = true, .expected = .passive },
+    };
+    for (cases) |case| {
+        var adapter: Adapter = .{ .expected = case.expected };
+        const highlighter: bbr.highlight.Highlighter = .{ .ptr = &adapter, .vtable = &Adapter.vtable };
+        var fake: bbr.http.FakeHttpClient = .{ .body = "const answer = 1;\n" };
+        const client = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws" });
+        var sink_context: PresentationSinkContext = .{ .loop = undefined, .work_id = 9, .diagnostic = .{} };
+        const Command = presentation.EnrichFile;
+        var input = try enrichFileInput(&sink_context, testing.io, client, highlighter, .{
+            .work_id = 9,
+            .session_epoch = 1,
+            .file_index = 0,
+            .speculative = case.speculative,
+            .search_acquisition = case.search,
+            .source = .{ .remote = testBoundedText(@FieldType(@FieldType(Command, "source"), "remote"), "repo") },
+            .source_commit = testBoundedText(@FieldType(Command, "source_commit"), "source"),
+            .destination_commit = testBoundedText(@FieldType(Command, "destination_commit"), "destination"),
+            .old_path = testBoundedText(@FieldType(Command, "old_path"), "file.js"),
+            .new_path = testBoundedText(@FieldType(Command, "new_path"), "file.js"),
+            .status = .modified,
+            .max_file_bytes = 4096,
+        });
+        defer input.deinit();
+        try testing.expect(input.file_enrichment_completed.outcome == .completed);
+        try testing.expectEqual(@as(usize, 2), adapter.calls.load(.monotonic));
+        try testing.expect(!adapter.wrong.load(.monotonic));
+    }
 }
 
 test "diagnostics a canceled File Enrichment worker keeps its retirement completion and rearms cancellation" {
@@ -1800,7 +1951,7 @@ test "diagnostics a transport OutOfMemory on one File side keeps its phase in th
     });
     defer input.deinit();
     try std.testing.expect(input.file_enrichment_completed.outcome == .failed);
-    presentation_runtime.recordFailures(sink_context.handle(), input);
+    _ = presentation_runtime.recordFailures(sink_context.handle(), input);
     _ = sink.setEnabled(false);
     var dir = try tmp.dir.openDir(std.testing.io, "bbr/diagnostics", .{ .iterate = true });
     defer dir.close(std.testing.io);
@@ -2038,21 +2189,21 @@ fn testStatusItems(arena: std.mem.Allocator, active_theme: theme.Theme, case: Te
 }
 
 /// The status drawn in a window `cols` wide and as tall as the status needs.
-fn testDrawStatusAt(arena: std.mem.Allocator, active_theme: theme.Theme, case: TestStatus, cols: u16) !vaxis.Window {
+fn testDrawStatusAt(arena: std.mem.Allocator, active_theme: theme.Theme, case: TestStatus, cols: u16) !Canvas {
     const items = testStatusItems(arena, active_theme, case);
     const screen = try arena.create(vaxis.Screen);
     screen.* = try vaxis.Screen.init(arena, .{ .rows = layouts.statusHeight(items.params(), cols), .cols = cols, .x_pixel = 0, .y_pixel = 0 });
-    const win: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = screen };
+    const win = Canvas.init(.{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = screen });
     drawStatus(win, &items);
     return win;
 }
 
-fn testDrawStatus(arena: std.mem.Allocator, active_theme: theme.Theme, case: TestStatus) !vaxis.Window {
+fn testDrawStatus(arena: std.mem.Allocator, active_theme: theme.Theme, case: TestStatus) !Canvas {
     return testDrawStatusAt(arena, active_theme, case, 200);
 }
 
 /// The text of each status row without its side padding.
-fn testStatusRows(arena: std.mem.Allocator, win: vaxis.Window) ![]const []const u8 {
+fn testStatusRows(arena: std.mem.Allocator, win: Canvas) ![]const []const u8 {
     const rows = try arena.alloc([]const u8, win.height);
     for (rows, 0..) |*row, index| {
         var text: std.ArrayList(u8) = .empty;
@@ -2121,7 +2272,7 @@ test "content geometry leaves the rows the status needs" {
     const items = testStatusItems(arena.allocator(), theme.dark, .{});
     for ([_][2]u16{ .{ 200, 40 }, .{ 50, 40 }, .{ 20, 3 }, .{ 4, 1 }, .{ 4, 0 } }) |size| {
         var screen = try vaxis.Screen.init(arena.allocator(), .{ .cols = size[0], .rows = size[1], .x_pixel = 0, .y_pixel = 0 });
-        const win: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = &screen };
+        const win = Canvas.init(.{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = &screen });
         const status_rows = statusRows(&items, win);
         const geometry = contentGeometry(win, status_rows);
         try std.testing.expect(geometry.rows >= 1);
@@ -2135,7 +2286,7 @@ test "content geometry leaves the rows the status needs" {
 }
 
 /// The first cell where a row's cells spell `needle`.
-fn testStatusCell(win: vaxis.Window, needle: []const u8) !struct { col: u16, row: u16 } {
+fn testStatusCell(win: Canvas, needle: []const u8) !struct { col: u16, row: u16 } {
     for (0..win.height) |row| for (0..win.width) |start| {
         var offset: usize = 0;
         var col: u16 = @intCast(start);
@@ -2149,7 +2300,7 @@ fn testStatusCell(win: vaxis.Window, needle: []const u8) !struct { col: u16, row
     return error.TestUnexpectedResult;
 }
 
-fn testStatusStyle(win: vaxis.Window, needle: []const u8, skip: u16) !vaxis.Style {
+fn testStatusStyle(win: Canvas, needle: []const u8, skip: u16) !vaxis.Style {
     const cell = try testStatusCell(win, needle);
     return win.readCell(cell.col + skip, cell.row).?.style;
 }
@@ -2226,7 +2377,7 @@ test "M21 narrow Buffer Search status keeps the Query end before the count" {
     try std.testing.expect(std.mem.startsWith(u8, status, "/"));
     try std.testing.expect(std.mem.indexOf(u8, status, "hij") != null);
     try std.testing.expect(std.mem.endsWith(u8, status, " 2/3"));
-    try std.testing.expect(vaxis.gwidth.gwidth(status, .unicode) <= 12);
+    try std.testing.expect(terminal_text.width(status) <= 12);
 
     const inactive = formatBufferSearchStatus(arena.allocator(), 12, null, .{
         .query = "abc",
@@ -2300,7 +2451,7 @@ test "M30 scrollbar a status height change keeps each track as tall as its viewp
     for (20..121) |cols| {
         var screen = try vaxis.Screen.init(std.testing.allocator, .{ .cols = @intCast(cols), .rows = 20, .x_pixel = 0, .y_pixel = 0 });
         defer screen.deinit(std.testing.allocator);
-        const win: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = &screen };
+        const win = Canvas.init(.{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = &screen });
         var sent: ?presentation.FrameGeometry = null;
         _ = try syncContentGeometry(&state, &frame_arena, win, &sent);
         try completeViewBuild(&state);
@@ -2501,4 +2652,127 @@ test "a stalled Session load times out and its load is canceled" {
 test "a Session load that finishes before its timeout returns the Session" {
     const loaded = try loadSessionWithin(std.testing.io, std.Io.Duration.fromSeconds(60), testQuickLoad, .{});
     loaded.destroy();
+}
+
+test "the External Edit smoke message shows the quit key in a narrow terminal" {
+    var screen = try vaxis.Screen.init(std.testing.allocator, .{ .rows = 2, .cols = 36, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(std.testing.allocator);
+    drawSmokePassed(Canvas.init(.{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = &screen }));
+    var row: [36]u8 = undefined;
+    for (&row, 0..) |*byte, col| byte.* = screen.readCell(@intCast(col), 1).?.char.grapheme[0];
+    try std.testing.expectStringStartsWith(&row, "Press q to verify recreated input.");
+}
+
+/// Records the GrammarLibrary inputs that the mailbox dispatches.
+const TestGrammarInputs = struct {
+    events: std.ArrayList(presentation.GrammarLibraryEvent) = .empty,
+
+    fn dispatch(self: *TestGrammarInputs, input: presentation.OwnedInput) !void {
+        try self.events.append(std.testing.allocator, input.grammar_library);
+    }
+
+    fn deinit(self: *TestGrammarInputs) void {
+        self.events.deinit(std.testing.allocator);
+    }
+};
+
+test "M33 rehighlight a GrammarLibrary failure message never hides the shutdown or the Submission status" {
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{});
+    defer state.deinit();
+    var frame = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer frame.deinit();
+    const key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 42);
+    const other = try presentation.OwnedReviewIdentity.init("workspace", "repo", 7);
+    var projection = state.projection();
+    projection.grammar_failure_message = "cpp highlighting unavailable";
+    try std.testing.expectEqualStrings("cpp highlighting unavailable", presentationStatus(frame.allocator(), projection, key).?);
+
+    projection.submission = .{ .operation_id = 1, .key = key, .current_temp_id = null, .persistence_paused = false, .completed = 1, .total = 3 };
+    try std.testing.expectEqualStrings("submitting repo#42 · 1/3", presentationStatus(frame.allocator(), projection, other).?);
+    try std.testing.expect(presentationStatus(frame.allocator(), projection, key) == null);
+    projection.shutting_down = true;
+    try std.testing.expectEqualStrings("finishing Submission for repo#42", presentationStatus(frame.allocator(), projection, key).?);
+    projection.submission = null;
+    try std.testing.expectEqualStrings("shutting down…", presentationStatus(frame.allocator(), projection, key).?);
+    projection.shutting_down = false;
+    projection.recovery = .{ .operation_id = 1, .key = key, .source_commit = std.mem.zeroes(@FieldType(presentation.RecoveryNotice, "source_commit")), .current_temp_id = null, .ownership = .recoverable };
+    try std.testing.expectEqualStrings("interrupted Submission for repo#42 · Y resume", presentationStatus(frame.allocator(), projection, key).?);
+}
+
+/// `nextEvent` for tests. An event that never arrives fails the test after 10 s instead of
+/// hanging it.
+fn testNextEvent(loop: *Loop, mailbox: *GrammarMailbox, state: anytype) !AppEvent {
+    const deadline = std.Io.Clock.awake.now(std.testing.io).addDuration(.fromSeconds(10));
+    while (try loop.queue.isEmpty()) {
+        if (std.Io.Clock.awake.now(std.testing.io).nanoseconds > deadline.nanoseconds) return error.NoEventWithin10s;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    return nextEvent(loop, mailbox, state);
+}
+
+test "M33 rehighlight a full event queue does not block the listener, and the next event of any kind delivers its Outcome" {
+    var loop: Loop = .init(std.testing.io, undefined, undefined);
+    var mailbox: GrammarMailbox = .{ .loop = &loop, .io = std.testing.io };
+    var capacity: usize = 0;
+    while (try loop.tryPostEvent(.{ .picker_tick = .{ .future_id = 1, .scope = 1 } })) capacity += 1;
+    const listener = mailbox.listener();
+    listener.call(listener.ctx, .cpp, .{ .failed = .{ .store = .store_noexec } });
+
+    var inputs: TestGrammarInputs = .{};
+    defer inputs.deinit();
+    const event = try testNextEvent(&loop, &mailbox, &inputs);
+    try std.testing.expect(event == .picker_tick);
+    try std.testing.expectEqual(@as(usize, 1), inputs.events.items.len);
+    try std.testing.expectEqual(BuiltInGrammar.cpp, inputs.events.items[0].grammar);
+    try std.testing.expect(inputs.events.items[0].outcome.failed.eql(.{ .store = .store_noexec }));
+    for (1..capacity) |_| _ = try testNextEvent(&loop, &mailbox, &inputs);
+    try std.testing.expectEqual(@as(usize, 1), inputs.events.items.len);
+}
+
+test "M33 rehighlight the listener wakes the loop, and a ready Outcome after a failed one wins" {
+    var loop: Loop = .init(std.testing.io, undefined, undefined);
+    var mailbox: GrammarMailbox = .{ .loop = &loop, .io = std.testing.io };
+    const listener = mailbox.listener();
+    listener.call(listener.ctx, .sql, .{ .failed = .{ .store = .store_io } });
+    listener.call(listener.ctx, .sql, .ready);
+
+    var inputs: TestGrammarInputs = .{};
+    defer inputs.deinit();
+    try std.testing.expect(try testNextEvent(&loop, &mailbox, &inputs) == .grammar_libraries);
+    try std.testing.expectEqual(@as(usize, 1), inputs.events.items.len);
+    try std.testing.expectEqual(BuiltInGrammar.sql, inputs.events.items[0].grammar);
+    try std.testing.expect(inputs.events.items[0].outcome == .ready);
+}
+
+test "M33 rehighlight a Grammar ready before the listener install reaches Presentation, and a later Outcome reaches the mailbox" {
+    var table: grammar_libraries.Table = .initFill(.{ .name = "", .file_name = "unused", .size = 0, .sha256 = @splat(0), .compressed = "" });
+    var libraries = try grammar_libraries.GrammarLibraries.init(std.testing.allocator, std.testing.io, &table, grammar_libraries.native(), .{
+        .package = null,
+        .store = null,
+        .temp_root = "/missing-temp-root",
+        .target_name = "test-target",
+        .build_id = grammar_libraries.buildId(&table),
+    }, .{});
+    defer libraries.deinit();
+    // As a finished load leaves it.
+    libraries.loader.slots.getPtr(.cpp).ready.store(@ptrFromInt(0x1000), .release);
+
+    var loop: Loop = .init(std.testing.io, undefined, undefined);
+    var mailbox: GrammarMailbox = .{ .loop = &loop, .io = std.testing.io };
+    var inputs: TestGrammarInputs = .{};
+    defer inputs.deinit();
+    defer libraries.setListener(null);
+    try connectGrammarLibraries(&libraries, &mailbox, &inputs);
+    try std.testing.expectEqual(@as(usize, 1), inputs.events.items.len);
+    try std.testing.expectEqual(BuiltInGrammar.cpp, inputs.events.items[0].grammar);
+    try std.testing.expect(inputs.events.items[0].outcome == .ready);
+
+    // A request of kind `open` with no store, no package folder, and an unusable temp root fails.
+    try std.testing.expect(try libraries.waitBounded(.sql) == .failed);
+    try std.testing.expect(try testNextEvent(&loop, &mailbox, &inputs) == .grammar_libraries);
+    try std.testing.expectEqual(@as(usize, 2), inputs.events.items.len);
+    try std.testing.expectEqual(BuiltInGrammar.sql, inputs.events.items[1].grammar);
+    try std.testing.expect(inputs.events.items[1].outcome == .failed);
 }

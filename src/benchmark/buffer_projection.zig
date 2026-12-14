@@ -1,6 +1,7 @@
 const std = @import("std");
 const bbr = @import("bbr");
-const buffer_mod = @import("benchmark_tui").buffer;
+const tui = @import("benchmark_tui");
+const buffer_mod = tui.buffer;
 
 pub const name = "buffer_projection_300_files_50000_lines";
 
@@ -9,7 +10,7 @@ pub const Context = struct {
 };
 
 pub fn run(allocator: std.mem.Allocator, scratch_allocator: std.mem.Allocator, context: *const Context) !buffer_mod.Buffer {
-    return buffer_mod.buildWithComments(allocator, context.diff, .unified, &.{}, .{ .scratch_allocator = scratch_allocator });
+    return buffer_mod.buildWithComments(allocator, context.diff, .unified, &.{}, .{ .scratch_allocator = scratch_allocator, .cell_metrics = tui.terminal_cell_metrics });
 }
 
 pub fn checksum(buffer: buffer_mod.Buffer) u64 {

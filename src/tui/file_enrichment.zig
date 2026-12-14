@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const bbr = @import("bbr");
+const terminal_text = @import("terminal_text.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -141,8 +142,13 @@ pub const Projection = struct {
 const OwnedSide = struct {
     references: std.atomic.Value(usize) = .init(1),
     arena: std.heap.ArenaAllocator,
+    /// The authored bytes that the highlighter read. ADR-0019 keeps only the visible text in
+    /// `blob`, and the arena holds both, so a re-highlight reads them with no fetch.
+    authored: []const u8,
     blob: []const u8,
     highlighting: HighlightingView,
+    /// The BuiltInGrammars whose GrammarLibrary was not ready for this Highlighting.
+    awaiting: bbr.highlight.GrammarSet,
     retained_bytes: usize,
 
     fn destroy(self: *OwnedSide) void {
@@ -207,10 +213,13 @@ const SideResult = union(enum) {
 pub const Result = struct {
     old: SideResult,
     new: SideResult,
+    /// Set for the result of a re-highlight. Null for a File Enrichment.
+    rehighlight: ?ReplacedSides = null,
 
     pub fn deinit(self: *Result) void {
         self.old.deinit();
         self.new.deinit();
+        if (self.rehighlight) |*replaced| replaced.release();
     }
 
     pub fn view(self: *const Result) FileView {
@@ -229,6 +238,59 @@ pub const Result = struct {
         }).retain();
     }
 };
+
+/// The stored content sides that a re-highlight replaces, each with a reference. A null side
+/// keeps its stored side. Admission checks that each side is still the stored side.
+pub const ReplacedSides = struct {
+    old: ?*OwnedSide = null,
+    new: ?*OwnedSide = null,
+
+    fn release(self: *ReplacedSides) void {
+        if (self.old) |side| side.destroy();
+        if (self.new) |side| side.destroy();
+        self.* = .{};
+    }
+};
+
+/// What a re-highlight reads: the stored sides of one File. Each content side holds a reference,
+/// so the request reads its authored bytes after an eviction too.
+pub const RehighlightSource = struct {
+    old: SideResult,
+    new: SideResult,
+
+    pub fn release(self: *RehighlightSource) void {
+        self.old.deinit();
+        self.new.deinit();
+    }
+};
+
+/// Highlights again each content side of `source` that awaited a GrammarLibrary. It reads the
+/// retained authored bytes and never fetches. The result takes the references of `source`.
+pub fn rehighlight(backing: Allocator, highlighter: bbr.highlight.Highlighter, source: *RehighlightSource, old_path: []const u8, new_path: []const u8, diagnostic: bbr.diagnostics.Handle) error{OutOfMemory}!Result {
+    var result: Result = .{ .old = .absent, .new = .absent, .rehighlight = .{} };
+    errdefer result.deinit();
+    inline for (.{ "old", "new" }, .{ old_path, new_path }) |name, path| {
+        const side = &@field(source, name);
+        if (side.* == .owned and side.owned.awaiting.count() != 0) {
+            const fresh = try highlightAuthored(backing, highlighter, side.owned.authored, path, sideDiagnostic(diagnostic, @field(Side, name)));
+            @field(result.rehighlight.?, name) = side.owned;
+            @field(result, name) = .{ .owned = fresh };
+        } else @field(result, name) = side.*;
+        side.* = .transferred;
+    }
+    return result;
+}
+
+fn highlightAuthored(backing: Allocator, highlighter: bbr.highlight.Highlighter, authored: []const u8, path: []const u8, diagnostic: bbr.diagnostics.Handle) error{OutOfMemory}!*OwnedSide {
+    const side = try backing.create(OwnedSide);
+    errdefer backing.destroy(side);
+    side.references = .init(1);
+    side.arena = std.heap.ArenaAllocator.init(backing);
+    errdefer side.arena.deinit();
+    side.authored = try side.arena.allocator().dupe(u8, authored);
+    try highlightSide(backing, side, highlighter, 0, path, diagnostic);
+    return side;
+}
 
 fn resultSideView(side: SideResult) SideView {
     return switch (side) {
@@ -392,25 +454,83 @@ fn enrichSide(backing: Allocator, source: BlobSource, highlighter: bbr.highlight
         side.destroy();
         return .{ .unavailable = .{ .unavailable = .{ .reason = .invalid_utf8, .byte_size = byte_size } } };
     }
-    if (max_file_bytes != 0 and side.blob.len > max_file_bytes) {
+    side.authored = side.blob;
+    try highlightSide(backing, side, highlighter, max_file_bytes, path, diagnostic);
+    return .{ .owned = side };
+}
+
+/// Highlights `side.authored` and keeps its visible text in `side.blob`.
+fn highlightSide(backing: Allocator, side: *OwnedSide, highlighter: bbr.highlight.Highlighter, max_file_bytes: usize, path: []const u8, diagnostic: bbr.diagnostics.Handle) error{OutOfMemory}!void {
+    const allocator = side.arena.allocator();
+    side.awaiting = .initEmpty();
+    if (max_file_bytes != 0 and side.authored.len > max_file_bytes) {
+        side.blob = (try sanitizeBlob(allocator, side.authored, &.{})).blob;
         side.highlighting = .skipped_too_large;
         side.retained_bytes = retainedBytes(side);
-        return .{ .owned = side };
+        return;
     }
     var scratch = std.heap.ArenaAllocator.init(backing);
     defer scratch.deinit();
-    const highlights = highlighter.withDiagnostics(diagnostic.forContext(.highlighting, diagnostic.context)).highlightWithScratch(allocator, scratch.allocator(), path, side.blob) catch |err| switch (err) {
+    const highlights = highlighter.withDiagnostics(diagnostic.forContext(.highlighting, diagnostic.context)).highlightWithScratch(allocator, scratch.allocator(), path, side.authored) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             _ = diagnostic.forContext(.highlighting, diagnostic.context).failure(.execute, .{ .zig = err }, @src());
+            side.blob = (try sanitizeBlob(allocator, side.authored, &.{})).blob;
             side.highlighting = .{ .failed = err };
             side.retained_bytes = retainedBytes(side);
-            return .{ .owned = side };
+            return;
         },
     };
-    side.highlighting = .{ .ready = highlights };
+    const visible = try sanitizeBlob(allocator, side.authored, @constCast(highlights.spans));
+    side.blob = visible.blob;
+    side.highlighting = .{ .ready = .{ .spans = visible.spans } };
+    side.awaiting = highlights.awaiting;
     side.retained_bytes = retainedBytes(side);
-    return .{ .owned = side };
+}
+
+const VisibleBlob = struct { blob: []const u8, spans: []const bbr.highlight.Span };
+
+/// File content enters the TUI here. The highlighter reads the authored
+/// bytes. Each line then keeps only its visible text, and each span moves to
+/// the visible columns of its line. A line is filtered alone, so a Hidden Run
+/// never joins two lines, and the visible line equals the visible diff Line.
+/// `spans` must be sorted by line. Content with nothing to filter stays as is.
+pub fn sanitizeBlob(allocator: Allocator, blob: []const u8, spans: []bbr.highlight.Span) Allocator.Error!VisibleBlob {
+    var out: ?std.ArrayList(u8) = null;
+    var kept: usize = 0;
+    var next_span: usize = 0;
+    var start: usize = 0;
+    var number: u32 = 1;
+    while (true) : (number += 1) {
+        const end = std.mem.indexOfScalarPos(u8, blob, start, '\n') orelse blob.len;
+        const line = try terminal_text.sanitize(allocator, blob[start..end]);
+        defer line.deinit(allocator);
+        if (!line.unchanged() and out == null) {
+            out = try .initCapacity(allocator, blob.len);
+            out.?.appendSliceAssumeCapacity(blob[0..start]);
+        }
+        while (next_span < spans.len and spans[next_span].line <= number) : (next_span += 1) {
+            var span = spans[next_span];
+            if (span.line == number) {
+                span.start = @intCast(line.toVisible(span.start));
+                span.end = @intCast(line.toVisible(span.end));
+            }
+            if (span.start == span.end) continue;
+            spans[kept] = span;
+            kept += 1;
+        }
+        if (out) |*text| {
+            try text.appendSlice(allocator, line.visible);
+            if (end < blob.len) try text.append(allocator, '\n');
+        }
+        if (end == blob.len) break;
+        start = end + 1;
+    }
+    while (next_span < spans.len) : (next_span += 1) {
+        spans[kept] = spans[next_span];
+        kept += 1;
+    }
+    return .{ .blob = if (out) |*text| try text.toOwnedSlice(allocator) else blob, .spans = spans[0..kept] };
 }
 
 fn retainedBytes(side: *const OwnedSide) usize {
@@ -454,6 +574,8 @@ const StoredFile = struct {
     /// keeps them, so Storage knows the size of the Review once each File
     /// was admitted. Null until then.
     known_bytes: ?usize = null,
+    /// A re-highlight request for this File is queued or in flight.
+    rehighlighting: bool = false,
 
     fn deinit(self: *StoredFile) void {
         self.old.deinit();
@@ -608,6 +730,8 @@ pub const Storage = struct {
     recency: u64 = 0,
     retired: std.ArrayList(RetiredFile) = .empty,
     revision: u64 = 0,
+    /// Every BuiltInGrammar that is ready in this process. Each readiness event `ready` adds to it.
+    ready_grammars: bbr.highlight.GrammarSet,
 
     pub fn cacheEntries(self: *const Storage, allocator: Allocator) ![]CacheEntry {
         const entries = try allocator.alloc(CacheEntry, self.files.len);
@@ -615,7 +739,7 @@ pub const Storage = struct {
         return entries;
     }
 
-    pub fn init(allocator: Allocator, diff_files: []const bbr.diff.File) !Storage {
+    pub fn init(allocator: Allocator, diff_files: []const bbr.diff.File, ready: bbr.highlight.GrammarSet) !Storage {
         const files = try allocator.alloc(StoredFile, diff_files.len);
         errdefer allocator.free(files);
         for (diff_files, 0..) |diff_file, i| {
@@ -662,6 +786,7 @@ pub const Storage = struct {
             .statuses = statuses,
             .errors = errors,
             .cache_entries = cache_entries,
+            .ready_grammars = ready,
         };
         errdefer storage.retired.deinit(allocator);
         try storage.retired.ensureTotalCapacity(allocator, diff_files.len);
@@ -682,20 +807,35 @@ pub const Storage = struct {
         self.* = undefined;
     }
 
-    pub fn admit(self: *Storage, file_idx: usize, result: *Result) error{ AlreadyTransferred, AlreadyAdmitted, FileOutOfRange }!void {
+    pub const AdmissionError = error{ AlreadyTransferred, AlreadyAdmitted, FileOutOfRange, Stale };
+
+    pub fn admit(self: *Storage, file_idx: usize, result: *Result) AdmissionError!void {
         _ = try self.stageAdmission(file_idx, result);
         self.commitCacheUpdate();
     }
 
-    pub fn checkAdmission(self: *const Storage, file_idx: usize, result: *const Result) error{ AlreadyTransferred, AlreadyAdmitted, FileOutOfRange }!void {
+    /// A re-highlight result is `Stale` when a side that it read is no longer the stored side,
+    /// for example after an eviction.
+    pub fn checkAdmission(self: *const Storage, file_idx: usize, result: *const Result) AdmissionError!void {
         if (file_idx >= self.files.len) return error.FileOutOfRange;
         if (result.old == .transferred or result.new == .transferred) return error.AlreadyTransferred;
         const stored = &self.files[file_idx];
+        if (result.rehighlight) |replaced| {
+            inline for (.{ "old", "new" }) |name| {
+                const read: ?*OwnedSide = @field(replaced, name) orelse if (@field(result, name) == .owned) @field(result, name).owned else null;
+                if (read) |side| {
+                    const current = @field(stored, name);
+                    if (current != .content or current.content != side) return error.Stale;
+                }
+            }
+            return;
+        }
         if ((stored.old != .pending and stored.old != .absent and stored.old != .binary and stored.old != .unavailable) or
             (stored.new != .pending and stored.new != .absent and stored.new != .binary and stored.new != .unavailable)) return error.AlreadyAdmitted;
     }
 
-    pub fn stageAdmission(self: *Storage, file_idx: usize, result: *Result) error{ AlreadyTransferred, AlreadyAdmitted, FileOutOfRange }!bool {
+    pub fn stageAdmission(self: *Storage, file_idx: usize, result: *Result) AdmissionError!bool {
+        if (result.rehighlight != null) return self.stageRehighlight(file_idx, result);
         std.debug.assert(self.retired.items.len == 0);
         try self.checkAdmission(file_idx, result);
         const stored = &self.files[file_idx];
@@ -706,6 +846,33 @@ pub const Storage = struct {
         self.projectSide(file_idx, .new);
         self.revision +%= 1;
         return self.stageCacheEnforcement();
+    }
+
+    /// Swaps in the new sides of a re-highlight. A Read Lease keeps an old side, because `destroy`
+    /// only drops the reference of the Storage.
+    pub fn stageRehighlight(self: *Storage, file_idx: usize, result: *Result) AdmissionError!bool {
+        std.debug.assert(self.retired.items.len == 0);
+        try self.checkAdmission(file_idx, result);
+        const stored = &self.files[file_idx];
+        const replaced = result.rehighlight.?;
+        inline for (.{ "old", "new" }) |name| if (@field(replaced, name) != null) {
+            @field(stored, name).content.destroy();
+            @field(stored, name) = transfer(&@field(result, name));
+        };
+        stored.rehighlighting = false;
+        stored.known_bytes = stored.retainedBytes();
+        self.projectSide(file_idx, .old);
+        self.projectSide(file_idx, .new);
+        self.revision +%= 1;
+        return self.stageCacheEnforcement();
+    }
+
+    /// Marks the File as re-highlighting and retains each stored side for the request.
+    pub fn startRehighlight(self: *Storage, file_idx: usize) RehighlightSource {
+        std.debug.assert(self.enrichmentNeed(file_idx) == .rehighlight);
+        const stored = &self.files[file_idx];
+        stored.rehighlighting = true;
+        return .{ .old = retainedSide(stored.old), .new = retainedSide(stored.new) };
     }
 
     pub fn configureCache(self: *Storage, policy: CachePolicy) void {
@@ -797,6 +964,12 @@ pub const Storage = struct {
         self.revision +%= 1;
     }
 
+    /// Keeps a File of an admission batch out of cache enforcement until every admission of the
+    /// batch ends. Unlike a scan hold, it never outlives the batch. `finishLease` ends it.
+    pub fn holdAdmission(self: *Storage, file_idx: usize) void {
+        self.hold(file_idx);
+    }
+
     /// Call on the Presentation thread before releasing the final borrowed content.
     pub fn finishLease(self: *Storage, file_idx: usize) bool {
         self.finishLeaseDeferred(file_idx);
@@ -873,10 +1046,31 @@ pub const Storage = struct {
         if (self.statuses[file_idx].new == .loading) self.statuses[file_idx].new = .pending;
     }
 
-    pub fn needsEnrichment(self: *const Storage, file_idx: usize) bool {
+    /// Ends a re-highlight request of the File that Storage did not admit: canceled, discarded,
+    /// failed, or dropped as stale.
+    pub fn endRehighlight(self: *Storage, file_idx: usize) void {
+        std.debug.assert(file_idx < self.files.len);
+        self.files[file_idx].rehighlighting = false;
+    }
+
+    /// A re-highlight request of the File is queued or in flight.
+    pub fn rehighlightInFlight(self: *const Storage, file_idx: usize) bool {
+        std.debug.assert(file_idx < self.files.len);
+        return self.files[file_idx].rehighlighting;
+    }
+
+    pub fn enrichmentNeed(self: *const Storage, file_idx: usize) EnrichmentNeed {
         std.debug.assert(file_idx < self.statuses.len);
         const file_status = self.statuses[file_idx];
-        return sideNeedsEnrichment(file_status.old) or sideNeedsEnrichment(file_status.new);
+        if (file_status.old == .pending or file_status.new == .pending) return .enrich;
+        const stored = &self.files[file_idx];
+        if (stored.rehighlighting) return .none;
+        if (self.awaitsReady(stored.old) or self.awaitsReady(stored.new)) return .rehighlight;
+        return .none;
+    }
+
+    fn awaitsReady(self: *const Storage, side: StoredSide) bool {
+        return side == .content and side.content.awaiting.intersectWith(self.ready_grammars).count() != 0;
     }
 
     pub fn isTerminal(self: *const Storage, file_idx: usize) bool {
@@ -961,13 +1155,9 @@ pub const Storage = struct {
         for (victims) |victim| {
             std.debug.assert(self.files[victim].leases == 0 and !self.focused.contains(victim));
             self.retired.appendAssumeCapacity(.{ .index = victim, .file = self.files[victim] });
-            self.files[victim] = .{
-                .old = retainedTerminalSide(self.files[victim].old),
-                .new = retainedTerminalSide(self.files[victim].new),
-                .last_used = self.files[victim].last_used,
-                .leases = self.files[victim].leases,
-                .known_bytes = self.files[victim].known_bytes,
-            };
+            // The File keeps its other fields. A re-highlight in flight still owns `rehighlighting`.
+            self.files[victim].old = retainedTerminalSide(self.files[victim].old);
+            self.files[victim].new = retainedTerminalSide(self.files[victim].new);
             self.projectSide(victim, .old);
             self.projectSide(victim, .new);
             self.revision +%= 1;
@@ -1001,12 +1191,7 @@ const RetiredFile = struct {
     file: StoredFile,
 };
 
-fn sideNeedsEnrichment(state: bbr.highlight.SideState) bool {
-    return switch (state) {
-        .pending => true,
-        .loading, .absent, .ready, .skipped_too_large, .fetch_failed, .highlight_failed => false,
-    };
-}
+pub const EnrichmentNeed = enum { none, enrich, rehighlight };
 
 fn sideIsTerminal(state: bbr.highlight.SideState) bool {
     return switch (state) {
@@ -1047,6 +1232,20 @@ fn initialHighlightState(side: StoredSide) bbr.highlight.SideState {
     };
 }
 
+fn retainedSide(side: StoredSide) SideResult {
+    return switch (side) {
+        .pending => unreachable,
+        .absent => .absent,
+        .binary => |size| .{ .binary = size },
+        .unavailable => |status| .{ .unavailable = status },
+        .fetch_failed => |err| .{ .fetch_failed = err },
+        .content => |content| owned: {
+            _ = content.references.fetchAdd(1, .acq_rel);
+            break :owned .{ .owned = content };
+        },
+    };
+}
+
 fn retainedTerminalSide(side: StoredSide) StoredSide {
     return switch (side) {
         .absent => .absent,
@@ -1057,6 +1256,36 @@ fn retainedTerminalSide(side: StoredSide) StoredSide {
 }
 
 const testing = std.testing;
+
+test "File content enters the TUI line by line with spans on visible columns" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const capture = bbr.highlight.Capture.init(0, "keyword");
+    // An OSC that runs past its LF hides only its introducer, so each line keeps its own text.
+    var spans = [_]bbr.highlight.Span{
+        .{ .line = 1, .start = 0, .end = 3, .capture = capture },
+        .{ .line = 1, .start = 2, .end = 4, .capture = capture },
+        .{ .line = 1, .start = 4, .end = 6, .capture = capture },
+        .{ .line = 2, .start = 1, .end = 2, .capture = capture },
+        .{ .line = 3, .start = 0, .end = 4, .capture = capture },
+    };
+    const visible = try sanitizeBlob(a, "a\x1b[1mb\r\n\x1b]0;x\ny\x07\nkeep\n", &spans);
+    try testing.expectEqualStrings("ab\n]0;x\ny\nkeep\n", visible.blob);
+    // A span inside the CSI sequence has no visible column left, so it goes.
+    try testing.expectEqualSlices(bbr.highlight.Span, &.{
+        .{ .line = 1, .start = 0, .end = 1, .capture = capture },
+        .{ .line = 1, .start = 1, .end = 2, .capture = capture },
+        .{ .line = 2, .start = 0, .end = 1, .capture = capture },
+        .{ .line = 3, .start = 0, .end = 1, .capture = capture },
+    }, visible.spans);
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    const blob = "plain\n\tcode \xe2\x80\x9cq\xe2\x80\x9d\n";
+    var plain_spans = [_]bbr.highlight.Span{.{ .line = 2, .start = 1, .end = 5, .capture = capture }};
+    const plain = try sanitizeBlob(failing.allocator(), blob, &plain_spans);
+    try testing.expect(plain.blob.ptr == blob.ptr);
+    try testing.expectEqualSlices(bbr.highlight.Span, &plain_spans, plain.spans);
+}
 
 test "remote File Enrichment bounds rate-limit retry delays" {
     try testing.expectEqual(@as(i64, 1000), rateLimitRetryMs(null));
@@ -1071,7 +1300,7 @@ test "File read lease pins both versions across budget enforcement and Session s
         .{ .old_path = "/dev/null", .new_path = "a.zig", .status = .added, .hunks = &.{} },
         .{ .old_path = "/dev/null", .new_path = "b.zig", .status = .added, .hunks = &.{} },
     };
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     var first = try ownedAddedResult(testing.allocator, "first");
     defer first.deinit();
     try storage.admit(0, &first);
@@ -1089,7 +1318,7 @@ test "File read lease pins both versions across budget enforcement and Session s
 
 test "File read lease release restores inactive cache budget while focused File stays protected" {
     const files = test_files;
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     storage.focus(.single(1));
     var first = try ownedAddedResult(testing.allocator, "first");
@@ -1112,7 +1341,7 @@ test "File read lease release restores inactive cache budget while focused File 
 
 test "File snapshot survives cache eviction without a Storage lease" {
     const files = test_files;
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     var first = try ownedAddedResult(testing.allocator, "first");
     defer first.deinit();
     try storage.admit(0, &first);
@@ -1194,6 +1423,8 @@ fn ownedAddedResult(backing: Allocator, blob: []const u8) !Result {
     side.arena = std.heap.ArenaAllocator.init(backing);
     errdefer side.arena.deinit();
     side.blob = try side.arena.allocator().dupe(u8, blob);
+    side.authored = side.blob;
+    side.awaiting = .initEmpty();
     side.highlighting = .{ .ready = .{ .spans = &.{} } };
     side.retained_bytes = side.blob.len;
     return .{ .old = .absent, .new = .{ .owned = side } };
@@ -1209,7 +1440,7 @@ const ScriptedHighlighter = struct {
 
     const vtable: bbr.highlight.Highlighter.VTable = .{ .highlight = highlight };
 
-    fn highlight(ptr: *anyopaque, allocator: std.mem.Allocator, scratch_allocator: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle) anyerror!bbr.highlight.HighlightResult {
+    fn highlight(ptr: *anyopaque, allocator: std.mem.Allocator, scratch_allocator: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, _: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
         const self: *ScriptedHighlighter = @ptrCast(@alignCast(ptr));
         self.calls += 1;
         const scratch = try scratch_allocator.alloc(u8, self.scratch_bytes);
@@ -1232,7 +1463,7 @@ const FailingHighlighter = struct {
 
     const vtable: bbr.highlight.Highlighter.VTable = .{ .highlight = highlight };
 
-    fn highlight(_: *anyopaque, _: std.mem.Allocator, _: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle) anyerror!bbr.highlight.HighlightResult {
+    fn highlight(_: *anyopaque, _: std.mem.Allocator, _: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, _: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
         return error.InvalidCapture;
     }
 };
@@ -1312,7 +1543,7 @@ test "an added File transfers its enriched new side into Session storage" {
     defer result.deinit();
 
     const files = oneTestFile(.added);
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     try storage.admit(0, &result);
 
@@ -1367,7 +1598,7 @@ test "local Git blob source uses the same File Enrichment pipeline" {
     defer result.deinit();
 
     const files = [_]bbr.diff.File{.{ .old_path = "/dev/null", .new_path = "src/local.zig", .status = .added, .hunks = &.{} }};
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     try storage.admit(0, &result);
     try testing.expectEqualStrings("const local = true;\n", storage.file(0).new.content.blob);
@@ -1395,7 +1626,7 @@ test "local Git blob source uses the same File Enrichment pipeline" {
     try testing.expectEqual(@as(usize, 1), removed_git.blob_calls);
 
     const removed_files = [_]bbr.diff.File{.{ .old_path = "src/removed.zig", .new_path = "/dev/null", .status = .removed, .hunks = &.{} }};
-    var removed_storage = try Storage.init(testing.allocator, &removed_files);
+    var removed_storage = try Storage.init(testing.allocator, &removed_files, .initFull());
     defer removed_storage.deinit();
     try removed_storage.admit(0, &removed);
     try testing.expectEqual(@as(?usize, "removed\n".len), removed_storage.projection().content_statuses[0].old.?.text);
@@ -1422,7 +1653,7 @@ test "empty local Git content is text with a zero byte size" {
     defer result.deinit();
 
     const files = [_]bbr.diff.File{.{ .old_path = "/dev/null", .new_path = "empty.txt", .status = .added, .hunks = &.{} }};
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     try storage.admit(0, &result);
     try testing.expectEqual(@as(?usize, 0), storage.projection().content_statuses[0].new.?.text);
@@ -1455,7 +1686,7 @@ test "local Git content keeps each side independent and uses exact commits and p
         .status = .renamed,
         .hunks = &.{},
     }};
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     try storage.admit(0, &result);
 
@@ -1500,7 +1731,7 @@ test "diagnostics local acquisition and Highlighting failures retain their own F
     defer result.deinit();
 
     const files = oneTestFile(.modified);
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     try storage.admit(0, &result);
 
@@ -1557,7 +1788,7 @@ test "fetched content remains usable when Highlighting fails" {
     defer result.deinit();
 
     const files = oneTestFile(.added);
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     try storage.admit(0, &result);
 
@@ -1588,7 +1819,7 @@ test "a failed old-side fetch does not suppress the enriched new side" {
     defer result.deinit();
 
     const files = oneTestFile(.modified);
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     try storage.admit(0, &result);
 
@@ -2127,7 +2358,7 @@ test "File Content Status is independent per expected side and from Highlighting
     defer result.deinit();
 
     const files = oneTestFile(.modified);
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     try storage.admit(0, &result);
 
@@ -2151,9 +2382,9 @@ test "remote and local RawDiff binary sides skip File Enrichment reads and Highl
         "literal 3\nencoded\n");
     const file = diff.files[0];
 
-    var storage = try Storage.init(testing.allocator, diff.files);
+    var storage = try Storage.init(testing.allocator, diff.files, .initFull());
     defer storage.deinit();
-    try testing.expect(!storage.needsEnrichment(0));
+    try testing.expectEqual(EnrichmentNeed.none, storage.enrichmentNeed(0));
     try testing.expect(storage.file(0).old == .binary);
     try testing.expect(storage.file(0).new == .binary);
     try testing.expectEqual(@as(?usize, 3), storage.projection().content_statuses[0].old.?.binary);
@@ -2222,7 +2453,7 @@ fn exerciseAddedFileOwnership(allocator: Allocator) !void {
     defer result.deinit();
 
     const files = oneTestFile(.added);
-    var storage = try Storage.init(allocator, &files);
+    var storage = try Storage.init(allocator, &files, .initFull());
     defer storage.deinit();
     try storage.admit(0, &result);
 }
@@ -2232,7 +2463,7 @@ test "File Enrichment reclaims ownership at every allocation failure" {
 }
 
 test "File content cache evicts the least-recently-focused whole File and refetches it on revisit" {
-    var storage = try Storage.init(testing.allocator, test_files[0..3]);
+    var storage = try Storage.init(testing.allocator, test_files[0..3], .initFull());
     defer storage.deinit();
     storage.configureCache(.{ .enabled = true, .max_retained_bytes = 10 });
 
@@ -2248,7 +2479,7 @@ test "File content cache evicts the least-recently-focused whole File and refetc
 
     storage.focus(.single(2));
     try testing.expect(storage.file(0).new == .pending);
-    try testing.expect(storage.needsEnrichment(0));
+    try testing.expectEqual(EnrichmentNeed.enrich, storage.enrichmentNeed(0));
     try testing.expectEqualStrings("bbbbbb", storage.file(1).new.content.blob);
 
     storage.focus(.single(0));
@@ -2263,7 +2494,7 @@ test "File Enrichment preview matches an evicted result with a failed side" {
         oneTestFile(.modified)[0],
         oneTestFile(.added)[0],
     };
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     storage.configureCache(.{ .enabled = false });
     storage.focus(.single(1));
@@ -2307,7 +2538,7 @@ test "File content cache budget includes Highlight Spans" {
     });
     defer result.deinit();
 
-    var storage = try Storage.init(testing.allocator, test_files[0..2]);
+    var storage = try Storage.init(testing.allocator, test_files[0..2], .initFull());
     defer storage.deinit();
     storage.configureCache(.{ .enabled = true, .max_retained_bytes = "const".len });
     storage.focus(.single(0));
@@ -2321,7 +2552,7 @@ test "File content cache budget includes Highlight Spans" {
 test "File cache pressure is far over the budget only above the budget plus the larger of the budget and the floor" {
     var files: [24]bbr.diff.File = undefined;
     @memset(&files, test_files[0]);
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     storage.configureCache(.{ .enabled = true, .max_retained_bytes = 1 });
     storage.focus(.{ .first = 0, .end = 4 });
@@ -2353,7 +2584,7 @@ test "File cache pressure is far over the budget only above the budget plus the 
 test "File cache pressure floor is an eighth of the Review once every File was admitted" {
     var files: [8]bbr.diff.File = undefined;
     @memset(&files, test_files[0]);
-    var storage = try Storage.init(testing.allocator, &files);
+    var storage = try Storage.init(testing.allocator, &files, .initFull());
     defer storage.deinit();
     storage.configureCache(.{ .enabled = true, .max_retained_bytes = 1 });
     storage.focus(.{ .first = 0, .end = files.len });
@@ -2381,7 +2612,7 @@ test "File cache pressure floor is an eighth of the Review once every File was a
 }
 
 test "zero File cache budget retains unlimited inactive content and excludes the focused File" {
-    var storage = try Storage.init(testing.allocator, test_files[0..3]);
+    var storage = try Storage.init(testing.allocator, test_files[0..3], .initFull());
     defer storage.deinit();
     storage.configureCache(.{ .enabled = true, .max_retained_bytes = 0 });
 
@@ -2401,7 +2632,7 @@ test "zero File cache budget retains unlimited inactive content and excludes the
 }
 
 test "a disabled File cache keeps every File in the focused range and evicts each File that leaves it" {
-    var storage = try Storage.init(testing.allocator, test_files[0..3]);
+    var storage = try Storage.init(testing.allocator, test_files[0..3], .initFull());
     defer storage.deinit();
     storage.configureCache(.{ .enabled = false });
     storage.focus(.{ .first = 0, .end = 2 });
@@ -2423,7 +2654,7 @@ test "a disabled File cache keeps every File in the focused range and evicts eac
 }
 
 test "equal-recency inactive Files evict in stable File order" {
-    var storage = try Storage.init(testing.allocator, test_files[0..3]);
+    var storage = try Storage.init(testing.allocator, test_files[0..3], .initFull());
     defer storage.deinit();
     storage.configureCache(.{ .enabled = true, .max_retained_bytes = 6 });
     storage.focus(.single(2));

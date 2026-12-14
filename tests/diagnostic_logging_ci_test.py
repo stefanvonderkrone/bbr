@@ -58,7 +58,10 @@ def verify(phase):
         if phase == "config":
             config_path.parent.mkdir(parents=True, exist_ok=True)
             config_path.write_text("[logging]\nenabled = true\n")
-        injected = {"GIT_EDITOR": "vi", "TMPDIR": str(scratch / secret)}
+        read_only = scratch / secret
+        read_only.mkdir(exist_ok=True)
+        read_only.chmod(0o500)
+        injected = {"GIT_EDITOR": "vi", "TMPDIR": str(read_only)}
         prefix = "env -i " + " ".join(shlex.quote(key + "=" + value) for key, value in injected.items()) + " "
         command = state["command"].replace("env -i ", prefix, 1)
         helper.tmux(state, "respawn-pane", "-k", "-t", "verify:0.0", "-c", str(scratch / "repo"), command)
@@ -85,7 +88,7 @@ def verify(phase):
             fail_external_edit("logging-enabled-error")
             written = snapshot()
             body = b"\n".join(written.values())
-            for field in (b"FileNotFound", b"presentation_adapter.zig:", b"operation=external_edit", b"command_id=", b"session_epoch="):
+            for field in (b"AccessDenied", b"presentation_adapter.zig:", b"operation=external_edit", b"command_id=", b"session_epoch="):
                 assert field in body, "Missing diagnostic field " + repr(field)
             assert secret.encode() not in body, "The log exposed authored content or environment data"
             assert log_dir.stat().st_mode & 0o077 == 0, "The diagnostic directory is not private"
@@ -105,5 +108,8 @@ def verify(phase):
 
 
 if __name__ == "__main__":
+    if os.geteuid() == 0:
+        print("SKIP diagnostic logging: root writes into a folder with mode 0500")
+        raise SystemExit(0)
     for phase in ("palette", "config", "unavailable"):
         verify(phase)

@@ -30,7 +30,7 @@ The human agreed on the test PullRequest and authoring scope on 2026-10-12.
 
 ## Human review session
 
-- Test PullRequest: https://bitbucket.org/check24/pr-webapp/pull-requests/2425.
+- Test PullRequest: https://bitbucket.org/check24/sample/pull-requests/44.
 - Approved authoring scope: Review-level Comments and nested Replies, including local Drafts before publication.
 - The human authors and publishes the examples.
 - The human requested thorough example coverage and step-by-step guidance.
@@ -689,8 +689,8 @@ This instruction replaces the earlier human-only authoring requirement for these
 The agent published one Review-level Comment and one Reply in the agreed PullRequest on 2026-10-15.
 The earlier unpublished Draft fixtures retain their original evidence class.
 
-- Root Comment: [883824183](https://bitbucket.org/check24/pr-webapp/pull-requests/2425/_/diff#comment-883824183).
-- Reply: [883824241](https://bitbucket.org/check24/pr-webapp/pull-requests/2425/_/diff#comment-883824241), parent `883824183`.
+- Root Comment: [101](https://bitbucket.org/check24/sample/pull-requests/44/_/diff#comment-101).
+- Reply: [102](https://bitbucket.org/check24/sample/pull-requests/44/_/diff#comment-102), parent `101`.
 - Evidence: [Cloud list observations on 2026-10-15](../evidence/cloud-lists-2026-10-15/README.md).
 
 The evidence retains exact authored Markdown, selected Cloud response fields including `content.raw` and `content.html`, and displayed bbr text.
@@ -756,7 +756,7 @@ The human then approved the updated published Reply prose contrast in Catppuccin
 
 ### Mixed published and Draft Reply ancestry
 
-The agent added Draft TempId 43 through the Composer as a Reply to published Comment `883824241`.
+The agent added Draft TempId 43 through the Composer as a Reply to published Comment `102`.
 Read-only Draft inspection confirms that parent identity and the unpublished Draft state.
 The Draft begins `K01 Mixed ancestry. Draft Reply to the published Reply.`
 Its body includes bold, italic, inline code, strikethrough, a link, and a JavaScript fenced block.
@@ -788,7 +788,7 @@ The earlier complete A through I groups primarily cover unpublished Drafts and D
 The published list examples cover mixed lists and five inline styles, but not all published format combinations.
 
 The agent prepared one combined format body with cases P01 through P16 in the agreed test PullRequest.
-It is published as root Comment `883983200` and Reply `883983254` beneath that root.
+It is published as root Comment `201` and Reply `202` beneath that root.
 The [published-format evidence note](../evidence/published-formats-2026-10-15/README.md) links both owners and the authored body.
 The cases cover emphasis combinations, headings, emoji, lists, quotes, tables, image text, reference links, JavaScript syntax, and plain fallback.
 These are agent-authored published examples for terminal review.
@@ -888,9 +888,9 @@ The agent restored the same Selection and query `a` across both Draft bodies in 
 The human approved this check with "looks good".
 The system Theme comparison remains pending.
 
-The next system-Theme launch remained on `Loading PR #2425…`.
+The next system-Theme launch remained on `Loading PR #44…`.
 One normal close and restart produced the same result.
-`bbr api get-pull-request --workspace check24 --repository pr-webapp --pull-request-id 2425 --json` returned `Forbidden`.
+`bbr api get-pull-request --workspace check24 --repository sample --pull-request-id 44 --json` returned `Forbidden`.
 The public API endpoint remained reachable.
 The remaining system-Theme Draft review is blocked on restored PullRequest access.
 The agent did not record a system-Theme approval for these Draft fixtures.
