@@ -328,17 +328,21 @@ $XDG_CACHE_HOME/bbr/grammar-libraries/                     mode 0700
   The operator chose the touch at most once a day on 2026-12-14. On macOS, a `dlopen` of a file with a new modification time took 38.5 ms, and of an older file 0.3 ms. The folder touch does not change the time of a file.
   A folder with a modification time in the future keeps it. `LoaderOs.now` gives the clock of this rule and of the cleanup, so tests set the time.
 - The cleanup runs in the loader task right after the loader made its build folder or set the time of its build folder.
-  So it runs at most once a day per build, and a warm start in the same day lists no folder.
-  An atomic flag per store in the loader lets it run at most once per process, also when two loader tasks both set the time.
+  So it runs about once a day per build, and a warm start in the same day lists no folder.
+  An atomic flag per store in the loader lets it run at most once per process for each store (the store and the temp store), also when two loader tasks both set the time.
+  Two processes of one build that start at the same moment can both see an old build folder and both clean up. That is harmless, because each delete is checked under its lock.
   A cleanup at startup would list `<target_name>/` on every start. A cleanup only after an unpack would never run in a build that has unpacked all its Grammars.
 - The cleanup deletes each other build folder in the same `<target_name>/` whose modification time is older than 31 days.
   The limit is 30 days plus the 1-day touch interval. Only a load from the store sets the time of a build folder. A build folder whose build loaded a GrammarLibrary from this store in the last 30 days is at most 31 days old. So two builds that each load a GrammarLibrary from this store at least once in 30 days never delete each other's folder.
   The folder of an old build goes 30 to 31 days after its last use, at the next daily cleanup of another build.
   The cleanup of a store runs only when some build loads from that store. So the old build folders of a store that no build loads from any more stay until the user deletes the store.
-- A load holds an advisory lock on its build folder: `flock(LOCK_SH)` on the open build folder, from `openBuild` until the `dlopen` or the unpack of the step ends.
+- A load holds an advisory lock on its build folder: `flock(LOCK_SH | LOCK_NB)` on the open build folder, from `openBuild` until the `dlopen` or the unpack of the step ends.
+  When a cleanup holds the lock, the load closes the folder, sleeps 10 ms with the cancelable `io.sleep`, and opens it again, at most 20 times. Then the step fails with `store_io` and the closed cause `BuildFolderBusy`. So a cleanup process that is stopped while it holds the lock cannot block the load or `deinit`.
   The cleanup takes `flock(LOCK_EX | LOCK_NB)` on each open candidate. It skips a folder whose lock another process holds, and it reads the age only under the lock. It keeps the lock until after it removes the folder.
-  After its lock, the load checks that `<build_id>` in `<target_name>` is still the folder that it opened. When a cleanup removed it first, the load opens again and makes a new folder.
-  A lock failure other than a busy lock goes to the diagnostic log as a closed cause, and the cleanup skips the folder. On a file system without `flock`, the load goes on without the lock, because the cleanup there can lock and delete no folder.
+  One identity check serves the load and the cleanup: `<name>` in `<target_name>`, read without following a symlink, has the inode of the open folder, and the open folder has at least one link. A deleted folder can give its inode number to a new folder. Linux gives a deleted folder 0 links. macOS keeps the link count but gives new folders new inode numbers.
+  After its lock, the load makes the identity check. When a cleanup removed the folder first, the load opens again and makes a new folder.
+  Right before it removes a folder, the cleanup makes the identity check and skips the folder when it fails. So a cleanup that locked a folder that another cleanup deleted never removes a new folder that a load made with the same name. The cleanup deletes the files in the folder through the open folder, so only the removal goes by name.
+  A lock failure of the cleanup other than a busy lock goes to the diagnostic log as a closed cause, and the cleanup skips the folder. Each lock failure of the load other than `error.Canceled` goes to the diagnostic log, and the load goes on without the lock. On a file system without `flock` support, the cleanup can lock and delete no folder, and each cleanup logs one closed cause for each candidate.
   So no cleanup deletes a file between the pin check and the `dlopen` of a load.
   A process that runs for more than 31 days without a new load can lose its files, but the code that it loaded stays mapped.
 - The cleanup considers only entries whose name is 16 lowercase hex digits.

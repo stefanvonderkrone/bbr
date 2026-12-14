@@ -484,7 +484,8 @@ Two builds, such as a Debug build and a ReleaseSafe build, can share the store.
 Each build uses its own build folder, and each build folder ages as a whole.
 When `bbr` loads a GrammarLibrary from its build folder, it sets the modification time of the build folder to now, but only when the folder is older than 1 day.
 Right after `bbr` makes its build folder or sets its time, the same loader task deletes each other build folder in `<target>/` that is older than 31 days.
-So the cleanup runs at most once a day per build, and at most once per process.
+So the cleanup runs about once a day per build, and at most once per process for each store (the store and the temp store).
+Two processes of one build that start at the same moment can both clean up. That is harmless, because the second cleanup finds less to delete.
 A build that loads a GrammarLibrary from this store at least once in 30 days keeps its build folder.
 The folder of an old build goes 30 to 31 days after its last use, at the next daily cleanup of another build.
 The cleanup of a store runs only when some build loads from that store.
@@ -492,7 +493,14 @@ So the old build folders of a store that no build loads from any more stay until
 The cleanup only takes folders whose name is 16 lowercase hex digits, that belong to the user, and that give no access to group and others.
 It deletes only regular files in them, and it never follows a symlink.
 A load holds a shared `flock` on its build folder from the open of the folder until its `dlopen` or unpack ends.
+The load takes the lock without a wait. When a cleanup holds the lock, the load opens the folder again after 10 ms, at most 20 times, and then goes on to the next place of the lookup order.
+So a cleanup process that is stopped while it holds the lock cannot block a load.
+After its lock, the load makes sure that the name of its build folder still points to the folder that it opened, and makes a new folder when a cleanup deleted it.
 The cleanup takes an exclusive `flock` without a wait, skips a folder whose lock another process holds, and reads the age again under the lock.
+Before it removes a folder, the cleanup makes sure that the name still points to the folder that it locked.
+So a cleanup never removes a new build folder that took the name of a folder that another cleanup deleted.
+A file system without `flock` support never loses an old build folder, because the cleanup cannot lock it.
+Each such cleanup writes one cause to the diagnostic log for each folder that it cannot lock.
 A process that runs for more than 31 days without a new load can lose its files, but the code that it loaded stays mapped.
 An unpack also deletes each `.partial-` file older than 1 hour in its own build folder, from a crash during an unpack.
 
