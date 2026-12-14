@@ -432,6 +432,7 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
         .mouse_vertical_scroll_rows = configuration.mouse_vertical_scroll_rows,
         .external_edit_max_bytes = configuration.external_edit_max_bytes,
         .submission_locks = os_locks.locks(),
+        .grammar_libraries = if (grammar_delivery == .embedded) &libraries else null,
     }, null, try presentation.OwnedReviewIdentity.init(cred.workspace, target.repo, target.id));
 }
 
@@ -547,6 +548,7 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
         .mouse_vertical_scroll_rows = configuration.mouse_vertical_scroll_rows,
         .external_edit_max_bytes = configuration.external_edit_max_bytes,
         .online = false,
+        .grammar_libraries = if (grammar_delivery == .embedded) &libraries else null,
     }, null, key);
 }
 

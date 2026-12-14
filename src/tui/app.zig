@@ -27,6 +27,9 @@ const presentation = @import("presentation.zig");
 const buffer_mod = @import("buffer.zig");
 const Session = session.Session;
 
+const grammar_libraries = @import("../highlight/grammar_libraries.zig");
+const BuiltInGrammar = @import("../highlight/grammar_match.zig").BuiltInGrammar;
+
 const PendingReviewStore = bbr.review.PendingReviewStore;
 const frame_arena_retained_limit = 4 * 1024 * 1024;
 
@@ -56,6 +59,8 @@ pub const RunCtx = struct {
     external_edit_max_bytes: usize = 1024 * 1024,
     submission_locks: ?bbr.review.SubmissionLocks = null,
     online: bool = true,
+    /// The loader of an `embedded` build. Null in a `linked` build and in the demo.
+    grammar_libraries: ?*grammar_libraries.GrammarLibraries = null,
 };
 
 /// Terminal events plus the single typed completion channel used by every
@@ -66,6 +71,8 @@ const AppEvent = union(enum) {
     winsize: vaxis.Winsize,
     presentation_done: PresentationDone,
     picker_tick: PickerTickDone,
+    /// A wakeup with no payload: the GrammarMailbox holds an Outcome.
+    grammar_libraries,
 };
 
 const PickerTickDone = struct {
@@ -79,6 +86,68 @@ const PresentationDone = struct {
 };
 
 const Loop = vaxis.Loop(AppEvent);
+
+/// The readiness listener writes it, and the event loop drains it. The M33 SPEC section
+/// "Readiness event" defines it.
+const GrammarMailbox = struct {
+    loop: *Loop,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
+    /// The newest Outcome of each Grammar that the loop has not drained yet.
+    outcomes: std.EnumArray(BuiltInGrammar, ?grammar_libraries.Outcome) = .initFill(null),
+
+    fn listener(self: *GrammarMailbox) grammar_libraries.Listener {
+        return .{ .ctx = self, .call = receive };
+    }
+
+    /// Never blocks on the event queue. At teardown the loop no longer drains it, and
+    /// `setListener(null)` waits for this call. A lost wakeup is fine, because the loop drains
+    /// the mailbox after each event.
+    fn receive(ctx: *anyopaque, grammar: BuiltInGrammar, outcome: grammar_libraries.Outcome) void {
+        const self: *GrammarMailbox = @ptrCast(@alignCast(ctx));
+        self.mutex.lockUncancelable(self.io);
+        self.outcomes.set(grammar, outcome);
+        self.mutex.unlock(self.io);
+        _ = self.loop.tryPostEvent(.grammar_libraries) catch |err| switch (err) {
+            error.Canceled => self.io.recancel(),
+        };
+    }
+
+    fn take(self: *GrammarMailbox) ?presentation.GrammarLibraryEvent {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (std.enums.values(BuiltInGrammar)) |grammar| {
+            const slot = self.outcomes.getPtr(grammar);
+            const outcome = slot.* orelse continue;
+            slot.* = null;
+            return .{ .grammar = grammar, .outcome = outcome };
+        }
+        return null;
+    }
+
+    /// One Presentation input per Outcome. `state` has `dispatch(presentation.OwnedInput)`.
+    fn drain(self: *GrammarMailbox, state: anytype) !void {
+        while (self.take()) |event| try state.dispatch(.{ .grammar_library = event });
+    }
+};
+
+/// Installs the listener first and then reads the ready set, so a Grammar that became ready
+/// before the install still reaches Presentation.
+fn connectGrammarLibraries(libraries: *grammar_libraries.GrammarLibraries, mailbox: *GrammarMailbox, state: anytype) !void {
+    libraries.setListener(mailbox.listener());
+    const ready = libraries.readySet();
+    for (std.enums.values(BuiltInGrammar)) |grammar| {
+        if (ready.isSet(@intFromEnum(grammar))) try state.dispatch(.{ .grammar_library = .{ .grammar = grammar, .outcome = .ready } });
+    }
+}
+
+/// The next event. The mailbox drains on every event, so an Outcome whose wakeup a full queue
+/// lost arrives with the next event of any kind.
+fn nextEvent(loop: *Loop, mailbox: ?*GrammarMailbox, state: anytype) !AppEvent {
+    const event = try loop.nextEvent();
+    if (mailbox) |box| try box.drain(state);
+    return event;
+}
 
 const PresentationWork = struct {
     id: u64,
@@ -128,8 +197,11 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
         .cell_metrics = vaxis_cell_metrics,
         .configured_theme = ctx.theme,
         .persist_theme = ctx.persist_theme,
+        .grammar_message_folders = if (ctx.grammar_libraries) |libraries| libraries.messageFolders() else null,
     }, .{
         .diagnostic_state = if (ctx.diagnostic.sink) |sink| sink.state() else .off,
+        // An `embedded` run learns each ready Grammar from `connectGrammarLibraries`.
+        .ready_grammars = if (ctx.grammar_libraries != null) .initEmpty() else .initFull(),
         .initial = if (initial) |loaded| .{
             .key = initial_key,
             .session = loaded,
@@ -176,11 +248,16 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
     var painted_revision: ?presentation.PaintRevision = null;
     var sent_geometry: ?presentation.FrameGeometry = null;
 
+    // Declared after `state` and `loop`, so the listener goes before them and before the mailbox.
+    var mailbox: GrammarMailbox = .{ .loop = &loop, .io = ctx.io };
+    defer if (ctx.grammar_libraries) |libraries| libraries.setListener(null);
+    if (ctx.grammar_libraries) |libraries| try connectGrammarLibraries(libraries, &mailbox, &state);
+
     _ = try syncContentGeometry(&state, &frame_arena, Canvas.init(vx.window()), &sent_geometry);
     try drainPresentationCommands(&state, ctx, &loop, &futures, &next_work_id, &vx, &tty, &tty_active, &write_buf);
     try syncPickerTick(&state, ctx, &loop, &futures, &next_work_id, &picker_tick_work);
     while (true) {
-        const event = try loop.nextEvent();
+        const event = try nextEvent(&loop, if (ctx.grammar_libraries != null) &mailbox else null, &state);
         switch (event) {
             .key_press => |key| try state.dispatch(.{ .key = portableKey(key) }),
             .mouse => |mouse| if (portableMouse(mouse, ctx.io)) |input| try state.dispatch(.{ .mouse = input }),
@@ -199,6 +276,7 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
                     picker_tick_work = null;
                 try state.dispatch(.{ .picker_tick = done.scope });
             },
+            .grammar_libraries => {},
         }
 
         try drainPresentationCommands(&state, ctx, &loop, &futures, &next_work_id, &vx, &tty, &tty_active, &write_buf);
@@ -2498,4 +2576,81 @@ test "the External Edit smoke message shows the quit key in a narrow terminal" {
     var row: [36]u8 = undefined;
     for (&row, 0..) |*byte, col| byte.* = screen.readCell(@intCast(col), 1).?.char.grapheme[0];
     try std.testing.expectStringStartsWith(&row, "Press q to verify recreated input.");
+}
+
+/// Records the GrammarLibrary inputs that the mailbox dispatches.
+const TestGrammarInputs = struct {
+    events: std.ArrayList(presentation.GrammarLibraryEvent) = .empty,
+
+    fn dispatch(self: *TestGrammarInputs, input: presentation.OwnedInput) !void {
+        try self.events.append(std.testing.allocator, input.grammar_library);
+    }
+
+    fn deinit(self: *TestGrammarInputs) void {
+        self.events.deinit(std.testing.allocator);
+    }
+};
+
+test "M33 rehighlight a full event queue does not block the listener, and the next event of any kind delivers its Outcome" {
+    var loop: Loop = .init(std.testing.io, undefined, undefined);
+    var mailbox: GrammarMailbox = .{ .loop = &loop, .io = std.testing.io };
+    var capacity: usize = 0;
+    while (try loop.tryPostEvent(.{ .picker_tick = .{ .future_id = 1, .scope = 1 } })) capacity += 1;
+    const listener = mailbox.listener();
+    listener.call(listener.ctx, .cpp, .{ .failed = .{ .store = .store_noexec } });
+
+    var inputs: TestGrammarInputs = .{};
+    defer inputs.deinit();
+    const event = try nextEvent(&loop, &mailbox, &inputs);
+    try std.testing.expect(event == .picker_tick);
+    try std.testing.expectEqual(@as(usize, 1), inputs.events.items.len);
+    try std.testing.expectEqual(BuiltInGrammar.cpp, inputs.events.items[0].grammar);
+    try std.testing.expect(inputs.events.items[0].outcome.failed.eql(.{ .store = .store_noexec }));
+    for (1..capacity) |_| _ = try nextEvent(&loop, &mailbox, &inputs);
+    try std.testing.expectEqual(@as(usize, 1), inputs.events.items.len);
+}
+
+test "M33 rehighlight the listener wakes the loop, and a ready Outcome after a failed one wins" {
+    var loop: Loop = .init(std.testing.io, undefined, undefined);
+    var mailbox: GrammarMailbox = .{ .loop = &loop, .io = std.testing.io };
+    const listener = mailbox.listener();
+    listener.call(listener.ctx, .sql, .{ .failed = .{ .store = .store_io } });
+    listener.call(listener.ctx, .sql, .ready);
+
+    var inputs: TestGrammarInputs = .{};
+    defer inputs.deinit();
+    try std.testing.expect(try nextEvent(&loop, &mailbox, &inputs) == .grammar_libraries);
+    try std.testing.expectEqual(@as(usize, 1), inputs.events.items.len);
+    try std.testing.expectEqual(BuiltInGrammar.sql, inputs.events.items[0].grammar);
+    try std.testing.expect(inputs.events.items[0].outcome == .ready);
+}
+
+test "M33 rehighlight a Grammar ready before the listener install reaches Presentation, and a later Outcome reaches the mailbox" {
+    var table: grammar_libraries.Table = .initFill(.{ .name = "", .file_name = "unused", .size = 0, .sha256 = @splat(0), .compressed = "" });
+    var libraries = try grammar_libraries.GrammarLibraries.init(std.testing.allocator, std.testing.io, &table, grammar_libraries.native(), .{
+        .package = null,
+        .store = null,
+        .temp_root = "/missing-temp-root",
+        .target_name = "test-target",
+    }, .{});
+    defer libraries.deinit();
+    // As a finished load leaves it.
+    libraries.loader.slots.getPtr(.cpp).ready.store(@ptrFromInt(0x1000), .release);
+
+    var loop: Loop = .init(std.testing.io, undefined, undefined);
+    var mailbox: GrammarMailbox = .{ .loop = &loop, .io = std.testing.io };
+    var inputs: TestGrammarInputs = .{};
+    defer inputs.deinit();
+    defer libraries.setListener(null);
+    try connectGrammarLibraries(&libraries, &mailbox, &inputs);
+    try std.testing.expectEqual(@as(usize, 1), inputs.events.items.len);
+    try std.testing.expectEqual(BuiltInGrammar.cpp, inputs.events.items[0].grammar);
+    try std.testing.expect(inputs.events.items[0].outcome == .ready);
+
+    // A request of kind `open` with no store, no package folder, and an unusable temp root fails.
+    try std.testing.expect(libraries.wait(.sql) == .failed);
+    try std.testing.expect(try nextEvent(&loop, &mailbox, &inputs) == .grammar_libraries);
+    try std.testing.expectEqual(@as(usize, 2), inputs.events.items.len);
+    try std.testing.expectEqual(BuiltInGrammar.sql, inputs.events.items[1].grammar);
+    try std.testing.expect(inputs.events.items[1].outcome == .failed);
 }

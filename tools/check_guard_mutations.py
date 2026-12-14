@@ -37,6 +37,7 @@ PACK = "tools/pack_grammar_libraries.zig"
 LOADER = "src/highlight/grammar_libraries.zig"
 ENRICHMENT = "src/tui/file_enrichment.zig"
 PRESENTATION = "src/tui/presentation.zig"
+APP = "src/tui/app.zig"
 MUTATIONS = [
     Mutation("m27-parent-range-clip", HIGHLIGHTER,
              "if (parent.ranges.len == 0) return",
@@ -182,6 +183,18 @@ MUTATIONS = [
     Mutation("m33-rehighlight-after-admission", PRESENTATION,
              "self.queueRehighlightAfterAdmission(published, enriched);\n",
              "",
+             "test-rehighlight"),
+    Mutation("m33-mailbox-drain-every-event", APP,
+             "if (mailbox) |box| try box.drain(state);",
+             "if (mailbox) |box| if (event == .grammar_libraries) try box.drain(state);",
+             "test-rehighlight"),
+    Mutation("m33-mailbox-newest-wins", APP,
+             "self.outcomes.set(grammar, outcome);",
+             "if (self.outcomes.get(grammar) == null) self.outcomes.set(grammar, outcome);",
+             "test-rehighlight"),
+    Mutation("m33-ready-set-dispatch", APP,
+             "if (ready.isSet(@intFromEnum(grammar))) try state.dispatch",
+             "if (false and ready.isSet(@intFromEnum(grammar))) try state.dispatch",
              "test-rehighlight"),
     Mutation("m33-failure-once", PRESENTATION,
              "if (self.shown_grammar_failures.get(grammar)) |shown| if (shown.eql(failure)) return;\n",
