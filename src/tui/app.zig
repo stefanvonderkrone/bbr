@@ -554,7 +554,8 @@ fn presentationStatus(
             error.OutOfMemory => "Submission owned by another bbr instance",
         },
     };
-    if (projection.grammar_failure_message) |message| return message;
+    // A Submission of the visible review shows `submitting…` through a null status.
+    if (projection.submission == null) if (projection.grammar_failure_message) |message| return message;
     if (projection.replacement_error) |err| return @tagName(err);
     return null;
 }
@@ -2606,6 +2607,7 @@ test "M33 rehighlight a GrammarLibrary failure message never hides the shutdown 
 
     projection.submission = .{ .operation_id = 1, .key = key, .current_temp_id = null, .persistence_paused = false, .completed = 1, .total = 3 };
     try std.testing.expectEqualStrings("submitting repo#42 · 1/3", presentationStatus(frame.allocator(), projection, other).?);
+    try std.testing.expect(presentationStatus(frame.allocator(), projection, key) == null);
     projection.shutting_down = true;
     try std.testing.expectEqualStrings("finishing Submission for repo#42", presentationStatus(frame.allocator(), projection, key).?);
     projection.submission = null;
