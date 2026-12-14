@@ -35,6 +35,8 @@ REJECTION = "src/bitbucket/client.zig"
 OUTPUT = "src/api/output.zig"
 PACK = "tools/pack_grammar_libraries.zig"
 LOADER = "src/highlight/grammar_libraries.zig"
+ENRICHMENT = "src/tui/file_enrichment.zig"
+PRESENTATION = "src/tui/presentation.zig"
 MUTATIONS = [
     Mutation("m27-parent-range-clip", HIGHLIGHTER,
              "if (parent.ranges.len == 0) return",
@@ -165,6 +167,22 @@ MUTATIONS = [
              "const lookup_order = [_]Place{ .package, .store, .memory, .temp_store };",
              "const lookup_order = [_]Place{ .store, .package, .memory, .temp_store };",
              "test-grammar-library-loader"),
+    Mutation("m33-rehighlight-stale", ENRICHMENT,
+             "if (current != .content or current.content != side) return error.Stale;",
+             "if (false and (current != .content or current.content != side)) return error.Stale;",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-once", ENRICHMENT,
+             "if (stored.rehighlighting) return .none;\n",
+             "",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-ready-meet", ENRICHMENT,
+             "side.content.awaiting.intersectWith(self.ready_grammars).count() != 0",
+             "side.content.awaiting.intersectWith(self.ready_grammars.unionWith(.initFull())).count() != 0",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-after-admission", PRESENTATION,
+             "self.queueRehighlightAfterAdmission(published, enriched);\n",
+             "",
+             "test-rehighlight"),
 ]
 
 # A fixed version keeps the build independent of Git, which the scratch copy lacks.
