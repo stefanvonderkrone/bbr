@@ -65,9 +65,15 @@ OCR round 2, 2026-12-14, on `8c14fd30..429857de`:
 - Fixed: FEATURES.md now says "a dynamic glibc", as the README and `build.zig` do.
 - Dismissed, nitpicks of the check: a variable only in a docstring, an apostrophe in a shell heredoc, and a missing `control.py`. No test under `tests/` has these shapes, and a move of `control.py` breaks the CI tests that call it.
 
+OCR round 3, 2026-12-14, on `8c14fd30..fe734a1e`:
+
+- Fixed in the docs, operator question: the age rule runs only for the Grammar that a process unpacks. So after an upgrade, the file of a Grammar that no later build unpacks stays. README, ADR-0020, and the SPEC said that the store holds only the builds of the last 30 days. They now describe the real rule and say that deleting the store removes old files. The rule comes from ticket 04. No code changed.
+- Fixed: the doc comment of `applyAgeRule`, the comment of the touch, and the README sentence on the touch, which applies to store and temp store files only.
+- Fixed: these notes said that the release step checks the Captures of the shipped executable. It checks its `bbr grammar status`. The Capture comparison uses the `embedded` capture dump.
+
 ## Completion notes
 
-2026-12-14, branch `m33-builtin-grammar-libraries`, commits `ce15b4c6` to `feea838b` and the commit of these notes.
+2026-12-14, branch `m33-builtin-grammar-libraries`, commits `ce15b4c6` to `feea838b`, the OCR round 3 commit, and the commits of these notes.
 
 ### Data shapes
 
@@ -83,7 +89,7 @@ OCR round 2, 2026-12-14, on `8c14fd30..429857de`:
 - The operator decision of 2026-12-14: the loader sets the modification time of a store or temp store file before its open only when the file is older than 1 day. The SPEC says so.
 - `tests/cli_env.py` adds a temporary `XDG_CACHE_HOME` to every CLI check. `tools/check_test_cache_home.py` fails for a file under `tests/` that launches `bbr` and does not set `XDG_CACHE_HOME`. It ignores comments. `zig build test` runs it.
   The first run found three gaps, which the same commit fixed: `tests/cli_env.py`, `tests/grammar_cli_integration.zig`, and `tests/validate_release.sh`.
-- `release.yml` runs `zig build test-grammar-libraries -Doptimize=ReleaseSafe` before the release build. Each release runner so checks the delivery of the exact executable that it ships, because that step reuses the installed `exe`. The archive still holds only `bbr` and `THIRD_PARTY_NOTICES`, and a default build installs nothing under `zig-out/lib`.
+- `release.yml` runs `zig build test-grammar-libraries -Doptimize=ReleaseSafe` before the release build. That step reuses the installed `exe` and runs its `bbr grammar status` checks with an empty cache home. Its Capture comparison uses the `embedded` capture dump of the same build. The archive still holds only `bbr` and `THIRD_PARTY_NOTICES`, and a default build installs nothing under `zig-out/lib`.
 - `ci.yml` does not change. Its Linux "Build bbr" step now builds `embedded`. The `*_ci_test.py` files launch bbr through `control.py` of `verify-bbr`, which sets `XDG_CACHE_HOME`.
 - `README.md` has the section "GrammarLibraries". `FEATURES.md` lists M33. The `verify-bbr` skill names `linked` as its example build argument.
 
@@ -127,6 +133,8 @@ OCR round 2, 2026-12-14, on `8c14fd30..429857de`:
 - The steady-state `bbr-bench` cases differ from `linked` by less than their run-to-run range in 13 of 13 cases.
 
 ### Follow-ups outside M33
+
+- Operator question from OCR round 3: an old build's file of a Grammar that no later build unpacks stays in the store. The default is to keep the rule of the SPEC and to document it. Ask for a code change if the age rule must cover every `bbr-grammar-*` file of the folder on each unpack.
 
 - The baseline `aarch64-linux` CPU has no `sha2` feature, so each Linux pin check runs SHA-256 in software, about 11 ms more per check of `cpp`. A run-time CPU check could remove it.
 - A large warm File still gets its Spans 13.7 ms later than `linked`. A guess for the cause is the wait of the re-highlight for the first admission. Nothing probed it.

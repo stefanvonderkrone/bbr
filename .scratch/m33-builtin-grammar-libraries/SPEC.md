@@ -325,7 +325,7 @@ $XDG_CACHE_HOME/bbr/grammar-libraries/                   mode 0700
   - each `.partial-` file older than 1 hour, from a crash during an unpack.
   So a Debug and a ReleaseSafe build, or two bbr versions, can share a store and never delete each other's files.
   A file that a process opened in the last 30 days stays, so no process loses a file between its check and its `dlopen`.
-- The store holds the files of the builds that the user ran in the last 30 days, and only for the Grammars that those builds loaded.
+- The age rule runs only for the Grammar that a process unpacks. So the file of an old build stays when no later build unpacks its Grammar more than 30 days after its last use. The store holds only the Grammars that some build loaded. OCR round 3 of ticket 06 found this gap, and it is an operator question.
 - The package folder has the same file names. bbr only reads it.
 
 ### Temp store
@@ -816,7 +816,7 @@ M33 adds one verb:
   The reason of a failed `dlopen` is in the TUI status message and the diagnostic log, not in `status`.
 - M33 has no `fetch`, no import, and no `prune`.
   `fetch` and the import served the download. Each build now carries its own bytes.
-  `prune` is not needed, because each unpack deletes the files that no bbr used for 30 days.
+  `prune` is not needed when each unpack deletes the old files of its Grammar. The files of a Grammar that no later build unpacks stay. Deleting the store removes them.
   One build fills at most 50,954,624 bytes of store on `macos-aarch64`, the raw sum of its 29 GrammarLibraries.
 
 ## Tests
