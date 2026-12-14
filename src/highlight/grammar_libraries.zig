@@ -570,6 +570,8 @@ const Loader = struct {
     /// Set by the first cleanup of each store, so two loader tasks that both set the time of the
     /// build folder clean up once.
     cleaned: std.EnumArray(StoreKind, std.atomic.Value(bool)) = .initFill(.init(false)),
+    /// A test acts here on the loader task, as another process can at this point.
+    race: ?*const fn (Race) void = null,
 
     fn finish(loader: *Loader, grammar: BuiltInGrammar, result: Attempt) void {
         const slot = loader.slots.getPtr(grammar);
@@ -610,6 +612,9 @@ const Loader = struct {
 };
 
 const Attempt = union(enum) { ready: *const c.TSLanguage, failed: Failure };
+
+/// `candidate_opened`: the cleanup opened a candidate and has no lock yet.
+pub const Race = enum { candidate_opened };
 
 fn load(loader: *Loader, diagnostic: diagnostics.Handle, grammar: BuiltInGrammar) std.Io.Cancelable!void {
     const result = attempt(loader, diagnostic, grammar) catch |err| switch (err) {
@@ -888,6 +893,7 @@ const Run = struct {
         // The lock stays until after `deleteDir`, so a build that opened the folder before
         // waits for the delete and then finds it gone.
         defer build.close(io);
+        if (run.loader.race) |race| race(.candidate_opened);
         const locked = asFile(build).tryLock(io, .exclusive) catch |err| return run.cleanupFailure(err);
         if (!locked) return;
         const stat = build.stat(io) catch |err| return run.cleanupFailure(err);
@@ -900,6 +906,9 @@ const Run = struct {
             }).kind;
             if (kind == .file) build.deleteFile(io, item.name) catch |err| try run.cleanupFailure(err);
         }
+        // Another cleanup can delete the folder before the lock, and a new load can then make a
+        // folder with the same name.
+        if (!(isLinked(io, target, name, build) catch |err| return run.cleanupFailure(err))) return;
         target.deleteDir(io, name) catch |err| try run.cleanupFailure(err);
     }
 
@@ -1139,11 +1148,20 @@ fn lockBuild(io: std.Io, target: std.Io.Dir, id: []const u8, build: std.Io.Dir) 
         error.FileLocksUnsupported => return true,
         else => |e| return e,
     };
-    const linked = target.statFile(io, id, .{ .follow_symlinks = false }) catch |err| switch (err) {
+    return isLinked(io, target, id, build);
+}
+
+/// True when `name` in `parent` is still the folder `dir`. A deleted folder can give its inode
+/// number to a new folder, so a folder without links never matches. Linux gives a deleted
+/// folder 0 links, macOS keeps its count.
+fn isLinked(io: std.Io, parent: std.Io.Dir, name: []const u8, dir: std.Io.Dir) !bool {
+    const own = try dir.stat(io);
+    if (own.nlink == 0) return false;
+    const linked = parent.statFile(io, name, .{ .follow_symlinks = false }) catch |err| switch (err) {
         error.FileNotFound => return false,
         else => |e| return e,
     };
-    return linked.inode == (try build.stat(io)).inode;
+    return linked.inode == own.inode;
 }
 
 /// The rule of the temp root: the owner is the user or root, and only a sticky bit allows

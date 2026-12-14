@@ -915,6 +915,31 @@ test "M33 loader a load that waits on the cleanup of its build folder makes the 
     try testing.expectEqualStrings(h.storeFile(.javascript), h.counting.files.items[0].path);
 }
 
+/// After the open of the cleanup, a cleanup of another process deletes the empty old folder,
+/// and a load of a new build makes a folder with the same name.
+const Replace = struct {
+    var path: []const u8 = "";
+
+    fn race(point: libraries_mod.Race) void {
+        if (point != .candidate_opened) return;
+        std.Io.Dir.cwd().deleteDir(testing.io, path) catch |err| panicOn(err);
+        std.Io.Dir.cwd().createDir(testing.io, path, .fromMode(0o700)) catch |err| panicOn(err);
+    }
+};
+
+test "M33 loader the cleanup keeps a new build folder that took the name of the old folder it opened" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    const old = h.path(&.{ h.store, "00000000000000a1" });
+    (try std.Io.Dir.cwd().createDirPathOpen(testing.io, old, .{ .permissions = .fromMode(0o700) })).close(testing.io);
+    try setAge(old, days(40));
+    Replace.path = old;
+    h.libraries.loader.race = Replace.race;
+    h.counting.clock = clock_start;
+    try expectReady(h.libraries.wait(.javascript));
+    try testing.expect(exists(old));
+}
+
 test "M33 loader two first loads in one process that both see an old build folder run one cleanup" {
     var log_home = testing.tmpDir(.{});
     defer log_home.cleanup();
