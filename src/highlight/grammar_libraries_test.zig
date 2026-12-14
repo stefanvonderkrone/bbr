@@ -1823,7 +1823,11 @@ test "M33 loader the native Memory load on Linux loads the fixture library" {
     var buffer: [512]u8 = undefined;
     var diag: Diagnostic = .init(&buffer);
     const loader_os = native();
-    const handle = try loader_os.openMemory.?(loader_os.ctx, "bbr-grammar-javascript", bytes, &diag);
+    const handle = loader_os.openMemory.?(loader_os.ctx, "bbr-grammar-javascript", bytes, &diag) catch |err| switch (err) {
+        // `vm.memfd_noexec=2` or a seccomp filter denies the memfd. The loader then goes on to the temp store.
+        error.MemoryDenied => return error.SkipZigTest,
+        else => |e| return e,
+    };
     const address = loader_os.lookup(loader_os.ctx, handle, "tree_sitter_javascript").?;
     const language_fn: *const fn () callconv(.c) ?*const anyopaque = @ptrCast(@alignCast(address));
     try testing.expect(language_fn() != null);
