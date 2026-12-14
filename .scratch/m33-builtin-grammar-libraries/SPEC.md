@@ -343,7 +343,7 @@ $XDG_CACHE_HOME/bbr/grammar-libraries/                     mode 0700
   After its lock, the load makes the identity check. When a cleanup removed the folder first, the load opens again and makes a new folder.
   Right before it removes a folder, the cleanup makes the identity check and skips the folder when it fails. So a cleanup that locked a folder that another cleanup deleted never removes a new folder that a load made with the same name. The cleanup deletes the files in the folder through the open folder, so only the removal goes by name.
   A lock failure of the cleanup other than a busy lock goes to the diagnostic log as a closed cause, and the cleanup skips the folder. Each lock failure of the load other than `error.Canceled` goes to the diagnostic log, and the load goes on without the lock. On a file system without `flock` support, the cleanup can lock and delete no folder, and each cleanup logs one closed cause for each candidate.
-  So no cleanup deletes a file between the pin check and the `dlopen` of a load.
+  So no cleanup deletes a file between the pin check and the `dlopen` of a load that holds the lock. A load that goes on without the lock can lose its file in that window. The step then fails with `open_failed`, and the next opened File tries again.
   A process that runs for more than 31 days without a new load can lose its files, but the code that it loaded stays mapped.
 - The cleanup considers only entries whose name is 16 lowercase hex digits.
   It opens each with the same owner check as the store folders: `openat` with `O_DIRECTORY | O_NOFOLLOW`, the owner must be `LoaderOs.euid`, and the mode must give no access to group and others. A symlink, a folder of another owner, or a folder open to group or others stays.
