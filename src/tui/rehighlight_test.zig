@@ -684,9 +684,11 @@ test "M33 rehighlight a code block whose re-highlight admission runs out of memo
     try state.dispatch(.{ .code_highlight_completed = first.execute(highlighter.highlighter()) });
     try testing.expectEqual(@as(?usize, 0), blockSpans(state, 0));
 
+    highlighter.ready = grammars(&.{.cpp});
     try state.dispatch(.{ .grammar_library = .{ .grammar = .cpp, .outcome = .ready } });
     const second = (try nextCodeJob(state)) orelse return error.MissingCodeJob;
     const completed = second.execute(highlighter.highlighter());
+    try testing.expect(completed.result.?.spans.len > 0);
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
     const allocator = state.allocator;
     state.allocator = failing.allocator();
@@ -694,8 +696,8 @@ test "M33 rehighlight a code block whose re-highlight admission runs out of memo
     state.allocator = allocator;
     try outcome;
     try testing.expect(failing.has_induced_failure);
+    try testing.expectEqual(@as(?usize, 0), blockSpans(state, 0));
 
-    highlighter.ready = grammars(&.{.cpp});
     const third = (try nextCodeJob(state)) orelse return error.MissingCodeJob;
     try state.dispatch(.{ .code_highlight_completed = third.execute(highlighter.highlighter()) });
     try testing.expect((blockSpans(state, 0) orelse 0) > 0);
