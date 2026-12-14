@@ -571,6 +571,19 @@ test "M33 rehighlight never changes the Composer text, the cursor, or the scroll
     try testing.expectEqualStrings(visible, h.storage().file(0).new.content.blob);
 }
 
+test "M33 rehighlight a readiness event keeps a mouse press" {
+    var h: Harness = undefined;
+    const files = [_]TestFile{.{ .path = "src/main.cpp", .content = "new 0\nnew 1\n" }};
+    try h.init(&files, .initEmpty(), .{ .reviews = undefined }, 4, 8);
+    defer h.deinit();
+    try h.state.dispatch(.ensure_focused_enrichment);
+    try h.settle();
+    try h.state.dispatch(.{ .mouse = .{ .col = 2, .row = 1, .button = .left, .type = .press } });
+    try testing.expect(h.state.mouse_press != null);
+    try h.ready(.cpp);
+    try testing.expect(h.state.mouse_press != null);
+}
+
 test "M33 rehighlight a code block with an awaited Grammar gets Spans after the event" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
