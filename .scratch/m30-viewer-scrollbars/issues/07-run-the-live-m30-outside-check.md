@@ -87,7 +87,7 @@ If the terminal ignores the request, set the window size in the terminal setting
 ### Open the PullRequest
 
 ```sh
-zig-out/bin/bbr pr-webapp <PullRequest A>
+zig-out/bin/bbr <repository> <PullRequest A>
 ```
 
 The M28 benchmark uses the same Repository and PullRequest ID.
