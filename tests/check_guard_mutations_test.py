@@ -34,6 +34,22 @@ class GuardMutationSnippetsTest(unittest.TestCase):
         self.assertIn("demo: the original snippet matches 0 times in a.zig", found[0])
 
 
+class GuardMutationShardsTest(unittest.TestCase):
+    def test_every_entry_lands_in_exactly_one_shard(self):
+        for count in range(1, 9):
+            shards = [checker.shard(checker.MUTATIONS, index, count) for index in range(1, count + 1)]
+            ids = [m.id for shard in shards for m in shard]
+            self.assertEqual(sorted(ids), sorted(m.id for m in checker.MUTATIONS), f"{count} shards")
+            self.assertTrue(all(shards), f"{count} shards leave a shard empty")
+
+    def test_a_shard_outside_the_count_is_refused(self):
+        for value in ["0/3", "4/3", "1/0", "3", "a/b"]:
+            run = subprocess.run([sys.executable, str(SCRIPT), "--shard", value], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2, value)
+            self.assertIn(f"--shard: want I/N with 1 <= I <= N, not {value!r}", run.stderr, value)
+            self.assertNotIn("passes", run.stdout, value)
+
+
 class GuardMutationSlotsTest(unittest.TestCase):
     def test_a_second_run_gets_other_scratch_slots(self):
         with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as first, contextlib.ExitStack() as second:

@@ -7,8 +7,9 @@ Add an entry for each guard that a ticket adds.
 Each worker reuses one scratch path under `.zig-cache/guard-mutations/`. The Zig cache keys the
 C and C++ objects by source path, so a fixed path lets each mutation reuse them. A lock file
 keeps a second run of the tool out of the slots that this run uses.
-All scratch builds share the `.zig-cache` of the checkout. CI runs this tool in its own job.
-Usage: check_guard_mutations.py [--only ID] [--jobs N]
+All scratch builds share the `.zig-cache` of the checkout. CI splits the entries over several jobs
+with `--shard`, and each job runs the baselines of the steps in its shard.
+Usage: check_guard_mutations.py [--only ID | --shard I/N] [--jobs N]
 """
 
 import argparse
@@ -388,10 +389,25 @@ def snippet_problems(root, mutations):
                    "Update the entry in tools/check_guard_mutations.py.")
 
 
+def shard(mutations, index, count):
+    """Takes every `count`-th entry from `index` on, so each shard gets a share of the slow loader entries."""
+    return mutations[index - 1::count]
+
+
+def shard_argument(value):
+    index, slash, count = value.partition("/")
+    if not (slash and index.isdigit() and count.isdigit() and 1 <= int(index) <= int(count)):
+        raise argparse.ArgumentTypeError(f"want I/N with 1 <= I <= N, not {value!r}")
+    return int(index), int(count)
+
+
 def main():
     root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="Fail when a guard's tests still pass after the guard is removed.")
-    parser.add_argument("--only", metavar="ID", help="run one mutation and its baseline")
+    chosen = parser.add_mutually_exclusive_group()
+    chosen.add_argument("--only", metavar="ID", help="run one mutation and its baseline")
+    chosen.add_argument("--shard", metavar="I/N", type=shard_argument,
+                        help="run shard I of N and the baselines of its steps")
     parser.add_argument("--jobs", type=int, default=2, help="concurrent zig builds (default 2). Each build uses all cores.")
     arguments = parser.parse_args()
     selected = MUTATIONS
@@ -399,6 +415,8 @@ def main():
         selected = [m for m in MUTATIONS if m.id == arguments.only]
         if not selected:
             sys.exit(f"no mutation with id {arguments.only}. Known ids: {', '.join(m.id for m in MUTATIONS)}")
+    if arguments.shard:
+        selected = shard(MUTATIONS, *arguments.shard)
     problems = list(snippet_problems(root, selected))
     if problems:
         sys.exit("\n".join(problems))
