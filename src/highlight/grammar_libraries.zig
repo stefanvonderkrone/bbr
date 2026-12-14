@@ -1128,6 +1128,7 @@ fn openTempStore(loader: *const Loader, purpose: Purpose, path_buffer: []u8) std
 /// For `create`, it takes a shared lock on the build folder.
 fn openBuild(loader: *const Loader, target: std.Io.Dir, path_buffer: []u8, target_len: usize, purpose: Purpose) std.Io.Cancelable!Opened {
     const io = loader.io;
+    errdefer target.close(io);
     const id = &loader.folders.build_id;
     // A cleanup holds the lock only while it checks and deletes the folder. When it deleted the
     // folder, the next open makes a new one, which is too young for any cleanup.
@@ -1145,8 +1146,7 @@ fn openBuild(loader: *const Loader, target: std.Io.Dir, path_buffer: []u8, targe
         if (loader.race) |race| race(.build_opened);
         const lock = lockBuild(io, target, id, build.dir) catch |err| {
             build.dir.close(io);
-            target.close(io);
-            return failedOpen(err);
+            return closeOpened(io, target, try failedOpen(err));
         };
         switch (lock) {
             .locked => break build,
@@ -1159,12 +1159,7 @@ fn openBuild(loader: *const Loader, target: std.Io.Dir, path_buffer: []u8, targe
         }
         build.dir.close(io);
         if (lock == .gone or try_index + 1 == build_lock_tries) continue;
-        io.sleep(.fromMilliseconds(10), .awake) catch |err| switch (err) {
-            error.Canceled => {
-                target.close(io);
-                return error.Canceled;
-            },
-        };
+        try io.sleep(.fromMilliseconds(10), .awake);
     } else return closeOpened(io, target, .{ .failed = cause });
     const path = std.fmt.bufPrint(path_buffer[target_len..], "/{s}", .{id}) catch |err| {
         build.dir.close(io);

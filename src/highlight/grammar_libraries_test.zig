@@ -163,6 +163,9 @@ const Counting = struct {
     /// The first `rendezvous` calls of `now` wait until all of them arrived.
     rendezvous: usize = 0,
     arrived: std.atomic.Value(usize) = .init(0),
+    /// The first check of a path with this prefix waits until the loader task is canceled.
+    cancel_in_check: ?[]const u8 = null,
+    check_waits: std.atomic.Value(bool) = .init(false),
 
     const Memory = enum { none, file, deny, out_of_memory, fail, memfd_eacces };
     /// `folder_time` is the modification time of the folder of the file when `openFile` ran.
@@ -246,6 +249,12 @@ const Counting = struct {
 
     fn forbidsExec(ctx: *anyopaque, dir_path: [:0]const u8) bool {
         const self: *Counting = @ptrCast(@alignCast(ctx));
+        if (self.cancel_in_check) |prefix| if (std.mem.startsWith(u8, dir_path, prefix) and !self.check_waits.swap(true, .acq_rel)) {
+            while (true) testing.io.sleep(.fromMilliseconds(1), .awake) catch |err| switch (err) {
+                error.Canceled => break,
+            };
+            testing.io.recancel();
+        };
         self.mutex.lockUncancelable(testing.io);
         defer self.mutex.unlock(testing.io);
         self.exec_checks.append(testing.allocator, testing.allocator.dupe(u8, dir_path) catch |err| panicOn(err)) catch |err| panicOn(err);
@@ -1160,6 +1169,28 @@ test "M33 loader without a Memory load, a cache home, or a package file fails, a
     try testing.expectEqual(1, h.counting.checksUnder(h.temp_root));
     try expectFailed(expected, h.libraries.wait(.javascript));
     try testing.expectEqual(2, h.counting.checksUnder(h.temp_root));
+}
+
+fn openFileCount() !usize {
+    var dir = try std.Io.Dir.cwd().openDir(testing.io, "/dev/fd", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var count: usize = 0;
+    var iterator = dir.iterate();
+    while (try iterator.next(testing.io)) |_| count += 1;
+    return count;
+}
+
+test "M33 loader a cancel at the open of the temp build folder closes every folder" {
+    const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
+    defer h.destroy();
+    h.counting.cancel_in_check = h.temp_root;
+    const before = try openFileCount();
+    try testing.expectEqual(null, h.libraries.request(.javascript, .open));
+    while (!h.counting.check_waits.load(.acquire)) try testing.io.sleep(.fromMilliseconds(1), .awake);
+    h.libraries.group.cancel(testing.io);
+    try testing.expect(h.libraries.state(.javascript) == .idle);
+    try testing.expect(!exists(h.tempBuild()));
+    try testing.expectEqual(before, try openFileCount());
 }
 
 test "M33 loader a deinit during an unpack returns and leaves no file with wrong bytes" {
