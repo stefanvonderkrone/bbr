@@ -308,6 +308,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "vaxis", .module = vaxis.module("vaxis") },
         },
     });
+    // Presentation names BuiltInGrammars in its readiness event.
+    buffer_search_bench_mod.addAnonymousImport("builtin_grammar_manifest", .{ .root_source_file = b.path("vendors/tree-sitter/manifest.zig.zon") });
     const buffer_search_bench = addBenchmark(b, test_step, benchmarks_step, "bbr-buffer-search-bench", buffer_search_bench_mod);
     const buffer_search_bench_step = b.step("bench-buffer-search", "Run the deterministic large Buffer Search benchmark");
     const run_buffer_search_bench = b.addRunArtifact(buffer_search_bench);
@@ -507,6 +509,10 @@ pub fn build(b: *std.Build) void {
     const code_tests = b.addTest(.{ .name = "code-highlighting-tests", .root_module = exe.root_module, .filters = &.{"M23 highlighting"} });
     const code_step = b.step("test-code-highlighting", "Run fenced-code Highlighting tests");
     code_step.dependOn(&b.addRunArtifact(code_tests).step);
+
+    const rehighlight_tests = b.addTest(.{ .name = "rehighlight-tests", .root_module = exe.root_module, .filters = &.{"M33 rehighlight"} });
+    const rehighlight_step = b.step("test-rehighlight", "Run M33 re-highlight tests");
+    rehighlight_step.dependOn(&b.addRunArtifact(rehighlight_tests).step);
 
     const builtin_grammar_step = b.step("test-builtin-grammars", "Run M27 BuiltInGrammar and Injection tests");
     for ([_]*std.Build.Module{ mod, exe.root_module }) |root_module| {

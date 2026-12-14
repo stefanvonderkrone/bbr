@@ -24,6 +24,8 @@ const buffer_mod = @import("buffer.zig");
 const search = @import("search.zig");
 const review_card = @import("review_card.zig");
 const code_highlighting = @import("code_highlighting.zig");
+const BuiltInGrammar = @import("../highlight/grammar_match.zig").BuiltInGrammar;
+const grammar_libraries = @import("../highlight/grammar_libraries.zig");
 
 test "M23 highlighting Suggestions inherit authored inline context after LocalReview rename" {
     const Resolver = struct {
@@ -995,6 +997,9 @@ pub const InitialReview = struct {
 
 pub const Boot = struct {
     diagnostic_state: bbr.diagnostic.State = .off,
+    /// The BuiltInGrammars whose GrammarLibrary is ready at startup. A `linked` build has every
+    /// parser, so its set is full.
+    ready_grammars: bbr.highlight.GrammarSet = .initFull(),
     initial: ?InitialReview = null,
     viewport_rows: usize = 1,
     geometry: ?frame_mod.Geometry = null,
@@ -1089,6 +1094,7 @@ pub const OwnedInput = union(enum) {
     delete_confirmation: DeleteConfirmationInput,
     ensure_focused_enrichment,
     file_enrichment_completed: FileEnrichmentCompleted,
+    grammar_library: GrammarLibraryEvent,
     code_highlight_completed: code_highlighting.Completed,
     post_draft_completed: PostDraftCompleted,
     post_draft_launch_failed: PostDraftLaunchFailed,
@@ -1134,7 +1140,7 @@ pub const OwnedInput = union(enum) {
             // so a resize must not clear the message.
             .resize_viewport, .resize => .buffer,
             .session_loaded, .session_prepared => .reconciliation,
-            .ensure_focused_enrichment, .file_enrichment_completed => .file_enrichment,
+            .ensure_focused_enrichment, .file_enrichment_completed, .grammar_library => .file_enrichment,
             .post_draft_completed,
             .post_draft_launch_failed,
             .submission_wait_completed,
@@ -1318,6 +1324,12 @@ pub const FileEnrichmentOutcome = union(enum) {
 pub const FileEnrichmentFailure = enum {
     launch_failed,
     out_of_memory,
+};
+
+/// The readiness event of a GrammarLibrary.
+pub const GrammarLibraryEvent = struct {
+    grammar: BuiltInGrammar,
+    outcome: grammar_libraries.Outcome,
 };
 
 pub const FileEnrichmentCompleted = struct {
@@ -1531,6 +1543,13 @@ pub const EnrichFile = struct {
     status: bbr.diff.FileStatus,
     content: bbr.diff.FileContent = .{ .old = .{ .text = null }, .new = .{ .text = null } },
     max_file_bytes: usize,
+    /// Set for a re-highlight: the stored sides that it highlights again. It never fetches.
+    rehighlight: ?file_enrichment.RehighlightSource = null,
+
+    pub fn deinit(self: *EnrichFile) void {
+        if (self.rehighlight) |*source| source.release();
+        self.rehighlight = null;
+    }
 
     pub fn repository(self: *const EnrichFile) []const u8 {
         return switch (self.source) {
@@ -1556,6 +1575,26 @@ pub const EnrichFile = struct {
         };
     }
 };
+
+/// Runs a re-highlight request on a worker. It highlights the retained authored bytes with a
+/// `passive` request and never fetches.
+pub fn executeRehighlight(allocator: Allocator, command: *EnrichFile, highlighter: bbr.highlight.Highlighter, diagnostic: bbr.diagnostics.Handle) OwnedInput {
+    const source = &command.rehighlight.?;
+    defer command.deinit();
+    var evidence: ?bbr.diagnostic.Failure = null;
+    const outcome: FileEnrichmentOutcome = if (file_enrichment.rehighlight(allocator, highlighter.withRequestKind(.passive), source, command.old_path.slice(), command.new_path.slice(), diagnostic)) |result| .{ .completed = result } else |err| failed: {
+        evidence = bbr.diagnostic.Failure.capture(.file_enrichment, .execute, .{ .command_id = command.command_id, .session_epoch = command.session_epoch, .file_index = command.file_index }, .{ .zig = err }, @src());
+        break :failed .{ .failed = .out_of_memory };
+    };
+    return .{ .file_enrichment_completed = .{
+        .evidence = evidence,
+        .command_id = command.command_id,
+        .work_id = command.work_id,
+        .session_epoch = command.session_epoch,
+        .file_index = command.file_index,
+        .outcome = outcome,
+    } };
+}
 
 pub const EnrichmentSource = union(enum) {
     remote: BoundedText(256),
@@ -1692,7 +1731,8 @@ pub const OwnedCommand = union(enum) {
             .scan_buffer_search => |*command| command.deinit(),
             .build_buffer_disclosure => |command| command.destroy(),
             .scan_review_source => |*command| command.deinit(),
-            .load_session, .enrich_file, .change_reviewer_verdict, .wait_submission, .check_recovery, .list_pull_requests, .persist_theme, .set_diagnostics, .report_diagnostic => {},
+            .enrich_file => |*command| command.deinit(),
+            .load_session, .change_reviewer_verdict, .wait_submission, .check_recovery, .list_pull_requests, .persist_theme, .set_diagnostics, .report_diagnostic => {},
         }
         self.* = undefined;
     }
@@ -4544,22 +4584,53 @@ const ReviewSearchState = struct {
     }
 };
 
+/// Review Search is done with a File when it holds its final text and Spans.
+fn settledForReviewSearch(published: *const Published, index: usize) bool {
+    const enrichment = &published.session.enrichment;
+    return enrichment.isTerminal(index) and !awaitsRehighlight(published, index);
+}
+
+fn awaitsRehighlight(published: *const Published, index: usize) bool {
+    const enrichment = &published.session.enrichment;
+    return enrichment.enrichmentNeed(index) == .rehighlight or enrichment.rehighlightInFlight(index);
+}
+
+/// Ends the request of a queued command that never reached its worker.
+fn endQueuedEnrichment(published: *Published, command: *const EnrichFile) void {
+    if (command.rehighlight != null)
+        published.session.enrichment.endRehighlight(command.file_index)
+    else
+        published.session.enrichment.resetLoading(command.file_index);
+}
+
 /// Returns true if the release cancels the pending reading location.
 fn releaseEnrichments(published: *Published, enrichments: []const EnrichedFile) bool {
     const restoring_location = published.pending_review_location != null;
     for (enrichments) |enriched| {
+        if (enriched.result.rehighlight != null) {
+            published.session.enrichment.endRehighlight(enriched.index);
+            continue;
+        }
         published.cancelReviewLocationForFile(enriched.index);
         published.session.enrichment.resetLoading(enriched.index);
     }
     return restoring_location and published.pending_review_location == null;
 }
 
+const Admission = enum {
+    admit,
+    refuse,
+    /// A re-highlight read a side that Storage no longer holds, after an eviction or a Refresh.
+    stale,
+};
+
 /// The Storage takes a result once, and a build takes one result for each File.
-fn admissible(published: *const Published, job: *const DisclosureBuild, enriched: *const EnrichedFile) bool {
-    published.session.enrichment.checkAdmission(enriched.index, &enriched.result) catch |err| switch (err) {
-        error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange => return false,
+fn admissible(published: *const Published, job: *const DisclosureBuild, enriched: *const EnrichedFile) Admission {
+    published.session.enrichment.checkAdmission(enriched.index, &enriched.result) catch |err| return switch (err) {
+        error.Stale => .stale,
+        error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange => .refuse,
     };
-    return job.enrichedFile(enriched.index).? == enriched;
+    return if (job.enrichedFile(enriched.index).? == enriched) .admit else .refuse;
 }
 
 /// Review Search holds the cache lease of each File it acquires for a query
@@ -6060,6 +6131,7 @@ const IssuedEnrichment = struct {
     session_epoch: SessionEpoch,
     file_index: usize,
     speculative: bool,
+    rehighlight: bool,
 };
 
 const VersionRestoration = struct {
@@ -6999,6 +7071,8 @@ pub const Presentation = struct {
     mouse_press: ?MousePress = null,
     last_review_click: ?struct { index: usize, time_ns: ?i96 } = null,
     version_restoration: ?VersionRestoration = null,
+    /// Every BuiltInGrammar that is ready in this process. Each published Session gets a copy.
+    ready_grammars: bbr.highlight.GrammarSet = .initFull(),
 
     const MousePress = struct {
         revision: frame_mod.Revision,
@@ -7016,6 +7090,7 @@ pub const Presentation = struct {
             .geometry = geometry,
             .configured_theme = dependencies.configured_theme,
             .diagnostic_state = boot.diagnostic_state,
+            .ready_grammars = boot.ready_grammars,
         };
         errdefer self.deinit();
         if (boot.initial) |initial| {
@@ -7039,6 +7114,7 @@ pub const Presentation = struct {
                 dependencies.cell_metrics,
                 dependencies.comments_collapsed_rows,
             );
+            initial.session.enrichment.ready_grammars = self.ready_grammars;
             if (initial.session.authenticated_account_uuid) |uuid|
                 self.authenticated_account_uuid = BoundedText(256).init(uuid) catch |err| switch (err) {
                     error.ValueTooLong => null,
@@ -7141,6 +7217,7 @@ pub const Presentation = struct {
                 self.ensureFocusedEnrichment();
             },
             .file_enrichment_completed => |completed| self.acceptFileEnrichment(completed),
+            .grammar_library => |event| self.acceptGrammarLibrary(event),
             .code_highlight_completed => |completed| self.acceptCodeHighlight(completed),
             .post_draft_completed => |completed| self.acceptPostDraft(completed),
             .post_draft_launch_failed => |failed| self.acceptPostDraftLaunchFailure(failed),
@@ -7241,6 +7318,7 @@ pub const Presentation = struct {
                 .session_epoch = enrich.session_epoch,
                 .file_index = enrich.file_index,
                 .speculative = enrich.speculative,
+                .rehighlight = enrich.rehighlight != null,
             }),
             .post_draft => |post| if (self.durable_submission) |durable| {
                 if (durable.operation_id == post.operation_id and durable.current_temp_id == post.draft.local_id and durable.phase == .post_queued)
@@ -9271,7 +9349,7 @@ pub const Presentation = struct {
         state.clearSource(self.allocator);
         holdReviewSearchFiles(published);
         if (state.acquired) |acquired| for (acquired, 0..) |*done, index| {
-            if (published.session.enrichment.needsEnrichment(index)) done.* = false;
+            if (published.session.enrichment.enrichmentNeed(index) != .none) done.* = false;
         };
         self.pumpReviewSearchAcquisition(published);
         self.maybeQueueReviewSourceScan(published);
@@ -9281,9 +9359,9 @@ pub const Presentation = struct {
         var index: usize = 0;
         while (index < self.commands.items.len) {
             if (self.commands.items[index] == .enrich_file and self.commands.items[index].enrich_file.search_acquisition) {
-                const file_index = self.commands.items[index].enrich_file.file_index;
-                _ = self.commands.orderedRemove(index);
-                published.session.enrichment.resetLoading(file_index);
+                var removed = self.commands.orderedRemove(index);
+                endQueuedEnrichment(published, &removed.enrich_file);
+                removed.deinit();
             } else index += 1;
         }
     }
@@ -9293,8 +9371,9 @@ pub const Presentation = struct {
         while (index < self.commands.items.len) {
             const queued = self.commands.items[index];
             if (queued == .enrich_file and queued.enrich_file.speculative and queued.enrich_file.session_epoch == published.epoch) {
-                _ = self.commands.orderedRemove(index);
-                published.session.enrichment.resetLoading(queued.enrich_file.file_index);
+                var removed = self.commands.orderedRemove(index);
+                endQueuedEnrichment(published, &removed.enrich_file);
+                removed.deinit();
             } else index += 1;
         }
     }
@@ -9315,7 +9394,7 @@ pub const Presentation = struct {
         while (active < 8) {
             const opening = reviewSearchOpeningFile(&published.review_search);
             var next: ?usize = if (opening) |index|
-                if (!acquired[index] and published.session.enrichment.needsEnrichment(index)) index else null
+                if (!acquired[index] and published.session.enrichment.enrichmentNeed(index) != .none) index else null
             else
                 null;
             if (next != null) {
@@ -9324,24 +9403,26 @@ pub const Presentation = struct {
                     published.review_search.opening_source = false;
                     break;
                 }
-                if (published.session.enrichment.needsEnrichment(next.?)) break;
+                if (published.session.enrichment.enrichmentNeed(next.?) != .none) break;
                 active += 1;
                 continue;
             }
             for (published.session.diff.files, 0..) |file, index| {
                 if (acquired[index]) continue;
-                if (published.session.enrichment.isTerminal(index)) {
-                    acquired[index] = true;
-                    continue;
+                switch (published.session.enrichment.enrichmentNeed(index)) {
+                    .none => {
+                        acquired[index] = settledForReviewSearch(published, index);
+                        continue;
+                    },
+                    .enrich, .rehighlight => {},
                 }
-                if (!published.session.enrichment.needsEnrichment(index)) continue;
                 if (next == null or std.mem.order(u8, file.displayPath(), published.session.diff.files[next.?].displayPath()) == .lt) next = index;
             }
             if (next == null) break;
             // This acquisition serves Review Search, so its success keeps errors of other paths.
             if (!self.withErrorOrigin(.review_search, queueMaintenanceFileEnrichment, .{ self, published, next.? })) break;
             // A refused path does not consume a slot; stop instead of looping.
-            if (published.session.enrichment.needsEnrichment(next.?)) break;
+            if (published.session.enrichment.enrichmentNeed(next.?) != .none) break;
             active += 1;
         }
     }
@@ -10656,7 +10737,8 @@ pub const Presentation = struct {
                 return;
             };
         }
-        for (job.enrichments.items) |*enriched| if (!admissible(published, job, enriched)) return self.refuseEnrichments(published, job);
+        for (job.enrichments.items) |*enriched| if (admissible(published, job, enriched) == .stale) return self.dropStaleRehighlights(published, job);
+        for (job.enrichments.items) |*enriched| if (admissible(published, job, enriched) != .admit) return self.refuseEnrichments(published, job);
         for (job.enrichments.items) |*enriched| {
             if (enriched.hold) {
                 published.session.enrichment.hold(enriched.index);
@@ -10666,8 +10748,10 @@ pub const Presentation = struct {
             // the previous admission left, as the worker preview did.
             published.session.enrichment.commitCacheUpdate();
             _ = published.session.enrichment.stageAdmission(enriched.index, &enriched.result) catch |err| switch (err) {
-                error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange => unreachable,
+                error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange, error.Stale => unreachable,
             };
+            // A re-highlight result still holds the replaced sides.
+            enriched.result.deinit();
         }
         if (job.kind == .cache_update) {
             if (!job.cache_focused.isEmpty()) published.session.enrichment.focusAdmitted(job.cache_focused);
@@ -10838,7 +10922,9 @@ pub const Presentation = struct {
             published.session.enrichment.commitCacheUpdate();
             for (job.enrichments.items) |enriched| {
                 countFileCandidates(&published.review_search, enriched.index, published.session.enrichment.file(enriched.index));
-                if (published.review_search.acquired) |acquired| acquired[enriched.index] = true;
+                self.queueRehighlightAfterAdmission(published, enriched);
+                // An evicted File stays acquired, as before, so Review Search never loops on it.
+                if (published.review_search.acquired) |acquired| acquired[enriched.index] = !awaitsRehighlight(published, enriched.index);
             }
             self.pumpReviewSearchAcquisition(published);
             self.maybeQueueReviewSourceScan(published);
@@ -11074,9 +11160,31 @@ pub const Presentation = struct {
         while (index > 0) {
             index -= 1;
             const enriched = &job.enrichments.items[index];
-            if (admissible(published, job, enriched)) self.queueEnrichments(published, enriched[0..1], .front) else enriched.result.deinit();
+            if (admissible(published, job, enriched) == .admit) {
+                self.queueEnrichments(published, enriched[0..1], .front);
+                continue;
+            }
+            if (enriched.result.rehighlight != null) published.session.enrichment.endRehighlight(enriched.index);
+            enriched.result.deinit();
         }
         job.enrichments = .empty;
+    }
+
+    /// The worker previewed a re-highlight over sides that Storage no longer holds, so the
+    /// Frame of the build is wrong. The stale re-highlights end with no message, and the other
+    /// results go to a new build.
+    fn dropStaleRehighlights(self: *Presentation, published: *Published, job: *DisclosureBuild) void {
+        var index = job.enrichments.items.len;
+        while (index > 0) {
+            index -= 1;
+            const enriched = &job.enrichments.items[index];
+            if (admissible(published, job, enriched) == .stale) {
+                published.session.enrichment.endRehighlight(enriched.index);
+                enriched.result.deinit();
+            } else self.queueEnrichments(published, enriched[0..1], .front);
+        }
+        job.enrichments = .empty;
+        if (self.queuedEnrichmentBuild(published.epoch) == null) self.queueEnrichments(published, &.{}, .front);
     }
 
     /// The worker built the saved Reply's Frame and disclosure inputs before
@@ -13140,30 +13248,42 @@ pub const Presentation = struct {
         enrichment.focusAdmitted(range.focused);
         if (published.review_search.open) return;
         if (active) |file_index| {
-            if (enrichment.needsEnrichment(file_index)) {
-                _ = self.queueMaintenanceFileEnrichment(published, file_index);
-                return;
+            switch (enrichment.enrichmentNeed(file_index)) {
+                .enrich => {
+                    _ = self.queueMaintenanceFileEnrichment(published, file_index);
+                    return;
+                },
+                // The File already shows its text, so the other Files need not wait.
+                .rehighlight => _ = self.queueMaintenanceFileEnrichment(published, file_index),
+                .none => {},
             }
             if (!enrichment.isTerminal(file_index)) return;
         }
         // Speculative work fails silently. A File that fails to queue stays
         // pending, and a later check queues it again.
         for (range.visible.first..range.visible.end) |file_index| {
-            if (enrichment.needsEnrichment(file_index)) self.queueFileEnrichment(published, file_index, true) catch |err| switch (err) {
+            self.queueSpeculativeEnrichment(published, file_index) catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
         }
         var above = range.visible.first;
         while (above > range.focused.first) {
             above -= 1;
-            if (enrichment.needsEnrichment(above)) self.queueFileEnrichment(published, above, true) catch |err| switch (err) {
+            self.queueSpeculativeEnrichment(published, above) catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
         }
         for (range.visible.end..range.focused.end) |file_index| {
-            if (enrichment.needsEnrichment(file_index)) self.queueFileEnrichment(published, file_index, true) catch |err| switch (err) {
+            self.queueSpeculativeEnrichment(published, file_index) catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
+        }
+    }
+
+    fn queueSpeculativeEnrichment(self: *Presentation, published: *Published, file_index: usize) !void {
+        switch (published.session.enrichment.enrichmentNeed(file_index)) {
+            .enrich, .rehighlight => try self.queueFileEnrichment(published, file_index, true),
+            .none => {},
         }
     }
 
@@ -13204,10 +13324,12 @@ pub const Presentation = struct {
     fn queueFileEnrichment(self: *Presentation, published: *Published, file_index: usize, speculative: bool) !void {
         if (speculative and published.review_search.open) return;
         if (speculative and self.speculativeEnrichments() >= max_speculative_enrichments) return;
+        const need = published.session.enrichment.enrichmentNeed(file_index);
+        if (need == .none) return;
 
         const file = published.session.diff.files[file_index];
         const work_id = self.next_work_id + 1;
-        const command: EnrichFile = .{
+        var command: EnrichFile = .{
             .work_id = work_id,
             .session_epoch = published.epoch,
             .file_index = file_index,
@@ -13258,19 +13380,58 @@ pub const Presentation = struct {
             self.allocator,
             self.issued_enrichments.items.len + queued_enrichments + 1,
         );
+        try self.commands.ensureUnusedCapacity(self.allocator, 1);
+        switch (need) {
+            .enrich => published.session.enrichment.markLoading(file_index),
+            .rehighlight => command.rehighlight = published.session.enrichment.startRehighlight(file_index),
+            .none => unreachable,
+        }
         if (speculative) {
-            try self.commands.append(self.allocator, .{ .enrich_file = command });
+            self.commands.appendAssumeCapacity(.{ .enrich_file = command });
         } else {
             var insert_at = self.commands.items.len;
             for (self.commands.items, 0..) |queued, index| if (queued == .enrich_file and queued.enrich_file.speculative) {
                 insert_at = index;
                 break;
             };
-            try self.commands.insert(self.allocator, insert_at, .{ .enrich_file = command });
+            self.commands.insertAssumeCapacity(insert_at, .{ .enrich_file = command });
         }
         self.next_work_id = work_id;
-        published.session.enrichment.markLoading(file_index);
-        if (!speculative) self.clearError();
+        // A re-highlight follows a readiness event, not a reviewer input.
+        if (!speculative and need == .enrich) self.clearError();
+    }
+
+    /// A readiness event can arrive after the worker highlighted the File and before Storage
+    /// admitted it. The admitted result then awaits a Grammar that is ready.
+    fn queueRehighlightAfterAdmission(self: *Presentation, published: *Published, enriched: EnrichedFile) void {
+        if (published.session.enrichment.enrichmentNeed(enriched.index) != .rehighlight) return;
+        self.queueFileEnrichment(published, enriched.index, enriched.speculative and !published.review_search.open) catch |err| switch (err) {
+            // A later readiness event or focus check queues it again.
+            error.OutOfMemory => {},
+        };
+    }
+
+    /// The readiness event of a GrammarLibrary. A `ready` event highlights again each File and
+    /// each code block that awaited the Grammar.
+    fn acceptGrammarLibrary(self: *Presentation, event: GrammarLibraryEvent) void {
+        switch (event.outcome) {
+            .ready => {},
+            // The next highlight that needs the Grammar starts the next attempt.
+            .failed => return,
+        }
+        const grammar = @intFromEnum(event.grammar);
+        if (self.ready_grammars.isSet(grammar)) return;
+        self.ready_grammars.set(grammar);
+        if (self.shutdown_requested) return;
+        const published = self.published orelse return;
+        const enrichment = &published.session.enrichment;
+        enrichment.ready_grammars = self.ready_grammars;
+        if (published.code_highlighting.rehighlight(self.ready_grammars)) published.frame_revision += 1;
+        if (published.review_search.acquired) |acquired| for (acquired, 0..) |*done, index| {
+            if (enrichment.enrichmentNeed(index) == .rehighlight) done.* = false;
+        };
+        self.ensureFocusedRange(published);
+        self.pumpReviewSearchAcquisition(published);
     }
 
     /// Queues a File Enrichment that no input asked for. The File stays
@@ -13346,29 +13507,35 @@ pub const Presentation = struct {
         switch (completed.outcome) {
             .failed => |failure| if (applies) {
                 const current = published.?;
-                current.cancelReviewLocationForFile(completed.file_index);
-                current.session.enrichment.resetLoading(completed.file_index);
-                if (issued.speculative) return;
-                switch (failure) {
-                    .launch_failed => self.showError(.file_enrichment_launch_failed),
-                    .out_of_memory => {
-                        if (current.review_search.open) {
-                            if (reviewSearchOpeningFile(&current.review_search) == completed.file_index)
-                                current.review_search.opening_source = false;
-                            if (completed.worker_record) |recorded|
-                                self.showWorkerFailure(recorded, .{ .action = .out_of_memory })
-                            else
-                                self.failAction(.file_enrichment, .execute, error.OutOfMemory, @src());
-                        } else {
-                            if (completed.worker_record == null) self.reportFailure(.file_enrichment, .execute, error.OutOfMemory, @src());
-                            self.requestShutdown();
-                            self.fatal_error = .file_enrichment_out_of_memory;
-                        }
-                    },
-                }
-                if (current.review_search.opening_source and reviewSearchOpeningFile(&current.review_search) == completed.file_index) {
-                    current.review_search.opening_source = false;
-                    self.showError(.source_action_unavailable);
+                // A re-highlight is background work. The File keeps its text, and the next
+                // readiness event or focus check queues it again.
+                if (issued.rehighlight) {
+                    current.session.enrichment.endRehighlight(completed.file_index);
+                } else {
+                    current.cancelReviewLocationForFile(completed.file_index);
+                    current.session.enrichment.resetLoading(completed.file_index);
+                    if (issued.speculative) return;
+                    switch (failure) {
+                        .launch_failed => self.showError(.file_enrichment_launch_failed),
+                        .out_of_memory => {
+                            if (current.review_search.open) {
+                                if (reviewSearchOpeningFile(&current.review_search) == completed.file_index)
+                                    current.review_search.opening_source = false;
+                                if (completed.worker_record) |recorded|
+                                    self.showWorkerFailure(recorded, .{ .action = .out_of_memory })
+                                else
+                                    self.failAction(.file_enrichment, .execute, error.OutOfMemory, @src());
+                            } else {
+                                if (completed.worker_record == null) self.reportFailure(.file_enrichment, .execute, error.OutOfMemory, @src());
+                                self.requestShutdown();
+                                self.fatal_error = .file_enrichment_out_of_memory;
+                            }
+                        },
+                    }
+                    if (current.review_search.opening_source and reviewSearchOpeningFile(&current.review_search) == completed.file_index) {
+                        current.review_search.opening_source = false;
+                        self.showError(.source_action_unavailable);
+                    }
                 }
             },
             .completed => |result_value| {
@@ -14201,6 +14368,7 @@ pub const Presentation = struct {
         if (candidate.activeFile()) |index| candidate.session.enrichment.focus(.single(index));
         candidate.epoch = self.next_session_epoch + 1;
         candidate.allocator = self.allocator;
+        candidate.session.enrichment.ready_grammars = self.ready_grammars;
         job.candidate = null;
         if (self.list_overlay) |*overlay| if (overlay.closesOnReplacement()) self.closeListOverlay();
         self.published = candidate;
@@ -15913,12 +16081,19 @@ fn versionContentPending(published: *const Published, file_index: usize, selecte
 
 fn versionNeedsEnrichment(published: *const Published, layout: Layout, selected: SelectedVersion, file_index: usize) bool {
     if (file_index >= published.session.enrichment.len()) return false;
-    if (layout == .side_by_side) return published.session.enrichment.needsEnrichment(file_index);
     const status = published.session.enrichment.status(file_index);
-    return (if (selected == .old) status.old else status.new) == .pending;
+    return switch (published.session.enrichment.enrichmentNeed(file_index)) {
+        .none => false,
+        .rehighlight => true,
+        .enrich => layout == .side_by_side or (if (selected == .old) status.old else status.new) == .pending,
+    };
 }
 
 const testing = std.testing;
+
+test {
+    _ = @import("rehighlight_test.zig");
+}
 
 fn testSession(backing: std.mem.Allocator, id: u64, marker: u8) !*session_mod.Session {
     const s = try session_mod.create(backing);
@@ -16910,7 +17085,7 @@ fn benchmarkCacheFrames(presentation: *Presentation, io: std.Io, body: []const u
         // Restore cache content and the complete Frame outside the timed stages.
         storage.configureCache(.{ .max_retained_bytes = 0 });
         for (published.session.diff.files, 0..) |file, index| {
-            if (storage.needsEnrichment(index)) {
+            if (storage.enrichmentNeed(index) == .enrich) {
                 var result = try file_enrichment.enrich(std.heap.page_allocator, client, plain.highlighter(), .{
                     .repo = "repo",
                     .status = file.status,
@@ -31023,7 +31198,7 @@ test "File Enrichment takes the visible Files top to bottom, then the overscan F
     try expected.append(testing.allocator, range.visible.first - 1);
     for (range.visible.end..range.focused.end) |file_index| try expected.append(testing.allocator, file_index);
     try expectSpeculativeOrder(&presentation, expected.items);
-    try testing.expect(published.session.enrichment.needsEnrichment(range.focused.first - 1));
+    try testing.expectEqual(file_enrichment.EnrichmentNeed.enrich, published.session.enrichment.enrichmentNeed(range.focused.first - 1));
 }
 
 test "an isolated File is the whole Enrichment Range" {
@@ -31171,7 +31346,7 @@ test "a speculative queueing failure stays silent and leaves the File pending" {
     try presentation.dispatch(.ensure_focused_enrichment);
     failing.fail_index = std.math.maxInt(usize);
     try testing.expect(presentation.projection().action_error == null);
-    try testing.expect(presentation.published.?.session.enrichment.needsEnrichment(1));
+    try testing.expectEqual(file_enrichment.EnrichmentNeed.enrich, presentation.published.?.session.enrichment.enrichmentNeed(1));
     const retry = try takeTestEnrichment(&presentation);
     try testing.expectEqual(@as(usize, 1), retry.file_index);
     try testing.expect(retry.speculative);
@@ -31193,6 +31368,7 @@ test "speculative reads of a replaced Session count against the speculative limi
         .session_epoch = stale_epoch,
         .file_index = index,
         .speculative = true,
+        .rehighlight = false,
     });
     try expectNoTestEnrichment(&presentation);
 }
@@ -34499,7 +34675,7 @@ test "M21 kernel a failed enrichment rebuild keeps a shown message and reports o
 
         for (batch[0..2]) |command| {
             try testing.expect(presentation.published.?.session.enrichment.file(command.file_index).new == .pending);
-            try testing.expect(presentation.published.?.session.enrichment.needsEnrichment(command.file_index));
+            try testing.expectEqual(file_enrichment.EnrichmentNeed.enrich, presentation.published.?.session.enrichment.enrichmentNeed(command.file_index));
         }
         if (message_shown)
             try testing.expectEqual(@as(?ActionError, .action_refused), presentation.projection().action_error)
@@ -34531,7 +34707,7 @@ test "Review recovery a refused speculative enrichment build shows no action err
     try testing.expect(!worker.failed);
     // Inject a duplicate File to exercise admission refusal.
     worker.enrichments.items[1].index = worker.enrichments.items[0].index;
-    try testing.expect(!admissible(presentation.published.?, worker, &worker.enrichments.items[1]));
+    try testing.expectEqual(Admission.refuse, admissible(presentation.published.?, worker, &worker.enrichments.items[1]));
     const before = presentation.projection().review.?.buffer.rows.ptr;
     try presentation.dispatch(.{ .buffer_disclosure_built = worker });
 
@@ -40916,7 +41092,7 @@ test "M21 kernel a recovered cache staging keeps the failure of another maintena
     _ = drainTestCommands(&presentation);
     presentation.commands.clearAndFree(presentation.allocator);
     const file_index = 9;
-    try testing.expect(presentation.published.?.session.enrichment.needsEnrichment(file_index));
+    try testing.expectEqual(file_enrichment.EnrichmentNeed.enrich, presentation.published.?.session.enrichment.enrichmentNeed(file_index));
     presentation.withErrorOrigin(.file_enrichment, failTestStepsAndRecoverStaging, .{ &presentation, &once, file_index });
     try testing.expect(once.failed);
     try testing.expect(presentation.published.?.pending_cache_update != null);

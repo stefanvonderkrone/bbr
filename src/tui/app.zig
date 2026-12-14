@@ -1041,6 +1041,10 @@ fn enrichFileInput(
     highlighter: bbr.highlight.Highlighter,
     command: presentation.EnrichFile,
 ) error{Canceled}!presentation.OwnedInput {
+    if (command.rehighlight != null) {
+        var rehighlight = command;
+        return presentation.executeRehighlight(std.heap.page_allocator, &rehighlight, highlighter, sink_context.handle());
+    }
     var request = command.request();
     request.diagnostic = sink_context.handle();
     const request_highlighter = highlighter.withRequestKind(if (command.speculative or command.search_acquisition) .passive else .open);
