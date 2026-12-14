@@ -409,6 +409,7 @@ test "M33 rehighlight a Refresh during a re-highlight drops its result with no m
 
 /// Replaces the published Session with a new load of the same Review.
 fn refresh(h: *Harness) !void {
+    const before = h.state.published.?.epoch;
     try h.state.dispatch(.{ .action = .refresh });
     var load = try h.take();
     defer load.deinit();
@@ -425,13 +426,14 @@ fn refresh(h: *Harness) !void {
     while (true) {
         const index = for (h.state.commands.items, 0..) |command, index| {
             if (command == .prepare_session) break index;
-        } else return;
+        } else break;
         const candidate = h.state.commands.orderedRemove(index);
         try h.state.commands.insert(testing.allocator, 0, candidate);
         const job = (try h.take()).prepare_session;
         job.build();
         try h.state.dispatch(.{ .session_prepared = job });
     }
+    if (h.state.published.?.epoch == before) return error.NoNewSession;
 }
 
 test "M33 rehighlight two readiness events and a focus check queue one re-highlight" {
