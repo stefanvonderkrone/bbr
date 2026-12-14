@@ -39,7 +39,7 @@ def main():
         print(message, file=sys.stderr)
     if found:
         return 1
-    print("Only src/tui/view_paint.zig paints border corners, junctions, thumbs, and the Scroll Marks ◆ and ━.")
+    print("Only src/tui/view_paint.zig paints border corners, junctions, thumbs, and the checked Scroll Marks.")
     return 0
 
 
