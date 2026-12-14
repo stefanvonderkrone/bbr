@@ -469,10 +469,10 @@ When it is ready, `bbr` highlights the File again in place, with no new fetch.
 `$XDG_CACHE_HOME/bbr/grammar-libraries/<target>/<build_id>/`.
 When `XDG_CACHE_HOME` is unset, empty, or relative, the store is `$HOME/.cache/bbr/grammar-libraries/<target>/`.
 `<target>` is `<os>-<arch>` of the build, such as `macos-aarch64` or `linux-x86_64`.
-`<build_id>` is the first 16 hex digits of a SHA-256 over the names and the pins of all GrammarLibraries of the build.
+`<build_id>` is the first 16 lowercase hex digits of a SHA-256 over the names and the pins of all GrammarLibraries of the build.
 So two builds share a build folder exactly when they embed the same GrammarLibraries.
 The folders have mode 0700, and the files have mode 0600.
-Each file name is `bbr-grammar-<name>-<sha16>.<dylib|so>`, where `<sha16>` is the first 16 hex digits of the pin.
+Each file name is `bbr-grammar-<name>-<sha16>.<dylib|so>`, where `<sha16>` is the first 16 lowercase hex digits of the pin.
 
 The store holds only the Grammars that `bbr` used.
 On `macos-aarch64`, one build fills at most about 51 MB of store (50,954,624 bytes), the sum of its 29 GrammarLibraries.
@@ -484,10 +484,16 @@ Two builds, such as a Debug build and a ReleaseSafe build, can share the store.
 Each build uses its own build folder, and each build folder ages as a whole.
 When `bbr` loads a GrammarLibrary from its build folder, it sets the modification time of the build folder to now, but only when the folder is older than 1 day.
 Right after `bbr` makes its build folder or sets its time, the same loader task deletes each other build folder in `<target>/` that is older than 31 days.
-So the cleanup runs at most once a day per build.
-A build that runs at least once in 30 days keeps its build folder, and the folder of an old build goes 31 days after its last use.
-The cleanup only takes folders whose name is 16 hex digits, that belong to the user, and that give no access to group and others.
+So the cleanup runs at most once a day per build, and at most once per process.
+A build that loads a GrammarLibrary from this store at least once in 30 days keeps its build folder.
+The folder of an old build goes 30 to 31 days after its last use, at the next daily cleanup of another build.
+The cleanup of a store runs only when some build loads from that store.
+So the old build folders of a store that no build loads from any more stay until you delete the store.
+The cleanup only takes folders whose name is 16 lowercase hex digits, that belong to the user, and that give no access to group and others.
 It deletes only regular files in them, and it never follows a symlink.
+A load holds a shared `flock` on its build folder from the open of the folder until its `dlopen` or unpack ends.
+The cleanup takes an exclusive `flock` without a wait, skips a folder whose lock another process holds, and reads the age again under the lock.
+A process that runs for more than 31 days without a new load can lose its files, but the code that it loaded stays mapped.
 An unpack also deletes each `.partial-` file older than 1 hour in its own build folder, from a crash during an unpack.
 
 #### The package folder
@@ -522,7 +528,7 @@ The store cannot load a GrammarLibrary when no cache home resolves, when its fil
 An example on Linux:
 
 ```text
-sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64 forbids executable files (store_noexec), memory load denied (memory_denied: EACCES), temp store /tmp/bbr-grammar-libraries-1000 belongs to uid 1001 (temp_store_foreign)
+sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64/6d4d6863fb502456 forbids executable files (store_noexec), memory load denied (memory_denied: EACCES), temp store /tmp/bbr-grammar-libraries-1000/linux-x86_64/6d4d6863fb502456 belongs to uid 1001 (temp_store_foreign)
 ```
 
 `bbr` does not go around a rule of the administrator.
