@@ -473,7 +473,6 @@ fn presentationStatus(
                 error.OutOfMemory => "submitting another pull request…",
             };
     }
-    if (projection.grammar_failure_message) |message| return message;
     if (projection.submission_result) |result| {
         if (visible_key == null or !presentation.OwnedReviewIdentity.eql(result.key, visible_key.?))
             return std.fmt.allocPrint(frame, "{s}#{d}: {d} posted · {d} failed · {d} skipped", .{
@@ -555,6 +554,7 @@ fn presentationStatus(
             error.OutOfMemory => "Submission owned by another bbr instance",
         },
     };
+    if (projection.grammar_failure_message) |message| return message;
     if (projection.replacement_error) |err| return @tagName(err);
     return null;
 }
@@ -2610,6 +2610,9 @@ test "M33 rehighlight a GrammarLibrary failure message never hides the shutdown 
     try std.testing.expectEqualStrings("finishing Submission for repo#42", presentationStatus(frame.allocator(), projection, key).?);
     projection.submission = null;
     try std.testing.expectEqualStrings("shutting down…", presentationStatus(frame.allocator(), projection, key).?);
+    projection.shutting_down = false;
+    projection.recovery = .{ .operation_id = 1, .key = key, .source_commit = std.mem.zeroes(@FieldType(presentation.RecoveryNotice, "source_commit")), .current_temp_id = null, .ownership = .recoverable };
+    try std.testing.expectEqualStrings("interrupted Submission for repo#42 · Y resume", presentationStatus(frame.allocator(), projection, key).?);
 }
 
 test "M33 rehighlight a full event queue does not block the listener, and the next event of any kind delivers its Outcome" {
