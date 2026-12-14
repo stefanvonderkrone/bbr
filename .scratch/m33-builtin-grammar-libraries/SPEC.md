@@ -820,7 +820,9 @@ grammar_library: struct { grammar: BuiltInGrammar, outcome: Outcome },
 - Code highlighting blocks (`src/tui/code_highlighting.zig`) keep the `awaiting` set of their result.
   On `ready`, each ready block whose `awaiting` meets the ready set goes back to the state that queues its Highlighting.
   Each schedule pass of the code Highlighting makes the same check, so a block that ran during the event gets its Highlighting again.
-  An attempt that gives no new result, such as one that runs out of memory, leaves a block with an earlier result `ready`, so the next schedule pass retries it.
+  An attempt that gives no new result, such as one that runs out of memory, leaves a block with an earlier result `ready`, so a later schedule pass retries it.
+  When the attempt failed before its worker ran or in its worker, the retry waits for the next Presentation input.
+  So a launch failure that repeats at once cannot keep the App in its command drain.
 
 ### Commands
 

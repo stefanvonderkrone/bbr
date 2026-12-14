@@ -718,10 +718,38 @@ test "M33 rehighlight a code block whose re-highlight cannot be queued is retrie
     state.allocator = allocator;
     try testing.expect(none == null);
     try testing.expect(failing.has_induced_failure);
+    try testing.expect(try nextCodeJob(state) == null);
 
     highlighter.ready = grammars(&.{.cpp});
+    try state.dispatch(.ensure_focused_enrichment);
     const second = (try nextCodeJob(state)) orelse return error.MissingCodeJob;
     try state.dispatch(.{ .code_highlight_completed = second.execute(highlighter.highlighter()) });
+    try testing.expect((blockSpans(state, 0) orelse 0) > 0);
+}
+
+test "M33 rehighlight a code block whose re-highlight cannot launch waits for the next input and keeps its Spans" {
+    const fixture = try codeState("```cpp\nint x = 1;\n```");
+    defer freeCodeState(fixture);
+    const state = fixture.state;
+    var highlighter: FakeHighlighter = .{};
+    const first = (try nextCodeJob(state)) orelse return error.MissingCodeJob;
+    try state.dispatch(.{ .code_highlight_completed = first.execute(highlighter.highlighter()) });
+
+    try state.dispatch(.{ .grammar_library = .{ .grammar = .cpp, .outcome = .ready } });
+    var command = while (state.takeCommand()) |value| {
+        if (value == .highlight_code) break value;
+        var other = value;
+        other.deinit();
+    } else return error.MissingCodeJob;
+    // The App could not start the worker, so it dispatches the launch failure in its command drain.
+    try state.dispatch(try command.launchFailed(error.OutOfMemory));
+    try testing.expect(try nextCodeJob(state) == null);
+    try testing.expectEqual(@as(?usize, 0), blockSpans(state, 0));
+
+    highlighter.ready = grammars(&.{.cpp});
+    try state.dispatch(.ensure_focused_enrichment);
+    const retry = (try nextCodeJob(state)) orelse return error.MissingCodeJob;
+    try state.dispatch(.{ .code_highlight_completed = retry.execute(highlighter.highlighter()) });
     try testing.expect((blockSpans(state, 0) orelse 0) > 0);
 }
 

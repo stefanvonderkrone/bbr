@@ -7018,6 +7018,10 @@ pub const Presentation = struct {
     queued_source_scan: ?ScanReviewSource = null,
     issued_commands: std.ArrayList(IssuedCommand) = .empty,
     code_work: ?code_highlighting.Identity = null,
+    /// A code Highlighting attempt failed before its worker ran or in its worker. The schedule
+    /// pass retries a block that awaits a ready Grammar only after the next input, so a failure
+    /// that repeats at once cannot keep the App in its command drain.
+    code_retry_held: bool = false,
     outstanding_loads: usize = 0,
     outstanding_picker_loads: usize = 0,
     issued_enrichments: std.ArrayList(IssuedEnrichment) = .empty,
@@ -7162,6 +7166,7 @@ pub const Presentation = struct {
     /// The sole mutation entry point. Candidate construction consumes a loaded
     /// Session whether it commits, fails, or proves stale.
     pub fn dispatch(self: *Presentation, input: OwnedInput) !void {
+        self.code_retry_held = false;
         const outer_origin = self.event_origin;
         self.event_origin = input.errorOrigin();
         defer self.event_origin = outer_origin;
@@ -13155,7 +13160,7 @@ pub const Presentation = struct {
         const published = self.published orelse return;
         // Retries each block whose result awaits a ready Grammar: a block that ran during the
         // readiness event, or whose re-highlight failed.
-        _ = published.code_highlighting.rehighlight(self.ready_grammars);
+        if (!self.code_retry_held) _ = published.code_highlighting.rehighlight(self.ready_grammars);
         self.refreshCodeVisibility();
         if (self.codePreviewBody(published)) |body| if (self.scheduleCodeBody(published, body, true)) return;
         for (codeViewportRows(published)) |visual| {
@@ -13166,6 +13171,7 @@ pub const Presentation = struct {
 
     fn scheduleCodeBody(self: *Presentation, published: *Published, body: *code_highlighting.Body, preview_only: bool) bool {
         while (body.nextEligible(self.allocator, self.dependencies.highlight_max_file_bytes, preview_only) catch |err| {
+            self.code_retry_held = true;
             self.reportFailure(.highlighting, .prepare, err, @src());
             return false;
         }) |eligible| {
@@ -13180,12 +13186,14 @@ pub const Presentation = struct {
             };
             const command = code_highlighting.Analyze.create(std.heap.page_allocator, identity, eligible.block, eligible.path) catch |err| {
                 state.endAttempt();
+                self.code_retry_held = true;
                 self.reportFailure(.highlighting, .prepare, err, @src());
                 continue;
             };
             self.commands.append(self.allocator, .{ .highlight_code = command }) catch |err| {
                 command.destroy();
                 state.endAttempt();
+                self.code_retry_held = true;
                 self.reportFailure(.highlighting, .admission, err, @src());
                 continue;
             };
@@ -13215,7 +13223,10 @@ pub const Presentation = struct {
             const state = &body.blocks[completed.identity.block];
             if (state.state != .running or state.context_hash != completed.identity.context_hash) return;
             state.endAttempt();
-            if (completed.failure != null) return;
+            if (completed.failure != null) {
+                self.code_retry_held = true;
+                return;
+            }
             const result = completed.result orelse return;
             if (published.code_highlighting.admit(self.allocator, body, completed.identity.block, result) catch |err| {
                 self.reportFailure(.highlighting, .admission, err, @src());
