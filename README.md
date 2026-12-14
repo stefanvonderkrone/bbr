@@ -480,7 +480,8 @@ A file of the wrong size or with other bytes gets a fresh unpack.
 
 Two builds, such as a Debug build and a ReleaseSafe build, can share the store.
 `bbr` sets the modification time of a file that it loads, at most once a day.
-After each unpack, `bbr` deletes the files of other builds in the same folder that no `bbr` used for 30 days.
+After each unpack, `bbr` deletes the files of other builds in the same folder whose modification time is older than 30 days.
+So a file of another build goes about 29 to 30 days after its last use.
 
 #### The package folder
 
