@@ -455,7 +455,6 @@ fn presentationStatus(
         .copied => "copied text",
         .failed => "could not copy text",
     };
-    if (projection.grammar_failure_message) |message| return message;
     if (projection.shutting_down) {
         if (projection.submission) |submission|
             return std.fmt.allocPrint(frame, "finishing Submission for {s}#{d}", .{ submission.key.repository(), submission.key.pull_request_id }) catch |err| switch (err) {
@@ -474,6 +473,7 @@ fn presentationStatus(
                 error.OutOfMemory => "submitting another pull request…",
             };
     }
+    if (projection.grammar_failure_message) |message| return message;
     if (projection.submission_result) |result| {
         if (visible_key == null or !presentation.OwnedReviewIdentity.eql(result.key, visible_key.?))
             return std.fmt.allocPrint(frame, "{s}#{d}: {d} posted · {d} failed · {d} skipped", .{
@@ -2590,6 +2590,27 @@ const TestGrammarInputs = struct {
         self.events.deinit(std.testing.allocator);
     }
 };
+
+test "M33 rehighlight a GrammarLibrary failure message never hides the shutdown or the Submission status" {
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{});
+    defer state.deinit();
+    var frame = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer frame.deinit();
+    const key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 42);
+    const other = try presentation.OwnedReviewIdentity.init("workspace", "repo", 7);
+    var projection = state.projection();
+    projection.grammar_failure_message = "cpp highlighting unavailable";
+    try std.testing.expectEqualStrings("cpp highlighting unavailable", presentationStatus(frame.allocator(), projection, key).?);
+
+    projection.submission = .{ .operation_id = 1, .key = key, .current_temp_id = null, .persistence_paused = false, .completed = 1, .total = 3 };
+    try std.testing.expectEqualStrings("submitting repo#42 · 1/3", presentationStatus(frame.allocator(), projection, other).?);
+    projection.shutting_down = true;
+    try std.testing.expectEqualStrings("finishing Submission for repo#42", presentationStatus(frame.allocator(), projection, key).?);
+    projection.submission = null;
+    try std.testing.expectEqualStrings("shutting down…", presentationStatus(frame.allocator(), projection, key).?);
+}
 
 test "M33 rehighlight a full event queue does not block the listener, and the next event of any kind delivers its Outcome" {
     var loop: Loop = .init(std.testing.io, undefined, undefined);
