@@ -567,6 +567,9 @@ const Loader = struct {
     /// Guarded by `listener_mutex`.
     listener: ?Listener = null,
     slots: std.EnumArray(BuiltInGrammar, Slot) = .initFill(.{}),
+    /// Set by the first cleanup of each store, so two loader tasks that both set the time of the
+    /// build folder clean up once.
+    cleaned: std.EnumArray(StoreKind, std.atomic.Value(bool)) = .initFill(.init(false)),
 
     fn finish(loader: *Loader, grammar: BuiltInGrammar, result: Attempt) void {
         const slot = loader.slots.getPtr(grammar);
@@ -770,7 +773,7 @@ const Run = struct {
         switch (try openStore(run.loader, path, .create, &path_buffer)) {
             .open => |store| {
                 defer store.close(io);
-                return run.fromFolder(store);
+                return run.fromFolder(store, .store);
             },
             .foreign => return run.note(.store_io, .open, error.StoreForeign, @src()),
             .forbids_exec => return run.note(.store_noexec, .open, error.StoreForbidsExec, @src()),
@@ -806,7 +809,7 @@ const Run = struct {
         switch (try openTempStore(run.loader, .create, &path_buffer)) {
             .open => |store| {
                 defer store.close(run.loader.io);
-                return run.fromFolder(store);
+                return run.fromFolder(store, .temp_store);
             },
             .foreign => |kind| {
                 foreign.* = kind;
@@ -820,8 +823,10 @@ const Run = struct {
 
     /// Steps 2 and 3 in the build folder of the store or the temp store: a good file, or an
     /// unpack and a check of the new file.
-    fn fromFolder(run: Run, store: Store) std.Io.Cancelable!Step {
-        if (store.made or try run.touchBuild(store)) try run.deleteOldBuilds(store.target);
+    fn fromFolder(run: Run, store: Store, kind: StoreKind) std.Io.Cancelable!Step {
+        if ((store.made or try run.touchBuild(store)) and !run.loader.cleaned.getPtr(kind).swap(true, .monotonic)) {
+            try run.deleteOldBuilds(store.target);
+        }
         const folder = store.folder();
         switch (try run.openChecked(folder)) {
             .step => |step| return step,
@@ -849,8 +854,7 @@ const Run = struct {
         // 31 days old, and the cleanup of another build keeps it.
         const now = run.loader.os.now(run.loader.os.ctx, io);
         if (now.nanoseconds - stat.mtime.nanoseconds <= std.time.ns_per_day) return false;
-        store.target.setTimestamps(io, &run.loader.folders.build_id, .{
-            .follow_symlinks = false,
+        asFile(store.build).setTimestamps(io, .{
             .access_timestamp = .{ .new = now },
             .modify_timestamp = .{ .new = now },
         }) catch |err| {
@@ -872,7 +876,7 @@ const Run = struct {
     }
 
     /// A symlink, a folder of another owner, or a folder open to group or others stays. Inside
-    /// the folder, only regular files go.
+    /// the folder, only regular files go. A folder whose build holds its lock stays.
     fn deleteOldBuild(run: Run, target: std.Io.Dir, name: []const u8, now: std.Io.Timestamp) std.Io.Cancelable!void {
         const io = run.loader.io;
         const build = switch (try openPrivate(run.loader, target, name, false)) {
@@ -881,18 +885,20 @@ const Run = struct {
             .not_made => return run.cleanupFailure(error.FileNotFound),
             .failed => |err| return run.cleanupFailure(err),
         };
-        {
-            defer build.close(io);
-            const stat = build.stat(io) catch |err| return run.cleanupFailure(err);
-            if (now.nanoseconds - stat.mtime.nanoseconds <= max_build_age.nanoseconds) return;
-            var iterator = build.iterate();
-            while (iterator.next(io) catch |err| return run.cleanupFailure(err)) |item| {
-                const kind = if (item.kind != .unknown) item.kind else (build.statFile(io, item.name, .{ .follow_symlinks = false }) catch |err| {
-                    try run.cleanupFailure(err);
-                    continue;
-                }).kind;
-                if (kind == .file) build.deleteFile(io, item.name) catch |err| try run.cleanupFailure(err);
-            }
+        // The lock stays until after `deleteDir`, so a build that opened the folder before
+        // waits for the delete and then finds it gone.
+        defer build.close(io);
+        const locked = asFile(build).tryLock(io, .exclusive) catch |err| return run.cleanupFailure(err);
+        if (!locked) return;
+        const stat = build.stat(io) catch |err| return run.cleanupFailure(err);
+        if (now.nanoseconds - stat.mtime.nanoseconds <= max_build_age.nanoseconds) return;
+        var iterator = build.iterate();
+        while (iterator.next(io) catch |err| return run.cleanupFailure(err)) |item| {
+            const kind = if (item.kind != .unknown) item.kind else (build.statFile(io, item.name, .{ .follow_symlinks = false }) catch |err| {
+                try run.cleanupFailure(err);
+                continue;
+            }).kind;
+            if (kind == .file) build.deleteFile(io, item.name) catch |err| try run.cleanupFailure(err);
         }
         target.deleteDir(io, name) catch |err| try run.cleanupFailure(err);
     }
@@ -1027,7 +1033,15 @@ fn isBuildId(name: []const u8) bool {
     return true;
 }
 
+const StoreKind = enum { store, temp_store };
+
+/// For `flock` and `futimens` on an open folder.
+fn asFile(dir: std.Io.Dir) std.Io.File {
+    return .{ .handle = dir.handle, .flags = .{ .nonblocking = false } };
+}
+
 /// The open build folder of the store or the temp store, in its open `<target_name>` folder.
+/// For a load, `build` holds a shared lock until `close`, so no cleanup deletes the folder.
 const Store = struct {
     target: std.Io.Dir,
     build: std.Io.Dir,
@@ -1089,18 +1103,47 @@ fn openTempStore(loader: *const Loader, purpose: Purpose, path_buffer: []u8) std
 
 /// Opens the build folder in the checked `<target_name>` folder, whose path fills
 /// `path_buffer[0..target_len]`. Takes `target`, and closes it unless the result is `open`.
+/// For `create`, it takes a shared lock on the build folder.
 fn openBuild(loader: *const Loader, target: std.Io.Dir, path_buffer: []u8, target_len: usize, purpose: Purpose) std.Io.Cancelable!Opened {
     const io = loader.io;
     const id = &loader.folders.build_id;
-    const build = switch (try openPrivate(loader, target, id, purpose == .create)) {
-        .open => |open| open,
-        else => |other| return closeOpened(io, target, other.unopened()),
-    };
+    // A cleanup that held the lock first deletes the folder. The second open makes a new one,
+    // which is too young for any cleanup.
+    const build = for (0..2) |_| {
+        const build = switch (try openPrivate(loader, target, id, purpose == .create)) {
+            .open => |open| open,
+            else => |other| return closeOpened(io, target, other.unopened()),
+        };
+        if (purpose == .inspect) break build;
+        if (lockBuild(io, target, id, build.dir)) |linked| {
+            if (linked) break build;
+        } else |err| {
+            build.dir.close(io);
+            target.close(io);
+            return failedOpen(err);
+        }
+        build.dir.close(io);
+    } else return closeOpened(io, target, .{ .failed = error.BuildFolderGone });
     const path = std.fmt.bufPrint(path_buffer[target_len..], "/{s}", .{id}) catch |err| {
         build.dir.close(io);
         return closeOpened(io, target, .{ .failed = err });
     };
     return .{ .open = .{ .target = target, .build = build.dir, .path = path_buffer[0 .. target_len + path.len], .made = build.made } };
+}
+
+/// Takes a shared lock on `build`. False when the folder is no longer `id` in `target`,
+/// because a cleanup deleted it before the lock.
+fn lockBuild(io: std.Io, target: std.Io.Dir, id: []const u8, build: std.Io.Dir) !bool {
+    asFile(build).lock(io, .shared) catch |err| switch (err) {
+        // The cleanup cannot lock a folder on this file system either, so it deletes none.
+        error.FileLocksUnsupported => return true,
+        else => |e| return e,
+    };
+    const linked = target.statFile(io, id, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => |e| return e,
+    };
+    return linked.inode == (try build.stat(io)).inode;
 }
 
 /// The rule of the temp root: the owner is the user or root, and only a sticky bit allows

@@ -160,6 +160,9 @@ const Counting = struct {
     exec_checks: std.ArrayList([]u8) = .empty,
     /// The time that `now` returns. Null reads the real clock.
     clock: ?std.Io.Timestamp = null,
+    /// The first `rendezvous` calls of `now` wait until all of them arrived.
+    rendezvous: usize = 0,
+    arrived: std.atomic.Value(usize) = .init(0),
 
     const Memory = enum { none, file, deny, out_of_memory, fail, memfd_eacces };
     /// `folder_time` is the modification time of the folder of the file when `openFile` ran.
@@ -249,6 +252,17 @@ const Counting = struct {
 
     fn now(ctx: *anyopaque, io: std.Io) std.Io.Timestamp {
         const self: *Counting = @ptrCast(@alignCast(ctx));
+        if (self.arrived.fetchAdd(1, .acq_rel) < self.rendezvous) {
+            for (0..10_000) |_| {
+                if (self.arrived.load(.acquire) >= self.rendezvous) break;
+                io.sleep(.fromMilliseconds(1), .awake) catch |err| switch (err) {
+                    error.Canceled => {
+                        io.recancel();
+                        break;
+                    },
+                };
+            } else std.debug.panic("only {d} of {d} calls of now arrived", .{ self.arrived.load(.acquire), self.rendezvous });
+        }
         return self.clock orelse std.Io.Clock.real.now(io);
     }
 
@@ -815,22 +829,124 @@ test "M33 loader a file in use is never deleted: build B cleans up at day 30 and
     try testing.expectEqual(later(start, minus(days(31), minute)), try mtimeOf(h.path(&.{ h.store, &other_build })));
 }
 
-test "M33 loader two builds that run in turns for 90 days, each at least once in 30 days, keep both build folders" {
+fn setTime(path: []const u8, time: std.Io.Timestamp) !void {
+    try std.Io.Dir.cwd().setTimestamps(testing.io, path, .{ .follow_symlinks = false, .modify_timestamp = .{ .new = time } });
+}
+
+test "M33 loader two builds that run in turns for 93 days, each at least once in 30 days, keep both build folders" {
     const h = try Harness.create(.{});
     defer h.destroy();
     h.deinitLibraries();
-    const start = std.Io.Clock.real.now(testing.io);
-    const runs = [_]struct { BuildId, i64 }{
-        .{ h.build_id, 0 },  .{ other_build, 15 }, .{ h.build_id, 29 }, .{ other_build, 44 },
-        .{ h.build_id, 58 }, .{ other_build, 73 }, .{ h.build_id, 87 }, .{ other_build, 90 },
+    const file_name = h.fixture.table.get(.javascript).file_name;
+    const builds = [_]BuildId{ h.build_id, other_build };
+    // Each folder holds its file before the first run, so no unpack writes the folder and gives
+    // it the real time instead of the time of the clock.
+    for (builds) |id| {
+        try writePath(h.path(&.{ h.store, &id, file_name }), h.fixture.library);
+        try setAge(h.path(&.{ h.store, &id }), days(2));
+    }
+    // Each build touches its folder, uses it again 1 minute less than 1 day later with no touch,
+    // and runs again 30 days after that use. In each round, the build that runs first cleans up
+    // while the folder of the other build is 31 days minus 1 minute old.
+    const a: usize = 0;
+    const b: usize = 1;
+    const runs = [_]struct { usize, i64, i64, bool }{
+        .{ a, 0, 0, true },   .{ b, 0, 0, true },
+        .{ a, 1, 1, false },  .{ b, 1, 1, false },
+        .{ b, 31, 1, true },  .{ a, 31, 1, true },
+        .{ a, 32, 2, false }, .{ b, 32, 2, false },
+        .{ a, 62, 2, true },  .{ b, 62, 2, true },
+        .{ a, 63, 3, false }, .{ b, 63, 3, false },
+        .{ b, 93, 3, true },  .{ a, 93, 3, true },
     };
+    const canary = h.path(&.{ h.store, "00000000000000e1" });
     for (runs) |run| {
-        const id, const day = run;
-        try h.runBuild(id, later(start, days(day)));
+        const index, const day, const minutes, const cleans = run;
+        const at = later(clock_start, minus(days(day), .fromSeconds(minutes * 60)));
+        const folder = h.path(&.{ h.store, &builds[index] });
+        if (cleans) {
+            try writePath(h.path(&.{ canary, "old" }), "old");
+            try setTime(canary, .{ .nanoseconds = at.nanoseconds - plus(days(31), minute).nanoseconds });
+        }
+        const before = try mtimeOf(folder);
+        try h.runBuild(builds[index], at);
+        try testing.expectEqual(if (cleans) at else before, try mtimeOf(folder));
+        if (cleans) try testing.expect(!exists(canary));
+        for (builds) |id| try testing.expect(exists(h.path(&.{ h.store, &id, file_name })));
     }
-    for ([_]BuildId{ h.build_id, other_build }) |id| {
-        try testing.expect(exists(h.path(&.{ h.store, &id, h.fixture.table.get(.javascript).file_name })));
-    }
+}
+
+/// Opens the folder at `path` and takes `lock` on it, as another process would.
+fn holdLock(path: []const u8, lock: std.Io.File.Lock) !std.Io.Dir {
+    const dir = try std.Io.Dir.cwd().openDir(testing.io, path, .{});
+    errdefer dir.close(testing.io);
+    const file: std.Io.File = .{ .handle = dir.handle, .flags = .{ .nonblocking = false } };
+    try testing.expect(try file.tryLock(testing.io, lock));
+    return dir;
+}
+
+test "M33 loader the cleanup keeps an old build folder while its build loads, and deletes it at the next cleanup after the load" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    const loading = try makeBuildFolder(h, h.store, "00000000000000a1", days(40));
+    const held = try holdLock(loading, .shared);
+    h.counting.clock = clock_start;
+    try expectReady(h.libraries.wait(.javascript));
+    try testing.expectEqual(1, try entryCount(loading));
+    held.close(testing.io);
+    h.deinitLibraries();
+    try h.runBuild(other_build, later(clock_start, minute));
+    try testing.expect(!exists(loading));
+    try testing.expect(exists(h.storeFile(.javascript)));
+}
+
+test "M33 loader a load that waits on the cleanup of its build folder makes the folder again and loads from it" {
+    const h = try Harness.create(.{ .memory = .none });
+    defer h.destroy();
+    const build = try makeBuildFolder(h, h.store, &h.build_id, minute);
+    const cleanup = try holdLock(build, .exclusive);
+    try testing.expectEqual(null, h.libraries.request(.javascript, .open));
+    try testing.io.sleep(.fromMilliseconds(200), .awake);
+    try std.Io.Dir.cwd().deleteTree(testing.io, build);
+    cleanup.close(testing.io);
+    try expectReady(h.libraries.wait(.javascript));
+    try testing.expect(exists(h.storeFile(.javascript)));
+    try testing.expectEqualStrings(h.storeFile(.javascript), h.counting.files.items[0].path);
+}
+
+test "M33 loader two first loads in one process that both see an old build folder run one cleanup" {
+    var log_home = testing.tmpDir(.{});
+    defer log_home.cleanup();
+    const state_home = try log_home.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(state_home);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("XDG_STATE_HOME", state_home);
+    var sink = diagnostics.Sink.init(testing.allocator, testing.io, &env);
+    defer sink.deinit();
+    try testing.expect(sink.setEnabled(true) == .on);
+    const h = try Harness.create(.{ .diagnostic = sink.handle(.highlighting, .{}) });
+    defer h.destroy();
+    _ = try makeBuildFolder(h, h.store, &h.build_id, days(2));
+    // A delete in the folder would give it the real time, and a second cleanup would skip it.
+    const full = h.path(&.{ h.store, "00000000000000d1" });
+    try std.Io.Dir.cwd().createDirPath(testing.io, h.path(&.{ full, "inner" }));
+    try setMode(full, 0o700);
+    try setAge(full, days(40));
+    h.counting.clock = clock_start;
+    // Both loads read the folder time before either sets it.
+    h.counting.rendezvous = 2;
+    _ = h.libraries.request(.javascript, .open);
+    _ = h.libraries.request(.css, .open);
+    try expectReady(h.libraries.wait(.javascript));
+    _ = h.libraries.wait(.css);
+    var dir = try log_home.dir.openDir(testing.io, "bbr/diagnostics", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var iterator = dir.iterate();
+    const entry = (try iterator.next(testing.io)).?;
+    const bytes = try dir.readFileAlloc(testing.io, entry.name, testing.allocator, .limited(1 << 16));
+    defer testing.allocator.free(bytes);
+    try testing.expectEqual(1, std.mem.count(u8, bytes, "error=DirNotEmpty"));
 }
 
 test "M33 loader the cleanup keeps a symlink with a build id name and a build folder open to other users, with their contents" {
