@@ -157,6 +157,8 @@ const Counting = struct {
     files: std.ArrayList(Opened) = .empty,
     memories: std.ArrayList(Opened) = .empty,
     exec_checks: std.ArrayList([]u8) = .empty,
+    /// The time that `now` returns. Null reads the real clock.
+    clock: ?std.Io.Timestamp = null,
 
     const Memory = enum { none, file, deny, out_of_memory, fail, memfd_eacces };
     /// `mtime` is the modification time of the file when `openFile` ran.
@@ -170,6 +172,7 @@ const Counting = struct {
             .openMemory = if (self.memory == .none) null else openMemory,
             .lookup = lookup,
             .forbidsExec = forbidsExec,
+            .now = now,
         };
     }
 
@@ -241,6 +244,11 @@ const Counting = struct {
         self.exec_checks.append(testing.allocator, testing.allocator.dupe(u8, dir_path) catch |err| panicOn(err)) catch |err| panicOn(err);
         for (self.noexec) |prefix| if (prefix) |value| if (std.mem.startsWith(u8, dir_path, value)) return true;
         return false;
+    }
+
+    fn now(ctx: *anyopaque, io: std.Io) std.Io.Timestamp {
+        const self: *Counting = @ptrCast(@alignCast(ctx));
+        return self.clock orelse std.Io.Clock.real.now(io);
     }
 
     fn checksUnder(self: *Counting, prefix: []const u8) usize {
@@ -446,12 +454,23 @@ fn hasPartial(path: []const u8) !bool {
     return false;
 }
 
+/// The time of `Counting.clock` in the tests that set it.
+const clock_start: std.Io.Timestamp = .{ .nanoseconds = 1_700_000_000 * std.time.ns_per_s };
+
+fn ago(age: std.Io.Duration) std.Io.Timestamp {
+    return .{ .nanoseconds = clock_start.nanoseconds - age.nanoseconds };
+}
+
+/// Gives the file the modification time `age` before `clock_start`.
 fn setAge(path: []const u8, age: std.Io.Duration) !void {
-    const now = std.Io.Clock.real.now(testing.io);
     try std.Io.Dir.cwd().setTimestamps(testing.io, path, .{
         .follow_symlinks = false,
-        .modify_timestamp = .{ .new = .{ .nanoseconds = now.nanoseconds - age.nanoseconds } },
+        .modify_timestamp = .{ .new = ago(age) },
     });
+}
+
+fn mtimeOf(path: []const u8) !std.Io.Timestamp {
+    return (try std.Io.Dir.cwd().statFile(testing.io, path, .{ .follow_symlinks = false })).mtime;
 }
 
 fn expectReady(actual: LibraryState) !void {
@@ -630,6 +649,7 @@ test "M33 loader the age rule deletes another digest after 30 days and a partial
     try setAge(other_grammar, days(31));
     try setAge(old_partial, .fromSeconds(2 * 60 * 60));
     try setAge(new_partial, .fromSeconds(60));
+    h.counting.clock = clock_start;
     try expectReady(h.libraries.wait(.javascript));
     try testing.expect(!exists(old_digest));
     try testing.expect(exists(recent_digest));
@@ -638,23 +658,37 @@ test "M33 loader the age rule deletes another digest after 30 days and a partial
     try testing.expect(exists(new_partial));
 }
 
-test "M33 loader a 31-day-old file in the store and the temp store is fresh before its open, so no age rule deletes it" {
+/// Loads the fixture from a store file and from a temp store file of `age` at `clock_start`.
+/// Returns the modification time of each file when its open ran.
+fn openedMtimes(age: std.Io.Duration) ![2]std.Io.Timestamp {
     const store = try Harness.create(.{});
     defer store.destroy();
     const temp = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
     defer temp.destroy();
     try std.Io.Dir.cwd().createDir(testing.io, temp.userFolder(), .fromMode(0o700));
     try std.Io.Dir.cwd().createDir(testing.io, temp.path(&.{ temp.userFolder(), test_target }), .fromMode(0o700));
-    for ([_]struct { *Harness, []const u8 }{ .{ store, store.storeFile(.javascript) }, .{ temp, temp.tempFile(.javascript) } }) |item| {
+    var mtimes: [2]std.Io.Timestamp = undefined;
+    for ([_]struct { *Harness, []const u8 }{ .{ store, store.storeFile(.javascript) }, .{ temp, temp.tempFile(.javascript) } }, &mtimes) |item, *mtime| {
         const h, const file = item;
         try writePath(file, h.fixture.library);
-        try setAge(file, days(31));
-        const start = std.Io.Clock.real.now(testing.io);
+        try setAge(file, age);
+        h.counting.clock = clock_start;
         try expectReady(h.libraries.wait(.javascript));
         try testing.expectEqual(1, h.counting.files.items.len);
         try testing.expectEqualStrings(file, h.counting.files.items[0].path);
-        try testing.expect(h.counting.files.items[0].mtime.nanoseconds >= start.nanoseconds - std.time.ns_per_s);
+        mtime.* = h.counting.files.items[0].mtime;
+        try testing.expectEqual(mtime.*, try mtimeOf(file));
     }
+    return mtimes;
+}
+
+test "M33 loader a store file used within the last day keeps its modification time" {
+    const age: std.Io.Duration = .fromSeconds(24 * 60 * 60 - 60);
+    for (try openedMtimes(age)) |mtime| try testing.expectEqual(ago(age), mtime);
+}
+
+test "M33 loader a store file older than 1 day gets the clock's time before its open, so no age rule deletes it" {
+    for (try openedMtimes(.fromSeconds(24 * 60 * 60 + 60))) |mtime| try testing.expectEqual(clock_start, mtime);
 }
 
 test "M33 loader without a Memory load, a cache home, or a package file fails, and only an open request retries" {
@@ -1120,6 +1154,7 @@ test "M33 loader the age rule deletes an old file of another digest in the temp 
     try std.Io.Dir.cwd().createDir(testing.io, std.fs.path.dirname(old).?, .fromMode(0o700));
     try writePath(old, "old");
     try setAge(old, days(31));
+    h.counting.clock = clock_start;
     try expectReady(h.libraries.wait(.javascript));
     try testing.expect(!exists(old));
 }

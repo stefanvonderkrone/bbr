@@ -625,7 +625,8 @@ const Folder = struct {
     follow_symlinks: bool = false,
 };
 
-const FileCheck = enum { missing, damaged, matches };
+/// `matches` holds the modification time of the file.
+const FileCheck = union(enum) { missing, damaged, matches: std.Io.Timestamp };
 
 /// Reads `file_name` and compares its size and SHA-256 with the pin.
 fn checkFile(io: std.Io, folder: Folder, entry: *const Entry) !FileCheck {
@@ -650,7 +651,7 @@ fn checkFile(io: std.Io, folder: Folder, entry: *const Entry) !FileCheck {
         if (total > entry.size) return .damaged;
         hasher.update(buffer[0..count]);
     }
-    return if (total == entry.size and std.mem.eql(u8, &hasher.finalResult(), &entry.sha256)) .matches else .damaged;
+    return if (total == entry.size and std.mem.eql(u8, &hasher.finalResult(), &entry.sha256)) .{ .matches = stat.mtime } else .damaged;
 }
 
 fn pinMatches(bytes: []const u8, entry: *const Entry) bool {
@@ -798,16 +799,19 @@ const Run = struct {
         const io = run.loader.io;
         const entry = run.entry;
         const check = checkFile(io, folder, entry) catch |err| return .{ .step = try run.fail(.store_io, .read, err, @src()) };
-        switch (check) {
+        const mtime = switch (check) {
             .missing => return .missing,
             .damaged => return .damaged,
-            .matches => {},
-        }
-        // Before the open, so the age rule of another process cannot delete the file in between.
-        if (time == .touch) folder.dir.setTimestamps(io, entry.file_name, .{
+            .matches => |mtime| mtime,
+        };
+        // A new modification time makes the next `dlopen` of the file slow on macOS, so a file
+        // gets one at most once a day. The age rule deletes only files older than 30 days, so a
+        // file in use stays, also when the age rule of another process runs before the open.
+        const now = run.loader.os.now(run.loader.os.ctx, io);
+        if (time == .touch and now.nanoseconds - mtime.nanoseconds > std.time.ns_per_day) folder.dir.setTimestamps(io, entry.file_name, .{
             .follow_symlinks = false,
-            .access_timestamp = .now,
-            .modify_timestamp = .now,
+            .access_timestamp = .{ .new = now },
+            .modify_timestamp = .{ .new = now },
         }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             else => |e| _ = run.diagnostic.failure(.write, .{ .zig = e }, @src()),
@@ -903,7 +907,7 @@ const Run = struct {
     /// 30 days and each `.partial-` file older than 1 hour.
     fn applyAgeRule(run: Run, folder: Folder) std.Io.Cancelable!void {
         const io = run.loader.io;
-        const now = std.Io.Clock.real.now(io);
+        const now = run.loader.os.now(run.loader.os.ctx, io);
         var iterator = folder.dir.iterate();
         while (iterator.next(io) catch |err| return run.cleanupFailure(err)) |item| {
             const max_age = maxAge(run.entry, item.name) orelse continue;

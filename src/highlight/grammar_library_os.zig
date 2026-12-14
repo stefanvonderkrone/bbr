@@ -45,6 +45,8 @@ pub const LoaderOs = struct {
     lookup: *const fn (ctx: *anyopaque, handle: *anyopaque, symbol: [:0]const u8) ?*const anyopaque,
     /// True when the file system of the folder forbids executable mappings.
     forbidsExec: *const fn (ctx: *anyopaque, dir_path: [:0]const u8) bool,
+    /// The real clock, for the touch before an open and for the age rule.
+    now: *const fn (ctx: *anyopaque, io: std.Io) std.Io.Timestamp,
 };
 
 const native_ctx: u8 = 0;
@@ -57,6 +59,7 @@ pub fn native() LoaderOs {
         .openMemory = if (builtin.os.tag == .linux) nativeOpenMemory else null,
         .lookup = nativeLookup,
         .forbidsExec = nativeForbidsExec,
+        .now = nativeNow,
     };
 }
 
@@ -78,6 +81,11 @@ fn nativeLookup(ctx: *anyopaque, handle: *anyopaque, symbol: [:0]const u8) ?*con
 fn nativeOpenMemory(ctx: *anyopaque, name: [:0]const u8, bytes: []const u8, diag: *Diagnostic) OpenError!*anyopaque {
     _ = ctx;
     return openMemoryWith(linux.memfd_create, name, bytes, diag);
+}
+
+fn nativeNow(ctx: *anyopaque, io: std.Io) std.Io.Timestamp {
+    _ = ctx;
+    return std.Io.Clock.real.now(io);
 }
 
 /// Asks the nearest existing folder of `dir_path`. Any error other than a missing folder
