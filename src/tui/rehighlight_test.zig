@@ -206,17 +206,28 @@ const Harness = struct {
     /// Runs every queued command: fetches, re-highlights, and builds. A File that queues work
     /// without an end fails the test instead of hanging it.
     fn settle(self: *Harness) !void {
+        _ = try self.run(false);
+    }
+
+    /// `settle` with a focus check after each command, as the App does after each event.
+    /// Returns the number of re-highlights that ran.
+    fn settleWithFocusChecks(self: *Harness) !usize {
+        return self.run(true);
+    }
+
+    fn run(self: *Harness, focus_checks: bool) !usize {
+        var rehighlights: usize = 0;
         var budget: usize = 100;
         while (self.state.takeCommand()) |command_value| {
+            var command = command_value;
             if (budget == 0) {
-                var command = command_value;
                 command.deinit();
                 return error.EndlessWork;
             }
             budget -= 1;
-            var command = command_value;
             switch (command) {
                 .enrich_file => |*enrich| if (enrich.rehighlight != null) {
+                    rehighlights += 1;
                     try self.state.dispatch(presentation_mod.executeRehighlight(testing.allocator, enrich, self.highlighter.highlighter(), .{}));
                     command.deinit();
                 } else try self.fetch(command),
@@ -229,7 +240,9 @@ const Harness = struct {
                     return error.UnexpectedCommand;
                 },
             }
+            if (focus_checks) try self.state.dispatch(.ensure_focused_enrichment);
         }
+        return rehighlights;
     }
 
     fn queuedRehighlights(self: *const Harness) usize {
@@ -342,6 +355,39 @@ test "M33 rehighlight an eviction during a re-highlight drops the Frame job with
     try testing.expect(h.storage().file(0).new == .pending);
     try testing.expect(!h.storage().rehighlightInFlight(0));
     try testing.expect(h.state.published.?.disclosure_inputs.blobs[0].new == null);
+}
+
+test "M33 rehighlight a stale re-highlight of an evicted File leaves one re-highlight for the next event" {
+    const files = [_]TestFile{
+        .{ .path = "src/a.md", .content = "```cpp\nint a;\n```python\ny = 1;\n" },
+        .{ .path = "src/b.c", .content = "int b;\n" },
+        .{ .path = "src/c.c", .content = "int c;\n" },
+        .{ .path = "src/d.c", .content = "int d;\n" },
+    };
+    var h: Harness = undefined;
+    try h.init(&files, grammars(&.{.markdown}), .{ .reviews = undefined, .file_cache_enabled = false }, 4, 1);
+    defer h.deinit();
+    try h.state.dispatch(.ensure_focused_enrichment);
+    try h.settle();
+    try h.ready(.cpp);
+    var stale = try h.take();
+    defer stale.deinit();
+    try testing.expectEqual(@as(usize, 0), stale.enrich_file.file_index);
+    try h.state.dispatch(.{ .action = .to_bottom });
+    try h.state.dispatch(.ensure_focused_enrichment);
+    try h.settle();
+    try testing.expect(h.storage().file(0).new == .pending);
+    try h.state.dispatch(.{ .action = .to_top });
+    try h.state.dispatch(.ensure_focused_enrichment);
+    try h.settle();
+    try testing.expectEqual(@as(usize, 2), (try h.newSpans(0)).len);
+
+    try h.ready(.python);
+    try h.state.dispatch(presentation_mod.executeRehighlight(testing.allocator, &stale.enrich_file, h.highlighter.highlighter(), .{}));
+    try h.state.dispatch(.ensure_focused_enrichment);
+    try testing.expectEqual(@as(usize, 1), try h.settleWithFocusChecks());
+    try testing.expect(h.state.projection().action_error == null);
+    try testing.expectEqual(@as(usize, 3), (try h.newSpans(0)).len);
 }
 
 test "M33 rehighlight a Refresh during a re-highlight drops its result with no message" {

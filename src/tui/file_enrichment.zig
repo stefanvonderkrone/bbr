@@ -1149,13 +1149,9 @@ pub const Storage = struct {
         for (victims) |victim| {
             std.debug.assert(self.files[victim].leases == 0 and !self.focused.contains(victim));
             self.retired.appendAssumeCapacity(.{ .index = victim, .file = self.files[victim] });
-            self.files[victim] = .{
-                .old = retainedTerminalSide(self.files[victim].old),
-                .new = retainedTerminalSide(self.files[victim].new),
-                .last_used = self.files[victim].last_used,
-                .leases = self.files[victim].leases,
-                .known_bytes = self.files[victim].known_bytes,
-            };
+            // The File keeps its other fields. A re-highlight in flight still owns `rehighlighting`.
+            self.files[victim].old = retainedTerminalSide(self.files[victim].old);
+            self.files[victim].new = retainedTerminalSide(self.files[victim].new);
             self.projectSide(victim, .old);
             self.projectSide(victim, .new);
             self.revision +%= 1;

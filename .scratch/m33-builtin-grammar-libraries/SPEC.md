@@ -733,6 +733,7 @@ pub const EnrichmentNeed = enum { none, enrich, rehighlight };
     It updates `known_bytes`, bumps the revision, and calls `stageCacheEnforcement`, as `stageAdmission` does.
     So the Buffer, the decorations, and Review Search rebuild from the new Spans.
 - `rehighlighting` goes back to false when the result is admitted or dropped, and when a queued request is canceled or discarded.
+  An eviction keeps it, because the request still runs. Its stale drop ends it, so a later event or focus check queues one request for the new sides.
   It also goes back to false when the task fails, also with `OutOfMemory`.
 - A focused File gets its Spans without a refetch and without a `pending` state.
 - The same rule covers an injected Grammar, because the host side's `awaiting` holds the injected bit.
