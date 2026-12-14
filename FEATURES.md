@@ -25,6 +25,7 @@ The feature set of **bbr**, grouped by area and tagged with the milestone that d
 - [x] **Durable File read state** — unread Files are bold; locally persisted read Files return to unread when their reviewed content changes. `M22`
 - [x] **Syntax highlighting** — tree-sitter foreground over diff background. `M13`
 - [x] **BuiltInGrammar expansion** — Zig, C, C++, C#, PHP, Python, Rust, Odin, Swift, Kotlin, Java, Groovy, TOML, Dockerfile, Make, Ruby, HTML, XML, Markdown, and SQL highlight with no UserGrammar. Markdown, HTML, PHP, Dockerfile, Make, and Rust highlight their embedded languages through Injection. `M27`
+- [x] **BuiltInGrammar libraries on demand**. On macOS and Linux with glibc, the executable embeds each parser as an xz-compressed GrammarLibrary with a SHA-256 pin. `bbr` unpacks a GrammarLibrary into a per-user cache on the first use of its Grammar and loads it with `dlopen`. The File shows plain text until then. On Linux, a Memory load follows when the cache cannot load, and a per-user temp store follows on both OSes. `bbr grammar status` shows each GrammarLibrary. `-Dgrammar-delivery=linked` links every parser as before. `M33`
 - [x] **Binary and removed-file completeness** — safe placeholders and old-side whole-file splice. `M17`
 - [x] **User-installed Grammars** — managed, validated tree-sitter Grammars and match rules. `M17`
 
