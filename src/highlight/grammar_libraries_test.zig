@@ -23,6 +23,7 @@ const FileState = libraries_mod.FileState;
 const StoreStatus = libraries_mod.StoreStatus;
 const TempStoreStatus = libraries_mod.TempStoreStatus;
 const StoreFile = libraries_mod.StoreFile;
+const BuildId = libraries_mod.BuildId;
 
 const testing = std.testing;
 const fixture_options = @import("grammar_library_fixture");
@@ -161,8 +162,8 @@ const Counting = struct {
     clock: ?std.Io.Timestamp = null,
 
     const Memory = enum { none, file, deny, out_of_memory, fail, memfd_eacces };
-    /// `mtime` is the modification time of the file when `openFile` ran.
-    const Opened = struct { path: []u8, sha256: [32]u8, mtime: std.Io.Timestamp = .{ .nanoseconds = 0 } };
+    /// `folder_time` is the modification time of the folder of the file when `openFile` ran.
+    const Opened = struct { path: []u8, sha256: [32]u8, folder_time: std.Io.Timestamp = .{ .nanoseconds = 0 } };
 
     fn loaderOs(self: *Counting) LoaderOs {
         return .{
@@ -185,18 +186,18 @@ const Counting = struct {
         self.exec_checks.deinit(testing.allocator);
     }
 
-    fn record(self: *Counting, list: *std.ArrayList(Opened), path: []const u8, bytes: []const u8, mtime: std.Io.Timestamp) void {
+    fn record(self: *Counting, list: *std.ArrayList(Opened), path: []const u8, bytes: []const u8, folder_time: std.Io.Timestamp) void {
         self.mutex.lockUncancelable(testing.io);
         defer self.mutex.unlock(testing.io);
         const owned = testing.allocator.dupe(u8, path) catch |err| panicOn(err);
-        list.append(testing.allocator, .{ .path = owned, .sha256 = testSha256(bytes), .mtime = mtime }) catch |err| panicOn(err);
+        list.append(testing.allocator, .{ .path = owned, .sha256 = testSha256(bytes), .folder_time = folder_time }) catch |err| panicOn(err);
     }
 
     fn openFile(ctx: *anyopaque, path: [:0]const u8, diag: *Diagnostic) OpenError!*anyopaque {
         const self: *Counting = @ptrCast(@alignCast(ctx));
         const bytes = std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(1 << 30)) catch |err| panicOn(err);
         defer testing.allocator.free(bytes);
-        const stat = std.Io.Dir.cwd().statFile(testing.io, path, .{}) catch |err| panicOn(err);
+        const stat = std.Io.Dir.cwd().statFile(testing.io, std.fs.path.dirname(path).?, .{}) catch |err| panicOn(err);
         self.record(&self.files, path, bytes, stat.mtime);
         if (self.fail_file_opens) {
             diag.set("injected openFile failure");
@@ -299,6 +300,7 @@ const Harness = struct {
     temp_base: []const u8,
     temp_root: []const u8,
     fixture: Fixture,
+    build_id: BuildId,
     counting: Counting,
     libraries: GrammarLibraries,
     live: bool,
@@ -322,6 +324,7 @@ const Harness = struct {
         try self.tmp.dir.createDir(testing.io, "memory", .default_dir);
         self.fixture = try Fixture.init();
         errdefer self.fixture.deinit();
+        self.build_id = libraries_mod.buildId(&self.fixture.table);
         self.counting = .{
             .euid = setup.euid orelse std.c.geteuid(),
             .memory = setup.memory,
@@ -334,7 +337,7 @@ const Harness = struct {
             .store = if (setup.store) self.store else null,
             .temp_root = self.temp_root,
             .target_name = test_target,
-            .build_id = libraries_mod.buildId(&self.fixture.table),
+            .build_id = self.build_id,
         }, setup.diagnostic);
         self.live = true;
         return self;
@@ -360,8 +363,13 @@ const Harness = struct {
         return std.fs.path.join(self.arena.allocator(), parts) catch |err| panicOn(err);
     }
 
+    /// `<store>/<build_id>`.
+    fn storeBuild(self: *Harness) []const u8 {
+        return self.path(&.{ self.store, &self.build_id });
+    }
+
     fn storeFile(self: *Harness, grammar: BuiltInGrammar) []const u8 {
-        return self.path(&.{ self.store, self.fixture.table.get(grammar).file_name });
+        return self.path(&.{ self.storeBuild(), self.fixture.table.get(grammar).file_name });
     }
 
     fn packageFile(self: *Harness, grammar: BuiltInGrammar) []const u8 {
@@ -372,8 +380,33 @@ const Harness = struct {
         return self.libraries.tempStoreFolder();
     }
 
+    /// `<temp root>/bbr-grammar-libraries-<euid>/<target_name>`.
+    fn tempTarget(self: *Harness) []const u8 {
+        return self.path(&.{ self.userFolder(), test_target });
+    }
+
+    fn tempBuild(self: *Harness) []const u8 {
+        return self.path(&.{ self.tempTarget(), &self.build_id });
+    }
+
     fn tempFile(self: *Harness, grammar: BuiltInGrammar) []const u8 {
-        return self.path(&.{ self.userFolder(), test_target, self.fixture.table.get(grammar).file_name });
+        return self.path(&.{ self.tempBuild(), self.fixture.table.get(grammar).file_name });
+    }
+
+    /// One more process of the build `id` with the folders of the harness, which loads the
+    /// fixture at the time `at` and ends.
+    fn runBuild(self: *Harness, id: BuildId, at: std.Io.Timestamp) !void {
+        var counting: Counting = .{ .euid = self.counting.euid, .memory = self.counting.memory, .memory_dir = self.counting.memory_dir, .noexec = self.counting.noexec, .clock = at };
+        defer counting.deinit();
+        var libraries: GrammarLibraries = try .init(testing.allocator, testing.io, &self.fixture.table, counting.loaderOs(), .{
+            .package = null,
+            .store = self.store,
+            .temp_root = self.temp_root,
+            .target_name = test_target,
+            .build_id = id,
+        }, .{});
+        defer libraries.deinit();
+        try expectReady(libraries.wait(.javascript));
     }
 
     /// The fixture library with one changed byte.
@@ -528,7 +561,7 @@ test "M33 loader the build id is equal for equal tables and changes when one pin
     try testing.expect(!std.mem.eql(u8, &at_comptime, &id));
 }
 
-test "M33 loader an empty store gets the file with mode 0600 in folders with mode 0700, and the state becomes ready" {
+test "M33 loader an empty store gets the file with mode 0600 in its build folder, all folders with mode 0700, and the state becomes ready" {
     const h = try Harness.create(.{});
     defer h.destroy();
     try testing.expectEqual(null, h.libraries.request(.javascript, .open));
@@ -538,12 +571,33 @@ test "M33 loader an empty store gets the file with mode 0600 in folders with mod
     defer testing.allocator.free(bytes);
     try testing.expectEqualSlices(u8, h.fixture.library, bytes);
     try testing.expectEqual(0o600, try mode(h.storeFile(.javascript)));
+    try testing.expectEqual(0o700, try mode(h.storeBuild()));
     try testing.expectEqual(0o700, try mode(h.store));
     try testing.expectEqual(0o700, try mode(std.fs.path.dirname(h.store).?));
     try testing.expectEqual(1, h.counting.files.items.len);
     try testing.expectEqualStrings(h.storeFile(.javascript), h.counting.files.items[0].path);
     try h.expectAllPinned();
     try testing.expectEqual(1, try entryCount(h.store));
+    try testing.expectEqual(1, try entryCount(h.storeBuild()));
+}
+
+test "M33 loader a build folder open to other users gives store_io in the store and temp_store_foreign in the temp store, and gets no file" {
+    const h = try Harness.create(.{ .memory = .none });
+    defer h.destroy();
+    try std.Io.Dir.cwd().createDirPath(testing.io, h.storeBuild());
+    for ([_][]const u8{ std.fs.path.dirname(h.store).?, h.store }) |folder| try setMode(folder, 0o700);
+    try setMode(h.storeBuild(), 0o755);
+    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try testing.expectEqual(0, try entryCount(h.storeBuild()));
+    try testing.expectEqual(StoreStatus.foreign, try h.libraries.storeStatus());
+
+    const temp = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
+    defer temp.destroy();
+    try std.Io.Dir.cwd().createDirPath(testing.io, temp.tempBuild());
+    for ([_][]const u8{ temp.userFolder(), temp.tempTarget() }) |folder| try setMode(folder, 0o700);
+    try setMode(temp.tempBuild(), 0o755);
+    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .open }, temp.libraries.wait(.javascript));
+    try testing.expectEqual(0, try entryCount(temp.tempBuild()));
 }
 
 test "M33 loader the ready set holds each ready Grammar and no failed or idle one" {
@@ -660,60 +714,192 @@ test "M33 loader a good package file is used, and the store stays empty" {
     try testing.expect(!exists(h.store));
 }
 
-test "M33 loader the age rule deletes another digest after 30 days and a partial file after 1 hour" {
+const other_build: BuildId = "00000000000000b2".*;
+
+const minute: std.Io.Duration = .fromSeconds(60);
+
+/// The time `age` after `start`.
+fn later(start: std.Io.Timestamp, age: std.Io.Duration) std.Io.Timestamp {
+    return .{ .nanoseconds = start.nanoseconds + age.nanoseconds };
+}
+
+fn plus(a: std.Io.Duration, b: std.Io.Duration) std.Io.Duration {
+    return .{ .nanoseconds = a.nanoseconds + b.nanoseconds };
+}
+
+fn minus(a: std.Io.Duration, b: std.Io.Duration) std.Io.Duration {
+    return .{ .nanoseconds = a.nanoseconds - b.nanoseconds };
+}
+
+/// A build folder `name` in `target` with one file, whose modification time is `age` before `clock_start`.
+fn makeBuildFolder(h: *Harness, target: []const u8, name: []const u8, age: std.Io.Duration) ![]const u8 {
+    const folder = h.path(&.{ target, name });
+    try writePath(h.path(&.{ folder, "bbr-grammar-javascript-00000000000000aa." ++ library_extension }), "old");
+    try setAge(folder, age);
+    return folder;
+}
+
+test "M33 loader the cleanup deletes another build folder older than 31 days and keeps a younger one" {
     const h = try Harness.create(.{});
     defer h.destroy();
-    const old_digest = h.path(&.{ h.store, "bbr-grammar-javascript-00000000000000aa." ++ library_extension });
-    const recent_digest = h.path(&.{ h.store, "bbr-grammar-javascript-00000000000000bb." ++ library_extension });
-    const other_grammar = h.path(&.{ h.store, "bbr-grammar-css-00000000000000aa." ++ library_extension });
-    const old_partial = h.path(&.{ h.store, ".partial-bbr-grammar-css-00000000000000aa." ++ library_extension ++ "-0123456789abcdef" });
-    const new_partial = h.path(&.{ h.store, ".partial-bbr-grammar-css-00000000000000aa." ++ library_extension ++ "-fedcba9876543210" });
-    for ([_][]const u8{ old_digest, recent_digest, other_grammar, old_partial, new_partial }) |path| try writePath(path, "old");
-    try setAge(old_digest, days(31));
-    try setAge(recent_digest, days(29));
-    try setAge(other_grammar, days(31));
-    try setAge(old_partial, .fromSeconds(2 * 60 * 60));
-    try setAge(new_partial, .fromSeconds(60));
+    const old = try makeBuildFolder(h, h.store, "00000000000000a1", plus(days(31), minute));
+    const young = try makeBuildFolder(h, h.store, "00000000000000a2", minus(days(31), minute));
     h.counting.clock = clock_start;
     try expectReady(h.libraries.wait(.javascript));
-    try testing.expect(!exists(old_digest));
-    try testing.expect(exists(recent_digest));
-    try testing.expect(exists(other_grammar));
+    try testing.expect(!exists(old));
+    try testing.expectEqual(1, try entryCount(young));
+    try testing.expect(exists(h.storeFile(.javascript)));
+}
+
+test "M33 loader an unpack deletes a partial file older than 1 hour in its own build folder" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    const old_partial = h.path(&.{ h.storeBuild(), ".partial-bbr-grammar-css-00000000000000aa." ++ library_extension ++ "-0123456789abcdef" });
+    const new_partial = h.path(&.{ h.storeBuild(), ".partial-bbr-grammar-css-00000000000000aa." ++ library_extension ++ "-fedcba9876543210" });
+    for ([_][]const u8{ old_partial, new_partial }) |path| try writePath(path, "old");
+    try setAge(old_partial, .fromSeconds(2 * 60 * 60));
+    try setAge(new_partial, minute);
+    h.counting.clock = clock_start;
+    try expectReady(h.libraries.wait(.javascript));
     try testing.expect(!exists(old_partial));
     try testing.expect(exists(new_partial));
 }
 
-/// Loads the fixture from a store file and from a temp store file of `age` at `clock_start`.
-/// Returns the modification time of each file when its open ran.
-fn openedMtimes(age: std.Io.Duration) ![2]std.Io.Timestamp {
+/// Loads the fixture from a store file and from a temp store file whose build folder has the
+/// age `age` at `clock_start`. Returns the time of each build folder when its open ran.
+fn openedFolderTimes(age: std.Io.Duration) ![2]std.Io.Timestamp {
     const store = try Harness.create(.{});
     defer store.destroy();
     const temp = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
     defer temp.destroy();
     try std.Io.Dir.cwd().createDir(testing.io, temp.userFolder(), .fromMode(0o700));
-    try std.Io.Dir.cwd().createDir(testing.io, temp.path(&.{ temp.userFolder(), test_target }), .fromMode(0o700));
-    var mtimes: [2]std.Io.Timestamp = undefined;
-    for ([_]struct { *Harness, []const u8 }{ .{ store, store.storeFile(.javascript) }, .{ temp, temp.tempFile(.javascript) } }, &mtimes) |item, *mtime| {
+    try std.Io.Dir.cwd().createDir(testing.io, temp.tempTarget(), .fromMode(0o700));
+    var times: [2]std.Io.Timestamp = undefined;
+    for ([_]struct { *Harness, []const u8 }{ .{ store, store.storeFile(.javascript) }, .{ temp, temp.tempFile(.javascript) } }, &times) |item, *time| {
         const h, const file = item;
         try writePath(file, h.fixture.library);
-        try setAge(file, age);
+        const folder = std.fs.path.dirname(file).?;
+        try setAge(file, days(40));
+        try setAge(folder, age);
         h.counting.clock = clock_start;
         try expectReady(h.libraries.wait(.javascript));
         try testing.expectEqual(1, h.counting.files.items.len);
         try testing.expectEqualStrings(file, h.counting.files.items[0].path);
-        mtime.* = h.counting.files.items[0].mtime;
-        try testing.expectEqual(mtime.*, try mtimeOf(file));
+        time.* = h.counting.files.items[0].folder_time;
+        try testing.expectEqual(time.*, try mtimeOf(folder));
+        try testing.expectEqual(ago(days(40)), try mtimeOf(file));
     }
-    return mtimes;
+    return times;
 }
 
-test "M33 loader a store or temp store file used within the last day keeps its modification time" {
-    const age: std.Io.Duration = .fromSeconds(24 * 60 * 60 - 60);
-    for (try openedMtimes(age)) |mtime| try testing.expectEqual(ago(age), mtime);
+test "M33 loader a build folder used within the last day keeps its modification time, and its file keeps its own" {
+    const age = minus(days(1), minute);
+    for (try openedFolderTimes(age)) |time| try testing.expectEqual(ago(age), time);
 }
 
-test "M33 loader a store or temp store file older than 1 day gets the clock's time before its open" {
-    for (try openedMtimes(.fromSeconds(24 * 60 * 60 + 60))) |mtime| try testing.expectEqual(clock_start, mtime);
+test "M33 loader a build folder older than 1 day gets the clock's time before the open of its file, and its file keeps its own" {
+    for (try openedFolderTimes(plus(days(1), minute))) |time| try testing.expectEqual(clock_start, time);
+}
+
+test "M33 loader a file in use is never deleted: build B cleans up at day 30 and at day 31 minus 1 minute while build A does not run" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    const start = std.Io.Clock.real.now(testing.io);
+    h.counting.clock = start;
+    try expectReady(h.libraries.wait(.javascript));
+    h.deinitLibraries();
+    try h.runBuild(other_build, later(start, days(30)));
+    try h.runBuild(other_build, later(start, minus(days(31), minute)));
+    try testing.expect(exists(h.storeFile(.javascript)));
+    try testing.expect(exists(h.path(&.{ h.store, &other_build, h.fixture.table.get(.javascript).file_name })));
+    try testing.expectEqual(later(start, minus(days(31), minute)), try mtimeOf(h.path(&.{ h.store, &other_build })));
+}
+
+test "M33 loader two builds that run in turns for 90 days, each at least once in 30 days, keep both build folders" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    h.deinitLibraries();
+    const start = std.Io.Clock.real.now(testing.io);
+    const runs = [_]struct { BuildId, i64 }{
+        .{ h.build_id, 0 },  .{ other_build, 15 }, .{ h.build_id, 29 }, .{ other_build, 44 },
+        .{ h.build_id, 58 }, .{ other_build, 73 }, .{ h.build_id, 87 }, .{ other_build, 90 },
+    };
+    for (runs) |run| {
+        const id, const day = run;
+        try h.runBuild(id, later(start, days(day)));
+    }
+    for ([_]BuildId{ h.build_id, other_build }) |id| {
+        try testing.expect(exists(h.path(&.{ h.store, &id, h.fixture.table.get(.javascript).file_name })));
+    }
+}
+
+test "M33 loader the cleanup keeps a symlink with a build id name and a build folder open to other users, with their contents" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    const open = try makeBuildFolder(h, h.store, "00000000000000c2", days(40));
+    try setMode(open, 0o755);
+    try setAge(open, days(40));
+    const target = try makeBuildFolder(h, h.root, "link-target", days(40));
+    const link = h.path(&.{ h.store, "00000000000000c1" });
+    try std.Io.Dir.cwd().symLink(testing.io, target, link, .{ .is_directory = true });
+    try setAge(link, days(40));
+    h.counting.clock = clock_start;
+    try expectReady(h.libraries.wait(.javascript));
+    try testing.expect(exists(link));
+    try testing.expectEqual(1, try entryCount(target));
+    try testing.expectEqual(1, try entryCount(open));
+}
+
+extern "c" fn chown(path: [*:0]const u8, owner: std.posix.uid_t, group: std.posix.gid_t) c_int;
+
+test "M33 loader the cleanup keeps a build folder of another owner with its contents" {
+    // Only root can give a folder another owner.
+    if (std.c.geteuid() != 0) return error.SkipZigTest;
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    const foreign = try makeBuildFolder(h, h.store, "00000000000000c3", days(40));
+    const terminated = try std.fmt.allocPrintSentinel(testing.allocator, "{s}", .{foreign}, 0);
+    defer testing.allocator.free(terminated);
+    try testing.expectEqual(0, chown(terminated, 65534, 65534));
+    try setAge(foreign, days(40));
+    h.counting.clock = clock_start;
+    try expectReady(h.libraries.wait(.javascript));
+    try testing.expectEqual(1, try entryCount(foreign));
+}
+
+test "M33 loader a build folder that the cleanup cannot delete leaves the load ready and logs only the cause" {
+    var log_home = testing.tmpDir(.{});
+    defer log_home.cleanup();
+    const state_home = try log_home.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(state_home);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("XDG_STATE_HOME", state_home);
+    var sink = diagnostics.Sink.init(testing.allocator, testing.io, &env);
+    defer sink.deinit();
+    try testing.expect(sink.setEnabled(true) == .on);
+    const h = try Harness.create(.{ .diagnostic = sink.handle(.highlighting, .{}) });
+    defer h.destroy();
+    const full = try makeBuildFolder(h, h.store, "00000000000000d1", days(40));
+    try std.Io.Dir.cwd().createDir(testing.io, h.path(&.{ full, "inner" }), .fromMode(0o700));
+    try setAge(full, days(40));
+    const not_folder = h.path(&.{ h.store, "00000000000000d2" });
+    try writePath(not_folder, "file");
+    try setAge(not_folder, days(40));
+    h.counting.clock = clock_start;
+    try expectReady(h.libraries.wait(.javascript));
+    try testing.expectEqual(1, try entryCount(full));
+    try testing.expect(exists(h.path(&.{ full, "inner" })));
+    try testing.expect(exists(not_folder));
+    var dir = try log_home.dir.openDir(testing.io, "bbr/diagnostics", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var iterator = dir.iterate();
+    const entry = (try iterator.next(testing.io)).?;
+    const bytes = try dir.readFileAlloc(testing.io, entry.name, testing.allocator, .limited(1 << 16));
+    defer testing.allocator.free(bytes);
+    try testing.expect(std.mem.indexOf(u8, bytes, "error=DirNotEmpty") != null);
+    try testing.expect(std.mem.indexOf(u8, bytes, "error=NotDir") != null);
+    try testing.expect(std.mem.indexOf(u8, bytes, h.temp_base) == null);
 }
 
 test "M33 loader without a Memory load, a cache home, or a package file fails, and only an open request retries" {
@@ -740,9 +926,9 @@ test "M33 loader a deinit during an unpack returns and leaves no file with wrong
     const file_name = try std.fmt.allocPrint(a, "bbr-grammar-json-{x}." ++ library_extension, .{pin[0..8]});
     h.fixture.table.set(.json, .{ .name = "json", .file_name = file_name, .size = large.len, .sha256 = pin, .compressed = try xz_stored_stream.write(a, large) });
     try testing.expectEqual(null, h.libraries.request(.json, .open));
-    const path = h.path(&.{ h.store, file_name });
+    const path = h.path(&.{ h.storeBuild(), file_name });
     for (0..10_000) |_| {
-        if (try hasPartial(h.store) or exists(path)) break;
+        if (try hasPartial(h.storeBuild()) or exists(path)) break;
         try testing.io.sleep(.fromMicroseconds(200), .awake);
     }
     h.deinitLibraries();
@@ -952,7 +1138,7 @@ test "M33 loader without a Memory load a store that forbids executable files fai
     defer h.destroy();
     try expectFailed(.{ .store = .store_noexec, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
     try testing.expect(!exists(h.store));
-    try testing.expectEqual(0, try entryCount(h.path(&.{ h.userFolder(), test_target })));
+    try testing.expectEqual(0, try entryCount(h.tempTarget()));
 }
 
 test "M33 loader without a Memory load and a cache home the attempt fails with no_store" {
@@ -1069,7 +1255,8 @@ test "M33 loader without a Memory load the temp store gets the file with folder 
     defer h.destroy();
     try expectReady(h.libraries.wait(.javascript));
     try testing.expectEqual(0o700, try mode(h.userFolder()));
-    try testing.expectEqual(0o700, try mode(h.path(&.{ h.userFolder(), test_target })));
+    try testing.expectEqual(0o700, try mode(h.tempTarget()));
+    try testing.expectEqual(0o700, try mode(h.tempBuild()));
     try testing.expectEqual(0o600, try mode(h.tempFile(.javascript)));
     try testing.expect(!exists(h.store));
     try h.expectAllPinned();
@@ -1103,7 +1290,7 @@ test "M33 loader a second GrammarLibraries with the same temp root loads with no
     const after = try std.Io.Dir.cwd().statFile(testing.io, h.tempFile(.javascript), .{});
     try testing.expectEqual(before.inode, after.inode);
     try testing.expectEqual(1, counting.files.items.len);
-    try testing.expectEqual(1, try entryCount(h.path(&.{ h.userFolder(), test_target })));
+    try testing.expectEqual(1, try entryCount(h.tempBuild()));
 }
 
 test "M33 loader a temp store folder of another owner gives temp_store_foreign with .owner and stays as it was" {
@@ -1172,17 +1359,23 @@ test "M33 loader a temp root that cannot be written gives store_io" {
     try expectFailed(.{ .store = .store_noexec, .temp_store = .store_io }, h.libraries.wait(.javascript));
 }
 
-test "M33 loader the age rule deletes an old file of another digest in the temp store" {
+test "M33 loader the temp store gets a build folder and deletes another build folder older than 31 days" {
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
-    const old = h.path(&.{ h.userFolder(), test_target, "bbr-grammar-javascript-00000000000000aa." ++ library_extension });
     try std.Io.Dir.cwd().createDir(testing.io, h.userFolder(), .fromMode(0o700));
-    try std.Io.Dir.cwd().createDir(testing.io, std.fs.path.dirname(old).?, .fromMode(0o700));
-    try writePath(old, "old");
-    try setAge(old, days(31));
+    try std.Io.Dir.cwd().createDir(testing.io, h.tempTarget(), .fromMode(0o700));
+    const old = try makeBuildFolder(h, h.tempTarget(), "00000000000000a1", plus(days(31), minute));
+    const young = try makeBuildFolder(h, h.tempTarget(), "00000000000000a2", minus(days(31), minute));
+    const open = try makeBuildFolder(h, h.tempTarget(), "00000000000000c2", days(40));
+    try setMode(open, 0o755);
+    try setAge(open, days(40));
     h.counting.clock = clock_start;
     try expectReady(h.libraries.wait(.javascript));
     try testing.expect(!exists(old));
+    try testing.expectEqual(1, try entryCount(young));
+    try testing.expectEqual(1, try entryCount(open));
+    try testing.expectEqual(0o700, try mode(h.tempBuild()));
+    try testing.expectEqualStrings(h.tempFile(.javascript), h.counting.files.items[0].path);
 }
 
 test "M33 loader when every step fails one status message names the store, the Memory load, and the temp store" {
@@ -1296,7 +1489,7 @@ test "M33 loader status shows the temp store path under the real temp root befor
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false, .temp_root = link });
     defer h.destroy();
     var buffer: [64]u8 = undefined;
-    const expected = h.path(&.{ real, try std.fmt.bufPrint(&buffer, user_folder, .{h.counting.euid}), test_target, h.fixture.table.get(.javascript).file_name });
+    const expected = h.path(&.{ real, try std.fmt.bufPrint(&buffer, user_folder, .{h.counting.euid}), test_target, &h.build_id, h.fixture.table.get(.javascript).file_name });
     try expectFileStatus(h, .{ .store = .not_unpacked }, expected);
     try expectReady(h.libraries.wait(.javascript));
     try expectFileStatus(h, .{ .store = .temp_unpacked }, expected);
@@ -1357,8 +1550,12 @@ test "M33 loader the owner check with the native LoaderOs accepts a folder with 
     const user = libraries.tempStoreFolder();
     const target = try std.fs.path.join(testing.allocator, &.{ user, test_target });
     defer testing.allocator.free(target);
+    const build = try std.fs.path.join(testing.allocator, &.{ target, "0000000000000000" });
+    defer testing.allocator.free(build);
     try std.Io.Dir.cwd().createDir(testing.io, user, .fromMode(0o700));
     try std.Io.Dir.cwd().createDir(testing.io, target, .fromMode(0o700));
+    try testing.expectEqual(TempStoreStatus.not_made, try libraries.tempStoreStatus());
+    try std.Io.Dir.cwd().createDir(testing.io, build, .fromMode(0o700));
     try testing.expectEqual(TempStoreStatus.usable, try libraries.tempStoreStatus());
     const moved = try std.fs.path.join(testing.allocator, &.{ root, "moved" });
     defer testing.allocator.free(moved);

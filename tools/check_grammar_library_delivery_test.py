@@ -29,8 +29,11 @@ fault = FAULT
 names = list(FIXTURES)
 temp = Path(os.environ["TMPDIR"])
 cache = os.environ.get("XDG_CACHE_HOME")
-store = Path(cache) / "bbr/grammar-libraries" / target if cache else None
-temp_store = temp / ("bbr-grammar-libraries-" + str(os.geteuid())) / target
+build_id = "0123456789abcdef"
+store = Path(cache) / "bbr/grammar-libraries" / target / build_id if cache else None
+if store and fault == "flat-store":
+    store = store.parent
+temp_store = temp / ("bbr-grammar-libraries-" + str(os.geteuid())) / target / build_id
 package = Path(__file__).resolve().parent.parent / "lib/bbr/grammar-libraries" / target
 
 def content(name):
@@ -175,6 +178,11 @@ class GrammarLibraryDeliveryTest(unittest.TestCase):
         result = self.invoke("status-write")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("status", result.stderr)
+
+    def test_store_without_build_folder_fails(self):
+        result = self.invoke("flat-store")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("build folder", result.stderr)
 
     def test_package_damage_must_be_reported(self):
         result = self.invoke("ignore-package")

@@ -3,7 +3,8 @@
 
 Arguments are the linked dump, embedded dump, embedded bbr, and target name.
 Grammar status rows have six tab-separated fields: tag, state, embedded=N,
-unpacked=N, path, and license. Store rows start with store or temp store.
+unpacked=N, path, and license. Store rows start with store or temp store and
+name the build folder, `<target_name>/<build_id>`.
 """
 
 import argparse
@@ -50,6 +51,7 @@ FIXTURES = {
 }
 
 LIBRARY_NAME = re.compile(r"bbr-grammar-(.+)-([0-9a-f]{16})\.(so|dylib)")
+BUILD_ID = re.compile(r"[0-9a-f]{16}")
 
 
 def require(condition, message):
@@ -169,6 +171,14 @@ def capture(binary, paths, environment, cwd):
     return output
 
 
+def build_folder(header, target_folder):
+    """The build folder that a status line names. It must be the only build folder in its target folder."""
+    folder = Path(header[0])
+    require(folder.parent == target_folder and BUILD_ID.fullmatch(folder.name) is not None,
+            f"status names {folder}, expected a build folder in {target_folder}")
+    return folder
+
+
 def damage(path):
     with path.open("r+b") as file:
         first = file.read(1)
@@ -192,19 +202,20 @@ def check(linked_dump, embedded_dump, embedded_bbr, target):
             path = root / filename
             path.write_text(source)
             paths.append(path)
-        store = cache / "bbr/grammar-libraries" / target
+        store_target = cache / "bbr/grammar-libraries" / target
         folders = [cache, temp]
         rows, headers = status(embedded_bbr, environment, root, folders)
         expect_states(rows, "not unpacked")
         expect_header(headers, "store", "usable")
         expect_header(headers, "temp store", "not made")
-        require(Path(headers["store"][0]).resolve() == store, "store status has the wrong folder")
+        store = build_folder(headers["store"], store_target)
         require(not list(cache.iterdir()) and not list(temp.iterdir()), "initial status made a GrammarLibrary folder")
         initial_rows = rows
 
         baseline = capture(linked_dump, paths, environment, root)
         actual = capture(embedded_dump, paths, environment, root)
         require(actual == baseline, "cached embedded captures differ from linked captures")
+        require(list(store_target.iterdir()) == [store], f"unexpected store target entries: {list(store_target.iterdir())}")
         files = library_files(store, extension)
         expect_paths(initial_rows, files)
         rows, _ = status(embedded_bbr, environment, root, folders)
@@ -232,13 +243,14 @@ def check(linked_dump, embedded_dump, embedded_bbr, target):
         else:
             require(list(fallback_temp.iterdir()) == [user_store], "unexpected macOS TMPDIR entries")
             require(list(user_store.iterdir()) == [user_store / target], "unexpected macOS TMPDIR target folders")
-            temp_files = library_files(user_store / target, extension)
             rows, headers = status(embedded_bbr, fallback_environment, root, [fallback_temp])
+            temp_build = build_folder(headers["temp store"], user_store / target)
+            require(list((user_store / target).iterdir()) == [temp_build], "unexpected macOS TMPDIR build folders")
+            temp_files = library_files(temp_build, extension)
             expect_states(rows, "temp unpacked")
             expect_paths(rows, temp_files)
             expect_header(headers, "store", "no cache home")
             expect_header(headers, "temp store", "usable")
-            require(str(user_store) in headers["temp store"][0], "temp store status has the wrong folder")
 
         prefix = root / "package"
         package = prefix / "lib/bbr/grammar-libraries" / target
