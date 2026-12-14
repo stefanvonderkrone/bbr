@@ -13153,6 +13153,9 @@ pub const Presentation = struct {
 
     fn scheduleCodeHighlight(self: *Presentation) void {
         const published = self.published orelse return;
+        // Retries each block whose result awaits a ready Grammar: a block that ran during the
+        // readiness event, or whose re-highlight failed.
+        _ = published.code_highlighting.rehighlight(self.ready_grammars);
         self.refreshCodeVisibility();
         if (self.codePreviewBody(published)) |body| if (self.scheduleCodeBody(published, body, true)) return;
         for (codeViewportRows(published)) |visual| {
@@ -13176,13 +13179,13 @@ pub const Presentation = struct {
                 .context_hash = std.hash.Wyhash.hash(0, eligible.path),
             };
             const command = code_highlighting.Analyze.create(std.heap.page_allocator, identity, eligible.block, eligible.path) catch |err| {
-                state.state = .failed;
+                state.endAttempt();
                 self.reportFailure(.highlighting, .prepare, err, @src());
                 continue;
             };
             self.commands.append(self.allocator, .{ .highlight_code = command }) catch |err| {
                 command.destroy();
-                state.state = .failed;
+                state.endAttempt();
                 self.reportFailure(.highlighting, .admission, err, @src());
                 continue;
             };
@@ -13211,18 +13214,14 @@ pub const Presentation = struct {
             if (completed.identity.block >= body.blocks.len) return;
             const state = &body.blocks[completed.identity.block];
             if (state.state != .running or state.context_hash != completed.identity.context_hash) return;
-            state.state = .failed;
+            state.endAttempt();
             if (completed.failure != null) return;
             const result = completed.result orelse return;
             if (published.code_highlighting.admit(self.allocator, body, completed.identity.block, result) catch |err| {
-                // A failed re-highlight keeps the earlier result, so a later readiness event can retry it.
-                if (state.result != null) state.state = .ready;
                 self.reportFailure(.highlighting, .admission, err, @src());
                 return;
             }) {
                 completed.result = null;
-                // A readiness event during the Highlighting skipped this block, which was running.
-                if (result.awaiting.intersectWith(self.ready_grammars).count() != 0) state.state = .pending;
                 // Colors are a Frame annotation. No text or geometry needs reprojection.
                 published.frame_revision += 1;
             }

@@ -146,6 +146,12 @@ pub const BlockState = struct {
     used: u64 = 0,
     left_viewport: bool = false,
     preview_visible: bool = false,
+
+    /// Ends an attempt that gave no new result. A block with an earlier result keeps it, so the
+    /// schedule pass can retry a re-highlight that a ready Grammar still awaits.
+    pub fn endAttempt(self: *BlockState) void {
+        self.state = if (self.result != null) .ready else .failed;
+    }
 };
 
 pub const Body = struct {
@@ -176,7 +182,7 @@ pub const Body = struct {
                 continue;
             }
             const path = self.grammarPath(a, block) catch |err| {
-                state.state = .failed;
+                state.endAttempt();
                 return err;
             } orelse {
                 state.state = .skipped;

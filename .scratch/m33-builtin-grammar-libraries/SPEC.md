@@ -786,7 +786,8 @@ grammar_library: struct { grammar: BuiltInGrammar, outcome: Outcome },
   So repeated attempts from many Files give one message.
 - Code highlighting blocks (`src/tui/code_highlighting.zig`) keep the `awaiting` set of their result.
   On `ready`, each ready block whose `awaiting` meets the ready set goes back to the state that queues its Highlighting.
-  A block that runs during the event gets the same check when Presentation admits its result, as a File does after its admission.
+  Each schedule pass of the code Highlighting makes the same check, so a block that ran during the event gets its Highlighting again.
+  An attempt that gives no new result, such as one that runs out of memory, leaves a block with an earlier result `ready`, so the next schedule pass retries it.
 
 ### Commands
 
