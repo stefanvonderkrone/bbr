@@ -44,11 +44,25 @@ class TestCacheHomeTest(unittest.TestCase):
                 self.assertIn(name, messages[0])
                 self.assertIn(CACHE, messages[0])
 
+    def test_a_variable_named_only_in_a_comment_fails(self):
+        for name, text in (
+            ("tests/run_cli_test.py", f"subprocess.run([sys.argv[1]], env={{}})  # {CACHE}\n"),
+            ("tests/run_cli_test.py", "# env=cli_env()\nsubprocess.run([sys.argv[1]], env={})\n"),
+            ("tests/release_test.sh", f"./{BINARY} --version  # {CACHE}\n"),
+            ("tests/release_test.sh", f"# {CACHE}=/tmp/cache\n./{BINARY} --version\n"),
+        ):
+            with self.subTest(name=name, text=text):
+                messages = found({name: text})
+                self.assertEqual(len(messages), 1)
+                self.assertIn(name, messages[0])
+
     def test_each_launch_with_the_variable_passes(self):
         for name, text in (
             ("tests/run_cli_test.py", 'subprocess.run([sys.argv[1], "--help"], env=cli_env())\n'),
             ("tests/run_cli_test.py", f'subprocess.run([sys.argv[1]], env={{"{CACHE}": temporary}})\n'),
             ("tests/release_test.sh", f'{CACHE}="$tmp/cache" ./{BINARY} --version\n'),
+            ("tests/run_cli_test.py", f'subprocess.run([sys.argv[1]], env={{"#": "", "{CACHE}": temporary}})\n'),
+            ("tests/release_test.sh", f'echo " # "; {CACHE}="$tmp/cache" ./{BINARY} --version\n'),
             ("tests/launch.zig", f'fn launch() !void {{\n    try env.put("{CACHE}", cache_home);\n    _ = try std.process.run(gpa, io, .{{ .argv = argv }});\n}}\n'),
             ("tests/tui_ci_test.py", f'subprocess.check_output([ROOT / ".agents/skills/{CONTROL}", "launch"])\n'),
         ):

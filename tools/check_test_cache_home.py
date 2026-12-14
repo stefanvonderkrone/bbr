@@ -8,13 +8,15 @@ A file under tests/ launches bbr when one of these holds:
 - its name ends in _cli_test.py, because `zig build test-cli` passes it the bbr executable;
 - it names zig-out/bin/bbr;
 - it is a Zig file that starts a process, because build.zig passes such a program the bbr executable.
-A file sets the variable when it names XDG_CACHE_HOME or calls cli_env, which adds a temporary one.
+A file sets the variable when its code, comments left out, names XDG_CACHE_HOME or calls cli_env, which adds a temporary one.
 The CI tests launch bbr through the verify-bbr control script, whose command sets the variable.
 The check requires the variable in cli_env.py and in that script too.
 """
 
+import io
 from pathlib import Path
 import sys
+import tokenize
 
 from source_lines import zig_files
 
@@ -36,13 +38,46 @@ def launch(relative, text):
     return None
 
 
+def python_code(text):
+    lines = text.splitlines(keepends=True)
+    for token in reversed(list(tokenize.generate_tokens(io.StringIO(text).readline))):
+        if token.type == tokenize.COMMENT:
+            (row, start), (_, end) = token.start, token.end
+            lines[row - 1] = lines[row - 1][:start] + lines[row - 1][end:]
+    return "".join(lines)
+
+
+def shell_code(text):
+    """The text without `#` comments. A `#` starts a comment outside quotes, at the start of a word."""
+    kept, quote, index = [], None, 0
+    while index < len(text):
+        char = text[index]
+        if quote != "'" and char == "\\":
+            kept.append(text[index : index + 2])
+            index += 2
+            continue
+        if char in "'\"" and quote in (None, char):
+            quote = None if quote else char
+        elif char == "#" and quote is None and (index == 0 or text[index - 1].isspace() or text[index - 1] == ";"):
+            index = text.find("\n", index)
+            if index < 0:
+                break
+            continue
+        kept.append(char)
+        index += 1
+    return "".join(kept)
+
+
+CODE = {".py": python_code, ".sh": shell_code}
+
+
 def script_texts(root):
-    """Each launcher and each Python or shell file under tests/ with its text. Zig files come from zig_files."""
+    """Each launcher and each Python or shell file under tests/ with its code, comments left out. Zig files come from zig_files."""
     paths = [root / launcher for launcher in LAUNCHERS]
-    paths += sorted(path for path in (root / "tests").rglob("*") if path.is_file() and path.suffix in (".py", ".sh"))
+    paths += sorted(path for path in (root / "tests").rglob("*") if path.is_file() and path.suffix in CODE)
     for path in dict.fromkeys(paths):
         if path.is_file():
-            yield path.relative_to(root), path.read_text(encoding="utf-8")
+            yield path.relative_to(root), CODE[path.suffix](path.read_text(encoding="utf-8"))
 
 
 def violations(root):
