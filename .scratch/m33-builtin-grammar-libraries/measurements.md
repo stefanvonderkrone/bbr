@@ -1,12 +1,13 @@
 # M33 measurements
 
 This file records the measurements for the [SPEC](SPEC.md).
+The section "Ticket 06: embedded default" holds the final measurements of the shipped `embedded` build. They ran on 2026-12-14.
 The section "Pinned liblzma encoder" holds the measurements of the encoder that the build compiles.
 The section "xz GrammarLibraries" holds the measurements for the codec that the operator chose, xz, made with the `xz` program.
 The section "Embedded GrammarLibraries" holds the earlier measurements with std flate.
 The sections after it hold the measurements of the download design.
 The embed design still uses them for the raw library sizes and for the build settings.
-All measurements ran on 2026-12-13.
+All other measurements ran on 2026-12-13.
 
 ## Method
 
@@ -17,6 +18,257 @@ All measurements ran on 2026-12-13.
 - Every executable and every library used `-Doptimize=ReleaseSafe`, as the release does.
 - The load average was between 3 and 12, from other agents and desktop programs.
   The size results do not depend on load. The timings do, so each timing has its run count and range.
+
+## Ticket 06: embedded default
+
+### Method of ticket 06
+
+- Host: Apple M5 Pro, 18 cores. `sw_vers` printed macOS 27.2.1, build 26B131. `zig version` prints `0.16.0`.
+- Source: commit `a8b061c5`, the head of ticket 06, in the M33 Worktree. The "before" side of the test cost is commit `8c14fd30`, the last commit before ticket 06.
+- Every build used `-Doptimize=ReleaseSafe` and the defaults of `build.zig`: the baseline CPU and a stripped bbr executable. Each build passed `-Dgrammar-delivery` explicitly, except where a table says "default".
+- The 1-minute load average was between 1.8 and 11.7, from other agents and desktop programs. Each table names the load of its series.
+  Where two sides compete, the sides alternated, so both saw the same noise.
+- The timings of the TUI, the loader, and Highlighting came from two temporary patches. Neither patch is committed. The section "Proof that the work happened" shows that the tree was clean afterwards.
+  - The probe patch added `src/probe.zig`. It appends one line per event with the awake clock (`clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` on macOS, `CLOCK_MONOTONIC` on Linux) to the file that `BBR_PROBE` names.
+    The events are: the start of `main`, each painted frame with the number of distinct foreground colors on the screen, each key event, the loader steps, the start and the end of the query preparation, and the end of each Highlighting with its Span count.
+    The patch also let the capture dump wait for one Grammar (`BBR_PROBE_WAIT=cpp`) and installed the `embedded` capture dump.
+  - The bench patch built `bbr-bench` with `-Dbench-delivery=embedded`. That `bbr-bench` waits with `GrammarLibraries.wait` for all 29 Grammars before the first timed case.
+- A frame "with Spans" is the first review frame with more foreground colors than the first review frame. The first review frame of `main.cpp` has 7 colors, and the frame with Spans has 11 in every run.
+
+### Executable size, four release targets
+
+Bytes of `bin/bbr`, cross builds on the host, each build with its own `--prefix`. `gzip -6` approximates the release archive.
+The stream sum is the sum of the `embedded=` values that `bbr grammar status` prints, run on the host or in a Linux container of the target.
+
+| Target | `linked` | `embedded` | `embedded` of `linked` | `gzip -6` `linked` | `gzip -6` `embedded` | Stream sum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `aarch64-macos` | 57,194,400 | 9,924,352 | 17.4% | 7,454,773 | 5,641,581 | 2,444,672 |
+| `x86_64-macos` | 57,320,621 | 10,576,303 | 18.5% | 7,600,328 | 5,774,736 | 2,371,696 |
+| `x86_64-linux-gnu` | 57,719,912 | 11,072,248 | 19.2% | 7,774,597 | 5,997,493 | 2,389,772 |
+| `aarch64-linux-gnu` | 57,070,240 | 9,901,048 | 17.3% | 7,568,889 | 5,776,585 | 2,352,156 |
+
+- The default host build, `zig build -Doptimize=ReleaseSafe` with no `-Dtarget`, is also 9,924,352 bytes. Its `gzip -6` size is 5,645,201 bytes, and its stream sum is 2,447,852 bytes, the stream sum of the xz spike.
+  It sets a macOS minimum of 15.0. `-Dtarget=aarch64-macos` sets 13.0, so the GrammarLibraries differ by a few bytes and the stream sum differs by 3,180 bytes. The two executables have the same size. I did not find out why.
+- The release archive shrinks by 23 to 24% on each target (computed from the `gzip -6` columns). The flate spike found only 5%. Its blobs were flate, which gzip cannot shrink again, and its executables were not stripped. This is an inference. I did not repeat the flate build.
+- Each build exited with code 0. Each cross build took 52 to 58 s, at a load of 2.2 to 9.2.
+
+The ticket Check: `macos-aarch64` within 1% of the xz spike, 11,071,872 bytes.
+The executable is 9,924,352 bytes, 10.4% below the spike (computed). The Check does not hold as worded, and the difference comes from the strip:
+
+| `aarch64-macos` `embedded`, host build | Bytes | `__TEXT,__text` | `__LINKEDIT` | Symbols (`nm`) |
+| --- | ---: | ---: | ---: | ---: |
+| Default, stripped | 9,924,352 | 5,430,752 | 409,600 | 5,698 |
+| The same with `.strip = false` (temporary `build.zig` change) | 11,239,200 | 5,577,944 | 1,540,096 | 18,476 |
+| xz spike, not stripped | 11,071,872 | | | |
+
+- The strip of PR #81 removes 1,314,848 bytes: 1,130,496 bytes of `__LINKEDIT` (the symbol table) and 147,192 bytes of `__text`. The `size -m` output gave these values.
+- Without the strip, the executable is 167,328 bytes (1.5%) larger than the spike. The streams are equal in sum, so the growth is code.
+  The likely source is the loader, the re-highlight, and the status code of tickets 04 to 06. This is an inference from the commit history. I did not compare symbols.
+- Ticket 04 measured 9,858,688 bytes. Tickets 05 and 06 added 65,664 bytes (computed).
+
+What limits each number:
+
+- The `linked` executable is almost all parse tables. On `aarch64-macos`, `__TEXT,__const` is 46,694,640 bytes with `linked` and 2,911,472 bytes with `embedded`. On `x86_64-linux-gnu`, `.rodata` is 47,536,964 and 3,480,948 bytes (`readelf -S`).
+- The `embedded` executable carries the streams, about 2.4 MB, and the rest of bbr, about 7.5 MB.
+- gzip shrinks the `linked` executable 7.7 times, because the sparse tables compress well. The archive still shrinks by about 1.8 MB, because xz shrinks the 50.9 MB of libraries 20.8 times (computed from the stream sum).
+
+Proof that the work happened:
+
+- `nm` finds no `tree_sitter_sql` in both macOS `embedded` executables. It finds 7 matching symbols in both macOS `linked` executables.
+- The Linux release executables are stripped and have no symbol table, so `nm` proves nothing there. Two temporary builds with `.strip = false` (x86_64 and aarch64) have about 20,000 symbols and no `tree_sitter_*` parser symbol. `nm` and `readelf` ran in a Linux arm64 container.
+- Every `embedded` executable printed `bbr grammar status` with 29 Grammars. The Linux ones ran in an arm64 and an amd64 container. The amd64 container runs under the x86_64 emulation of the host.
+
+### Cost of `zig build test`
+
+`zsh zt.sh --cache-dir <tmp>/zc-<side>-<n> --summary all`, timed with `/usr/bin/time -p`. Each cold run had a new empty local cache and the shared global cache.
+The sides alternated: after, before, after, before.
+The warm runs repeated `zig build test` on the cache of the last cold run of each side, with no change, also alternated.
+
+| Run | Side | Runs | Wall time, median | Range | Steps | Tests |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| Cold | Before, `8c14fd30` | 5 | 142.19 s | 140.86 to 142.41 s | 110 of 110 | 2,256 of 2,260 passed, 4 skipped |
+| Cold | After, `a8b061c5` | 4 | 140.63 s | 138.97 to 145.57 s | 112 of 112 | 2,257 of 2,261 passed, 4 skipped |
+| Warm, no change | Before | 5 | 74.39 s | 74.24 to 74.72 s | 110 of 110 | as above |
+| Warm, no change | After | 5 | 74.53 s | 74.44 to 74.86 s | 112 of 112 | as above |
+
+- Verdict: no measurable difference. The ranges of the sides overlap in both rows.
+- Ticket 06 adds two `python3` steps, the check `tools/check_test_cache_home.py` and its test, and one test.
+- No step of either side compiles liblzma or `xz_pack`. Both sides run `pack-grammar-libraries-tests`, the test of the pack tool, which existed before ticket 06.
+- A fifth "after" cold run exited with code 1: `check_guard_mutations_test.py`, "a timeout stops the build and its children", found no `child.pid` file. The 15-minute load was 17 then. The test exists since before ticket 06 and passed in all other runs, so the run counts as a timing flake. Its wall time, 140.31 s, is not in the table.
+- An earlier single "before" run took 155.77 s in another series. It is not in the table, because it did not alternate with an "after" run.
+- The cold load was 2.2 to 11.7. The warm load was 2.4 to 9.0.
+
+What limits each number:
+
+- Cold: compile work. Each cold run used 754 to 767 s of user CPU in about 141 s, so about 5.4 of 18 cores on average (computed). The build graph does not keep all cores busy. I did not trace its critical path.
+- Warm: one test binary. The run step of the main test artifact (1,762 tests) takes about 1 minute in every warm run, and Zig runs it again with no change.
+
+### Release and CI build cost
+
+Each row used a new empty local cache. The sides alternated: `linked`, default, then `test-grammar-libraries` on the cache of that default build.
+
+| Build | Runs | Wall time, median | Range | Steps |
+| --- | ---: | ---: | ---: | ---: |
+| `zig build -Doptimize=ReleaseSafe -Dgrammar-delivery=linked` | 3 | 59.43 s | 58.98 to 60.65 s | 11 |
+| `zig build -Doptimize=ReleaseSafe`, default `embedded` | 3 | 65.07 s | 64.20 to 65.30 s | 74 |
+| `zig build test-grammar-libraries -Doptimize=ReleaseSafe` right after the default build | 3 | 30.11 s | 27.46 to 31.76 s | 83 |
+| `zig build test-grammar-libraries` (Debug), new cache | 3 | 52.23 s | 51.59 to 55.24 s | 83 |
+| `zig build` (Debug, default `embedded`) right after it | 3 | 0.64 s | 0.62 to 0.64 s | 71 |
+| `zig build -Dgrammar-delivery=linked` (Debug) right after it, the build of CI before ticket 06 | 3 | 18.08 s | 17.87 to 18.13 s | 8 |
+| `zig build` (Debug, default `embedded`), new cache | 3 | 28.17 s | 27.83 to 28.24 s | 71 |
+
+- The release build takes 5.6 s (9.5%) longer with `embedded` (computed). It builds 29 GrammarLibraries and packs them with the pinned encoder instead of linking the parsers. Both sides also build `bbr-bench`.
+- The new release step `test-grammar-libraries` adds about 30 s after the release build. Its longest steps are the compiles of `bbr-capture-dump` (18 s), `bbr-embedded-capture-dump` (16 s), `zig_facts` (11 s), and the table tests (7 s). They overlap.
+- CI pays less, not more, on this host. After `test-grammar-libraries`, the Debug `zig build` reuses the `embedded` bbr and takes 0.6 s. A `linked` Debug build at that point takes 18 s.
+  That the Linux CI runner behaves the same is an inference. I measured only this host.
+- The load was 5.3 to 9.1.
+
+### TUI: first frame, first answered input, and first Spans
+
+Method of ticket 05, with the probe patch above:
+
+- A private tmux terminal of 140 by 44 ran `env -i` with `PATH`, `HOME`, the XDG folders, `TERM=tmux-256color`, and `LANG`, like `verify-bbr`. Each run had a new empty `HOME`.
+- The repository is the `verify-bbr` fixture with `BBR_VERIFY_CPP=1`. Small is its 3-line `main.cpp`. Large is `vendors/re2/re2/parse.cc` (2,529 lines), copied in as `main.cpp`.
+- A Python wrapper wrote the awake clock as "exec", then called `execv` on bbr. All times count from that line.
+- Sides: cold (a new empty `XDG_CACHE_HOME` per run), warm (one `XDG_CACHE_HOME` that an earlier process filled), and `linked`.
+- Two run kinds: "Spans" runs sent no key. "Input" runs sent `j` (down) through `tmux send-keys` right after the probe file showed the first review frame.
+- Each cycle ran Spans and Input for small and large, cold, warm, `linked`. One unreported cycle came first, then 7 reported cycles. The load was 4.1 to 5.1.
+
+Time from exec, median and range, 7 runs each:
+
+| Fixture | Side | First review frame (plain) | Frame with Spans | Plain to Spans |
+| --- | --- | --- | --- | --- |
+| Small | Cold | 112.6 ms, 109.4 to 115.8 | 318.9 ms, 315.7 to 324.9 | 206.7 ms, 201.2 to 209.5 |
+| Small | Warm | 118.3 ms, 115.5 to 122.1 | 209.9 ms, 205.3 to 213.2 | 90.4 ms, 88.7 to 92.8 |
+| Small | `linked` | 120.5 ms, 105.9 to 123.6 | 207.8 ms, 192.9 to 213.2 | 87.2 ms, 85.7 to 89.6 |
+| Large | Cold | 128.1 ms, 124.9 to 138.8 | 368.9 ms, 353.8 to 376.9 | 239.4 ms, 224.5 to 252.0 |
+| Large | Warm | 132.7 ms, 127.8 to 152.0 | 269.5 ms, 260.6 to 289.6 | 132.8 ms, 131.5 to 137.6 |
+| Large | `linked` | 139.7 ms, 125.4 to 162.1 | 259.1 ms, 242.9 to 281.9 | 119.1 ms, 116.9 to 123.6 |
+
+First answered input, Input runs, median and range, 7 runs each:
+
+| Fixture | Side | First review frame | Frame after the key | Key event to frame | `send-keys` to frame |
+| --- | --- | --- | --- | --- | --- |
+| Small | Cold | 119.6 ms, 113.9 to 135.8 | 139.4 ms, 134.2 to 157.3 | 0.18 ms, 0.17 to 0.24 | 9.96 ms, 7.00 to 10.85 |
+| Small | Warm | 120.3 ms, 111.5 to 126.9 | 140.6 ms, 133.8 to 148.8 | 0.17 ms, 0.16 to 0.28 | 9.95 ms, 9.45 to 10.98 |
+| Small | `linked` | 117.7 ms, 112.2 to 120.1 | 136.9 ms, 131.5 to 139.7 | 0.23 ms, 0.22 to 0.24 | 8.80 ms, 8.37 to 9.19 |
+| Large | Cold | 135.9 ms, 127.7 to 144.7 | 159.3 ms, 149.7 to 167.3 | 0.29 ms, 0.23 to 0.66 | 10.49 ms, 8.13 to 11.83 |
+| Large | Warm | 131.1 ms, 123.6 to 135.5 | 153.1 ms, 144.3 to 163.3 | 0.31 ms, 0.22 to 0.45 | 9.79 ms, 8.35 to 11.43 |
+| Large | `linked` | 129.9 ms, 125.4 to 135.9 | 152.5 ms, 144.4 to 158.7 | 0.26 ms, 0.25 to 0.27 | 9.48 ms, 8.57 to 10.62 |
+
+- Verdict: the first review frame and the first answered input do not change. The ranges of the three sides overlap in every row.
+  "`send-keys` to frame" includes the start of the `tmux` client process, about 9 ms. bbr itself paints the answered frame 0.2 to 0.3 ms after the key event.
+- In all 14 cold Input runs, the key arrived before the unpack ended. In all 14 warm Input runs, it arrived before the query preparation ended. So the answer does not wait for the loader or the preparation.
+
+Loader steps and query preparation, Spans runs, median and range, 7 runs each:
+
+| Step | Small, cold | Large, cold | Small, warm | Large, warm | Small, `linked` | Large, `linked` |
+| --- | --- | --- | --- | --- | --- | --- |
+| GrammarLibrary request to `finish` | 114.7 ms, 108.5 to 116.1 | 114.8 ms, 100.5 to 125.4 | 2.86 ms, 2.84 to 2.90 | 2.73 ms, 2.68 to 2.75 | none | none |
+| Unpack: decode, write, rename, age rule | 32.8 ms, 32.6 to 37.6 | 33.3 ms, 32.9 to 34.7 | none | none | none | none |
+| Pin check before `dlopen` | 2.62 ms, 2.23 to 2.67 | 2.41 ms, 2.34 to 2.62 | 2.45 ms, 2.41 to 2.48 | 2.32 ms, 2.27 to 2.36 | none | none |
+| First `dlopen`, lookup, call | 78.9 ms, 67.9 to 80.3 | 78.1 ms, 63.2 to 88.1 | 0.26 ms, 0.24 to 0.29 | 0.23 ms, 0.21 to 0.25 | none | none |
+| Query preparation of `cpp` | 84.9 ms, 83.1 to 87.0 | 85.9 ms, 84.9 to 88.5 | 79.9 ms, 79.5 to 82.5 | 81.6 ms, 80.4 to 84.1 | 78.8 ms, 77.9 to 81.8 | 79.0 ms, 78.0 to 79.9 |
+
+- The once-a-day touch rule (commit `ce15b4c6`) works. No warm run touched the store file, and the warm `dlopen` took 0.23 to 0.29 ms. Ticket 05 measured 38.5 ms with the touch on every load.
+- So the warm wait for Spans is now equal to `linked` for the small File, 209.9 ms against 207.8 ms with overlapping ranges. Ticket 05 measured 41 ms more than `linked`.
+- For the large File, the warm "Plain to Spans" is 13.7 ms longer than `linked`, and the ranges do not overlap. The time from the result with Spans to its frame (13.4 ms warm, 14.4 ms `linked`) and the Highlighting itself (16.9 ms both) are equal.
+  The likely cause is the order of the `embedded` path: the first Enrichment of the File must end and be admitted before the re-highlight starts. Ticket 05 measured that first Enrichment at about 11 ms for the large File. This is an inference. I did not add a probe there.
+- The cold wait is the unpack (33 ms) and the first `dlopen` of a new file (78 ms), then the preparation. This matches ticket 05.
+- The unpack takes about 33 ms in the TUI and about 18 ms in the capture dump of the next section, for the same file. A capture dump run with an empty `XDG_CACHE_HOME` also gave 17.8 to 22.9 ms (5 runs), so the folder is not the cause. Competition with the other TUI threads is a guess. I did not profile it.
+
+The ticket Check, with an empty `XDG_CACHE_HOME`:
+
+- All 14 cold Spans runs painted the File first in plain text (7 colors), then with Spans (11 colors). No key was sent.
+- After each of the 14 cold runs, `bbr grammar status` with the same `XDG_CACHE_HOME` exited with code 0 and printed `unpacked` for `cpp` and `not unpacked` for `sql`.
+  The store held exactly one file, `bbr/grammar-libraries/macos-aarch64/bbr-grammar-cpp-23c2748b50446a12.dylib`, 5,768,488 bytes, mode 0600.
+
+### macOS with no cache home: the temp store
+
+Vehicle: the `embedded` capture dump of the probe patch, ReleaseSafe, with `BBR_PROBE_WAIT=cpp` and the small `main.cpp`.
+`env -i` set only `PATH`, `TMPDIR` (a new empty folder for each pair), and the probe variables. It set no `HOME` and no `XDG_CACHE_HOME`.
+Each pair ran a first and a second process. One unreported pair came first, then 7 reported pairs. The load was 3.1.
+
+| Step | First process | Second process |
+| --- | --- | --- |
+| GrammarLibrary request to `finish` | 91.0 ms, 83.0 to 96.9 | 2.49 ms, 2.45 to 2.61 |
+| Unpack: decode, write, rename, age rule | 17.8 ms, 17.6 to 18.2 | none |
+| Pin check before `dlopen` | 2.20 ms, 2.17 to 2.23 | 2.17 ms, 2.15 to 2.30 |
+| First `dlopen`, lookup, call | 70.7 ms, 62.3 to 76.8 | 0.22 ms, 0.21 to 0.22 |
+| Query preparation of `cpp` | 84.6 ms, 81.0 to 85.3 | 78.4 ms, 78.1 to 80.6 |
+| Start of `main` to the Highlighting with Spans | 176.0 ms, 164.3 to 182.5 | 81.2 ms, 80.8 to 83.4 |
+
+- The second process skips the unpack in all 7 pairs and opens the file in 0.22 ms.
+- Each `TMPDIR` held one file afterwards, `bbr-grammar-libraries-501/macos-aarch64/bbr-grammar-cpp-23c2748b50446a12.dylib`, 5,768,488 bytes, mode 0600.
+- No process used the Memory load, because macOS has none.
+
+### Linux with no cache home: the Memory load
+
+Vehicle: the same probe capture dump, built for `aarch64-linux-gnu` and `x86_64-linux-gnu` on the host, run in the Debian 12 containers of the Memory load spike (glibc 2.36, OrbStack kernel 7.2).
+`env -i` set only `PATH`, `TMPDIR`, and the probe variables. 7 reported pairs per target after one unreported pair. Every process takes the Memory load, so the two processes of a pair are equal and the table joins them.
+
+| Step | arm64, 14 processes | amd64 (emulated), 14 processes |
+| --- | --- | --- |
+| GrammarLibrary request to `finish` | 40.2 ms, 38.2 to 41.7 | 51.7 ms, 48.6 to 53.8 |
+| Decode into memory | 19.2 ms, 18.5 to 20.2 | 25.0 ms, 23.9 to 26.5 |
+| Pin check of the decoded bytes | 13.3 ms, 12.7 to 14.5 | 19.5 ms, 18.4 to 20.7 |
+| `memfd_create`, write, and `dlopen` | 0.67 ms, 0.56 to 1.01 | 2.65 ms, 2.32 to 3.08 |
+| Symbol lookup and call | 0.02 ms, 0.02 to 0.09 | 0.16 ms, 0.15 to 0.20 |
+| Query preparation of `cpp` | 84.0 ms, 80.4 to 86.0 | 107.2 ms, 103.0 to 115.0 |
+
+Each cell is the median and the range of all 14 processes. The first and the second process of a pair differ by less than 1 ms in each median.
+
+- All 28 processes exited with code 0, printed 9 Span rows for `main.cpp`, and left `TMPDIR` empty. So no process used the temp store.
+- The step to `finish` is 4 to 7 ms longer than the sum of the steps (computed). The probe ends before the defers that free the 5.8 MB buffer and the decoder, so the frees are the likely rest. This is an inference.
+- The pin check is slow on Linux: 13.3 ms on arm64 for 5.7 MB, against 2.2 ms on macOS. The baseline `aarch64-linux` CPU has no `sha2` feature, so std SHA-256 runs in software. A small program built with `-mcpu=baseline` printed `generic sha2=false` for `aarch64-linux-gnu` and `apple_m1 sha2=true` for `aarch64-macos`.
+  This costs about 11 ms per process with no cache home. A release build cannot assume the feature. A run-time CPU check would remove the cost. It is not in M33.
+- The amd64 container runs under the x86_64 emulation of the Apple host, so its numbers are no evidence about real x86_64 hardware.
+
+### Steady-state Highlighting
+
+The highlighting cases of `bbr-bench`, ReleaseSafe for both sides, one process per case and side.
+The `embedded` side used a store that an earlier process filled. The 5 runs alternated `linked` and `embedded` per case. The load was 1.8 to 3.7.
+Each value is the `median_ns` of the harness (15 samples after 2 warmups). The table gives the median and range of 5 runs.
+
+| Case | `linked` | `embedded` | Difference | Larger run-to-run range |
+| --- | --- | --- | ---: | ---: |
+| `highlight_javascript_4k` | 0.48 ms, 0.46 to 0.49 | 0.47 ms, 0.47 to 0.49 | -0.01 ms | 0.03 ms |
+| `highlight_javascript_100k` | 13.33 ms, 12.93 to 13.54 | 13.29 ms, 13.08 to 13.38 | -0.04 ms | 0.62 ms |
+| `highlight_javascript_1m` | 291.42 ms, 288.79 to 295.00 | 290.64 ms, 287.72 to 293.79 | -0.78 ms | 6.20 ms |
+| `highlight_javascript_2m` | 921.51 ms, 913.44 to 932.28 | 922.05 ms, 915.40 to 931.57 | +0.54 ms | 18.83 ms |
+| `highlight_typescript_2m` | 497.40 ms, 493.38 to 500.14 | 500.15 ms, 493.47 to 502.90 | +2.75 ms | 9.43 ms |
+| `highlight_tsx_2m` | 2,314.19 ms, 2,290.29 to 2,337.13 | 2,314.51 ms, 2,289.72 to 2,328.26 | +0.32 ms | 46.84 ms |
+| `highlight_css_2m` | 332.94 ms, 330.10 to 341.20 | 335.77 ms, 330.53 to 338.47 | +2.83 ms | 11.10 ms |
+| `highlight_go_2m` | 193.09 ms, 188.97 to 198.96 | 192.30 ms, 191.99 to 195.25 | -0.79 ms | 9.99 ms |
+| `highlight_bash_2m` | 274.05 ms, 273.17 to 277.19 | 276.74 ms, 270.12 to 278.37 | +2.69 ms | 8.25 ms |
+| `highlight_json_2m` | 204.99 ms, 203.93 to 208.19 | 205.74 ms, 205.49 to 208.14 | +0.75 ms | 4.26 ms |
+| `highlight_yaml_2m` | 75.74 ms, 75.13 to 76.31 | 75.90 ms, 74.95 to 76.73 | +0.17 ms | 1.78 ms |
+| `highlight_markdown_1m` | 432.18 ms, 431.78 to 439.60 | 433.05 ms, 432.32 to 439.99 | +0.87 ms | 7.82 ms |
+| `highlight_equal_javascript_100k` | 26.62 ms, 26.03 to 26.79 | 26.68 ms, 26.46 to 26.98 | +0.06 ms | 0.77 ms |
+
+- Verdict: no measurable difference. The ticket Check holds: in each of the 13 cases, the difference is smaller than the larger run-to-run range.
+- Both sides gave the same checksum and the same peak bytes in each case, so both did the same work.
+- The two builds run the same parser code. Only the call into the parser goes through a pointer from `dlopen` instead of a linked symbol, so no change was expected.
+
+### What limits each number
+
+- Size: the parse tables. The streams are 2.4 MB of the 9.9 MB `embedded` executable. The rest is bbr code and data.
+- `zig build test`: compile work on about 5 cores when cold, and the run of the main test binary, about 1 minute, when warm. Ticket 06 changes neither.
+- Release build: the 29 library builds and the pack step add about 5.6 s.
+- First frame and first answered input: the start of bbr and the review load. The loader runs on its own task after the first review frame, so it cannot delay them.
+- Cold first Spans on macOS: the first `dlopen` of a new file (63 to 88 ms), then the query preparation (about 85 ms). The likely cause of the slow first open is the check of the code signature of a new file by macOS. This is the inference of ticket 05. I did not profile the kernel.
+- Warm first Spans: the query preparation, about 80 ms, as in `linked`.
+- Linux Memory load: the decode (19 ms) and the software SHA-256 (13 ms) on arm64.
+- Steady state: the tree-sitter parse and the query run on one core per case. The harness reports a gap of more than 98% to its instruction ceiling, so the bound is the work of the parser and the query, not the machine. I did not profile it in this ticket.
+
+### Proof that the work happened
+
+- Every size build exited with code 0. Every `embedded` executable ran `bbr grammar status`.
+- Every `zig build test` run in the tables exited with code 0 and printed its Build Summary. The one failed run is named above.
+- The TUI series: 42 of 42 Spans runs reached a frame with Spans, and the Highlighting of `main.cpp` returned 9 or more Spans. 28 of 28 `embedded` Spans runs ended with `finish cpp ready`. 42 of 42 Input runs changed the screen after the key. No run timed out.
+- The capture dump runs: 14 of 14 macOS and 28 of 28 Linux processes exited with code 0 and printed Spans.
+- After each temporary patch, `git checkout -- .` and the removal of the new files gave `git status --short` with no output. The final state is branch `m33-builtin-grammar-libraries` at `a8b061c5`, plus this file.
+- The large temporary caches, builds, and run folders were deleted after the runs.
 
 ## Pinned liblzma encoder
 
