@@ -38,6 +38,7 @@ LOADER = "src/highlight/grammar_libraries.zig"
 ENRICHMENT = "src/tui/file_enrichment.zig"
 PRESENTATION = "src/tui/presentation.zig"
 APP = "src/tui/app.zig"
+CODE = "src/tui/code_highlighting.zig"
 MUTATIONS = [
     Mutation("m27-parent-range-clip", HIGHLIGHTER,
              "if (parent.ranges.len == 0) return",
@@ -187,6 +188,10 @@ MUTATIONS = [
     Mutation("m33-rehighlight-after-admission", PRESENTATION,
              "self.queueRehighlightAfterAdmission(published, enriched);\n",
              "",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-code-budget", CODE,
+             "self.retained_bytes - (if (previous) |old| old.retainedBytes() else 0) + result.retainedBytes()",
+             "self.retained_bytes + result.retainedBytes()",
              "test-rehighlight"),
     Mutation("m33-mailbox-drain-every-event", APP,
              "if (mailbox) |box| try box.drain(state);",

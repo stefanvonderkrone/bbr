@@ -300,7 +300,8 @@ pub const Storage = struct {
             try candidate.append(a, view);
         }
         try candidate.append(a, .{ .owner = body.owner, .body = body.parsed.text.visible, .block = ordinal, .spans = result.spans });
-        var result_bytes = self.retained_bytes + result.retainedBytes();
+        // The new result fits the budget alone, so the loop never picks it as a victim.
+        var result_bytes = self.retained_bytes - (if (previous) |old| old.retainedBytes() else 0) + result.retainedBytes();
         while (result_bytes + candidate.items.len * @sizeOf(View) > budget_bytes) {
             var victim: usize = 0;
             for (candidate.items[0 .. candidate.items.len - 1], 0..) |view, index| {

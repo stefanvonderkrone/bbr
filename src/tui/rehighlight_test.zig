@@ -610,6 +610,79 @@ test "M33 rehighlight a code block with an awaited Grammar gets Spans after the 
     try testing.expect(try nextCodeJob(&state) == null);
 }
 
+/// A `.cpp` block gets `cpp_spans` Spans on its first byte and awaits `cpp` until it is ready.
+/// Then it gets one Span more.
+/// Any other block gets one Span.
+const BigHighlighter = struct {
+    ready: GrammarSet = .initEmpty(),
+    cpp_spans: usize,
+
+    fn highlighter(self: *BigHighlighter) bbr.highlight.Highlighter {
+        return .{ .ptr = self, .vtable = &.{ .highlight = highlight } };
+    }
+
+    fn highlight(ptr: *anyopaque, allocator: std.mem.Allocator, _: std.mem.Allocator, path: []const u8, _: []const u8, _: bbr.diagnostics.Handle, _: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
+        const self: *BigHighlighter = @ptrCast(@alignCast(ptr));
+        const span: Span = .{ .line = 1, .start = 0, .end = 1, .capture = .init(0, "keyword") };
+        if (!std.mem.endsWith(u8, path, ".cpp")) return .{ .spans = try allocator.dupe(Span, &.{span}) };
+        const ready = self.ready.isSet(@intFromEnum(BuiltInGrammar.cpp));
+        const spans = try allocator.alloc(Span, self.cpp_spans + @intFromBool(ready));
+        @memset(spans, span);
+        var awaiting: GrammarSet = .initEmpty();
+        if (!ready) awaiting.set(@intFromEnum(BuiltInGrammar.cpp));
+        return .{ .spans = spans, .awaiting = awaiting };
+    }
+};
+
+fn codeState(body: []const u8) !struct { store: *bbr.review.InMemoryStore, state: *Presentation } {
+    const store = try testing.allocator.create(bbr.review.InMemoryStore);
+    errdefer testing.allocator.destroy(store);
+    store.* = bbr.review.InMemoryStore.init(testing.allocator);
+    errdefer store.deinit();
+    try store.store().put(.{ .workspace = "workspace", .repository = key_repo, .pull_request_id = 1 }, .{ .local_id = 1, .kind = .comment, .scope = .review, .body = body });
+    const state = try testing.allocator.create(Presentation);
+    errdefer testing.allocator.destroy(state);
+    state.* = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try reviewKey(), .session = try testSession(&.{"src/main.cpp"}, 1) },
+        .ready_grammars = .initEmpty(),
+        .viewport_rows = 30,
+    });
+    return .{ .store = store, .state = state };
+}
+
+fn freeCodeState(value: anytype) void {
+    value.state.deinit();
+    testing.allocator.destroy(value.state);
+    value.store.deinit();
+    testing.allocator.destroy(value.store);
+}
+
+fn blockSpans(state: *Presentation, block: usize) ?usize {
+    for (state.projection().review.?.frame.code_highlights) |view| if (view.block == block) return view.spans.len;
+    return null;
+}
+
+test "M33 rehighlight a code block whose old and new results together pass the budget keeps the new Spans and the other block" {
+    const code_highlighting = @import("code_highlighting.zig");
+    // Each result of the cpp block takes more than half of the budget.
+    const cpp_spans = code_highlighting.budget_bytes * 6 / 10 / @sizeOf(code_highlighting.SourceSpan);
+    const fixture = try codeState("```cpp\nint x = 1;\n```\n\n```python\ny = 2\n```");
+    defer freeCodeState(fixture);
+    const state = fixture.state;
+    var highlighter: BigHighlighter = .{ .cpp_spans = cpp_spans };
+    while (try nextCodeJob(state)) |job| try state.dispatch(.{ .code_highlight_completed = job.execute(highlighter.highlighter()) });
+    try testing.expectEqual(@as(?usize, cpp_spans), blockSpans(state, 0));
+    try testing.expectEqual(@as(?usize, 1), blockSpans(state, 2));
+
+    highlighter.ready = grammars(&.{.cpp});
+    try state.dispatch(.{ .grammar_library = .{ .grammar = .cpp, .outcome = .ready } });
+    const job = (try nextCodeJob(state)) orelse return error.MissingCodeJob;
+    try state.dispatch(.{ .code_highlight_completed = job.execute(highlighter.highlighter()) });
+    try testing.expectEqual(@as(?usize, cpp_spans + 1), blockSpans(state, 0));
+    try testing.expectEqual(@as(?usize, 1), blockSpans(state, 2));
+    try testing.expect(try nextCodeJob(state) == null);
+}
+
 /// Skips File Enrichment, which the code block test does not need.
 fn nextCodeJob(state: *Presentation) !?*@import("code_highlighting.zig").Analyze {
     while (state.takeCommand()) |value| {
