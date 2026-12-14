@@ -391,11 +391,12 @@ shows where an item sits in the Buffer: `◆` a Buffer Search hit, `✎` a Draft
 Thread, `✓` a resolved Thread in a dim style, and `━` a File header. A column cell shows only its
 highest priority Scroll Mark, in that order. The scroll bar keeps only the border and the thumb. So
 you see the thumb and the mark of the same row side by side. A press on a Scroll Mark acts as a
-press on the track cell beside it. The wheel over the mark column scrolls the DiffPane.
+press on the track cell beside it, except on the mark of a closed Outdated section. The wheel over the mark column scrolls the DiffPane.
 A closed Outdated section gives one mark on its disclosure row.
 The mark uses the highest hidden kind, Draft, then unresolved Thread, then resolved Thread.
 Draft Replies count as Drafts.
-A press on that mark keeps the section closed.
+A press on that mark scrolls to the disclosure row, also on the thumb, and keeps the section
+closed.
 
 Syntax highlighting is loaded lazily for every File with a row in the DiffPane, and for one more
 File above and one more File below them. The File under the cursor loads first. `max_file_bytes`
