@@ -100,6 +100,7 @@ NO_ZIG_SOURCE = {
 MARKDOWN_READERS = {
     "check_doc_symbols.py": "markdown_lines",
     "check_scratch_paths.py": "python_paths",
+    "check_test_cache_home.py": "script_texts",
 }
 RAW_READS = ("read_text(", "read_bytes(", "open(", ".splitlines()")
 

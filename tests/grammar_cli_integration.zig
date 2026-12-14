@@ -71,8 +71,11 @@ pub fn main(init: std.process.Init) !void {
     defer init.gpa.free(data_home);
     const config_home = try std.fs.path.join(init.gpa, &.{ root, "config" });
     defer init.gpa.free(config_home);
+    const cache_home = try std.fs.path.join(init.gpa, &.{ root, "cache" });
+    defer init.gpa.free(cache_home);
     try env.put("XDG_DATA_HOME", data_home);
     try env.put("XDG_CONFIG_HOME", config_home);
+    try env.put("XDG_CACHE_HOME", cache_home);
     try env.put("HOME", root);
 
     const check = try command(init, &env, &.{ bbr, "grammar", "check", ".zig-cache/grammar-cli-integration/bundle" });
