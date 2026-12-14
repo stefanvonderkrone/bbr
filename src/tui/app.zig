@@ -2617,6 +2617,17 @@ test "M33 rehighlight a GrammarLibrary failure message never hides the shutdown 
     try std.testing.expectEqualStrings("interrupted Submission for repo#42 · Y resume", presentationStatus(frame.allocator(), projection, key).?);
 }
 
+/// `nextEvent` for tests. An event that never arrives fails the test after 10 s instead of
+/// hanging it.
+fn testNextEvent(loop: *Loop, mailbox: *GrammarMailbox, state: anytype) !AppEvent {
+    const deadline = std.Io.Clock.awake.now(std.testing.io).addDuration(.fromSeconds(10));
+    while (try loop.queue.isEmpty()) {
+        if (std.Io.Clock.awake.now(std.testing.io).nanoseconds > deadline.nanoseconds) return error.NoEventWithin10s;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    return nextEvent(loop, mailbox, state);
+}
+
 test "M33 rehighlight a full event queue does not block the listener, and the next event of any kind delivers its Outcome" {
     var loop: Loop = .init(std.testing.io, undefined, undefined);
     var mailbox: GrammarMailbox = .{ .loop = &loop, .io = std.testing.io };
@@ -2627,12 +2638,12 @@ test "M33 rehighlight a full event queue does not block the listener, and the ne
 
     var inputs: TestGrammarInputs = .{};
     defer inputs.deinit();
-    const event = try nextEvent(&loop, &mailbox, &inputs);
+    const event = try testNextEvent(&loop, &mailbox, &inputs);
     try std.testing.expect(event == .picker_tick);
     try std.testing.expectEqual(@as(usize, 1), inputs.events.items.len);
     try std.testing.expectEqual(BuiltInGrammar.cpp, inputs.events.items[0].grammar);
     try std.testing.expect(inputs.events.items[0].outcome.failed.eql(.{ .store = .store_noexec }));
-    for (1..capacity) |_| _ = try nextEvent(&loop, &mailbox, &inputs);
+    for (1..capacity) |_| _ = try testNextEvent(&loop, &mailbox, &inputs);
     try std.testing.expectEqual(@as(usize, 1), inputs.events.items.len);
 }
 
@@ -2645,7 +2656,7 @@ test "M33 rehighlight the listener wakes the loop, and a ready Outcome after a f
 
     var inputs: TestGrammarInputs = .{};
     defer inputs.deinit();
-    try std.testing.expect(try nextEvent(&loop, &mailbox, &inputs) == .grammar_libraries);
+    try std.testing.expect(try testNextEvent(&loop, &mailbox, &inputs) == .grammar_libraries);
     try std.testing.expectEqual(@as(usize, 1), inputs.events.items.len);
     try std.testing.expectEqual(BuiltInGrammar.sql, inputs.events.items[0].grammar);
     try std.testing.expect(inputs.events.items[0].outcome == .ready);
@@ -2676,7 +2687,7 @@ test "M33 rehighlight a Grammar ready before the listener install reaches Presen
 
     // A request of kind `open` with no store, no package folder, and an unusable temp root fails.
     try std.testing.expect(try libraries.waitBounded(.sql) == .failed);
-    try std.testing.expect(try nextEvent(&loop, &mailbox, &inputs) == .grammar_libraries);
+    try std.testing.expect(try testNextEvent(&loop, &mailbox, &inputs) == .grammar_libraries);
     try std.testing.expectEqual(@as(usize, 2), inputs.events.items.len);
     try std.testing.expectEqual(BuiltInGrammar.sql, inputs.events.items[1].grammar);
     try std.testing.expect(inputs.events.items[1].outcome == .failed);
