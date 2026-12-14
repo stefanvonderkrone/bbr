@@ -1033,6 +1033,8 @@ fn resolveVersion(b: *std.Build) []const u8 {
             "build",
             "src",
             "tests",
+            "tools/pack_grammar_libraries.zig",
+            "tools/xz_pack.zig",
             "vendors",
             ".github/workflows",
         }),
