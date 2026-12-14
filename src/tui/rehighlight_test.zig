@@ -610,6 +610,25 @@ test "M33 rehighlight a code block with an awaited Grammar gets Spans after the 
     try testing.expect(try nextCodeJob(&state) == null);
 }
 
+test "M33 rehighlight a code block whose Highlighting runs during the event gets Spans after its completion" {
+    const fixture = try codeState("```cpp\nint x = 1;\n```");
+    defer freeCodeState(fixture);
+    const state = fixture.state;
+    var highlighter: FakeHighlighter = .{};
+    const first = (try nextCodeJob(state)) orelse return error.MissingCodeJob;
+    // The worker read the GrammarLibrary before it was ready.
+    const completed = first.execute(highlighter.highlighter());
+    try state.dispatch(.{ .grammar_library = .{ .grammar = .cpp, .outcome = .ready } });
+    try state.dispatch(.{ .code_highlight_completed = completed });
+    try testing.expectEqual(@as(?usize, 0), blockSpans(state, 0));
+
+    highlighter.ready = grammars(&.{.cpp});
+    const second = (try nextCodeJob(state)) orelse return error.MissingCodeJob;
+    try state.dispatch(.{ .code_highlight_completed = second.execute(highlighter.highlighter()) });
+    try testing.expect((blockSpans(state, 0) orelse 0) > 0);
+    try testing.expect(try nextCodeJob(state) == null);
+}
+
 /// A `.cpp` block gets `cpp_spans` Spans on its first byte and awaits `cpp` until it is ready.
 /// Then it gets one Span more.
 /// Any other block gets one Span.

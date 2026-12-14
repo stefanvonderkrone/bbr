@@ -13219,6 +13219,8 @@ pub const Presentation = struct {
                 return;
             }) {
                 completed.result = null;
+                // A readiness event during the Highlighting skipped this block, which was running.
+                if (result.awaiting.intersectWith(self.ready_grammars).count() != 0) state.state = .pending;
                 // Colors are a Frame annotation. No text or geometry needs reprojection.
                 published.frame_revision += 1;
             }
