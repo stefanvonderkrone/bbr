@@ -134,7 +134,7 @@ OCR round 3, 2026-12-14, on `8c14fd30..fe734a1e`:
 
 ### Follow-ups outside M33
 
-- Operator question from OCR round 3: an old build's file of a Grammar that no later build unpacks stays in the store. The default is to keep the rule of the SPEC and to document it. Ask for a code change if the age rule must cover every `bbr-grammar-*` file of the folder on each unpack.
+- Operator answers, 2026-12-14: keep the `test-grammar-libraries -Doptimize=ReleaseSafe` step in `release.yml`. Replace the age rule for single files with build folders that age as a whole. [Ticket 07](07-age-whole-build-folders-instead-of-single-files.md) does it.
 
 - The baseline `aarch64-linux` CPU has no `sha2` feature, so each Linux pin check runs SHA-256 in software, about 11 ms more per check of `cpp`. A run-time CPU check could remove it.
 - A large warm File still gets its Spans 13.7 ms later than `linked`. A guess for the cause is the wait of the re-highlight for the first admission. Nothing probed it.
