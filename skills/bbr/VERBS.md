@@ -108,3 +108,7 @@ Six Comment verbs use the AdjacentPullRequest when `--pull-request-id` is absent
 - `get-user`. Read public account information by Atlassian account ID or Bitbucket UUID. Example: `bbr api get-user --user-id ACCOUNT_ID --json`
 - `get-verdict` — Reviewer Verdict for an account. Example: `bbr api get-verdict --repository sample --pull-request-id 42 --uuid '{reviewer}'`
 - `set-verdict` — set Reviewer Verdict (live). bbr refuses to set a Reviewer Verdict for the PullRequest Author. Example: `bbr api set-verdict --repository sample --pull-request-id 42 --verdict approved --expected-source-commit abc123`
+
+## GrammarLibraries
+
+`bbr grammar status` reads each BuiltInGrammar GrammarLibrary state, embedded and unpacked sizes, load path, and parser license. The command checks files. It does not unpack or load a GrammarLibrary.

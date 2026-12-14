@@ -8,6 +8,7 @@ const std = @import("std");
 const bbr = @import("bbr");
 const grammar_match = @import("grammar_match.zig");
 const TreeSitterHighlighter = @import("tree_sitter_highlighter.zig").TreeSitterHighlighter;
+const library_delivery = @import("grammar_library_delivery.zig");
 
 pub fn main(init: std.process.Init) !void {
     bbr.stdout.write(init.io, run, .{init}) catch |err| switch (err) {
@@ -29,7 +30,19 @@ fn run(writer: *std.Io.Writer, init: std.process.Init) !void {
         }
         return writer.flush();
     }
-    var highlighter = TreeSitterHighlighter.init(init.gpa, init.io, null, .{});
+    var libraries = if (library_delivery.delivery == .embedded)
+        try library_delivery.init(init.gpa, init.arena.allocator(), init.io, init.environ_map, .{})
+    else {};
+    defer if (library_delivery.delivery == .embedded) libraries.deinit();
+    if (library_delivery.delivery == .embedded) {
+        for (std.meta.tags(grammar_match.BuiltInGrammar)) |grammar| {
+            switch (libraries.wait(grammar)) {
+                .ready => {},
+                else => return error.GrammarLibraryUnavailable,
+            }
+        }
+    }
+    var highlighter = TreeSitterHighlighter.init(init.gpa, init.io, null, if (library_delivery.delivery == .embedded) &libraries else null, .{});
     defer highlighter.deinit();
     var path: ?[]const u8 = first;
     while (path) |file| : (path = arguments.next()) {

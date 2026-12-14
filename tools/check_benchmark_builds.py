@@ -21,6 +21,11 @@ FIELD = re.compile(
 HELPER = re.compile(r"^fn\s+addBenchmark\b.*?(?=^\}|\Z)", re.MULTILINE | re.DOTALL)
 COMPILE_DEPENDENCY = re.compile(r"\btest_step\s*\.\s*dependOn\s*\(")
 RUN = re.compile(r"\baddRunArtifact\s*\(")
+# Executables that are no benchmark: bbr, its integration fixture, and the host tools of the build.
+HOST_TOOLS = (
+    '"bbr"', '"grammar-cli-integration"', '"zig_facts"', '"xz_pack"',
+    '"pack_grammar_libraries"', '"bbr-embedded-capture-dump"',
+)
 
 
 def executable_name(text, start):
@@ -54,14 +59,14 @@ def violations(root):
             continue
         number = text.count("\n", 0, call.start()) + 1
         name = executable_name(text, call.end())
-        if name in ('"bbr"', '"grammar-cli-integration"', '"zig_facts"') or (
+        if name in HOST_TOOLS or (
             name == "name" and helper and helper.start() <= call.start() < helper.end()
         ):
             continue
         yield (
             f"build.zig:{number}: executable bypasses benchmark compilation in the test step. "
             "Use addBenchmark(b, test_step, benchmarks_step, name, root_module). "
-            "Only bbr and grammar-cli-integration use addExecutable directly. Otherwise tests can miss a stale benchmark."
+            "Only the executables in HOST_TOOLS of tools/check_benchmark_builds.py use addExecutable directly. Otherwise tests can miss a stale benchmark."
         )
 
 

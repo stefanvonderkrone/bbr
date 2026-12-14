@@ -111,7 +111,7 @@ pub fn recordFailures(handle: bbr.diagnostics.Handle, input_value: presentation.
             if (@typeInfo(Payload) == .@"struct" and @hasField(Payload, "worker_record"))
                 @field(input, @tagName(tag)).worker_record = sealRecordedFailure();
         },
-        .diagnostics_changed, .choose_pull_request, .key, .mouse, .push_count_digit, .resize_viewport, .resize, .action, .composer, .unknown_resolution, .reanchor, .delete_confirmation, .ensure_focused_enrichment, .picker_tick, .dismiss_submission_result, .request_shutdown => {},
+        .diagnostics_changed, .choose_pull_request, .key, .mouse, .push_count_digit, .resize_viewport, .resize, .action, .composer, .unknown_resolution, .reanchor, .delete_confirmation, .ensure_focused_enrichment, .grammar_library, .picker_tick, .dismiss_submission_result, .request_shutdown => {},
     }
     return input;
 }

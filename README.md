@@ -384,8 +384,9 @@ plain text.
 ### BuiltInGrammars
 
 `bbr` highlights these Grammars with no installation.
-Each BuiltInGrammar is compiled into the executable from the pinned sources in
+The build compiles the parser of each BuiltInGrammar from the pinned sources in
 [`vendors/tree-sitter/`](vendors/tree-sitter/README.md).
+The section [GrammarLibraries](#grammarlibraries) says how the parsers reach the executable.
 
 A GrammarMatch rule selects the BuiltInGrammar for a File.
 `bbr` checks every exact filename first, then every extension, then every shebang interpreter.
@@ -448,6 +449,155 @@ So a fenced `js` block in Markdown uses the JavaScript BuiltInGrammar, also when
 An active UserGrammar takes precedence over a BuiltInGrammar for the same File.
 `bbr grammar check` names each BuiltInGrammar that the GrammarMatch rules in the bundle manifest select. A `[grammars.<name>]` table in `config.toml` can replace these rules, and the check does not read it.
 A shebang rule can also claim a File that another BuiltInGrammar selects by its extension. The check does not name that BuiltInGrammar.
+
+### GrammarLibraries
+
+On macOS and on Linux with a dynamic glibc, the default build does not link the parsers into the executable.
+The build compiles the parser of each BuiltInGrammar as a shared library, a GrammarLibrary.
+It compresses each GrammarLibrary with xz and embeds the compressed bytes and a SHA-256 pin in the executable.
+So a ReleaseSafe executable for `macos-aarch64` is about 9.9 MB instead of about 57 MB.
+`bbr` needs no network for its GrammarLibraries.
+
+The first time a File needs a Grammar, `bbr` unpacks the GrammarLibrary of that Grammar and loads it with `dlopen`.
+`bbr` checks the SHA-256 of the file against the pin before each `dlopen`.
+Until the GrammarLibrary is ready, the File shows plain text.
+When it is ready, `bbr` highlights the File again in place, with no new fetch.
+
+#### The GrammarLibrary store
+
+`bbr` unpacks each GrammarLibrary into its build folder in the GrammarLibrary store
+`$XDG_CACHE_HOME/bbr/grammar-libraries/<target>/<build_id>/`.
+When `XDG_CACHE_HOME` is unset, empty, or relative, the store is `$HOME/.cache/bbr/grammar-libraries/<target>/`.
+`<target>` is `<os>-<arch>` of the build, such as `macos-aarch64` or `linux-x86_64`.
+`<build_id>` is the first 16 lowercase hex digits of a SHA-256 over the names and the pins of all GrammarLibraries of the build.
+So two builds share a build folder exactly when they embed the same GrammarLibraries.
+The folders have mode 0700, and the files have mode 0600.
+Each file name is `bbr-grammar-<name>-<sha16>.<dylib|so>`, where `<sha16>` is the first 16 lowercase hex digits of the pin.
+
+The store holds only the Grammars that `bbr` used.
+On `macos-aarch64`, one build fills at most about 51 MB of store (50,954,624 bytes), the sum of its 29 GrammarLibraries.
+The store is a cache.
+You can delete it at any time, and `bbr` unpacks each GrammarLibrary again on its next use.
+A file of the wrong size or with other bytes gets a fresh unpack.
+
+Two builds, such as a Debug build and a ReleaseSafe build, can share the store.
+Each build uses its own build folder, and each build folder ages as a whole.
+When `bbr` loads a GrammarLibrary from its build folder, it sets the modification time of the build folder to now, but only when the folder is older than 1 day.
+Right after `bbr` makes its build folder or sets its time, the same loader task deletes each other build folder in `<target>/` that is older than 31 days.
+So the cleanup runs about once a day per build, and at most once per process for each store (the store and the temp store).
+Two processes of one build that start at the same moment can both clean up. That is harmless, because the second cleanup finds less to delete.
+A build that loads a GrammarLibrary from this store at least once in 30 days keeps its build folder.
+The folder of an old build goes 30 to 31 days after its last use, at the next daily cleanup of another build.
+The cleanup of a store runs only when some build loads from that store.
+So the old build folders of a store that no build loads from any more stay until you delete the store.
+The cleanup only takes folders whose name is 16 lowercase hex digits, that belong to the user, and that give no access to group and others.
+It deletes only regular files in them, and it never follows a symlink.
+A load holds a shared `flock` on its build folder from the open of the folder until its `dlopen` or unpack ends.
+The load takes the lock without a wait. When a cleanup holds the lock, the load opens the folder again after 10 ms, with at most 20 tries in all, and then goes on to the next place of the lookup order.
+So a cleanup process that is stopped while it holds the lock cannot block a load.
+After its lock, the load makes sure that the name of its build folder still points to the folder that it opened, and makes a new folder when a cleanup deleted it.
+The cleanup takes an exclusive `flock` without a wait, skips a folder whose lock another process holds, and reads the age again under the lock.
+Before it removes a folder, the cleanup makes sure that the name still points to the folder that it locked.
+So a cleanup never removes a new build folder that took the name of a folder that another cleanup deleted.
+A file system without `flock` support never loses an old build folder, because the cleanup cannot lock it.
+Each such cleanup writes one cause to the diagnostic log for each folder that it cannot lock.
+A process that runs for more than 31 days without a new load can lose its files, but the code that it loaded stays mapped.
+An unpack also deletes each `.partial-` file older than 1 hour in its own build folder, from a crash during an unpack.
+
+#### The package folder
+
+`bbr` reads the read-only package folder `<exe dir>/../lib/bbr/grammar-libraries/<target>/` before the store.
+`<exe dir>` is the folder of the executable after `bbr` resolves symlinks.
+So a Homebrew link in `bin/` finds the package folder of its Cellar prefix.
+`bbr` never writes the package folder, and it skips a file there that does not match its pin.
+
+To fill the package folder for a package, build with `-Dinstall-grammar-libraries=true`:
+
+```sh
+zig build -Doptimize=ReleaseSafe -Dinstall-grammar-libraries=true
+```
+
+The build installs each GrammarLibrary into `<prefix>/lib/bbr/grammar-libraries/<target>/`, the package folder of `<prefix>/bin/bbr`.
+`bbr grammar status` shows `package` for each Grammar whose file in the package folder matches its pin.
+
+#### When the store cannot load
+
+The store cannot load a GrammarLibrary when no cache home resolves, when its file system forbids executable files, when one of its folders belongs to another user or is open to other users, or when `dlopen` fails.
+`bbr` then tries these steps in this order:
+
+1. On Linux, `bbr` decodes the GrammarLibrary into memory, checks it, and loads it from a memfd. This Memory load writes no file. macOS has no Memory load.
+2. On macOS and Linux, `bbr` uses the temp store `<temp root>/bbr-grammar-libraries-<euid>/<target>/<build_id>/`.
+   The temp root is `$TMPDIR` when it is set, absolute, and a folder. Else it is `/tmp`.
+   The temp store has the same file names, modes, pin check, build folders, and cleanup as the store.
+   Only the first process of the user unpacks into it. Later processes of the same user load the file that is there.
+3. When every step fails, the Grammar shows plain text, and `bbr` shows one status message.
+   The message names each step that ran, the folder of that step, and the reason that it failed.
+
+An example on Linux:
+
+```text
+sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64/6d4d6863fb502456 forbids executable files (store_noexec), memory load denied (memory_denied: EACCES), temp store /tmp/bbr-grammar-libraries-1000/linux-x86_64/6d4d6863fb502456 belongs to uid 1001 (temp_store_foreign)
+```
+
+`bbr` does not go around a rule of the administrator.
+If the temp root is on a `noexec` file system, the temp store fails with `store_noexec`.
+
+#### Temp store folders of other users
+
+`bbr` never uses a temp store folder that another user owns.
+It also refuses a temp store folder that is a symlink or that is open to group or others.
+It refuses a temp root, or a folder above it, that lets other users rename the temp store.
+`bbr` does not read, write, change, or delete a refused folder.
+The status message names the folder and the reason, such as its owner.
+
+On Linux, all users share `/tmp`.
+So another user can make `/tmp/bbr-grammar-libraries-1000` before the user with uid 1000 does.
+To remove such a folder, the owner of the folder or an administrator first checks it and then deletes it:
+
+```sh
+ls -ld /tmp/bbr-grammar-libraries-1000
+sudo rm -rf /tmp/bbr-grammar-libraries-1000
+```
+
+The store in the cache home and the Memory load do not use the temp root.
+So a store that can load also avoids the problem.
+
+#### Inspect the GrammarLibraries
+
+`bbr grammar status` prints where each GrammarLibrary comes from and whether it matches its pin.
+It reads and checks files. It never makes a folder, never unpacks, and never calls `dlopen`.
+The output has tab-separated fields:
+
+- The first line is `store`, the build folder in the store, and one of `usable`, `no cache home`, `forbids executable files`, `belongs to another user or is open to other users`, or `cannot be opened`.
+  On Linux, each value except `usable` adds `, tries memory`.
+- The second line is `temp store`, the build folder in the temp store, and one of `usable`, `not made`, `forbids executable files`, `belongs to uid <n>`, `symlink`, `open to other users`, or `temp root open to other users`.
+- A `linked` build has no store folders. Its first two lines are `store` and `temp store`, each with only the value `linked`.
+- Each other line is one BuiltInGrammar: its name, its state, `embedded=<bytes>`, `unpacked=<bytes>`, the path that a load would use, and the licence of its parser.
+
+The states of a BuiltInGrammar are:
+
+| State | Meaning |
+| --- | --- |
+| `linked` | The executable links the parser. |
+| `package` | The package folder holds a file that matches the pin. |
+| `unpacked` | The store holds a file that matches the pin. |
+| `temp unpacked` | The temp store holds a file that matches the pin. |
+| `not unpacked` | No folder holds a file for the pin. The next use unpacks it. |
+| `damaged` | The store holds the file name with other bytes. The next load that uses the store replaces it. |
+| `temp damaged` | The temp store holds the file name with other bytes. The next load that uses the temp store replaces it. |
+| `package damaged` | The package folder holds the file name with other bytes. `bbr` skips it, and the line also shows the state of the store. |
+
+When the package folder, the store, and the temp store all hold a good file, the state names the first of them in this order.
+The reason of a failed `dlopen` is in the TUI status message and the diagnostic log, not in `bbr grammar status`.
+
+#### The linked build
+
+`-Dgrammar-delivery=linked` links every parser into the executable, as before M33.
+A `linked` build has no store and calls no `dlopen` for a BuiltInGrammar.
+`embedded` is the default for macOS and for Linux with a dynamic glibc.
+`linked` is the default and the only choice for every other target, such as a static or musl Linux build, because a static executable cannot call `dlopen`.
+`-Dgrammar-delivery=embedded` fails the build for such a target.
+`bbr grammar status` of a `linked` build shows `linked` for each BuiltInGrammar.
 
 ### Manage UserGrammars
 

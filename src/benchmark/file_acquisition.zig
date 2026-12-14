@@ -161,7 +161,7 @@ fn runFixture(io: std.Io, allocator: std.mem.Allocator, fixture: Fixture) !void 
 }
 
 fn runSample(io: std.Io, allocator: std.mem.Allocator, fixture: Fixture, order: []const usize, limit: usize) !Sample {
-    var storage = try file_enrichment.Storage.init(allocator, fixture.diff.files);
+    var storage = try file_enrichment.Storage.init(allocator, fixture.diff.files, .initFull());
     defer storage.deinit();
     var plain: bbr.highlight.PlainHighlighter = .{};
     var counting_source: CountingSource = .{ .inner = fixture.source };

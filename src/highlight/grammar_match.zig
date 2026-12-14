@@ -49,6 +49,10 @@ pub const BuiltInGrammar = enum {
 comptime {
     const entries = std.meta.fields(@TypeOf(manifest.grammars));
     const tags = std.meta.tags(BuiltInGrammar);
+    for (tags) |tag| {
+        if (@intFromEnum(tag) >= @import("bbr").highlight.GrammarSet.bit_length)
+            @compileError("BuiltInGrammar ordinal does not fit in GrammarSet");
+    }
     if (entries.len != tags.len) @compileError("BuiltInGrammar and the manifest .grammars must have the same entries");
     for (entries, tags) |manifest_entry, tag| {
         if (!std.mem.eql(u8, manifest_entry.name, @tagName(tag))) {

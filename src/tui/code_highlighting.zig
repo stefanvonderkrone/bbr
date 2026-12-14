@@ -27,6 +27,8 @@ pub const SourceSpan = struct { source: card.SourceRange, capture: bbr.highlight
 pub const Result = struct {
     allocator: Allocator,
     spans: []const SourceSpan,
+    /// The BuiltInGrammars whose GrammarLibrary was not ready for this Highlighting.
+    awaiting: bbr.highlight.GrammarSet = .initEmpty(),
 
     pub fn retainedBytes(self: *const Result) usize {
         return @sizeOf(Result) + self.spans.len * @sizeOf(SourceSpan);
@@ -131,7 +133,7 @@ pub const Analyze = struct {
         }
         const result = try backing.create(Result);
         errdefer backing.destroy(result);
-        result.* = .{ .allocator = backing, .spans = try backing.dupe(SourceSpan, mapped.items) };
+        result.* = .{ .allocator = backing, .spans = try backing.dupe(SourceSpan, mapped.items), .awaiting = highlighted.awaiting };
         return result;
     }
 };
@@ -144,6 +146,12 @@ pub const BlockState = struct {
     used: u64 = 0,
     left_viewport: bool = false,
     preview_visible: bool = false,
+
+    /// Ends an attempt that gave no new result. A block with an earlier result keeps it, so the
+    /// schedule pass can retry a re-highlight that a ready Grammar still awaits.
+    pub fn endAttempt(self: *BlockState) void {
+        self.state = if (self.result != null) .ready else .failed;
+    }
 };
 
 pub const Body = struct {
@@ -174,7 +182,7 @@ pub const Body = struct {
                 continue;
             }
             const path = self.grammarPath(a, block) catch |err| {
-                state.state = .failed;
+                state.endAttempt();
                 return err;
             } orelse {
                 state.state = .skipped;
@@ -255,6 +263,20 @@ pub const Storage = struct {
         };
     }
 
+    /// Sends each ready block that awaited a Grammar in `ready` back to `pending`, so its
+    /// Highlighting queues again. The block keeps its colors until the new result. Returns
+    /// whether a block changed.
+    pub fn rehighlight(self: *Storage, ready: bbr.highlight.GrammarSet) bool {
+        var changed = false;
+        for (self.bodies.items) |body| for (body.blocks) |*block| {
+            const result = block.result orelse continue;
+            if (block.state != .ready or result.awaiting.intersectWith(ready).count() == 0) continue;
+            block.state = .pending;
+            changed = true;
+        };
+        return changed;
+    }
+
     fn removeResult(self: *Storage, body: *Body, ordinal: usize) void {
         const block = &body.blocks[ordinal];
         const result = block.result.?;
@@ -277,9 +299,15 @@ pub const Storage = struct {
         }
         var candidate: std.ArrayList(View) = .empty;
         defer candidate.deinit(a);
-        try candidate.appendSlice(a, self.views.items);
+        // A re-highlight replaces the earlier result of the block.
+        const previous = body.blocks[ordinal].result;
+        for (self.views.items) |view| {
+            if (previous != null and std.meta.eql(view.owner, body.owner) and view.block == ordinal) continue;
+            try candidate.append(a, view);
+        }
         try candidate.append(a, .{ .owner = body.owner, .body = body.parsed.text.visible, .block = ordinal, .spans = result.spans });
-        var result_bytes = self.retained_bytes + result.retainedBytes();
+        // The new result fits the budget alone, so the loop never picks it as a victim.
+        var result_bytes = self.retained_bytes - (if (previous) |old| old.retainedBytes() else 0) + result.retainedBytes();
         while (result_bytes + candidate.items.len * @sizeOf(View) > budget_bytes) {
             var victim: usize = 0;
             for (candidate.items[0 .. candidate.items.len - 1], 0..) |view, index| {
@@ -306,6 +334,10 @@ pub const Storage = struct {
         };
         self.views.deinit(a);
         self.views = .{ .items = views, .capacity = views.len };
+        if (previous) |old| {
+            self.retained_bytes -= old.retainedBytes();
+            old.destroy();
+        }
         body.blocks[ordinal].result = result;
         body.blocks[ordinal].state = .ready;
         self.clock +%= 1;

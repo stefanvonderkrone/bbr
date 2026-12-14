@@ -75,6 +75,8 @@ assert_dirty src/main.zig
 assert_dirty tests/version-input.tmp
 assert_dirty vendors/sqlite/sqlite3.c
 assert_dirty .github/workflows/ci.yml
+assert_dirty tools/pack_grammar_libraries.zig
+assert_dirty tools/xz_pack.zig
 
 git -C "$tmp/git" -c user.name=bbr -c user.email=bbr@example.invalid tag -a v2024.3.24-1 -m release
 TZ=UTC zig build --build-file "$tmp/git/build.zig" version

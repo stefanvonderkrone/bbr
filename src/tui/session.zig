@@ -96,7 +96,7 @@ pub const Session = struct {
     }
 
     pub fn initializeEnrichment(self: *Session) !void {
-        const next = try file_enrichment.Storage.init(self.arena.allocator(), self.diff.files);
+        const next = try file_enrichment.Storage.init(self.arena.allocator(), self.diff.files, self.enrichment.ready_grammars);
         self.enrichment.deinit();
         self.enrichment = next;
     }
@@ -201,7 +201,8 @@ pub fn create(backing: Allocator) !*Session {
     s.raw_lines = .empty;
     errdefer s.arena.deinit();
     s.threads = &.{};
-    s.enrichment = try file_enrichment.Storage.init(s.arena.allocator(), &.{});
+    // Presentation sets the ready set when it publishes the Session.
+    s.enrichment = try file_enrichment.Storage.init(s.arena.allocator(), &.{}, .initEmpty());
     return s;
 }
 
@@ -344,7 +345,7 @@ pub fn loadWith(io: Io, backing: Allocator, bb: Client, repo: []const u8, id: u6
     const raw = diff_branch.value.?;
     var diff_source: bbr.diff.TextDiffSource = .{ .text = raw };
     try s.loadDiff(diff_source.source());
-    s.enrichment = try file_enrichment.Storage.init(a, s.diff.files);
+    s.enrichment = try file_enrichment.Storage.init(a, s.diff.files, .initEmpty());
     errdefer s.enrichment.deinit();
     const comments = comments_branch.value.?;
     s.threads = try bbr.review.buildThreads(a, comments);
@@ -396,7 +397,7 @@ pub fn loadSequentialWith(backing: Allocator, bb: Client, repo: []const u8, id: 
     const raw = try bb.getDiff(a, repo, id);
     var diff_source: bbr.diff.TextDiffSource = .{ .text = raw };
     try s.loadDiff(diff_source.source());
-    s.enrichment = try file_enrichment.Storage.init(a, s.diff.files);
+    s.enrichment = try file_enrichment.Storage.init(a, s.diff.files, .initEmpty());
     errdefer s.enrichment.deinit();
     const comments = try bb.getComments(a, repo, id, .{ .source = pr.source_commit, .destination = pr.destination_commit });
     s.threads = try bbr.review.buildThreads(a, comments);
@@ -505,7 +506,7 @@ pub fn loadLocalWith(
         .diagnostic = diagnostic,
     };
     try s.loadDiff(diff_source.source());
-    s.enrichment = try file_enrichment.Storage.init(a, s.diff.files);
+    s.enrichment = try file_enrichment.Storage.init(a, s.diff.files, .initEmpty());
     errdefer s.enrichment.deinit();
     s.threads = &.{};
     s.source = .{ .local = .{ .common_dir = common_dir } };

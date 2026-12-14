@@ -7,8 +7,9 @@ Add an entry for each guard that a ticket adds.
 Each worker reuses one scratch path under `.zig-cache/guard-mutations/`. The Zig cache keys the
 C and C++ objects by source path, so a fixed path lets each mutation reuse them. A lock file
 keeps a second run of the tool out of the slots that this run uses.
-All scratch builds share the `.zig-cache` of the checkout. CI runs this tool in its own job.
-Usage: check_guard_mutations.py [--only ID] [--jobs N]
+All scratch builds share the `.zig-cache` of the checkout. CI splits the entries over several jobs
+with `--shard`, and each job runs the baselines of the steps in its shard.
+Usage: check_guard_mutations.py [--only ID | --shard I/N] [--jobs N]
 """
 
 import argparse
@@ -33,6 +34,12 @@ PREDICATES = "src/highlight/query_predicates.zig"
 TERMINAL_TEXT = "src/terminal_text.zig"
 REJECTION = "src/bitbucket/client.zig"
 OUTPUT = "src/api/output.zig"
+PACK = "tools/pack_grammar_libraries.zig"
+LOADER = "src/highlight/grammar_libraries.zig"
+ENRICHMENT = "src/tui/file_enrichment.zig"
+PRESENTATION = "src/tui/presentation.zig"
+APP = "src/tui/app.zig"
+CODE = "src/tui/code_highlighting.zig"
 MUTATIONS = [
     Mutation("m27-parent-range-clip", HIGHLIGHTER,
              "if (parent.ranges.len == 0) return",
@@ -59,13 +66,37 @@ MUTATIONS = [
              "if (false and settings.combined) {",
              "test-builtin-grammars"),
     Mutation("m27-lazy-reuse", HIGHLIGHTER,
-             "if (slot.*) |*package| return package;",
-             "if (false) return &slot.*.?;",
+             "if (slot.ready.load(.acquire)) return &slot.package;\n"
+             "        const loaded = if (self.libraries) |libraries| libraries.request(grammar, kind) orelse return null else null;\n"
+             "        slot.lock.lockUncancelable(self.io);\n"
+             "        defer slot.lock.unlock(self.io);\n"
+             "        if (slot.ready.load(.monotonic)) return &slot.package;",
+             "const loaded = if (self.libraries) |libraries| libraries.request(grammar, kind) orelse return null else null;\n"
+             "        slot.lock.lockUncancelable(self.io);\n"
+             "        defer slot.lock.unlock(self.io);",
+             "test-builtin-grammars"),
+    Mutation("m33-per-slot-lock", HIGHLIGHTER,
+             "slot.lock.lockUncancelable(self.io);\n        defer slot.lock.unlock(self.io);",
+             "self.slots[0].lock.lockUncancelable(self.io);\n        defer self.slots[0].lock.unlock(self.io);",
+             "test-builtin-grammars"),
+    Mutation("m33-one-preparation-lock", HIGHLIGHTER,
+             "slot.lock.lockUncancelable(self.io);\n        defer slot.lock.unlock(self.io);",
+             "",
+             "test-builtin-grammars"),
+    Mutation("m33-ready-after-prepare", HIGHLIGHTER,
+             "slot.package = try prepare(self.allocator, grammarSource(grammar, loaded) orelse return error.MissingBuiltInGrammar, self.diagnostic);\n"
+             "        slot.ready.store(true, .release);",
+             "slot.ready.store(true, .release);\n"
+             "        slot.package = try prepare(self.allocator, grammarSource(grammar, loaded) orelse return error.MissingBuiltInGrammar, self.diagnostic);",
+             "test-builtin-grammars"),
+    Mutation("m33-one-preparation-recheck", HIGHLIGHTER,
+             "if (slot.ready.load(.monotonic)) return &slot.package;",
+             "if (false) return &slot.package;",
              "test-builtin-grammars"),
     Mutation("m27-lazy-init", HIGHLIGHTER,
-             "return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null) } };",
-             "var self: TreeSitterHighlighter = .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null) } }; "
-             "for (std.meta.tags(BuiltInGrammar)) |grammar| _ = self.packages.get(grammar) catch {}; return self;",
+             "return .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null), .libraries = libraries } };",
+             "var self: TreeSitterHighlighter = .{ .registry = registry, .packages = .{ .allocator = allocator, .io = io, .diagnostic = diagnostic_handle.withLeaf(null), .libraries = libraries } }; "
+             "for (std.meta.tags(BuiltInGrammar)) |grammar| _ = self.packages.get(grammar, .passive) catch null; return self;",
              "test-builtin-grammars"),
     Mutation("m27-predicate-negation", PREDICATES,
              "== predicate.negated) return false;",
@@ -103,12 +134,208 @@ MUTATIONS = [
              "    if (body.len == 0) return;\n    var lines = std.mem.splitScalar(u8, body, '\\n');\n"
              "    while (lines.next()) |part| try printLine(init, \"{s}{f}\", .{ prefix, block(part) });",
              "test-terminal-text"),
+    Mutation("m33-pack-pin-check", PACK,
+             "if (decoded.len != pin.size or !std.mem.eql(u8, &decoded_sha256, &pin.sha256)) return error.PinMismatch;",
+             "",
+             "test-grammar-library-pack"),
+    Mutation("m33-pack-dictionary-limit", PACK,
+             "if (library.len > dictionary_size) return error.LibraryTooLarge;",
+             "",
+             "test-grammar-library-pack"),
+    Mutation("m33-pin-before-open-file", LOADER,
+             ".damaged => return .damaged,\n            .matches => {},",
+             ".damaged => {},\n            .matches => {},",
+             "test-grammar-library-loader"),
+    Mutation("m33-touch-old-file", LOADER,
+             "if (now.nanoseconds - stat.mtime.nanoseconds <= std.time.ns_per_day) return false;",
+             "if (true or now.nanoseconds - stat.mtime.nanoseconds <= std.time.ns_per_day) return false;",
+             "test-grammar-library-loader"),
+    Mutation("m33-touch-once-a-day", LOADER,
+             "if (now.nanoseconds - stat.mtime.nanoseconds <= std.time.ns_per_day) return false;",
+             "if (false and now.nanoseconds - stat.mtime.nanoseconds <= std.time.ns_per_day) return false;",
+             "test-grammar-library-loader"),
+    Mutation("m33-cleanup-age", LOADER,
+             "if (now.nanoseconds - stat.mtime.nanoseconds <= max_build_age.nanoseconds) return;",
+             "if (now.nanoseconds - stat.mtime.nanoseconds < std.math.minInt(i96)) return;",
+             "test-grammar-library-loader"),
+    Mutation("m33-cleanup-owner", LOADER,
+             "const build = switch (try openPrivate(run.loader, target, name, false)) {",
+             "const build = switch (@as(Private, .{ .open = .{ .dir = target.openDir(io, name, .{ .iterate = true }) catch |err| return run.cleanupFailure(err), .made = false } })) {",
+             "test-grammar-library-loader"),
+    Mutation("m33-cleanup-margin", LOADER,
+             "const max_build_age: std.Io.Duration = .fromSeconds(31 * 24 * 60 * 60);",
+             "const max_build_age: std.Io.Duration = .fromSeconds(30 * 24 * 60 * 60);",
+             "test-grammar-library-loader"),
+    Mutation("m33-cleanup-lock", LOADER,
+             "if (!locked) return;",
+             "if (false and !locked) return;",
+             "test-grammar-library-loader"),
+    Mutation("m33-build-lock", LOADER,
+             "if (purpose == .inspect) break build;",
+             "if (true or purpose == .inspect) break build;",
+             "test-grammar-library-loader"),
+    Mutation("m33-build-lock-recheck", LOADER,
+             ".gone => cause = error.BuildFolderGone,",
+             ".gone => break build,",
+             "test-grammar-library-loader"),
+    Mutation("m33-cleanup-same-folder", LOADER,
+             "if (!(isLinked(io, target, name, build) catch |err| return run.cleanupFailure(err))) return;",
+             "",
+             "test-grammar-library-loader"),
+    Mutation("m33-build-lock-retry", LOADER,
+             "const build = for (0..build_lock_tries) |try_index| {",
+             "const build = for (0..1) |try_index| {",
+             "test-grammar-library-loader"),
+    Mutation("m33-build-lock-keeps-made", LOADER,
+             "made = made or build.made;",
+             "made = build.made;",
+             "test-grammar-library-loader"),
+    Mutation("m33-build-lock-wait", LOADER,
+             "const locked = asFile(build).tryLock(io, .shared) catch |err| switch (err) {",
+             "const locked = true;\n    asFile(build).lock(io, .shared) catch |err| switch (err) {",
+             "test-grammar-library-loader"),
+    Mutation("m33-cleanup-once", LOADER,
+             "and !run.loader.cleaned.getPtr(kind).swap(true, .monotonic)) {",
+             "and !run.loader.cleaned.getPtr(kind).swap(false, .monotonic)) {",
+             "test-grammar-library-loader"),
+    Mutation("m33-pin-before-open-memory", LOADER,
+             "if (decoded.len != entry.size or !pinMatches(decoded, entry)) return run.note(.unpack_mismatch, .validate, error.PinMismatch, @src());",
+             "",
+             "test-grammar-library-loader"),
+    Mutation("m33-temp-store-owner", LOADER,
+             "if (found.uid != loader.os.euid) return closePrivate(io, dir, .{ .foreign = .{ .owner = found.uid } });",
+             "",
+             "test-grammar-library-loader"),
+    Mutation("m33-temp-store-ancestors", LOADER,
+             "if (ancestorsLetOthersRename(real_root, loader.os.euid) catch |err| return failedOpen(err)) return .{ .foreign = .root_open };",
+             "",
+             "test-grammar-library-loader"),
+    Mutation("m33-store-owner", LOADER,
+             "const store = try openPrivate(loader, owned_dir, std.fs.path.basename(path), purpose == .create);",
+             "const store: Private = .{ .open = .{ .dir = owned_dir.createDirPathOpen(io, std.fs.path.basename(path), .{ .open_options = .{ .iterate = true } }) catch |err| return failedOpen(err), .made = false } };",
+             "test-grammar-library-loader"),
+    Mutation("m33-store-ancestors", LOADER,
+             "if (ancestorsLetOthersRename(real_shared, loader.os.euid) catch |err| return failedOpen(err)) return .{ .foreign = .root_open };",
+             "",
+             "test-grammar-library-loader"),
+    Mutation("m33-lookup-order", LOADER,
+             "const lookup_order = [_]Place{ .package, .store, .memory, .temp_store };",
+             "const lookup_order = [_]Place{ .store, .package, .memory, .temp_store };",
+             "test-grammar-library-loader"),
+    Mutation("m33-rehighlight-stale", ENRICHMENT,
+             "if (current != .content or current.content != side) return error.Stale;",
+             "if (false and (current != .content or current.content != side)) return error.Stale;",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-once", ENRICHMENT,
+             "if (stored.rehighlighting) return .none;\n",
+             "",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-ready-meet", ENRICHMENT,
+             "side.content.awaiting.intersectWith(self.ready_grammars).count() != 0",
+             "side.content.awaiting.intersectWith(self.ready_grammars.unionWith(.initFull())).count() != 0",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-eviction-keeps-request", ENRICHMENT,
+             "self.files[victim].new = retainedTerminalSide(self.files[victim].new);",
+             "self.files[victim].new = retainedTerminalSide(self.files[victim].new);\n            self.files[victim].rehighlighting = false;",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-batch-lease", PRESENTATION,
+             "for (job.enrichments.items) |enriched| published.session.enrichment.holdAdmission(enriched.index);\n"
+             "        for (job.enrichments.items) |*enriched| {\n"
+             "            if (enriched.hold) {\n"
+             "                published.session.enrichment.hold(enriched.index);\n"
+             "                published.review_search.held.?[enriched.index] = true;\n"
+             "            }\n"
+             "            published.session.enrichment.commitCacheUpdate();\n"
+             "            _ = published.session.enrichment.stageAdmission(enriched.index, &enriched.result) catch |err| switch (err) {\n"
+             "                error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange, error.Stale => unreachable,\n"
+             "            };\n"
+             "            // A re-highlight result still holds the replaced sides.\n"
+             "            enriched.result.deinit();\n"
+             "        }\n"
+             "        for (job.enrichments.items) |enriched| _ = published.session.enrichment.finishLease(enriched.index);",
+             "for (job.enrichments.items) |*enriched| {\n"
+             "            if (enriched.hold) {\n"
+             "                published.session.enrichment.hold(enriched.index);\n"
+             "                published.review_search.held.?[enriched.index] = true;\n"
+             "            }\n"
+             "            published.session.enrichment.commitCacheUpdate();\n"
+             "            _ = published.session.enrichment.stageAdmission(enriched.index, &enriched.result) catch |err| switch (err) {\n"
+             "                error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange, error.Stale => unreachable,\n"
+             "            };\n"
+             "            // A re-highlight result still holds the replaced sides.\n"
+             "            enriched.result.deinit();\n"
+             "        }",
+             "test-rehighlight"),
+    Mutation("m33-readiness-keeps-press", PRESENTATION,
+             "input != .code_highlight_completed and input != .grammar_library and !version_action",
+             "input != .code_highlight_completed and !version_action",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-after-admission", PRESENTATION,
+             "self.queueRehighlightAfterAdmission(published, enriched);\n",
+             "",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-code-budget", CODE,
+             "self.retained_bytes - (if (previous) |old| old.retainedBytes() else 0) + result.retainedBytes()",
+             "self.retained_bytes + result.retainedBytes()",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-code-end-attempt", CODE,
+             "self.state = if (self.result != null) .ready else .failed;",
+             "self.state = .failed;",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-code-schedule-retry", PRESENTATION,
+             "if (!self.code_retry_held) _ = published.code_highlighting.rehighlight(self.ready_grammars);\n        self.refreshCodeVisibility();",
+             "self.refreshCodeVisibility();",
+             "test-rehighlight"),
+    Mutation("m33-rehighlight-code-retry-held", PRESENTATION,
+             "if (completed.failure != null) {\n                self.code_retry_held = true;",
+             "if (completed.failure != null) {\n                self.code_retry_held = false;",
+             "test-rehighlight"),
+    Mutation("m33-failure-message-below-own-submission", APP,
+             "if (projection.submission == null) if (projection.grammar_failure_message) |message| return message;",
+             "if (projection.grammar_failure_message) |message| return message;",
+             "test-rehighlight"),
+    Mutation("m33-mailbox-drain-every-event", APP,
+             "if (mailbox) |box| try box.drain(state);",
+             "if (mailbox) |box| if (event == .grammar_libraries) try box.drain(state);",
+             "test-rehighlight"),
+    Mutation("m33-mailbox-newest-wins", APP,
+             "self.outcomes.set(grammar, outcome);",
+             "if (self.outcomes.get(grammar) == null) self.outcomes.set(grammar, outcome);",
+             "test-rehighlight"),
+    Mutation("m33-ready-set-dispatch", APP,
+             "if (ready.isSet(@intFromEnum(grammar))) try state.dispatch",
+             "if (false and ready.isSet(@intFromEnum(grammar))) try state.dispatch",
+             "test-rehighlight"),
+    Mutation("m33-failure-once", PRESENTATION,
+             "if (self.shown_grammar_failures.get(grammar)) |shown| if (shown.eql(failure)) return;\n",
+             "",
+             "test-rehighlight"),
+    Mutation("m33-failure-message-filter", PRESENTATION,
+             "bbr.terminal_text.writeLine(raw.written(), &message.writer)",
+             "message.writer.writeAll(raw.written())",
+             "test-rehighlight"),
+    Mutation("m33-failure-message-below-results", APP,
+             "    if (projection.submission_result) |result| {",
+             "    if (projection.grammar_failure_message) |message| return message;\n    if (projection.submission_result) |result| {",
+             "test-rehighlight"),
+    Mutation("m33-failure-message-below-shutdown", APP,
+             "    if (projection.shutting_down) {",
+             "    if (projection.grammar_failure_message) |message| return message;\n    if (projection.shutting_down) {",
+             "test-rehighlight"),
+    Mutation("m33-ready-set", LOADER,
+             "ready.load(.acquire) != null) set.set(",
+             "ready.load(.acquire) == null) set.set(",
+             "test-grammar-library-loader"),
 ]
 
 # A fixed version keeps the build independent of Git, which the scratch copy lacks.
 VERSION = {"SOURCE_DATE_EPOCH": "0", "BBR_VERSION_COMMIT": "0" * 40, "BBR_VERSION_SEQUENCE": "0", "BBR_VERSION_DIRTY": "1"}
 SKIP = {".git", ".zig-cache", "zig-out"}
-BUILD_TIMEOUT = 1800
+# On CI an entry takes at most about 290 s and a cold baseline about 335 s. With these limits a
+# shard with a hung entry still ends well below the job limit of 30 minutes, and names the entry.
+ENTRY_TIMEOUT = 600
+BASELINE_TIMEOUT = 900
+TIMED_OUT = "timed out"
 
 
 def scratch_copy(root, scratch, mutation):
@@ -133,13 +360,13 @@ class Builds:
     build runner that `zig build` starts. A build that kept running would write into a slot
     that the next run of the tool deletes."""
 
-    def __init__(self, timeout=BUILD_TIMEOUT):
-        self.timeout = timeout
+    def __init__(self):
         self.live = set()
         self.stopping = False
         self.lock = threading.Lock()
 
-    def run(self, argv, cwd, env):
+    def run(self, argv, cwd, env, timeout):
+        """The exit code, or None when stopped, or TIMED_OUT, and the output."""
         with self.lock:
             if self.stopping:
                 return None, "stopped before the start"
@@ -147,11 +374,11 @@ class Builds:
                                        text=True, start_new_session=True)
             self.live.add(process)
         try:
-            output, _ = process.communicate(timeout=self.timeout)
+            output, _ = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             kill_group(process)
             output, _ = process.communicate()
-            return None, output + f"\ntimed out after {self.timeout} s"
+            return TIMED_OUT, output + f"\ntimed out after {timeout} s"
         finally:
             with self.lock:
                 self.live.discard(process)
@@ -175,14 +402,22 @@ def kill_group(process):
         os.killpg(process.pid, signal.SIGKILL)
 
 
-def run_step(builds, scratch, cache, step):
+def run_step(builds, scratch, cache, step, timeout):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BITBUCKET_")} | VERSION
     started = time.monotonic()
-    code, output = builds.run(["zig", "build", step, "--cache-dir", str(cache)], scratch, env)
+    code, output = builds.run(["zig", "build", step, "--cache-dir", str(cache)], scratch, env, timeout)
     return code, output, time.monotonic() - started
 
 
+def time_limit(mutation):
+    return BASELINE_TIMEOUT if mutation is None else ENTRY_TIMEOUT
+
+
 def verdict(mutation, code, output):
+    # A hang is not a caught mutation. It hides whether the guard's test fails for the right
+    # reason, and it means a test waits without a deadline.
+    if code is TIMED_OUT:
+        return "TIMEOUT"
     if code is None:
         return "BROKEN"
     if mutation is None:
@@ -202,10 +437,25 @@ def snippet_problems(root, mutations):
                    "Update the entry in tools/check_guard_mutations.py.")
 
 
+def shard(mutations, index, count):
+    """Takes every `count`-th entry from `index` on, so each shard gets a share of the slow loader entries."""
+    return mutations[index - 1::count]
+
+
+def shard_argument(value):
+    index, slash, count = value.partition("/")
+    if not (slash and index.isdigit() and count.isdigit() and 1 <= int(index) <= int(count)):
+        raise argparse.ArgumentTypeError(f"want I/N with 1 <= I <= N, not {value!r}")
+    return int(index), int(count)
+
+
 def main():
     root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="Fail when a guard's tests still pass after the guard is removed.")
-    parser.add_argument("--only", metavar="ID", help="run one mutation and its baseline")
+    chosen = parser.add_mutually_exclusive_group()
+    chosen.add_argument("--only", metavar="ID", help="run one mutation and its baseline")
+    chosen.add_argument("--shard", metavar="I/N", type=shard_argument,
+                        help="run shard I of N and the baselines of its steps")
     parser.add_argument("--jobs", type=int, default=2, help="concurrent zig builds (default 2). Each build uses all cores.")
     arguments = parser.parse_args()
     selected = MUTATIONS
@@ -213,6 +463,8 @@ def main():
         selected = [m for m in MUTATIONS if m.id == arguments.only]
         if not selected:
             sys.exit(f"no mutation with id {arguments.only}. Known ids: {', '.join(m.id for m in MUTATIONS)}")
+    if arguments.shard:
+        selected = shard(MUTATIONS, *arguments.shard)
     problems = list(snippet_problems(root, selected))
     if problems:
         sys.exit("\n".join(problems))
@@ -255,7 +507,7 @@ def report(runs, slots, root, cache, problems):
         scratch = slots.get()
         try:
             scratch_copy(root, scratch, mutation)
-            return run_step(builds, scratch, cache, step)
+            return run_step(builds, scratch, cache, step, time_limit(mutation))
         finally:
             slots.put(scratch)
 
@@ -269,7 +521,9 @@ def report(runs, slots, root, cache, problems):
                 print(f"  `zig build {step}` passes without the guard in {mutation.file}. Add a test that fails without it.")
             elif result == "BROKEN":
                 print(f"  `zig build {step}` does not reach the tests. Fix the entry or the tree:\n{output[-3000:]}")
-            if result in ("SURVIVED", "BROKEN"):
+            elif result == "TIMEOUT":
+                print(f"  `zig build {step}` did not end within {time_limit(mutation)} s. A test waits without a deadline:\n{output[-3000:]}")
+            if result in ("SURVIVED", "BROKEN", "TIMEOUT"):
                 problems.append(name)
     except BaseException:
         pool.shutdown(wait=False, cancel_futures=True)

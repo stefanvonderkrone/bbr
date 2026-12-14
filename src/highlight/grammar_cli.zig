@@ -1,10 +1,10 @@
-//! UserGrammar lifecycle commands and XDG registry transactions.
-
 const std = @import("std");
 const xdg = @import("bbr").xdg;
 const user_grammar = @import("user_grammar.zig");
 const c = @import("query_predicates.zig").c;
 const diagnostics = @import("bbr").diagnostics;
+const grammar_match = @import("grammar_match.zig");
+const library_delivery = @import("grammar_library_delivery.zig");
 
 pub const bbr_identity = "bbr-m17-v1";
 
@@ -200,6 +200,10 @@ pub fn run(
     diagnostic_handle: diagnostics.Handle,
 ) !void {
     if (args.len == 0) return error.InvalidGrammarCommand;
+    if (std.mem.eql(u8, args[0], "status")) {
+        if (args.len != 1) return error.InvalidGrammarCommand;
+        return writeStatus(allocator, io, env, writer, diagnostic_handle);
+    }
     if (std.mem.eql(u8, args[0], "check") and args.len >= 2 and try isCandidatePath(io, args[1])) return checkCandidate(allocator, io, args, writer, diagnostic_handle);
     var store = try Store.open(allocator, io, env);
     store.diagnostic_handle = diagnostic_handle;
@@ -264,6 +268,35 @@ pub fn run(
         return;
     }
     return error.InvalidGrammarCommand;
+}
+
+fn writeStatus(allocator: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, writer: *std.Io.Writer, diagnostic: diagnostics.Handle) !void {
+    if (library_delivery.delivery == .linked) {
+        try writer.writeAll("store\tlinked\ntemp store\tlinked\n");
+        inline for (std.meta.tags(grammar_match.BuiltInGrammar)) |grammar|
+            try writer.print("{s}\tlinked\tembedded=0\tunpacked=0\t-\tMIT\n", .{@tagName(grammar)});
+        return;
+    }
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var libraries = try library_delivery.init(allocator, arena.allocator(), io, env, diagnostic);
+    defer libraries.deinit();
+    const store_status = try libraries.storeStatus();
+    const tries_memory = store_status != .usable and @import("grammar_libraries.zig").native().openMemory != null;
+    try writer.print("store\t{s}\t{s}{s}\n", .{ libraries.storeBuildFolder() orelse "-", store_status.label(), if (tries_memory) ", tries memory" else "" });
+    try writer.print("temp store\t{s}\t{f}\n", .{ libraries.tempBuildFolder(), try libraries.tempStoreStatus() });
+    for (std.meta.tags(grammar_match.BuiltInGrammar)) |grammar| {
+        const entry = library_delivery.table.get(grammar);
+        const file_status = try libraries.fileStatus(allocator, grammar);
+        defer if (file_status.path) |path| allocator.free(path);
+        try writer.print("{s}\t", .{@tagName(grammar)});
+        switch (file_status.state) {
+            .package => try writer.writeAll("package"),
+            .store => |store| try writer.writeAll(store.label()),
+            .package_damaged => |store| try writer.print("package damaged, {s}", .{store.label()}),
+        }
+        try writer.print("\tembedded={d}\tunpacked={d}\t{s}\tMIT\n", .{ entry.compressed.len, entry.size, file_status.path orelse "-" });
+    }
 }
 
 fn checkCandidate(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8, writer: *std.Io.Writer, diagnostic_handle: diagnostics.Handle) !void {
@@ -428,6 +461,20 @@ fn safeName(name: []const u8) bool {
     if (name.len == 0) return false;
     for (name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') return false;
     return true;
+}
+
+test "M33 grammar status works without a data home and rejects extra arguments" {
+    const testing = std.testing;
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    var output: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer output.deinit();
+    try run(testing.allocator, testing.io, &env, &.{"status"}, null, &output.writer, .{});
+    try testing.expect(std.mem.startsWith(u8, output.written(), "store\tlinked\n"));
+    try testing.expect(std.mem.indexOf(u8, output.written(), "javascript\tlinked\t") != null);
+    try testing.expect(std.mem.indexOf(u8, output.written(), "MIT") != null);
+    try testing.expectEqual(@as(usize, 31), std.mem.count(u8, output.written(), "\n"));
+    try testing.expectError(error.InvalidGrammarCommand, run(testing.allocator, testing.io, &env, &.{ "status", "extra" }, null, &output.writer, .{}));
 }
 
 test "lifecycle preconditions preserve registry" {

@@ -399,6 +399,22 @@ M23 shows an image label, alternative text, and the authored destination.
 - [ ] Compare inline images with a separate image preview. Review sizing, aspect ratio, scrolling, Reply indentation, and ReviewCard disclosure with a human.
 - [ ] Evaluate acquisition latency, image decoding, memory limits, and cache lifetime. Record the selected behavior and evidence before planning implementation.
 
+## M33 - BuiltInGrammar libraries on demand  ·  L  ·  needs M27
+Make the bbr executable small again. M27 grew the ReleaseSafe executable from 13 MB to 57.5 MB,
+and the parser tables of the BuiltInGrammars cause almost all of that growth. Each BuiltInGrammar
+parser moves into a GrammarLibrary, a shared library that the build compresses and embeds in the
+executable. On first use, bbr unpacks it into a per-user store, checks it against a SHA-256 pinned
+in the executable, and loads it. bbr downloads nothing. The queries, GrammarMatch rules, and
+Injection rules stay in the executable. The [M33 SPEC](.scratch/m33-builtin-grammar-libraries/SPEC.md)
+holds the design, and the [M33 brief](.scratch/m33-builtin-grammar-libraries/brief.md) holds its history.
+
+- [x] Grill the brief, then write the SPEC and the ADR that replaces the compiled-in parser delivery of ADR-0009 and ADR-0017.
+- [x] Build each BuiltInGrammar parser as a GrammarLibrary, compress it, and embed it with its SHA-256 pin in the executable that the same build makes.
+- [x] Unpack, verify, store, and load a GrammarLibrary on first use, off the input and paint path. Show plain text until the Spans arrive, then highlight the admitted File again in place.
+- [x] Keep Injection for every BuiltInGrammar. An injected GrammarLibrary that is not ready leaves the host Spans and shows the injected region as plain text.
+- [x] Add `bbr grammar status`. The existing UserGrammar verbs stay as they are.
+- [x] Add hermetic tests for unpack, digest mismatch, the package folder, and concurrent first use. Measure the executable size, the first-use latency, and the steady-state Highlighting cost before and after.
+
 ### Closed historical deferrals
 
 The following notes remain in M0–M14 as implementation history but require no post-M14 work:
@@ -433,11 +449,12 @@ M0 ─ M1 ─ M2 ─┬─ M3 ─ M6 ─ M10    (authoring → submission)
               ├─ M13 ─ M17 ─ M27 (BuiltInGrammar expansion)
               ├─ M17 ─ M21 ─ M28 (full-Review File cache evaluation)
               ├─ M15 ─ M21 ─ M29 (Comment Overview)
-              └─ M15 ─ M30       (viewer scrollbars)
+              ├─ M15 ─ M30       (viewer scrollbars)
+              └─ M17 ─ M27 ─ M33 (BuiltInGrammar libraries on demand)
 ```
 
 **MVP line:** M0–M3 gives a usable read-only reviewer; M4 makes it ergonomic; M6+M10 make it
 write-capable (the headline). M5/M7/M8/M9/M11/M12/M13 are parallelizable polish once M2 lands; M14 is the
-largest standalone feature and depends only on read + authoring, not submission. M15–M32 gather
+largest standalone feature and depends only on read + authoring, not submission. M15–M33 gather
 all still-actionable follow-ups recorded by the completed milestones, design open questions,
 ADRs, domain docs, and the local issue tracker.

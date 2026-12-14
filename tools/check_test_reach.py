@@ -10,7 +10,9 @@ import sys
 from source_lines import zig_files
 from source_lines import line_facts
 
-ROOTS = ("src/root.zig", "src/main.zig")
+# The GrammarLibrary loader is the root of its own test artifact, `test-grammar-library-loader`,
+# because only that artifact gets the path of the fixture GrammarLibrary.
+ROOTS = ("src/root.zig", "src/main.zig", "src/highlight/grammar_libraries_test.zig")
 
 
 def violations(root):
@@ -44,7 +46,7 @@ def violations(root):
         pending.extend(graph.get(path, ()))
     for path in sorted(has_tests - reached):
         yield (
-            f"{path}: tests have no explicit import chain from src/root.zig or src/main.zig. "
+            f"{path}: tests have no explicit import chain from {', '.join(ROOTS)}. "
             'Add test { _ = @import("relative/path.zig"); } in a reached file of the same module. '
             "A normal import does not satisfy this check. An unreachable test never runs in the test gate."
         )

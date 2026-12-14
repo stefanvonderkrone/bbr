@@ -71,8 +71,11 @@ pub fn main(init: std.process.Init) !void {
     defer init.gpa.free(data_home);
     const config_home = try std.fs.path.join(init.gpa, &.{ root, "config" });
     defer init.gpa.free(config_home);
+    const cache_home = try std.fs.path.join(init.gpa, &.{ root, "cache" });
+    defer init.gpa.free(cache_home);
     try env.put("XDG_DATA_HOME", data_home);
     try env.put("XDG_CONFIG_HOME", config_home);
+    try env.put("XDG_CACHE_HOME", cache_home);
     try env.put("HOME", root);
 
     const check = try command(init, &env, &.{ bbr, "grammar", "check", ".zig-cache/grammar-cli-integration/bundle" });
@@ -183,7 +186,7 @@ fn probe(init: std.process.Init, path: []const u8, expectation: []const u8) !voi
     try store.validateOverrideNames(overrides);
     var registry = try user_grammar.Registry.init(init.gpa, init.io, entries, overrides, grammar_cli.bbr_identity, .{});
     defer registry.deinit();
-    var tree_sitter = TreeSitterHighlighter.init(init.gpa, init.io, &registry, .{});
+    var tree_sitter = TreeSitterHighlighter.init(init.gpa, init.io, &registry, null, .{});
     defer tree_sitter.deinit();
     const result = try tree_sitter.highlighter().highlight(init.arena.allocator(), path, "identifier\n");
     const highlighted = result.spans.len != 0;

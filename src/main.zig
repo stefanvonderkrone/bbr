@@ -20,6 +20,8 @@ const api_cli = @import("api/cli.zig");
 const completion_cli = @import("completion.zig");
 const presentation = @import("tui/presentation.zig");
 const buffer_mod = @import("tui/buffer.zig");
+const grammar_delivery = @import("grammar_delivery").delivery;
+const grammar_library_delivery = @import("highlight/grammar_library_delivery.zig");
 
 /// Single-pass view over already-collected argv, after the global `--profile`
 /// flag is filtered out. Subcommands read their arguments with `next()`.
@@ -405,7 +407,9 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
         try grammar_data_store.validateOverrideNames(grammar_overrides);
         grammar_registry = try @import("highlight/user_grammar.zig").Registry.init(gpa, init.io, grammar_entries, grammar_overrides, grammar_cli.bbr_identity, diagnostic.forContext(.grammar, .{}));
     }
-    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, diagnostic.forContext(.highlighting, .{}));
+    var libraries = if (grammar_delivery == .embedded) try grammar_library_delivery.init(gpa, a, init.io, init.environ_map, diagnostic) else {};
+    defer if (grammar_delivery == .embedded) libraries.deinit();
+    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, if (grammar_delivery == .embedded) &libraries else null, diagnostic.forContext(.highlighting, .{}));
     defer tree_sitter_highlighter.deinit();
 
     try app.run(.{
@@ -428,6 +432,7 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
         .mouse_vertical_scroll_rows = configuration.mouse_vertical_scroll_rows,
         .external_edit_max_bytes = configuration.external_edit_max_bytes,
         .submission_locks = os_locks.locks(),
+        .grammar_libraries = if (grammar_delivery == .embedded) &libraries else null,
     }, null, try presentation.OwnedReviewIdentity.init(cred.workspace, target.repo, target.id));
 }
 
@@ -520,7 +525,9 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
         try grammar_data_store.validateOverrideNames(grammar_overrides);
         grammar_registry = try @import("highlight/user_grammar.zig").Registry.init(gpa, init.io, grammar_entries, grammar_overrides, grammar_cli.bbr_identity, diagnostic.forContext(.grammar, .{}));
     }
-    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, diagnostic.forContext(.highlighting, .{}));
+    var libraries = if (grammar_delivery == .embedded) try grammar_library_delivery.init(gpa, a, init.io, init.environ_map, diagnostic) else {};
+    defer if (grammar_delivery == .embedded) libraries.deinit();
+    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, if (grammar_delivery == .embedded) &libraries else null, diagnostic.forContext(.highlighting, .{}));
     defer tree_sitter_highlighter.deinit();
     try app.run(.{
         .diagnostic = diagnostic,
@@ -541,6 +548,7 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
         .mouse_vertical_scroll_rows = configuration.mouse_vertical_scroll_rows,
         .external_edit_max_bytes = configuration.external_edit_max_bytes,
         .online = false,
+        .grammar_libraries = if (grammar_delivery == .embedded) &libraries else null,
     }, null, key);
 }
 
@@ -1423,6 +1431,7 @@ const usage_text =
     \\  bbr external-edit-smoke          interactive PTY External Edit check
     \\  bbr demo                         open the TUI with synthetic data (no network)
     \\  bbr grammar <command> ...        manage trusted local UserGrammars
+    \\  bbr grammar status               inspect BuiltInGrammar GrammarLibraries
     \\  bbr api [--workspace SLUG] [--json] VERB [options]
     \\  bbr api --help                   list all verbs (no credentials needed)
     \\  bbr api VERB --help              options for one verb
@@ -1585,6 +1594,8 @@ test {
     _ = @import("highlight/tree_sitter_highlighter.zig");
     _ = @import("highlight/query_predicates.zig");
     _ = @import("highlight/grammar_match.zig");
+    _ = @import("highlight/grammar_library_table.zig");
+    _ = @import("highlight/xz_stored_stream.zig");
     _ = @import("highlight_record_once_test.zig");
     _ = @import("highlight/query_regex.zig");
     _ = @import("highlight/user_grammar.zig");

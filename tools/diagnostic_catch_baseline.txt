@@ -14,3 +14,4 @@
 3 src/tui/presentation.zig
 1 src/tui/render.zig
 6 src/tui/search.zig
+1 src/xdg.zig

@@ -42,6 +42,8 @@ class BenchmarkBuildsTest(unittest.TestCase):
         self.source.write_text(
             'const exe = b.addExecutable(.{ .name = "bbr", .root_module = exe_mod });\n'
             'const fixture = b.addExecutable(.{ .name = "grammar-cli-integration", .root_module = lifecycle_mod });\n'
+            'const xz_pack = b.addExecutable(.{ .name = "xz_pack", .root_module = tool_mod });\n'
+            'const pack = b.addExecutable(.{ .name = "pack_grammar_libraries", .root_module = pack_mod });\n'
             'const bench = addBenchmark(b, test_step, "new-bench", bench_mod);\n'
             '// b.addExecutable(.{});\n'
             'const label = "b.addExecutable(.{})";\n'
