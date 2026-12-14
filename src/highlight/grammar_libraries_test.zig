@@ -984,6 +984,39 @@ test "M33 loader a load whose build folder a cleanup unlocks after some tries lo
     try testing.expectEqualStrings(h.storeFile(.javascript), h.counting.files.items[0].path);
 }
 
+/// A cleanup of another build locks the build folder right after the first try made it, and
+/// releases it at the second try.
+const LockNew = struct {
+    var path: []const u8 = "";
+    var held: ?std.Io.Dir = null;
+    var opens: std.atomic.Value(usize) = .init(0);
+
+    fn race(point: libraries_mod.Race) void {
+        if (point != .build_opened) return;
+        switch (opens.fetchAdd(1, .monotonic)) {
+            0 => held = holdLock(path, .exclusive) catch |err| panicOn(err),
+            1 => if (held) |dir| {
+                dir.close(testing.io);
+                held = null;
+            },
+            else => {},
+        }
+    }
+};
+
+test "M33 loader a load that made its build folder still cleans up after a busy lock" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    const old = try makeBuildFolder(h, h.store, "00000000000000a1", plus(days(31), minute));
+    LockNew.path = h.path(&.{ h.store, &h.build_id });
+    LockNew.opens.store(0, .monotonic);
+    h.libraries.loader.race = LockNew.race;
+    h.counting.clock = clock_start;
+    try expectReady(try waitBounded(h, .javascript));
+    try testing.expectEqual(2, LockNew.opens.load(.monotonic));
+    try testing.expect(!exists(old));
+}
+
 /// After the open of the cleanup, a cleanup of another process deletes the empty old folder,
 /// and a load of a new build makes a folder with the same name.
 const Replace = struct {

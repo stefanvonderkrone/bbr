@@ -1126,11 +1126,14 @@ fn openBuild(loader: *const Loader, target: std.Io.Dir, path_buffer: []u8, targe
     // folder, the next open makes a new one, which is too young for any cleanup.
     var unlocked: ?anyerror = null;
     var cause: anyerror = undefined;
-    const build = for (0..build_lock_tries) |_| {
+    // A later try finds the folder that an earlier try made, but this process still made it.
+    var made = false;
+    const build = for (0..build_lock_tries) |try_index| {
         const build = switch (try openPrivate(loader, target, id, purpose == .create)) {
             .open => |open| open,
             else => |other| return closeOpened(io, target, other.unopened()),
         };
+        made = made or build.made;
         if (purpose == .inspect) break build;
         if (loader.race) |race| race(.build_opened);
         const lock = lockBuild(io, target, id, build.dir) catch |err| {
@@ -1148,7 +1151,7 @@ fn openBuild(loader: *const Loader, target: std.Io.Dir, path_buffer: []u8, targe
             .busy => cause = error.BuildFolderBusy,
         }
         build.dir.close(io);
-        if (lock == .gone) continue;
+        if (lock == .gone or try_index + 1 == build_lock_tries) continue;
         io.sleep(.fromMilliseconds(10), .awake) catch |err| switch (err) {
             error.Canceled => {
                 target.close(io);
@@ -1160,7 +1163,7 @@ fn openBuild(loader: *const Loader, target: std.Io.Dir, path_buffer: []u8, targe
         build.dir.close(io);
         return closeOpened(io, target, .{ .failed = err });
     };
-    return .{ .open = .{ .target = target, .build = build.dir, .path = path_buffer[0 .. target_len + path.len], .made = build.made, .unlocked = unlocked } };
+    return .{ .open = .{ .target = target, .build = build.dir, .path = path_buffer[0 .. target_len + path.len], .made = made, .unlocked = unlocked } };
 }
 
 const BuildLock = union(enum) {
@@ -1169,7 +1172,8 @@ const BuildLock = union(enum) {
     busy,
     /// A cleanup deleted the folder before the lock.
     gone,
-    /// The cleanup cannot lock a folder on this file system either, so it deletes none.
+    /// `flock` failed with another error. The load goes on without the lock. A cleanup that
+    /// gets the same error skips the folder.
     unlocked: anyerror,
 };
 

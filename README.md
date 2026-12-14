@@ -493,7 +493,7 @@ So the old build folders of a store that no build loads from any more stay until
 The cleanup only takes folders whose name is 16 lowercase hex digits, that belong to the user, and that give no access to group and others.
 It deletes only regular files in them, and it never follows a symlink.
 A load holds a shared `flock` on its build folder from the open of the folder until its `dlopen` or unpack ends.
-The load takes the lock without a wait. When a cleanup holds the lock, the load opens the folder again after 10 ms, at most 20 times, and then goes on to the next place of the lookup order.
+The load takes the lock without a wait. When a cleanup holds the lock, the load opens the folder again after 10 ms, with at most 20 tries in all, and then goes on to the next place of the lookup order.
 So a cleanup process that is stopped while it holds the lock cannot block a load.
 After its lock, the load makes sure that the name of its build folder still points to the folder that it opened, and makes a new folder when a cleanup deleted it.
 The cleanup takes an exclusive `flock` without a wait, skips a folder whose lock another process holds, and reads the age again under the lock.
