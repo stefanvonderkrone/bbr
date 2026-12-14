@@ -1169,7 +1169,7 @@ test "M33 loader a store file that fails its open keeps the dlopen text for the 
     var message: std.Io.Writer.Allocating = .init(testing.allocator);
     defer message.deinit();
     try h.libraries.messageFolders().writeFailureMessage(&message.writer, .javascript, failure);
-    const expected = try std.fmt.allocPrint(testing.allocator, "javascript highlighting unavailable: store {s} failed to load the GrammarLibrary (open_failed: injected openFile failure), temp store {s} forbids executable files (store_noexec)", .{ h.store, h.userFolder() });
+    const expected = try std.fmt.allocPrint(testing.allocator, "javascript highlighting unavailable: store {s} failed to load the GrammarLibrary (open_failed: injected openFile failure), temp store {s} forbids executable files (store_noexec)", .{ h.storeBuild(), h.tempBuild() });
     defer testing.allocator.free(expected);
     try testing.expectEqualStrings(expected, message.written());
 }
@@ -1385,7 +1385,7 @@ test "M33 loader when every step fails one status message names the store, the M
     var message: std.Io.Writer.Allocating = .init(testing.allocator);
     defer message.deinit();
     try h.libraries.messageFolders().writeFailureMessage(&message.writer, .javascript, failure);
-    const expected = try std.fmt.allocPrint(testing.allocator, "javascript highlighting unavailable: store {s} forbids executable files (store_noexec), memory load denied (memory_denied: EACCES), temp store {s} forbids executable files (store_noexec)", .{ h.store, h.userFolder() });
+    const expected = try std.fmt.allocPrint(testing.allocator, "javascript highlighting unavailable: store {s} forbids executable files (store_noexec), memory load denied (memory_denied: EACCES), temp store {s} forbids executable files (store_noexec)", .{ h.storeBuild(), h.tempBuild() });
     defer testing.allocator.free(expected);
     try testing.expectEqualStrings(expected, message.written());
 }
@@ -1406,26 +1406,28 @@ fn expectMessage(expected: []const u8, failure: Failure) !void {
     var message: std.Io.Writer.Allocating = .init(testing.allocator);
     defer message.deinit();
     try libraries.messageFolders().writeFailureMessage(&message.writer, .sql, failure);
-    const real_expected = try std.mem.replaceOwned(u8, testing.allocator, expected, "/tmp/bbr-grammar-libraries-1000", libraries.tempStoreFolder());
+    const with_id = try std.mem.replaceOwned(u8, testing.allocator, expected, "<id>", &libraries_mod.buildId(&table));
+    defer testing.allocator.free(with_id);
+    const real_expected = try std.mem.replaceOwned(u8, testing.allocator, with_id, "/tmp/bbr-grammar-libraries-1000", libraries.tempStoreFolder());
     defer testing.allocator.free(real_expected);
     try testing.expectEqualStrings(real_expected, message.written());
 }
 
 test "M33 loader the status message names each step that ran in lookup order" {
     try expectMessage(
-        "sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64 forbids executable files (store_noexec), memory load denied (memory_denied), temp store /tmp/bbr-grammar-libraries-1000 belongs to uid 1001 (temp_store_foreign)",
+        "sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64/<id> forbids executable files (store_noexec), memory load denied (memory_denied), temp store /tmp/bbr-grammar-libraries-1000/linux-x86_64/<id> belongs to uid 1001 (temp_store_foreign)",
         .{ .store = .store_noexec, .memory = .memory_denied, .temp_store = .temp_store_foreign, .foreign = .{ .owner = 1001 } },
     );
     try expectMessage(
-        "sql highlighting unavailable: no store, because neither XDG_CACHE_HOME nor HOME is set (no_store), temp store /tmp/bbr-grammar-libraries-1000 is a symlink (temp_store_foreign)",
+        "sql highlighting unavailable: no store, because neither XDG_CACHE_HOME nor HOME is set (no_store), temp store /tmp/bbr-grammar-libraries-1000/linux-x86_64/<id> is a symlink (temp_store_foreign)",
         .{ .store = .no_store, .temp_store = .temp_store_foreign, .foreign = .symlink },
     );
     try expectMessage(
-        "sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64 cannot be written or read (store_io), memory load failed to load the GrammarLibrary (open_failed), temp store /tmp/bbr-grammar-libraries-1000 is open to other users (temp_store_foreign)",
+        "sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64/<id> cannot be written or read (store_io), memory load failed to load the GrammarLibrary (open_failed), temp store /tmp/bbr-grammar-libraries-1000/linux-x86_64/<id> is open to other users (temp_store_foreign)",
         .{ .store = .store_io, .memory = .open_failed, .temp_store = .temp_store_foreign, .foreign = .open },
     );
     try expectMessage(
-        "sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64 failed to load the GrammarLibrary (open_failed), temp store /tmp/bbr-grammar-libraries-1000 sits in a temp root that lets other users rename it (temp_store_foreign)",
+        "sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64/<id> failed to load the GrammarLibrary (open_failed), temp store /tmp/bbr-grammar-libraries-1000/linux-x86_64/<id> sits in a temp root that lets other users rename it (temp_store_foreign)",
         .{ .store = .open_failed, .temp_store = .temp_store_foreign, .foreign = .root_open },
     );
     try expectMessage("sql highlighting unavailable: the embedded GrammarLibrary does not match its pin (unpack_mismatch)", .{ .store = .unpack_mismatch });
@@ -1433,7 +1435,7 @@ test "M33 loader the status message names each step that ran in lookup order" {
     try expectMessage("sql highlighting unavailable: tree_sitter_sql returned no language (null_language)", .{ .store = .null_language });
     try expectMessage("sql highlighting unavailable: the GrammarLibrary has an unsupported Tree-sitter ABI version (abi_mismatch)", .{ .store = .abi_mismatch });
     try expectMessage(
-        "sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64 forbids executable files (store_noexec), memory load ran out of memory (out_of_memory)",
+        "sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64/<id> forbids executable files (store_noexec), memory load ran out of memory (out_of_memory)",
         .{ .store = .store_noexec, .memory = .out_of_memory },
     );
 }

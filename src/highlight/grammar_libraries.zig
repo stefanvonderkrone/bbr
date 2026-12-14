@@ -173,7 +173,8 @@ pub const StoreStatus = enum {
     no_cache_home,
     forbids_exec,
     /// `<cache home>/bbr` or a folder above it fails the rule of the temp root, or
-    /// `grammar-libraries` or `<target_name>` fails the owner check of the temp store folders.
+    /// `grammar-libraries`, `<target_name>`, or the build folder fails the owner check of the
+    /// temp store folders.
     foreign,
     /// A store folder exists but cannot be opened, for example because `<cache home>/bbr` is a file.
     cannot_open,
@@ -425,7 +426,7 @@ pub const GrammarLibraries = struct {
     }
 
     pub fn messageFolders(self: *const GrammarLibraries) MessageFolders {
-        return .{ .store = self.storeFolder(), .temp_store = self.tempStoreFolder() };
+        return .{ .store = self.storeBuildFolder(), .temp_store = self.tempBuildFolder() };
     }
 
     /// Runs the owner check, never makes a folder.
