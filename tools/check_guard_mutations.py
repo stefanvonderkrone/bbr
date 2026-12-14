@@ -331,7 +331,11 @@ MUTATIONS = [
 # A fixed version keeps the build independent of Git, which the scratch copy lacks.
 VERSION = {"SOURCE_DATE_EPOCH": "0", "BBR_VERSION_COMMIT": "0" * 40, "BBR_VERSION_SEQUENCE": "0", "BBR_VERSION_DIRTY": "1"}
 SKIP = {".git", ".zig-cache", "zig-out"}
-BUILD_TIMEOUT = 1800
+# On CI an entry takes at most about 290 s and a cold baseline about 335 s. With these limits a
+# shard with a hung entry still ends well below the job limit of 30 minutes, and names the entry.
+ENTRY_TIMEOUT = 600
+BASELINE_TIMEOUT = 900
+TIMED_OUT = "timed out"
 
 
 def scratch_copy(root, scratch, mutation):
@@ -356,13 +360,13 @@ class Builds:
     build runner that `zig build` starts. A build that kept running would write into a slot
     that the next run of the tool deletes."""
 
-    def __init__(self, timeout=BUILD_TIMEOUT):
-        self.timeout = timeout
+    def __init__(self):
         self.live = set()
         self.stopping = False
         self.lock = threading.Lock()
 
-    def run(self, argv, cwd, env):
+    def run(self, argv, cwd, env, timeout):
+        """The exit code, or None when stopped, or TIMED_OUT, and the output."""
         with self.lock:
             if self.stopping:
                 return None, "stopped before the start"
@@ -370,11 +374,11 @@ class Builds:
                                        text=True, start_new_session=True)
             self.live.add(process)
         try:
-            output, _ = process.communicate(timeout=self.timeout)
+            output, _ = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             kill_group(process)
             output, _ = process.communicate()
-            return None, output + f"\ntimed out after {self.timeout} s"
+            return TIMED_OUT, output + f"\ntimed out after {timeout} s"
         finally:
             with self.lock:
                 self.live.discard(process)
@@ -398,14 +402,22 @@ def kill_group(process):
         os.killpg(process.pid, signal.SIGKILL)
 
 
-def run_step(builds, scratch, cache, step):
+def run_step(builds, scratch, cache, step, timeout):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BITBUCKET_")} | VERSION
     started = time.monotonic()
-    code, output = builds.run(["zig", "build", step, "--cache-dir", str(cache)], scratch, env)
+    code, output = builds.run(["zig", "build", step, "--cache-dir", str(cache)], scratch, env, timeout)
     return code, output, time.monotonic() - started
 
 
+def time_limit(mutation):
+    return BASELINE_TIMEOUT if mutation is None else ENTRY_TIMEOUT
+
+
 def verdict(mutation, code, output):
+    # A hang is not a caught mutation. It hides whether the guard's test fails for the right
+    # reason, and it means a test waits without a deadline.
+    if code is TIMED_OUT:
+        return "TIMEOUT"
     if code is None:
         return "BROKEN"
     if mutation is None:
@@ -495,7 +507,7 @@ def report(runs, slots, root, cache, problems):
         scratch = slots.get()
         try:
             scratch_copy(root, scratch, mutation)
-            return run_step(builds, scratch, cache, step)
+            return run_step(builds, scratch, cache, step, time_limit(mutation))
         finally:
             slots.put(scratch)
 
@@ -509,7 +521,9 @@ def report(runs, slots, root, cache, problems):
                 print(f"  `zig build {step}` passes without the guard in {mutation.file}. Add a test that fails without it.")
             elif result == "BROKEN":
                 print(f"  `zig build {step}` does not reach the tests. Fix the entry or the tree:\n{output[-3000:]}")
-            if result in ("SURVIVED", "BROKEN"):
+            elif result == "TIMEOUT":
+                print(f"  `zig build {step}` did not end within {time_limit(mutation)} s. A test waits without a deadline:\n{output[-3000:]}")
+            if result in ("SURVIVED", "BROKEN", "TIMEOUT"):
                 problems.append(name)
     except BaseException:
         pool.shutdown(wait=False, cancel_futures=True)
