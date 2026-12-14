@@ -988,6 +988,9 @@ pub const Dependencies = struct {
     configured_theme: ThemeId = .system,
     /// False for the demo: choosing a Theme applies it to this process only.
     persist_theme: bool = true,
+    /// The store folders that the status message of a failed GrammarLibrary names. Null in a
+    /// `linked` build, which has no loader.
+    grammar_message_folders: ?grammar_libraries.MessageFolders = null,
 };
 
 pub const InitialReview = struct {
@@ -3910,6 +3913,8 @@ pub const Projection = struct {
     buffer_search: ?BufferSearchProjection,
     review_search: ?ReviewSearchProjection,
     clipboard_status: ?ClipboardStatus,
+    /// The status message of the last failed GrammarLibrary, filtered for the terminal.
+    grammar_failure_message: ?[]const u8,
     fatal_error: ?FatalError,
     shutting_down: bool,
 };
@@ -7073,6 +7078,11 @@ pub const Presentation = struct {
     version_restoration: ?VersionRestoration = null,
     /// Every BuiltInGrammar that is ready in this process. Each published Session gets a copy.
     ready_grammars: bbr.highlight.GrammarSet = .initFull(),
+    /// The last Failure of each Grammar that a status message showed. A repeated Failure shows no
+    /// second message.
+    shown_grammar_failures: std.EnumArray(BuiltInGrammar, ?grammar_libraries.Failure) = .initFill(null),
+    /// Empty when no message shows.
+    grammar_failure_message: std.ArrayList(u8) = .empty,
 
     const MousePress = struct {
         revision: frame_mod.Revision,
@@ -7145,6 +7155,7 @@ pub const Presentation = struct {
         self.issued_enrichments.deinit(self.allocator);
         self.recovery_participants.deinit(self.allocator);
         self.composer_footer.deinit(self.allocator);
+        self.grammar_failure_message.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -7531,6 +7542,7 @@ pub const Presentation = struct {
                 break :blk search_view;
             } else null,
             .clipboard_status = self.clipboard_status,
+            .grammar_failure_message = if (self.grammar_failure_message.items.len > 0) self.grammar_failure_message.items else null,
             .fatal_error = self.fatal_error,
             .shutting_down = self.shutdown_requested,
         };
@@ -8853,6 +8865,7 @@ pub const Presentation = struct {
             else => {},
         };
         self.clipboard_status = null;
+        self.grammar_failure_message.clearRetainingCapacity();
         if (keymap_mod.isMotion(action) or action == .next_file or action == .prev_file or action == .focus_file or
             action == .focus_next_pane or action == .isolate or action == .cycle_scope or action == .open_file_finder or
             action == .scroll_row_up or action == .scroll_row_down)
@@ -13417,7 +13430,7 @@ pub const Presentation = struct {
         switch (event.outcome) {
             .ready => {},
             // The next highlight that needs the Grammar starts the next attempt.
-            .failed => return,
+            .failed => |failure| return self.showGrammarFailure(event.grammar, failure),
         }
         const grammar = @intFromEnum(event.grammar);
         if (self.ready_grammars.isSet(grammar)) return;
@@ -13432,6 +13445,35 @@ pub const Presentation = struct {
         };
         self.ensureFocusedRange(published);
         self.pumpReviewSearchAcquisition(published);
+    }
+
+    /// Shows the status message of a failed GrammarLibrary once per Failure, so repeated
+    /// attempts from many Files give one message.
+    fn showGrammarFailure(self: *Presentation, grammar: BuiltInGrammar, failure: grammar_libraries.Failure) void {
+        if (self.shown_grammar_failures.get(grammar)) |shown| if (shown.eql(failure)) return;
+        const folders = self.dependencies.grammar_message_folders orelse return;
+        var raw: std.Io.Writer.Allocating = .init(self.allocator);
+        defer raw.deinit();
+        var message: std.Io.Writer.Allocating = .fromArrayList(self.allocator, &self.grammar_failure_message);
+        message.clearRetainingCapacity();
+        const written = written: {
+            folders.writeFailureMessage(&raw.writer, grammar, failure) catch |err| switch (err) {
+                error.WriteFailed => break :written false,
+            };
+            // A `dlerror` text can hold any byte of a path.
+            bbr.terminal_text.writeLine(raw.written(), &message.writer) catch |err| switch (err) {
+                error.WriteFailed => break :written false,
+            };
+            break :written true;
+        };
+        self.grammar_failure_message = message.toArrayList();
+        if (!written) {
+            // The next failed event of this Grammar shows it again.
+            self.grammar_failure_message.clearRetainingCapacity();
+            return;
+        }
+        self.shown_grammar_failures.set(grammar, failure);
+        self.status_revision +%= 1;
     }
 
     /// Queues a File Enrichment that no input asked for. The File stays

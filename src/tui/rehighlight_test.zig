@@ -8,6 +8,7 @@ const presentation_mod = @import("presentation.zig");
 const session_mod = @import("session.zig");
 const file_enrichment = @import("file_enrichment.zig");
 const BuiltInGrammar = @import("../highlight/grammar_match.zig").BuiltInGrammar;
+const grammar_libraries = @import("../highlight/grammar_libraries.zig");
 
 const Presentation = presentation_mod.Presentation;
 const GrammarSet = bbr.highlight.GrammarSet;
@@ -604,4 +605,64 @@ fn nextCodeJob(state: *Presentation) !?*@import("code_highlighting.zig").Analyze
         command.deinit();
     }
     return null;
+}
+
+const test_folders: grammar_libraries.MessageFolders = .{
+    .store = "/cache/bbr/grammar-libraries/test-target",
+    .temp_store = "/tmp/bbr-grammar-libraries-1000",
+};
+
+fn failedEvent(failure: grammar_libraries.Failure) presentation_mod.OwnedInput {
+    return .{ .grammar_library = .{ .grammar = .cpp, .outcome = .{ .failed = failure } } };
+}
+
+fn openFailed(detail: []const u8) grammar_libraries.Failure {
+    var failure: grammar_libraries.Failure = .{ .store = .open_failed };
+    failure.detail.set(.store, .init(detail));
+    return failure;
+}
+
+test "M33 rehighlight ten failed events with one Failure show one message, and a new Failure shows a second" {
+    var h: Harness = undefined;
+    try h.init(&cpp_files, .initEmpty(), .{ .reviews = undefined, .grammar_message_folders = test_folders }, 30, 1);
+    defer h.deinit();
+    try h.state.dispatch(.ensure_focused_enrichment);
+    try h.settle();
+
+    try h.state.dispatch(failedEvent(openFailed("first text")));
+    try testing.expectEqualStrings(
+        "cpp highlighting unavailable: store /cache/bbr/grammar-libraries/test-target failed to load the GrammarLibrary (open_failed: first text)",
+        h.state.projection().grammar_failure_message orelse return error.NoMessage,
+    );
+    try h.state.dispatch(.{ .action = .scroll_row_down });
+    try testing.expect(h.state.projection().grammar_failure_message == null);
+    for (0..9) |_| try h.state.dispatch(failedEvent(openFailed("first text")));
+    try testing.expect(h.state.projection().grammar_failure_message == null);
+
+    try h.state.dispatch(failedEvent(openFailed("second text")));
+    const second = h.state.projection().grammar_failure_message orelse return error.NoMessage;
+    try testing.expect(std.mem.endsWith(u8, second, "(open_failed: second text)"));
+    try h.state.dispatch(.{ .action = .scroll_row_down });
+    try h.state.dispatch(failedEvent(.{ .store = .store_noexec }));
+    try testing.expect(h.state.projection().grammar_failure_message != null);
+    try testing.expect(h.state.takeCommand() == null);
+    try testing.expectEqual(@as(usize, 0), h.queuedRehighlights());
+}
+
+test "M33 rehighlight a failed message drops the control bytes of a dlerror text" {
+    var h: Harness = undefined;
+    try h.init(&cpp_files, .initEmpty(), .{ .reviews = undefined, .grammar_message_folders = test_folders }, 30, 1);
+    defer h.deinit();
+    try h.state.dispatch(failedEvent(openFailed("/x/\x1b[31mlib\x07.dylib\x1b]0;title\x07\n: no")));
+    const message = h.state.projection().grammar_failure_message orelse return error.NoMessage;
+    for (message) |byte| try testing.expect(byte >= 0x20 and byte != 0x7f);
+    try testing.expect(std.mem.indexOf(u8, message, "/x/lib.dylib: no") != null);
+}
+
+test "M33 rehighlight teardown with a shown failure message leaks nothing" {
+    var h: Harness = undefined;
+    try h.init(&cpp_files, .initEmpty(), .{ .reviews = undefined, .grammar_message_folders = test_folders }, 30, 1);
+    defer h.deinit();
+    try h.state.dispatch(failedEvent(.{ .store = .store_io, .memory = .memory_denied, .temp_store = .temp_store_foreign, .foreign = .{ .owner = 1001 } }));
+    try testing.expect(h.state.projection().grammar_failure_message != null);
 }

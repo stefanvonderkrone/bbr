@@ -377,6 +377,7 @@ fn presentationStatus(
         .copied => "copied text",
         .failed => "could not copy text",
     };
+    if (projection.grammar_failure_message) |message| return message;
     if (projection.shutting_down) {
         if (projection.submission) |submission|
             return std.fmt.allocPrint(frame, "finishing Submission for {s}#{d}", .{ submission.key.repository(), submission.key.pull_request_id }) catch |err| switch (err) {
