@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Keep border corners, junctions, thumbs, and Scroll Marks in the shared View painter.
+"""Keep border corners, junctions, thumbs, and the Scroll Marks ◆ and ━ in the shared View painter.
 
 One painter joins borders and draws scroll bars from the layout tree, so hit
 testing and paint use the same geometry instead of separate hand-written glyphs.
+The Scroll Marks ✎, ●, and ✓ also mark Drafts, Threads, and tallies in other
+text, so the check cannot reject them.
 """
 
 from pathlib import Path
@@ -37,7 +39,7 @@ def main():
         print(message, file=sys.stderr)
     if found:
         return 1
-    print("Only src/tui/view_paint.zig paints border corners, junctions, thumbs, and Scroll Marks.")
+    print("Only src/tui/view_paint.zig paints border corners, junctions, thumbs, and the Scroll Marks ◆ and ━.")
     return 0
 
 

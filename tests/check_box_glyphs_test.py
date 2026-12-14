@@ -34,6 +34,14 @@ class BoxGlyphsTest(unittest.TestCase):
                     self.assertEqual(len(list(checker.violations(self.root))), 1)
             (self.root / path).write_text("", encoding="utf-8")
 
+    def test_thumbs_and_scroll_marks_in_each_painter(self):
+        for path in checker.PAINTERS:
+            for glyph in "┃━◆":
+                with self.subTest(path=path, glyph=glyph):
+                    (self.root / path).write_text(f'const mark = "{glyph}";\n', encoding="utf-8")
+                    self.assertEqual(len(list(checker.violations(self.root))), 1)
+            (self.root / path).write_text("", encoding="utf-8")
+
     def test_straight_lines_comments_and_test_blocks_are_allowed(self):
         (self.root / checker.PAINTERS[0]).write_text(
             'const lines = "─│═║┄┆╴╵╼╽";\n'
