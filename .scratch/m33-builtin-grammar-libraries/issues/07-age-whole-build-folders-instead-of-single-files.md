@@ -74,6 +74,18 @@ The operator decided on 2026-12-14 to replace the rule for single files with fol
 - `zig build test` passes. Check the exit code.
 - Each guard reports `caught`.
 
+## Comments
+
+OCR round 1, 2026-12-14, on `dffd502d..b3550cde`:
+
+- Fixed. Medium, the age check and the deletes of the cleanup were not atomic, so a build that started during the cleanup of another build could lose its file before the `dlopen`. A load now holds a shared `flock` on its build folder, and the cleanup takes an exclusive `flock` without a wait and reads the age under it.
+- Fixed. Low, two loader tasks of one process could both run the cleanup. An atomic flag per store in the loader lets the cleanup run at most once per process.
+- Fixed. Low, the status message named the parent folder when the build folder failed the owner check. It now names the build folder of the store and of the temp store, as `bbr grammar status` does.
+- Fixed. Low, the test of two builds in turns passed with a 30-day limit, because new folders got the real time. The test now sets the folder times and checks the margin of 31 days minus 1 minute.
+- Fixed. Nitpick, `touchBuild` set the time through the name in `<target_name>`. It now calls `futimens` on the open build folder through `std.Io.File.setTimestamps`.
+- Fixed. Nitpick, the README said "16 hex digits". It now says "16 lowercase hex digits".
+- Fixed. The README, ADR-0020, and the SPEC said that a build that runs keeps its folder. They now say that only a load from a store keeps a build folder in that store, and they describe the lock.
+
 ## Completion notes
 
 2026-12-14, branch `m33-builtin-grammar-libraries`, commits `b7a6c10e` to `86936fa4` and the commit of these notes.
@@ -125,8 +137,32 @@ The operator decided on 2026-12-14 to replace the rule for single files with fol
 | `m33-pin-before-open-file` | New snippet for the changed switch | caught |
 | `m33-temp-store-owner`, `m33-store-owner` | New snippets for `Private` | caught |
 
-All 34 `m33-*` entries report `caught`, each run alone with `--jobs 1`.
+| `m33-cleanup-margin` | `max_build_age` of 30 days instead of 31 | caught |
+| `m33-cleanup-lock` | The cleanup deletes a folder whose lock another process holds | caught |
+| `m33-build-lock` | A load takes no lock on its build folder | caught |
+| `m33-build-lock-recheck` | A load uses a build folder that a cleanup removed while the load waited | caught |
+| `m33-cleanup-once` | Each loader task that sets the folder time runs the cleanup | caught |
+
+All 39 `m33-*` entries report `caught` after the fixes of OCR round 1, each run alone with `--jobs 1`.
 The first snippet of `m33-cleanup-age` removed the age check and left two unused names, so it did not compile. The entry now compares with the smallest `i96` instead.
+
+### OCR round 1 fixes
+
+- Commits `f63252e3` to `bb1b1aa5` and the commit of these notes.
+- A load takes `flock(LOCK_SH)` on its build folder in `openBuild` and keeps it until the `Store` closes, after the `dlopen` or the unpack. After the lock, `lockBuild` checks that `<build_id>` in `<target_name>` has the inode of the open folder. When a cleanup removed it first, `openBuild` opens again once and makes a new folder. On a file system without `flock`, the load goes on without the lock, because the cleanup there locks and deletes no folder.
+- `deleteOldBuild` takes `flock(LOCK_EX | LOCK_NB)` on each candidate, returns on a busy lock, logs any other lock failure as a closed cause, and reads the age only under the lock. It keeps the lock until after `deleteDir`.
+- `Loader.cleaned` holds one atomic flag per store kind. `fromFolder` sets it with `swap`, so the cleanup of each store runs at most once per process.
+- `touchBuild` calls `futimens` on the open build folder through `std.Io.File.setTimestamps`. Zig 0.16 has no `std.Io.Dir` call for this, so `asFile` wraps the folder handle.
+- `messageFolders` returns the build folders.
+- `flock` on a folder works on macOS. The lock tests pass there. The Linux run is left to CI.
+- Tests that failed before the fixes:
+  - "the cleanup keeps an old build folder while its build loads, and deletes it at the next cleanup after the load": `error.FileNotFound` in `entryCount` of the locked folder.
+  - "a load that waits on the cleanup of its build folder makes the folder again and loads from it": `TestUnexpectedResult` at `exists(h.storeFile(.javascript))`.
+  - "two first loads in one process that both see an old build folder run one cleanup": `expected 1, found 2`. Its first version passed before the fix, because the first cleanup deleted a file in the folder and so gave the folder the real time. The test now uses a folder that holds only a subfolder.
+  - "a store file that fails its open keeps the dlopen text for the status message", "when every step fails one status message names the store, the Memory load, and the temp store", and "the status message names each step that ran in lookup order": `expectEqualStrings` with the parent folder in place of the build folder.
+- "two builds that run in turns for 93 days" passed before the fixes, because the age rule was right. The guard `m33-cleanup-margin` shows that it now fails with a 30-day limit.
+- `zig build test` through the slot script and `zig build test-grammar-libraries` (Debug) exited 0 on the code of `d848bae7`.
+- No test makes `flock` fail with an error other than a busy lock. That branch is the same `cleanupFailure` call as the other failures of the cleanup.
 
 ### Verification
 

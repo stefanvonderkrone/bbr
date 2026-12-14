@@ -297,7 +297,7 @@ $XDG_CACHE_HOME/bbr/grammar-libraries/                     mode 0700
       .partial-bbr-grammar-<name>-<sha16>.<ext>-<16 hex>   mode 0600, an unpack in progress
 ```
 
-- `build_id` is the first 16 hex digits of a SHA-256 over the Embedded GrammarLibrary table: for each entry in `BuiltInGrammar` order, the name, a 0 byte, and the 32 bytes of the pin.
+- `build_id` is the first 16 lowercase hex digits of a SHA-256 over the Embedded GrammarLibrary table: for each entry in `BuiltInGrammar` order, the name, a 0 byte, and the 32 bytes of the pin.
   `buildId(table: *const Table) BuildId` computes it, with `BuildId = [16]u8`. The executable calls it at comptime, and the tests call it on the fixture table.
   `Folders.build_id` carries it into `GrammarLibraries.init`, next to the table.
 - Two builds share a build folder exactly when they embed the same bytes. So a new bbr version whose parsers did not change reuses the unpacked files, and no build loads a file of another pin set from its own folder.
@@ -329,9 +329,18 @@ $XDG_CACHE_HOME/bbr/grammar-libraries/                     mode 0700
   A folder with a modification time in the future keeps it. `LoaderOs.now` gives the clock of this rule and of the cleanup, so tests set the time.
 - The cleanup runs in the loader task right after the loader made its build folder or set the time of its build folder.
   So it runs at most once a day per build, and a warm start in the same day lists no folder.
+  An atomic flag per store in the loader lets it run at most once per process, also when two loader tasks both set the time.
   A cleanup at startup would list `<target_name>/` on every start. A cleanup only after an unpack would never run in a build that has unpacked all its Grammars.
 - The cleanup deletes each other build folder in the same `<target_name>/` whose modification time is older than 31 days.
-  The limit is 30 days plus the 1-day touch interval. A build folder that its build used in the last 30 days is at most 31 days old, so two builds that each run at least once in 30 days never delete each other's folder.
+  The limit is 30 days plus the 1-day touch interval. Only a load from the store sets the time of a build folder. A build folder whose build loaded a GrammarLibrary from this store in the last 30 days is at most 31 days old. So two builds that each load a GrammarLibrary from this store at least once in 30 days never delete each other's folder.
+  The folder of an old build goes 30 to 31 days after its last use, at the next daily cleanup of another build.
+  The cleanup of a store runs only when some build loads from that store. So the old build folders of a store that no build loads from any more stay until the user deletes the store.
+- A load holds an advisory lock on its build folder: `flock(LOCK_SH)` on the open build folder, from `openBuild` until the `dlopen` or the unpack of the step ends.
+  The cleanup takes `flock(LOCK_EX | LOCK_NB)` on each open candidate. It skips a folder whose lock another process holds, and it reads the age only under the lock. It keeps the lock until after it removes the folder.
+  After its lock, the load checks that `<build_id>` in `<target_name>` is still the folder that it opened. When a cleanup removed it first, the load opens again and makes a new folder.
+  A lock failure other than a busy lock goes to the diagnostic log as a closed cause, and the cleanup skips the folder. On a file system without `flock`, the load goes on without the lock, because the cleanup there can lock and delete no folder.
+  So no cleanup deletes a file between the pin check and the `dlopen` of a load.
+  A process that runs for more than 31 days without a new load can lose its files, but the code that it loaded stays mapped.
 - The cleanup considers only entries whose name is 16 lowercase hex digits.
   It opens each with the same owner check as the store folders: `openat` with `O_DIRECTORY | O_NOFOLLOW`, the owner must be `LoaderOs.euid`, and the mode must give no access to group and others. A symlink, a folder of another owner, or a folder open to group or others stays.
   Inside the folder, it deletes only regular files with `unlinkat` on the open folder, then removes the folder. It never follows a symlink.
@@ -360,7 +369,8 @@ bbr uses it only when the store and, on Linux, the Memory load cannot give a loa
 - The folder name holds the effective user ID, such as `bbr-grammar-libraries-501`.
   The operator named `bbr-grammar-libraries`. Without the user ID, the first user of a shared `/tmp` would own the folder, and every other user of the machine would get `temp_store_foreign`.
   A `sudo` run would also leave a folder of root in the user's `$TMPDIR`. The user ID gives each user and root their own folder.
-- The temp store has the same rules as the store: the same file names, the pin check before each `dlopen`, `.partial-` files and an atomic rename, build folders, the folder touch, and the cleanup of other build folders.
+- The temp store has the same rules as the store: the same file names, the pin check before each `dlopen`, `.partial-` files and an atomic rename, build folders, the folder touch, the lock, and the cleanup of other build folders.
+  Only a load from the temp store sets the time of a build folder in the temp store, and only such a load runs the cleanup of the temp store.
   It is the same code with another root and the owner check below.
 - Only the first process that needs a Grammar pays the unpack. Later processes find the file, as they do in the store.
 
@@ -789,9 +799,10 @@ grammar_library: struct { grammar: BuiltInGrammar, outcome: Outcome },
   It also clears the Review Search `acquired` mark of each File that now needs a re-highlight.
   Review Search sets `done` from `enrichmentNeed`, so it waits for these Files.
 - On `failed`, Presentation shows one status message with the reason of each step that ran, in the order of the lookup.
-  An example on Linux is `sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64 forbids executable files (store_noexec), memory load denied (memory_denied: EACCES), temp store /tmp/bbr-grammar-libraries-1000 belongs to uid 1001 (temp_store_foreign)`.
+  An example on Linux is `sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64/6d4d6863fb502456 forbids executable files (store_noexec), memory load denied (memory_denied: EACCES), temp store /tmp/bbr-grammar-libraries-1000/linux-x86_64/6d4d6863fb502456 belongs to uid 1001 (temp_store_foreign)`.
   For `no_store`, the store part says that neither `XDG_CACHE_HOME` nor `HOME` is set.
-  For `temp_store_foreign`, the temp store part uses `Failure.foreign`. It names the folder and its owner, or says that the folder is a symlink, is open to other users, or sits in a temp root that lets other users rename it.
+  The store part and the temp store part name the build folder, as `bbr grammar status` does.
+  For `temp_store_foreign`, the temp store part uses `Failure.foreign`. It names the owner, or says that the folder is a symlink, is open to other users, or sits in a temp root that lets other users rename it.
   So the user sees each problem that the user can fix.
 - The message also shows the `dlerror` text of each step that failed with `open_failed`, and the errno name of a Memory load that failed with `memory_denied`, after the reason of that step.
   The text follows the reason in the same parentheses, as in `(open_failed: <dlerror text>)` and `(memory_denied: EACCES)`.
@@ -830,7 +841,7 @@ M33 adds one verb:
   The reason of a failed `dlopen` is in the TUI status message and the diagnostic log, not in `status`.
 - M33 has no `fetch`, no import, and no `prune`.
   `fetch` and the import served the download. Each build now carries its own bytes.
-  `prune` is not needed, because the cleanup deletes the build folder of an old build 31 days after its last use. Deleting the store removes all build folders at once.
+  `prune` is not needed, because the cleanup deletes the build folder of an old build 30 to 31 days after its last use, at the next daily cleanup of another build. Deleting the store removes all build folders at once.
   One build fills at most 50,954,624 bytes of store on `macos-aarch64`, the raw sum of its 29 GrammarLibraries.
 
 ## Tests
@@ -848,7 +859,7 @@ M33 adds one verb:
 - The pack tool decodes every Embedded GrammarLibrary in memory and compares the size and the SHA-256 with the pin, in every build.
 - The step `test-grammar-libraries` compresses `tests/fixtures/xz_pack_input.bin` with the pinned encoder and compares the SHA-256 of the stream with a value pinned in `build.zig`. CI runs it on all four runners.
 - Loader tests run in `zig build test` with a temporary store and package folder, the fixture table, and the counting `LoaderOs` of the section "Delivery".
-  They cover a damaged store file, a damaged package file, a missing cache home, build folders, the folder touch, the cleanup of other build folders, request kinds, and concurrent requests.
+  They cover a damaged store file, a damaged package file, a missing cache home, build folders, the folder touch, the cleanup of other build folders, the lock of a build folder, the margin of the age rule, one cleanup per process, request kinds, and concurrent requests.
   The counting `LoaderOs` proves that no open ran on a file or on bytes that failed their check.
 - Loader tests for the fallback order use the counting `LoaderOs` and a temporary folder as the temp root.
   The counting `forbidsExec` answers per folder, so a test can make the store or the temp root unusable.
