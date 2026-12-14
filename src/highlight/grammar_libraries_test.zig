@@ -682,12 +682,12 @@ fn openedMtimes(age: std.Io.Duration) ![2]std.Io.Timestamp {
     return mtimes;
 }
 
-test "M33 loader a store file used within the last day keeps its modification time" {
+test "M33 loader a store or temp store file used within the last day keeps its modification time" {
     const age: std.Io.Duration = .fromSeconds(24 * 60 * 60 - 60);
     for (try openedMtimes(age)) |mtime| try testing.expectEqual(ago(age), mtime);
 }
 
-test "M33 loader a store file older than 1 day gets the clock's time before its open, so no age rule deletes it" {
+test "M33 loader a store or temp store file older than 1 day gets the clock's time before its open" {
     for (try openedMtimes(.fromSeconds(24 * 60 * 60 + 60))) |mtime| try testing.expectEqual(clock_start, mtime);
 }
 

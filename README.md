@@ -549,6 +549,7 @@ The output has tab-separated fields:
 - The first line is `store`, the store folder, and one of `usable`, `no cache home`, `forbids executable files`, `belongs to another user or is open to other users`, or `cannot be opened`.
   On Linux, each value except `usable` adds `, tries memory`.
 - The second line is `temp store`, the temp store folder, and one of `usable`, `not made`, `forbids executable files`, `belongs to uid <n>`, `symlink`, `open to other users`, or `temp root open to other users`.
+- A `linked` build has no store folders. Its first two lines are `store` and `temp store`, each with only the value `linked`.
 - Each other line is one BuiltInGrammar: its name, its state, `embedded=<bytes>`, `unpacked=<bytes>`, the path that a load would use, and the licence of its parser.
 
 The states of a BuiltInGrammar are:

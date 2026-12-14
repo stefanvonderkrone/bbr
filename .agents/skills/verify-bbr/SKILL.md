@@ -126,7 +126,8 @@ Use these commands for Draft evidence and a fresh TUI process with the same priv
 
 `launch` reads three optional environment variables:
 
-- `BBR_VERIFY_BUILD_ARGS=<options>` adds `zig build` options, such as `-Dgrammar-delivery=embedded`.
+- `BBR_VERIFY_BUILD_ARGS=<options>` adds `zig build` options, such as `-Dgrammar-delivery=linked`.
+  The default GrammarDelivery is `embedded` on macOS and on Linux with a dynamic glibc.
   Build the same options once before `launch`, because its build has a 60-second limit.
 - `BBR_VERIFY_CPP=1` adds `main.cpp` to the review commit.
 - `BBR_VERIFY_WATCH=<seconds>` runs `watch start <seconds>` from the first frame, before the readiness wait.

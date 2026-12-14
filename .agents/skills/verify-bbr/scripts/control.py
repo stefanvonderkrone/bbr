@@ -173,7 +173,8 @@ def main():
         save(evidence / "instance.json", state)
         try:
             # A stale zig-out binary would pass a drive that the source fails.
-            # BBR_VERIFY_BUILD_ARGS adds `zig build` options, such as -Dgrammar-delivery=embedded.
+            # BBR_VERIFY_BUILD_ARGS adds `zig build` options, such as -Dgrammar-delivery=linked.
+            # The default GrammarDelivery is embedded on macOS and on Linux with a dynamic glibc.
             build_args = shlex.split(os.environ.get("BBR_VERIFY_BUILD_ARGS", ""))
             state["build_args"] = build_args
             subprocess.run(["zig", "build", *build_args], cwd=ROOT, check=True, stdout=sys.stderr, timeout=COMMAND_TIMEOUT)
