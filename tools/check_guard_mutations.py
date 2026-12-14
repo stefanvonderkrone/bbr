@@ -155,7 +155,7 @@ MUTATIONS = [
              "test-grammar-library-loader"),
     Mutation("m33-cleanup-age", LOADER,
              "if (now.nanoseconds - stat.mtime.nanoseconds <= max_build_age.nanoseconds) return;",
-             "",
+             "if (now.nanoseconds - stat.mtime.nanoseconds < std.math.minInt(i96)) return;",
              "test-grammar-library-loader"),
     Mutation("m33-cleanup-owner", LOADER,
              "const build = switch (try openPrivate(run.loader, target, name, false)) {",
