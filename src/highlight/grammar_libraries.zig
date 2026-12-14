@@ -383,6 +383,23 @@ pub const GrammarLibraries = struct {
         return loader.slots.get(grammar).state;
     }
 
+    /// `wait` for tests. A load that blocks fails the test after 10 s instead of hanging the
+    /// test run.
+    pub fn waitBounded(self: *GrammarLibraries, grammar: BuiltInGrammar) error{ LoadDidNotEnd, Canceled }!LibraryState {
+        _ = self.request(grammar, .open);
+        const io = self.loader.io;
+        const deadline = std.Io.Clock.awake.now(io).addDuration(.fromSeconds(10));
+        while (true) {
+            const current = self.state(grammar);
+            if (current != .loading) return current;
+            if (std.Io.Clock.awake.now(io).nanoseconds > deadline.nanoseconds) {
+                std.debug.print("the load of {t} did not end within 10 s\n", .{grammar});
+                return error.LoadDidNotEnd;
+            }
+            try io.sleep(.fromMilliseconds(10), .awake);
+        }
+    }
+
     pub fn state(self: *GrammarLibraries, grammar: BuiltInGrammar) LibraryState {
         const loader = &self.loader;
         loader.mutex.lockUncancelable(loader.io);

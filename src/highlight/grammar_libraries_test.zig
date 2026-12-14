@@ -39,7 +39,7 @@ const user_folder = "bbr-grammar-libraries-{d}";
 test "M33 an unavailable host GrammarLibrary returns no Spans and awaits its Grammar" {
     const harness = try Harness.create(.{ .package = false, .store = false, .memory = .none });
     defer harness.destroy();
-    try testing.expect(harness.libraries.wait(.javascript) == .failed);
+    try testing.expect(try harness.libraries.waitBounded(.javascript) == .failed);
     var highlighter = @import("tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, &harness.libraries, .{});
     defer highlighter.deinit();
 
@@ -53,7 +53,7 @@ test "M33 an unavailable host GrammarLibrary returns no Spans and awaits its Gra
 test "M33 Markdown keeps host Spans while its fence GrammarLibrary is unavailable" {
     const harness = try Harness.create(.{ .package = false, .store = false, .memory = .none });
     defer harness.destroy();
-    try testing.expect(harness.libraries.wait(.javascript) == .failed);
+    try testing.expect(try harness.libraries.waitBounded(.javascript) == .failed);
     var highlighter = @import("tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const warmup = try highlighter.highlighter().highlight(testing.allocator, "README.md", "# Title\n");
@@ -77,7 +77,7 @@ test "M33 Markdown keeps host Spans while its fence GrammarLibrary is unavailabl
 test "M33 JavaScript highlights from the fixture GrammarLibrary after wait" {
     const harness = try Harness.create(.{});
     defer harness.destroy();
-    try testing.expect(harness.libraries.wait(.javascript) == .ready);
+    try testing.expect(try harness.libraries.waitBounded(.javascript) == .ready);
     var highlighter = @import("tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, &harness.libraries, .{});
     defer highlighter.deinit();
 
@@ -201,7 +201,15 @@ const Counting = struct {
 
     fn openFile(ctx: *anyopaque, path: [:0]const u8, diag: *Diagnostic) OpenError!*anyopaque {
         const self: *Counting = @ptrCast(@alignCast(ctx));
-        const bytes = std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(1 << 30)) catch |err| panicOn(err);
+        const bytes = std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(1 << 30)) catch |err| switch (err) {
+            // A deinit cancels a read that blocks, as on a FIFO.
+            error.Canceled => {
+                testing.io.recancel();
+                diag.set("canceled");
+                return error.OpenFailed;
+            },
+            else => panicOn(err),
+        };
         defer testing.allocator.free(bytes);
         const stat = std.Io.Dir.cwd().statFile(testing.io, std.fs.path.dirname(path).?, .{}) catch |err| panicOn(err);
         self.record(&self.files, path, bytes, stat.mtime);
@@ -432,7 +440,7 @@ const Harness = struct {
             .build_id = id,
         }, .{});
         defer libraries.deinit();
-        try expectReady(libraries.wait(.javascript));
+        try expectReady(try libraries.waitBounded(.javascript));
     }
 
     /// The fixture library with one changed byte.
@@ -591,7 +599,7 @@ test "M33 loader an empty store gets the file with mode 0600 in its build folder
     const h = try Harness.create(.{});
     defer h.destroy();
     try testing.expectEqual(null, h.libraries.request(.javascript, .open));
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expect(h.libraries.request(.javascript, .passive) != null);
     const bytes = try readPath(h.storeFile(.javascript));
     defer testing.allocator.free(bytes);
@@ -613,7 +621,7 @@ test "M33 loader a build folder open to other users gives store_io in the store 
     try std.Io.Dir.cwd().createDirPath(testing.io, h.storeBuild());
     for ([_][]const u8{ std.fs.path.dirname(h.store).?, h.store }) |folder| try setMode(folder, 0o700);
     try setMode(h.storeBuild(), 0o755);
-    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0, try entryCount(h.storeBuild()));
     try testing.expectEqual(StoreStatus.foreign, try h.libraries.storeStatus());
 
@@ -622,7 +630,7 @@ test "M33 loader a build folder open to other users gives store_io in the store 
     try std.Io.Dir.cwd().createDirPath(testing.io, temp.tempBuild());
     for ([_][]const u8{ temp.userFolder(), temp.tempTarget() }) |folder| try setMode(folder, 0o700);
     try setMode(temp.tempBuild(), 0o755);
-    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .open }, temp.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .open }, try temp.libraries.waitBounded(.javascript));
     try testing.expectEqual(0, try entryCount(temp.tempBuild()));
 }
 
@@ -630,8 +638,8 @@ test "M33 loader the ready set holds each ready Grammar and no failed or idle on
     const h = try Harness.create(.{});
     defer h.destroy();
     try testing.expectEqual(@as(usize, 0), h.libraries.readySet().count());
-    try expectReady(h.libraries.wait(.javascript));
-    try testing.expect(h.libraries.wait(.css) == .failed);
+    try expectReady(try h.libraries.waitBounded(.javascript));
+    try testing.expect(try h.libraries.waitBounded(.css) == .failed);
     const ready = h.libraries.readySet();
     try testing.expectEqual(@as(usize, 1), ready.count());
     try testing.expect(ready.isSet(@intFromEnum(BuiltInGrammar.javascript)));
@@ -651,7 +659,7 @@ test "M33 loader a store folder open to other users gives store_io and gets no f
     _ = try makeStoreParent(h);
     try std.Io.Dir.cwd().createDir(testing.io, h.store, .default_dir);
     try setMode(h.store, 0o755);
-    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0, try entryCount(h.store));
     try testing.expectEqual(0o755, try mode(h.store));
     try testing.expectEqual(StoreStatus.foreign, try h.libraries.storeStatus());
@@ -664,7 +672,7 @@ test "M33 loader a store folder that is a symlink gives store_io and its target 
     const target = h.path(&.{ h.root, "link-target" });
     try std.Io.Dir.cwd().createDir(testing.io, target, .fromMode(0o700));
     try std.Io.Dir.cwd().symLink(testing.io, target, h.store, .{ .is_directory = true });
-    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0, try entryCount(target));
     try testing.expectEqual(StoreStatus.foreign, try h.libraries.storeStatus());
 }
@@ -674,7 +682,7 @@ test "M33 loader a store folder of another owner gives store_io and gets no file
     defer h.destroy();
     _ = try makeStoreParent(h);
     try std.Io.Dir.cwd().createDir(testing.io, h.store, .fromMode(0o700));
-    const failure = switch (h.libraries.wait(.javascript)) {
+    const failure = switch (try h.libraries.waitBounded(.javascript)) {
         .failed => |failure| failure,
         else => return error.TestUnexpectedResult,
     };
@@ -689,11 +697,11 @@ test "M33 loader a folder above the cache home that others can write without a s
     const home = h.path(&.{ h.temp_base, "home" });
     try std.Io.Dir.cwd().createDir(testing.io, home, .default_dir);
     try setMode(home, 0o777);
-    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_io, .temp_store = .store_noexec }, try h.libraries.waitBounded(.javascript));
     try testing.expect(!exists(h.storeFile(.javascript)));
     try testing.expectEqual(StoreStatus.foreign, try h.libraries.storeStatus());
     try setMode(home, 0o1777);
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqualStrings(h.storeFile(.javascript), h.counting.files.items[0].path);
 }
 
@@ -708,7 +716,7 @@ test "M33 loader a damaged store file is replaced and never opened" {
     const h = try Harness.create(.{});
     defer h.destroy();
     try writePath(h.storeFile(.javascript), h.damaged());
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     const bytes = try readPath(h.storeFile(.javascript));
     defer testing.allocator.free(bytes);
     try testing.expectEqualSlices(u8, h.fixture.library, bytes);
@@ -721,7 +729,7 @@ test "M33 loader a damaged package file is skipped, the store is used, and the p
     defer h.destroy();
     const damaged = h.damaged();
     try writePath(h.packageFile(.javascript), damaged);
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     const package_bytes = try readPath(h.packageFile(.javascript));
     defer testing.allocator.free(package_bytes);
     try testing.expectEqualSlices(u8, damaged, package_bytes);
@@ -734,7 +742,7 @@ test "M33 loader a good package file is used, and the store stays empty" {
     const h = try Harness.create(.{});
     defer h.destroy();
     try writePath(h.packageFile(.javascript), h.fixture.library);
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(1, h.counting.files.items.len);
     try testing.expectEqualStrings(h.packageFile(.javascript), h.counting.files.items[0].path);
     try testing.expect(!exists(h.store));
@@ -771,7 +779,7 @@ test "M33 loader the cleanup deletes another build folder older than 31 days and
     const old = try makeBuildFolder(h, h.store, "00000000000000a1", plus(days(31), minute));
     const young = try makeBuildFolder(h, h.store, "00000000000000a2", minus(days(31), minute));
     h.counting.clock = clock_start;
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expect(!exists(old));
     try testing.expectEqual(1, try entryCount(young));
     try testing.expect(exists(h.storeFile(.javascript)));
@@ -786,7 +794,7 @@ test "M33 loader an unpack deletes a partial file older than 1 hour in its own b
     try setAge(old_partial, .fromSeconds(2 * 60 * 60));
     try setAge(new_partial, minute);
     h.counting.clock = clock_start;
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expect(!exists(old_partial));
     try testing.expect(exists(new_partial));
 }
@@ -808,7 +816,7 @@ fn openedFolderTimes(age: std.Io.Duration) ![2]std.Io.Timestamp {
         try setAge(file, days(40));
         try setAge(folder, age);
         h.counting.clock = clock_start;
-        try expectReady(h.libraries.wait(.javascript));
+        try expectReady(try h.libraries.waitBounded(.javascript));
         try testing.expectEqual(1, h.counting.files.items.len);
         try testing.expectEqualStrings(file, h.counting.files.items[0].path);
         time.* = h.counting.files.items[0].folder_time;
@@ -832,7 +840,7 @@ test "M33 loader a file in use is never deleted: build B cleans up at day 30 and
     defer h.destroy();
     const start = std.Io.Clock.real.now(testing.io);
     h.counting.clock = start;
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     h.deinitLibraries();
     try h.runBuild(other_build, later(start, days(30)));
     try h.runBuild(other_build, later(start, minus(days(31), minute)));
@@ -904,7 +912,7 @@ test "M33 loader the cleanup keeps an old build folder while its build loads, an
     const loading = try makeBuildFolder(h, h.store, "00000000000000a1", days(40));
     const held = try holdLock(loading, .shared);
     h.counting.clock = clock_start;
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(1, try entryCount(loading));
     held.close(testing.io);
     h.deinitLibraries();
@@ -944,18 +952,6 @@ const Cleanup = struct {
     }
 };
 
-/// The state after the attempt ended. A load that blocks fails the test after 5 s instead of
-/// hanging it.
-fn waitBounded(h: *Harness, grammar: BuiltInGrammar) !LibraryState {
-    _ = h.libraries.request(grammar, .open);
-    for (0..500) |_| {
-        const state = h.libraries.state(grammar);
-        if (state != .loading) return state;
-        try testing.io.sleep(.fromMilliseconds(10), .awake);
-    }
-    return error.LoadDidNotEnd;
-}
-
 test "M33 loader a load that waits on the cleanup of its build folder makes the folder again and loads from it" {
     const h = try Harness.create(.{ .memory = .none });
     defer h.destroy();
@@ -963,7 +959,7 @@ test "M33 loader a load that waits on the cleanup of its build folder makes the 
     try Cleanup.start(build, 2, true);
     defer Cleanup.end();
     h.libraries.loader.race = Cleanup.race;
-    try expectReady(try waitBounded(h, .javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     // The first open finds the lock held, the second the folder deleted, the third a new folder.
     try testing.expectEqual(3, Cleanup.opens.load(.monotonic));
     try testing.expectEqual(1, try entryCount(build));
@@ -977,7 +973,7 @@ test "M33 loader a load whose build folder stays locked by a cleanup ends with s
     try Cleanup.start(build, std.math.maxInt(usize), false);
     defer Cleanup.end();
     h.libraries.loader.race = Cleanup.race;
-    try expectReady(try waitBounded(h, .javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0, h.counting.files.items.len);
     try testing.expectEqual(1, h.counting.memories.items.len);
     try testing.expectEqual(1, try entryCount(build));
@@ -990,7 +986,7 @@ test "M33 loader a load whose build folder a cleanup unlocks after some tries lo
     try Cleanup.start(build, 3, false);
     defer Cleanup.end();
     h.libraries.loader.race = Cleanup.race;
-    try expectReady(try waitBounded(h, .javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(3, Cleanup.opens.load(.monotonic));
     try testing.expectEqual(0, h.counting.memories.items.len);
     try testing.expectEqualStrings(h.storeFile(.javascript), h.counting.files.items[0].path);
@@ -1024,7 +1020,7 @@ test "M33 loader a load that made its build folder still cleans up after a busy 
     LockNew.opens.store(0, .monotonic);
     h.libraries.loader.race = LockNew.race;
     h.counting.clock = clock_start;
-    try expectReady(try waitBounded(h, .javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(2, LockNew.opens.load(.monotonic));
     try testing.expect(!exists(old));
 }
@@ -1050,7 +1046,7 @@ test "M33 loader the cleanup keeps a new build folder that took the name of the 
     Replace.path = old;
     h.libraries.loader.race = Replace.race;
     h.counting.clock = clock_start;
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expect(exists(old));
 }
 
@@ -1078,8 +1074,8 @@ test "M33 loader two first loads in one process that both see an old build folde
     h.counting.rendezvous = 2;
     _ = h.libraries.request(.javascript, .open);
     _ = h.libraries.request(.css, .open);
-    try expectReady(h.libraries.wait(.javascript));
-    _ = h.libraries.wait(.css);
+    try expectReady(try h.libraries.waitBounded(.javascript));
+    _ = try h.libraries.waitBounded(.css);
     var dir = try log_home.dir.openDir(testing.io, "bbr/diagnostics", .{ .iterate = true });
     defer dir.close(testing.io);
     var iterator = dir.iterate();
@@ -1100,7 +1096,7 @@ test "M33 loader the cleanup keeps a symlink with a build id name and a build fo
     try std.Io.Dir.cwd().symLink(testing.io, target, link, .{ .is_directory = true });
     try setAge(link, days(40));
     h.counting.clock = clock_start;
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expect(exists(link));
     try testing.expectEqual(1, try entryCount(target));
     try testing.expectEqual(1, try entryCount(open));
@@ -1119,7 +1115,7 @@ test "M33 loader the cleanup keeps a build folder of another owner with its cont
     try testing.expectEqual(0, chown(terminated, 65534, 65534));
     try setAge(foreign, days(40));
     h.counting.clock = clock_start;
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(1, try entryCount(foreign));
 }
 
@@ -1143,7 +1139,7 @@ test "M33 loader a build folder that the cleanup cannot delete leaves the load r
     try writePath(not_folder, "file");
     try setAge(not_folder, days(40));
     h.counting.clock = clock_start;
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(1, try entryCount(full));
     try testing.expect(exists(h.path(&.{ full, "inner" })));
     try testing.expect(exists(not_folder));
@@ -1162,13 +1158,22 @@ test "M33 loader without a Memory load, a cache home, or a package file fails, a
     const h = try Harness.create(.{ .package = false, .store = false, .memory = .none });
     defer h.destroy();
     const expected: Failure = .{ .store = .no_store, .temp_store = .store_noexec };
-    try expectFailed(expected, h.libraries.wait(.javascript));
+    try expectFailed(expected, try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(1, h.counting.checksUnder(h.temp_root));
     try testing.expectEqual(null, h.libraries.request(.javascript, .passive));
     try expectFailed(expected, h.libraries.state(.javascript));
     try testing.expectEqual(1, h.counting.checksUnder(h.temp_root));
-    try expectFailed(expected, h.libraries.wait(.javascript));
+    try expectFailed(expected, try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(2, h.counting.checksUnder(h.temp_root));
+}
+
+/// Fails the test after 10 s instead of hanging it.
+fn awaitFlag(flag: *const std.atomic.Value(bool)) !void {
+    const deadline = std.Io.Clock.awake.now(testing.io).addDuration(.fromSeconds(10));
+    while (!flag.load(.acquire)) {
+        if (std.Io.Clock.awake.now(testing.io).nanoseconds > deadline.nanoseconds) return error.FlagNotSetWithin10s;
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
 }
 
 fn openFileCount() !usize {
@@ -1186,7 +1191,7 @@ test "M33 loader a cancel at the open of the temp build folder closes every fold
     h.counting.cancel_in_check = h.temp_root;
     const before = try openFileCount();
     try testing.expectEqual(null, h.libraries.request(.javascript, .open));
-    while (!h.counting.check_waits.load(.acquire)) try testing.io.sleep(.fromMilliseconds(1), .awake);
+    try awaitFlag(&h.counting.check_waits);
     h.libraries.group.cancel(testing.io);
     try testing.expect(h.libraries.state(.javascript) == .idle);
     try testing.expect(!exists(h.tempBuild()));
@@ -1230,9 +1235,29 @@ test "M33 loader ten concurrent requests for one Grammar start one loader task" 
     }
     for (futures[0..started]) |*future| _ = future.await(testing.io);
     started = 0;
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(1, h.counting.checksUnder(h.store));
     try testing.expectEqual(1, h.counting.files.items.len);
+}
+
+test "M33 loader wait blocks until the load ends and returns its state" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    const Waiter = struct {
+        state: ?LibraryState = null,
+        done: std.atomic.Value(bool) = .init(false),
+
+        fn run(self: *@This(), libraries: *GrammarLibraries) void {
+            self.state = libraries.wait(.javascript);
+            self.done.store(true, .release);
+        }
+    };
+    var waiter: Waiter = .{};
+    var future = testing.io.concurrent(Waiter.run, .{ &waiter, &h.libraries }) catch return error.SkipZigTest;
+    // The wait cannot be canceled, so a return would free the Harness under it.
+    awaitFlag(&waiter.done) catch |err| std.debug.panic("wait did not return: {t}", .{err});
+    future.await(testing.io);
+    try expectReady(waiter.state.?);
 }
 
 /// Records each readiness event and the state that `libraries.state` returns inside the call.
@@ -1280,7 +1305,7 @@ test "M33 loader the listener gets the readiness event of each attempt outside t
     _ = h.libraries.request(.css, .open);
     try events.awaitCount(2);
     h.libraries.setListener(null);
-    _ = h.libraries.wait(.typescript);
+    _ = try h.libraries.waitBounded(.typescript);
     try testing.expectEqual(2, events.count);
     try testing.expect(events.outcomes[0].? == .ready);
     try expectReady(events.states[0].?);
@@ -1315,14 +1340,6 @@ const Gate = struct {
         }
         std.debug.panic("the gate was never released", .{});
     }
-
-    fn awaitEntered(self: *Gate) !void {
-        for (0..10_000) |_| {
-            if (self.entered.load(.acquire)) return;
-            try testing.io.sleep(.fromMilliseconds(1), .awake);
-        }
-        return error.TestUnexpectedResult;
-    }
 };
 
 test "M33 loader a failed attempt shows its state only with its readiness event, so a retry cannot deliver ready before it" {
@@ -1332,7 +1349,7 @@ test "M33 loader a failed attempt shows its state only with its readiness event,
     h.libraries.setListener(gate.listener());
     defer gate.released.store(true, .release);
     _ = h.libraries.request(.css, .open);
-    try gate.awaitEntered();
+    try awaitFlag(&gate.entered);
     _ = h.libraries.request(.javascript, .open);
     for (0..10_000) |_| {
         h.counting.mutex.lockUncancelable(testing.io);
@@ -1347,7 +1364,7 @@ test "M33 loader a failed attempt shows its state only with its readiness event,
     gate.released.store(true, .release);
     try gate.events.awaitCount(2);
     h.counting.fail_file_opens = false;
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try gate.events.awaitCount(3);
     try testing.expect(gate.events.outcomes[1].? == .failed);
     try testing.expect(gate.events.outcomes[2].? == .ready);
@@ -1368,7 +1385,7 @@ test "M33 loader the diagnostic log records each failed step, also when a later 
     try testing.expect(sink.setEnabled(true) == .on);
     const h = try Harness.create(.{ .store_noexec = true, .diagnostic = sink.handle(.highlighting, .{}) });
     defer h.destroy();
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     var dir = try log_home.dir.openDir(testing.io, "bbr/diagnostics", .{ .iterate = true });
     defer dir.close(testing.io);
     var iterator = dir.iterate();
@@ -1384,7 +1401,7 @@ test "M33 loader the diagnostic log records each failed step, also when a later 
 test "M33 loader a store that forbids executable files gets no file, and the Memory load runs once with the pinned bytes" {
     const h = try Harness.create(.{ .store_noexec = true });
     defer h.destroy();
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expect(!exists(h.store));
     try testing.expectEqual(1, h.counting.memories.items.len);
     try testing.expectEqual(0, h.counting.files.items.len);
@@ -1394,7 +1411,7 @@ test "M33 loader a store that forbids executable files gets no file, and the Mem
 test "M33 loader without a cache home the Memory load runs once" {
     const h = try Harness.create(.{ .store = false });
     defer h.destroy();
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(1, h.counting.memories.items.len);
     try h.expectAllPinned();
 }
@@ -1403,7 +1420,7 @@ test "M33 loader a store file that fails its open falls back to the Memory load 
     const h = try Harness.create(.{ .fail_file_opens = true });
     defer h.destroy();
     try writePath(h.storeFile(.javascript), h.fixture.library);
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(1, h.counting.files.items.len);
     try testing.expectEqual(1, h.counting.memories.items.len);
     try testing.expect(exists(h.storeFile(.javascript)));
@@ -1413,7 +1430,7 @@ test "M33 loader a store file that fails its open falls back to the Memory load 
 test "M33 loader without a Memory load a store that forbids executable files fails with no file written" {
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true });
     defer h.destroy();
-    try expectFailed(.{ .store = .store_noexec, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_noexec, .temp_store = .store_noexec }, try h.libraries.waitBounded(.javascript));
     try testing.expect(!exists(h.store));
     try testing.expectEqual(0, try entryCount(h.tempTarget()));
 }
@@ -1421,13 +1438,13 @@ test "M33 loader without a Memory load a store that forbids executable files fai
 test "M33 loader without a Memory load and a cache home the attempt fails with no_store" {
     const h = try Harness.create(.{ .memory = .none, .store = false });
     defer h.destroy();
-    try expectFailed(.{ .store = .no_store, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .no_store, .temp_store = .store_noexec }, try h.libraries.waitBounded(.javascript));
 }
 
 test "M33 loader a denied Memory load goes on to the temp store" {
     const h = try Harness.create(.{ .memory = .deny, .store_noexec = true });
     defer h.destroy();
-    try expectFailed(withDetail(.{ .store = .store_noexec, .memory = .memory_denied, .temp_store = .store_noexec }, .memory, "EACCES"), h.libraries.wait(.javascript));
+    try expectFailed(withDetail(.{ .store = .store_noexec, .memory = .memory_denied, .temp_store = .store_noexec }, .memory, "EACCES"), try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(1, h.counting.memories.items.len);
 }
 
@@ -1441,7 +1458,7 @@ test "M33 loader a store file that fails its open keeps the dlopen text for the 
     const h = try Harness.create(.{ .memory = .none, .fail_file_opens = true });
     defer h.destroy();
     try writePath(h.storeFile(.javascript), h.fixture.library);
-    const failure = h.libraries.wait(.javascript).failed;
+    const failure = (try h.libraries.waitBounded(.javascript)).failed;
     try expectFailed(withDetail(.{ .store = .open_failed, .temp_store = .store_noexec }, .store, "injected openFile failure"), .{ .failed = failure });
     var message: std.Io.Writer.Allocating = .init(testing.allocator);
     defer message.deinit();
@@ -1481,7 +1498,7 @@ test "M33 loader Failure.eql compares each detail text and ignores the bytes pas
 test "M33 loader an unpack_mismatch ends the attempt before the Memory load and the temp store" {
     const h = try Harness.create(.{ .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
-    try expectFailed(.{ .store = .unpack_mismatch }, h.libraries.wait(.css));
+    try expectFailed(.{ .store = .unpack_mismatch }, try h.libraries.waitBounded(.css));
     try testing.expectEqual(0, h.counting.memories.items.len);
     try testing.expectEqual(0, h.counting.checksUnder(h.temp_root));
     try testing.expectEqual(0, try entryCount(h.temp_root));
@@ -1490,7 +1507,7 @@ test "M33 loader an unpack_mismatch ends the attempt before the Memory load and 
 test "M33 loader an unpack_mismatch in the store ends the attempt" {
     const h = try Harness.create(.{ .temp_noexec = false });
     defer h.destroy();
-    try expectFailed(.{ .store = .unpack_mismatch }, h.libraries.wait(.css));
+    try expectFailed(.{ .store = .unpack_mismatch }, try h.libraries.waitBounded(.css));
     try testing.expectEqual(0, h.counting.memories.items.len);
     try testing.expectEqual(0, h.counting.files.items.len);
     try testing.expect(!exists(h.storeFile(.css)));
@@ -1499,7 +1516,7 @@ test "M33 loader an unpack_mismatch in the store ends the attempt" {
 test "M33 loader a Memory load out of memory ends the attempt before the temp store" {
     const h = try Harness.create(.{ .memory = .out_of_memory, .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
-    try expectFailed(withDetail(.{ .store = .store_noexec, .memory = .out_of_memory }, .memory, "ENOMEM"), h.libraries.wait(.javascript));
+    try expectFailed(withDetail(.{ .store = .store_noexec, .memory = .out_of_memory }, .memory, "ENOMEM"), try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0, try entryCount(h.temp_root));
 }
 
@@ -1507,7 +1524,7 @@ test "M33 loader a memfd_create that returns EACCES runs once and gives memory_d
     const h = try Harness.create(.{ .memory = .memfd_eacces, .store_noexec = true });
     defer h.destroy();
     EaccesMemfd.calls.store(0, .monotonic);
-    try expectFailed(withDetail(.{ .store = .store_noexec, .memory = .memory_denied, .temp_store = .store_noexec }, .memory, "EACCES"), h.libraries.wait(.javascript));
+    try expectFailed(withDetail(.{ .store = .store_noexec, .memory = .memory_denied, .temp_store = .store_noexec }, .memory, "EACCES"), try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(1, EaccesMemfd.calls.load(.monotonic));
 }
 
@@ -1515,7 +1532,7 @@ test "M33 loader a store file without tree_sitter_<name> gives missing_symbol an
     const h = try Harness.create(.{});
     defer h.destroy();
     try writePath(h.storeFile(.typescript), h.fixture.library);
-    try expectFailed(.{ .store = .missing_symbol }, h.libraries.wait(.typescript));
+    try expectFailed(.{ .store = .missing_symbol }, try h.libraries.waitBounded(.typescript));
     try testing.expectEqual(0, h.counting.memories.items.len);
     try testing.expectEqual(1, h.counting.files.items.len);
 }
@@ -1523,14 +1540,14 @@ test "M33 loader a store file without tree_sitter_<name> gives missing_symbol an
 test "M33 loader a Memory load that succeeds makes no temp store folder" {
     const h = try Harness.create(.{ .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0, try entryCount(h.temp_root));
 }
 
 test "M33 loader without a Memory load the temp store gets the file with folder modes 0700 and file mode 0600" {
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0o700, try mode(h.userFolder()));
     try testing.expectEqual(0o700, try mode(h.tempTarget()));
     try testing.expectEqual(0o700, try mode(h.tempBuild()));
@@ -1543,7 +1560,7 @@ test "M33 loader without a Memory load the temp store gets the file with folder 
 test "M33 loader a denied Memory load unpacks into the temp store" {
     const h = try Harness.create(.{ .memory = .deny, .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expect(exists(h.tempFile(.javascript)));
     try h.expectAllPinned();
 }
@@ -1551,7 +1568,7 @@ test "M33 loader a denied Memory load unpacks into the temp store" {
 test "M33 loader a second GrammarLibraries with the same temp root loads with no decode and no write" {
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     const before = try std.Io.Dir.cwd().statFile(testing.io, h.tempFile(.javascript), .{});
     var counting: Counting = .{ .euid = h.counting.euid, .memory = .none, .memory_dir = h.counting.memory_dir, .noexec = h.counting.noexec };
     defer counting.deinit();
@@ -1563,7 +1580,7 @@ test "M33 loader a second GrammarLibraries with the same temp root loads with no
         .build_id = libraries_mod.buildId(&h.fixture.table),
     }, .{});
     defer second.deinit();
-    try expectReady(second.wait(.javascript));
+    try expectReady(try second.waitBounded(.javascript));
     const after = try std.Io.Dir.cwd().statFile(testing.io, h.tempFile(.javascript), .{});
     try testing.expectEqual(before.inode, after.inode);
     try testing.expectEqual(1, counting.files.items.len);
@@ -1588,7 +1605,7 @@ test "M33 loader a temp store folder of another owner gives temp_store_foreign w
     defer std.Io.Dir.cwd().deleteTree(testing.io, folder) catch {};
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false, .euid = euid, .temp_root = "/tmp" });
     defer h.destroy();
-    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .{ .owner = std.c.geteuid() } }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .{ .owner = std.c.geteuid() } }, try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0, try entryCount(folder));
     try testing.expectEqual(0o700, try mode(folder));
     try testing.expectEqual(0, h.counting.files.items.len);
@@ -1599,7 +1616,7 @@ test "M33 loader a temp store folder open to other users gives temp_store_foreig
     defer h.destroy();
     try std.Io.Dir.cwd().createDir(testing.io, h.userFolder(), .default_dir);
     try setMode(h.userFolder(), 0o755);
-    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .open }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .open }, try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0o755, try mode(h.userFolder()));
     try testing.expectEqual(0, try entryCount(h.userFolder()));
 }
@@ -1610,7 +1627,7 @@ test "M33 loader a temp store folder that is a symlink gives temp_store_foreign 
     const target = h.path(&.{ h.root, "link-target" });
     try std.Io.Dir.cwd().createDir(testing.io, target, .fromMode(0o700));
     try std.Io.Dir.cwd().symLink(testing.io, target, h.userFolder(), .{ .is_directory = true });
-    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .symlink }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .symlink }, try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0, try entryCount(target));
 }
 
@@ -1618,7 +1635,7 @@ test "M33 loader a temp root that others can write without a sticky bit gives te
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
     try setMode(h.temp_root, 0o777);
-    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .root_open }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .root_open }, try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0, try entryCount(h.temp_root));
 }
 
@@ -1627,10 +1644,10 @@ test "M33 loader a folder above the temp root that others can write without a st
     defer h.destroy();
     try setMode(h.temp_base, 0o777);
     try testing.expectEqualDeep(TempStoreStatus{ .foreign = .root_open }, try h.libraries.tempStoreStatus());
-    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .root_open }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_noexec, .temp_store = .temp_store_foreign, .foreign = .root_open }, try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(0, try entryCount(h.temp_root));
     try setMode(h.temp_base, 0o1777);
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
 }
 
 test "M33 loader a temp root that cannot be written gives store_io" {
@@ -1640,7 +1657,7 @@ test "M33 loader a temp root that cannot be written gives store_io" {
     defer h.destroy();
     try setMode(h.temp_root, 0o555);
     defer setMode(h.temp_root, 0o755) catch {};
-    try expectFailed(.{ .store = .store_noexec, .temp_store = .store_io }, h.libraries.wait(.javascript));
+    try expectFailed(.{ .store = .store_noexec, .temp_store = .store_io }, try h.libraries.waitBounded(.javascript));
 }
 
 test "M33 loader the temp store gets a build folder and deletes another build folder older than 31 days" {
@@ -1654,7 +1671,7 @@ test "M33 loader the temp store gets a build folder and deletes another build fo
     try setMode(open, 0o755);
     try setAge(open, days(40));
     h.counting.clock = clock_start;
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expect(!exists(old));
     try testing.expectEqual(1, try entryCount(young));
     try testing.expectEqual(1, try entryCount(open));
@@ -1665,7 +1682,7 @@ test "M33 loader the temp store gets a build folder and deletes another build fo
 test "M33 loader when every step fails one status message names the store, the Memory load, and the temp store" {
     const h = try Harness.create(.{ .memory = .deny, .store_noexec = true });
     defer h.destroy();
-    const failure = h.libraries.wait(.javascript).failed;
+    const failure = (try h.libraries.waitBounded(.javascript)).failed;
     var message: std.Io.Writer.Allocating = .init(testing.allocator);
     defer message.deinit();
     try h.libraries.messageFolders().writeFailureMessage(&message.writer, .javascript, failure);
@@ -1736,7 +1753,7 @@ test "M33 loader status reports not unpacked, unpacked, damaged, package damaged
     defer h.destroy();
     try expectFileStatus(h, .{ .store = .not_unpacked }, h.storeFile(.javascript));
     try testing.expect(!exists(h.store));
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     const opens = h.counting.files.items.len;
     try expectFileStatus(h, .{ .store = .unpacked }, h.storeFile(.javascript));
     try writePath(h.storeFile(.javascript), h.damaged());
@@ -1755,7 +1772,7 @@ test "M33 loader status reports temp unpacked and temp damaged with the temp sto
     try testing.expectEqual(TempStoreStatus.not_made, try h.libraries.tempStoreStatus());
     try expectFileStatus(h, .{ .store = .not_unpacked }, h.tempFile(.javascript));
     try testing.expectEqual(0, try entryCount(h.temp_root));
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try testing.expectEqual(TempStoreStatus.usable, try h.libraries.tempStoreStatus());
     try expectFileStatus(h, .{ .store = .temp_unpacked }, h.tempFile(.javascript));
     try writePath(h.tempFile(.javascript), h.damaged());
@@ -1765,7 +1782,7 @@ test "M33 loader status reports temp unpacked and temp damaged with the temp sto
 test "M33 loader status gives a pinned file on a store that forbids executable files but the temp store path" {
     const h = try Harness.create(.{ .memory = .none, .temp_noexec = false });
     defer h.destroy();
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     h.counting.noexec[0] = h.store;
     try testing.expectEqual(StoreStatus.forbids_exec, try h.libraries.storeStatus());
     try expectFileStatus(h, .{ .store = .unpacked }, h.tempFile(.javascript));
@@ -1774,7 +1791,7 @@ test "M33 loader status gives a pinned file on a store that forbids executable f
 test "M33 loader status gives a temp unpacked file the path that the next load uses" {
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     h.counting.noexec[0] = null;
     try expectFileStatus(h, .{ .store = .temp_unpacked }, h.storeFile(.javascript));
     try writePath(h.tempFile(.javascript), h.damaged());
@@ -1784,7 +1801,7 @@ test "M33 loader status gives a temp unpacked file the path that the next load u
 test "M33 loader status gives no path to a temp unpacked file when a Memory load comes first" {
     const h = try Harness.create(.{ .memory = .deny, .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try expectFileStatus(h, .{ .store = .temp_unpacked }, null);
 }
 
@@ -1793,7 +1810,7 @@ extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
 test "M33 loader a FIFO with the name of a GrammarLibrary is damaged without a wait for a writer, and a load replaces it" {
     const h = try Harness.create(.{ .memory = .none });
     defer h.destroy();
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     const fifo = try testing.allocator.dupeZ(u8, h.storeFile(.javascript));
     defer testing.allocator.free(fifo);
     try std.Io.Dir.cwd().deleteFile(testing.io, fifo);
@@ -1818,7 +1835,7 @@ test "M33 loader status shows the temp store path under the real temp root befor
     var buffer: [64]u8 = undefined;
     const expected = h.path(&.{ real, try std.fmt.bufPrint(&buffer, user_folder, .{h.counting.euid}), test_target, &h.build_id, h.fixture.table.get(.javascript).file_name });
     try expectFileStatus(h, .{ .store = .not_unpacked }, expected);
-    try expectReady(h.libraries.wait(.javascript));
+    try expectReady(try h.libraries.waitBounded(.javascript));
     try expectFileStatus(h, .{ .store = .temp_unpacked }, expected);
 }
 

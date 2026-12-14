@@ -2675,7 +2675,7 @@ test "M33 rehighlight a Grammar ready before the listener install reaches Presen
     try std.testing.expect(inputs.events.items[0].outcome == .ready);
 
     // A request of kind `open` with no store, no package folder, and an unusable temp root fails.
-    try std.testing.expect(libraries.wait(.sql) == .failed);
+    try std.testing.expect(try libraries.waitBounded(.sql) == .failed);
     try std.testing.expect(try nextEvent(&loop, &mailbox, &inputs) == .grammar_libraries);
     try std.testing.expectEqual(@as(usize, 2), inputs.events.items.len);
     try std.testing.expectEqual(BuiltInGrammar.sql, inputs.events.items[1].grammar);
