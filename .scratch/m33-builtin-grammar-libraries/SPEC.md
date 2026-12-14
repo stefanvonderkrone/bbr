@@ -759,7 +759,8 @@ grammar_library: struct { grammar: BuiltInGrammar, outcome: Outcome },
 - The loader calls a listener that the TUI installs. A CLI process installs none.
 - The listener writes the Outcome into the mailbox and posts the wakeup with `tryPostEvent`. It never blocks on the event queue.
   A blocking post could wait forever: at teardown, the loop no longer drains the queue, and `setListener(null)` waits on the listener mutex that the blocked listener holds.
-- The loop drains the mailbox after each event of any kind, and dispatches one Presentation input per Outcome.
+- The loop drains the mailbox each time it takes an event of any kind, before it handles that event, and dispatches one Presentation input per Outcome.
+  `nextEvent` in `src/tui/app.zig` does both, so a unit test can see the drain.
   So when the queue is full and the wakeup is lost, one of the queued events drains the mailbox.
 - The newest Outcome of a Grammar replaces an older one that the loop has not drained. A `ready` state never changes, so a `ready` Outcome is never lost.
 - The TUI reads the ready set from `GrammarLibraries` after it installs the listener, and dispatches each ready Grammar as a `ready` Outcome.
