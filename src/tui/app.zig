@@ -2656,6 +2656,7 @@ test "M33 rehighlight a Grammar ready before the listener install reaches Presen
         .store = null,
         .temp_root = "/missing-temp-root",
         .target_name = "test-target",
+        .build_id = grammar_libraries.buildId(&table),
     }, .{});
     defer libraries.deinit();
     // As a finished load leaves it.

@@ -25,6 +25,8 @@ pub const table: libraries.Table = if (delivery == .embedded) entries: {
     break :entries result;
 } else undefined;
 
+pub const build_id: libraries.BuildId = if (delivery == .embedded) libraries.buildId(&table) else undefined;
+
 /// `paths` must outlive the loader. This reads paths but creates no folder or loader task.
 pub fn init(gpa: std.mem.Allocator, paths: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, diagnostic: bbr.diagnostics.Handle) !libraries.GrammarLibraries {
     const generated = @import("grammar_libraries");
@@ -48,5 +50,6 @@ pub fn init(gpa: std.mem.Allocator, paths: std.mem.Allocator, io: std.Io, env: *
         .store = store,
         .temp_root = bbr.xdg.tempRoot(io, env),
         .target_name = generated.target_name,
+        .build_id = build_id,
     }, diagnostic);
 }

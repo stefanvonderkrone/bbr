@@ -33,6 +33,23 @@ pub const Entry = struct {
 
 pub const Table = std.EnumArray(BuiltInGrammar, Entry);
 
+/// The name of the build folder: 16 lowercase hex digits.
+pub const BuildId = [16]u8;
+
+/// The first 16 hex digits of a SHA-256 over each name, a 0 byte, and the pin, in `BuiltInGrammar`
+/// order. Two builds share a build folder exactly when they embed the same bytes.
+pub fn buildId(table: *const Table) BuildId {
+    @setEvalBranchQuota(100_000);
+    var hasher: Sha256 = .init(.{});
+    for (std.meta.tags(BuiltInGrammar)) |grammar| {
+        const entry = table.getPtrConst(grammar);
+        hasher.update(entry.name);
+        hasher.update(&.{0});
+        hasher.update(&entry.sha256);
+    }
+    return std.fmt.bytesToHex(hasher.finalResult()[0..8], .lower);
+}
+
 pub const Folders = struct {
     /// `<exe dir>/../lib/bbr/grammar-libraries/<target_name>`, read only. Null when unknown.
     package: ?[]const u8,
@@ -41,6 +58,8 @@ pub const Folders = struct {
     /// `xdg.tempRoot`.
     temp_root: []const u8,
     target_name: []const u8,
+    /// `buildId` of the table, computed at comptime by the executable.
+    build_id: BuildId,
 };
 
 pub const LibraryState = union(enum) {

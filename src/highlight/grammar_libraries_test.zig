@@ -334,6 +334,7 @@ const Harness = struct {
             .store = if (setup.store) self.store else null,
             .temp_root = self.temp_root,
             .target_name = test_target,
+            .build_id = libraries_mod.buildId(&self.fixture.table),
         }, setup.diagnostic);
         self.live = true;
         return self;
@@ -501,6 +502,30 @@ fn expectFailed(expected: Failure, actual: LibraryState) !void {
 
 fn days(count: i64) std.Io.Duration {
     return .fromSeconds(count * 24 * 60 * 60);
+}
+
+const zero_pin_table: Table = table: {
+    var table: Table = undefined;
+    for (std.meta.tags(BuiltInGrammar)) |grammar| table.set(grammar, .{ .name = @tagName(grammar), .file_name = "unused", .size = 0, .sha256 = @splat(0), .compressed = "" });
+    break :table table;
+};
+
+test "M33 loader the build id is equal for equal tables and changes when one pin changes" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const id = libraries_mod.buildId(&fixture.table);
+    for (id) |char| try testing.expect(std.ascii.isDigit(char) or (char >= 'a' and char <= 'f'));
+    const copy = fixture.table;
+    try testing.expectEqualStrings(&id, &libraries_mod.buildId(&copy));
+    var other_stream = fixture.table;
+    other_stream.getPtr(.javascript).compressed = "other bytes";
+    try testing.expectEqualStrings(&id, &libraries_mod.buildId(&other_stream));
+    var other_pin = fixture.table;
+    other_pin.getPtr(.sql).sha256[31] ^= 1;
+    try testing.expect(!std.mem.eql(u8, &id, &libraries_mod.buildId(&other_pin)));
+    const at_comptime = comptime libraries_mod.buildId(&zero_pin_table);
+    try testing.expectEqualStrings(&at_comptime, &libraries_mod.buildId(&zero_pin_table));
+    try testing.expect(!std.mem.eql(u8, &at_comptime, &id));
 }
 
 test "M33 loader an empty store gets the file with mode 0600 in folders with mode 0700, and the state becomes ready" {
@@ -1071,6 +1096,7 @@ test "M33 loader a second GrammarLibraries with the same temp root loads with no
         .store = h.store,
         .temp_root = h.temp_root,
         .target_name = test_target,
+        .build_id = libraries_mod.buildId(&h.fixture.table),
     }, .{});
     defer second.deinit();
     try expectReady(second.wait(.javascript));
@@ -1181,6 +1207,7 @@ fn expectMessage(expected: []const u8, failure: Failure) !void {
         .store = "/home/u/.cache/bbr/grammar-libraries/linux-x86_64",
         .temp_root = "/tmp",
         .target_name = "linux-x86_64",
+        .build_id = libraries_mod.buildId(&table),
     }, .{});
     defer libraries.deinit();
     var message: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -1325,7 +1352,7 @@ test "M33 loader the owner check with the native LoaderOs accepts a folder with 
     defer testing.allocator.free(root);
     defer std.Io.Dir.cwd().deleteTree(testing.io, root) catch {};
     var table: Table = undefined;
-    var libraries: GrammarLibraries = try .init(testing.allocator, testing.io, &table, native(), .{ .package = null, .store = null, .temp_root = root, .target_name = test_target }, .{});
+    var libraries: GrammarLibraries = try .init(testing.allocator, testing.io, &table, native(), .{ .package = null, .store = null, .temp_root = root, .target_name = test_target, .build_id = @splat('0') }, .{});
     defer libraries.deinit();
     const user = libraries.tempStoreFolder();
     const target = try std.fs.path.join(testing.allocator, &.{ user, test_target });
