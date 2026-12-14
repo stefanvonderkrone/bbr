@@ -16128,7 +16128,8 @@ fn versionNeedsEnrichment(published: *const Published, layout: Layout, selected:
     const status = published.session.enrichment.status(file_index);
     return switch (published.session.enrichment.enrichmentNeed(file_index)) {
         .none => false,
-        .rehighlight => true,
+        // The focus check queues it. A version switch needs no fetch, so it must not fail on it.
+        .rehighlight => false,
         .enrich => layout == .side_by_side or (if (selected == .old) status.old else status.new) == .pending,
     };
 }
