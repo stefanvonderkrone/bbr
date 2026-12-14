@@ -465,10 +465,12 @@ When it is ready, `bbr` highlights the File again in place, with no new fetch.
 
 #### The GrammarLibrary store
 
-`bbr` unpacks each GrammarLibrary into the GrammarLibrary store
-`$XDG_CACHE_HOME/bbr/grammar-libraries/<target>/`.
+`bbr` unpacks each GrammarLibrary into its build folder in the GrammarLibrary store
+`$XDG_CACHE_HOME/bbr/grammar-libraries/<target>/<build_id>/`.
 When `XDG_CACHE_HOME` is unset, empty, or relative, the store is `$HOME/.cache/bbr/grammar-libraries/<target>/`.
 `<target>` is `<os>-<arch>` of the build, such as `macos-aarch64` or `linux-x86_64`.
+`<build_id>` is the first 16 hex digits of a SHA-256 over the names and the pins of all GrammarLibraries of the build.
+So two builds share a build folder exactly when they embed the same GrammarLibraries.
 The folders have mode 0700, and the files have mode 0600.
 Each file name is `bbr-grammar-<name>-<sha16>.<dylib|so>`, where `<sha16>` is the first 16 hex digits of the pin.
 
@@ -479,10 +481,14 @@ You can delete it at any time, and `bbr` unpacks each GrammarLibrary again on it
 A file of the wrong size or with other bytes gets a fresh unpack.
 
 Two builds, such as a Debug build and a ReleaseSafe build, can share the store.
-`bbr` sets the modification time of a store or temp store file that it loads, at most once a day.
-When `bbr` unpacks a Grammar, it deletes the other files of that Grammar in the same folder whose modification time is older than 30 days.
-`bbr` does not delete the files of a Grammar that it does not unpack again.
-So after an upgrade, the files of the old build can stay. Delete the store to remove them.
+Each build uses its own build folder, and each build folder ages as a whole.
+When `bbr` loads a GrammarLibrary from its build folder, it sets the modification time of the build folder to now, but only when the folder is older than 1 day.
+Right after `bbr` makes its build folder or sets its time, the same loader task deletes each other build folder in `<target>/` that is older than 31 days.
+So the cleanup runs at most once a day per build.
+A build that runs at least once in 30 days keeps its build folder, and the folder of an old build goes 31 days after its last use.
+The cleanup only takes folders whose name is 16 hex digits, that belong to the user, and that give no access to group and others.
+It deletes only regular files in them, and it never follows a symlink.
+An unpack also deletes each `.partial-` file older than 1 hour in its own build folder, from a crash during an unpack.
 
 #### The package folder
 
@@ -506,9 +512,9 @@ The store cannot load a GrammarLibrary when no cache home resolves, when its fil
 `bbr` then tries these steps in this order:
 
 1. On Linux, `bbr` decodes the GrammarLibrary into memory, checks it, and loads it from a memfd. This Memory load writes no file. macOS has no Memory load.
-2. On macOS and Linux, `bbr` uses the temp store `<temp root>/bbr-grammar-libraries-<euid>/<target>/`.
+2. On macOS and Linux, `bbr` uses the temp store `<temp root>/bbr-grammar-libraries-<euid>/<target>/<build_id>/`.
    The temp root is `$TMPDIR` when it is set, absolute, and a folder. Else it is `/tmp`.
-   The temp store has the same file names, modes, and pin check as the store.
+   The temp store has the same file names, modes, pin check, build folders, and cleanup as the store.
    Only the first process of the user unpacks into it. Later processes of the same user load the file that is there.
 3. When every step fails, the Grammar shows plain text, and `bbr` shows one status message.
    The message names each step that ran, the folder of that step, and the reason that it failed.
@@ -548,9 +554,9 @@ So a store that can load also avoids the problem.
 It reads and checks files. It never makes a folder, never unpacks, and never calls `dlopen`.
 The output has tab-separated fields:
 
-- The first line is `store`, the store folder, and one of `usable`, `no cache home`, `forbids executable files`, `belongs to another user or is open to other users`, or `cannot be opened`.
+- The first line is `store`, the build folder in the store, and one of `usable`, `no cache home`, `forbids executable files`, `belongs to another user or is open to other users`, or `cannot be opened`.
   On Linux, each value except `usable` adds `, tries memory`.
-- The second line is `temp store`, the temp store folder, and one of `usable`, `not made`, `forbids executable files`, `belongs to uid <n>`, `symlink`, `open to other users`, or `temp root open to other users`.
+- The second line is `temp store`, the build folder in the temp store, and one of `usable`, `not made`, `forbids executable files`, `belongs to uid <n>`, `symlink`, `open to other users`, or `temp root open to other users`.
 - A `linked` build has no store folders. Its first two lines are `store` and `temp store`, each with only the value `linked`.
 - Each other line is one BuiltInGrammar: its name, its state, `embedded=<bytes>`, `unpacked=<bytes>`, the path that a load would use, and the licence of its parser.
 
