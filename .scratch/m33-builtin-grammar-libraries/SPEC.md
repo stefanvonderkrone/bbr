@@ -589,6 +589,9 @@ pub const Foreign = union(enum) {
 ```
 
 - `GrammarLibraries` exposes the store folder and the temp store folder of the process, so Presentation can name them in the status message.
+  `GrammarLibraries.messageFolders()` returns them as a `MessageFolders` value, and `MessageFolders.writeFailureMessage` writes the message.
+  Presentation gets this value, not the loader, because a build without the Tree-sitter headers, such as `bbr-buffer-search-bench`, also compiles Presentation.
+- `GrammarLibraries.readySet()` returns each Grammar whose state is `ready`, so the TUI can read the ready set after it installs the listener.
 
 ```zig
 pub const FailureReason = enum {

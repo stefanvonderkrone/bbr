@@ -502,6 +502,17 @@ test "M33 loader an empty store gets the file with mode 0600 in folders with mod
     try testing.expectEqual(1, try entryCount(h.store));
 }
 
+test "M33 loader the ready set holds each ready Grammar and no failed or idle one" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    try testing.expectEqual(@as(usize, 0), h.libraries.readySet().count());
+    try expectReady(h.libraries.wait(.javascript));
+    try testing.expect(h.libraries.wait(.css) == .failed);
+    const ready = h.libraries.readySet();
+    try testing.expectEqual(@as(usize, 1), ready.count());
+    try testing.expect(ready.isSet(@intFromEnum(BuiltInGrammar.javascript)));
+}
+
 /// Makes `<cache home>/bbr/grammar-libraries` with mode 0700.
 fn makeStoreParent(h: *Harness) ![]const u8 {
     const parent = std.fs.path.dirname(h.store).?;
@@ -912,7 +923,7 @@ test "M33 loader a store file that fails its open keeps the dlopen text for the 
     try expectFailed(withDetail(.{ .store = .open_failed, .temp_store = .store_noexec }, .store, "injected openFile failure"), .{ .failed = failure });
     var message: std.Io.Writer.Allocating = .init(testing.allocator);
     defer message.deinit();
-    try h.libraries.writeFailureMessage(&message.writer, .javascript, failure);
+    try h.libraries.messageFolders().writeFailureMessage(&message.writer, .javascript, failure);
     const expected = try std.fmt.allocPrint(testing.allocator, "javascript highlighting unavailable: store {s} failed to load the GrammarLibrary (open_failed: injected openFile failure), temp store {s} forbids executable files (store_noexec)", .{ h.store, h.userFolder() });
     defer testing.allocator.free(expected);
     try testing.expectEqualStrings(expected, message.written());
@@ -1119,7 +1130,7 @@ test "M33 loader when every step fails one status message names the store, the M
     const failure = h.libraries.wait(.javascript).failed;
     var message: std.Io.Writer.Allocating = .init(testing.allocator);
     defer message.deinit();
-    try h.libraries.writeFailureMessage(&message.writer, .javascript, failure);
+    try h.libraries.messageFolders().writeFailureMessage(&message.writer, .javascript, failure);
     const expected = try std.fmt.allocPrint(testing.allocator, "javascript highlighting unavailable: store {s} forbids executable files (store_noexec), memory load denied (memory_denied: EACCES), temp store {s} forbids executable files (store_noexec)", .{ h.store, h.userFolder() });
     defer testing.allocator.free(expected);
     try testing.expectEqualStrings(expected, message.written());
@@ -1139,7 +1150,7 @@ fn expectMessage(expected: []const u8, failure: Failure) !void {
     defer libraries.deinit();
     var message: std.Io.Writer.Allocating = .init(testing.allocator);
     defer message.deinit();
-    try libraries.writeFailureMessage(&message.writer, .sql, failure);
+    try libraries.messageFolders().writeFailureMessage(&message.writer, .sql, failure);
     const real_expected = try std.mem.replaceOwned(u8, testing.allocator, expected, "/tmp/bbr-grammar-libraries-1000", libraries.tempStoreFolder());
     defer testing.allocator.free(real_expected);
     try testing.expectEqualStrings(real_expected, message.written());

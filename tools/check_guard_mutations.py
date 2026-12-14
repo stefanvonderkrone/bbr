@@ -183,6 +183,10 @@ MUTATIONS = [
              "self.queueRehighlightAfterAdmission(published, enriched);\n",
              "",
              "test-rehighlight"),
+    Mutation("m33-ready-set", LOADER,
+             "ready.load(.acquire) != null) set.set(",
+             "ready.load(.acquire) == null) set.set(",
+             "test-grammar-library-loader"),
 ]
 
 # A fixed version keeps the build independent of Git, which the scratch copy lacks.

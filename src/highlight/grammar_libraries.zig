@@ -225,6 +225,54 @@ pub const FileStatus = struct {
     path: ?[]u8,
 };
 
+/// The folders that the status message of a failed attempt names. It holds no loader, so the TUI
+/// writes the message without the Tree-sitter types of the loader.
+pub const MessageFolders = struct {
+    store: ?[]const u8,
+    temp_store: []const u8,
+
+    /// The status message of a failed attempt, with the reason of each step that ran in lookup order.
+    pub fn writeFailureMessage(self: MessageFolders, writer: *std.Io.Writer, grammar: BuiltInGrammar, failure: Failure) std.Io.Writer.Error!void {
+        const name = @tagName(grammar);
+        try writer.print("{s} highlighting unavailable: ", .{name});
+        switch (failure.store) {
+            .unpack_mismatch => try writer.writeAll("the embedded GrammarLibrary does not match its pin"),
+            .missing_symbol => try writer.print("the GrammarLibrary has no tree_sitter_{s}", .{name}),
+            .null_language => try writer.print("tree_sitter_{s} returned no language", .{name}),
+            .abi_mismatch => try writer.writeAll("the GrammarLibrary has an unsupported Tree-sitter ABI version"),
+            .no_store => try writer.writeAll("no store, because neither XDG_CACHE_HOME nor HOME is set"),
+            .store_noexec, .store_io, .memory_denied, .out_of_memory, .open_failed, .temp_store_foreign => |reason| {
+                try writer.print("store {s} {s}", .{ self.store orelse "", phrase(reason) });
+            },
+        }
+        try writeReason(writer, failure, .store, failure.store);
+        if (failure.memory) |reason| {
+            try writer.print(", memory load {s}", .{phrase(reason)});
+            try writeReason(writer, failure, .memory, reason);
+        }
+        if (failure.temp_store) |reason| {
+            try writer.print(", temp store {s} ", .{self.temp_store});
+            switch (reason) {
+                .temp_store_foreign => if (failure.foreign) |foreign| switch (foreign) {
+                    .owner => |uid| try writer.print("belongs to uid {d}", .{uid}),
+                    .symlink => try writer.writeAll("is a symlink"),
+                    .open => try writer.writeAll("is open to other users"),
+                    .root_open => try writer.writeAll("sits in a temp root that lets other users rename it"),
+                } else try writer.writeAll("fails the owner check"),
+                else => try writer.writeAll(phrase(reason)),
+            }
+            try writeReason(writer, failure, .temp_store, reason);
+        }
+    }
+
+    /// ` (<reason>)`, or ` (<reason>: <detail>)` when the step kept a `dlerror` text or an errno name.
+    fn writeReason(writer: *std.Io.Writer, failure: Failure, step: FailureStep, reason: FailureReason) std.Io.Writer.Error!void {
+        const detail = failure.detail.getPtrConst(step).text();
+        if (detail.len == 0) return writer.print(" ({t})", .{reason});
+        try writer.print(" ({t}: {s})", .{ reason, detail });
+    }
+};
+
 pub const GrammarLibraries = struct {
     loader: Loader,
     /// Kept out of `Loader`, because `diagnostics.groupConcurrent` rejects a task argument that points at a Handle.
@@ -308,6 +356,15 @@ pub const GrammarLibraries = struct {
         return loader.slots.get(grammar).state;
     }
 
+    /// Each Grammar whose state is `ready`. It takes no lock.
+    pub fn readySet(self: *const GrammarLibraries) bbr.highlight.GrammarSet {
+        var set: bbr.highlight.GrammarSet = .initEmpty();
+        for (std.enums.values(BuiltInGrammar)) |grammar| {
+            if (self.loader.slots.getPtrConst(grammar).ready.load(.acquire) != null) set.set(@intFromEnum(grammar));
+        }
+        return set;
+    }
+
     pub fn setListener(self: *GrammarLibraries, listener: ?Listener) void {
         const loader = &self.loader;
         loader.listener_mutex.lockUncancelable(loader.io);
@@ -324,45 +381,8 @@ pub const GrammarLibraries = struct {
         return self.loader.temp_store_folder;
     }
 
-    /// The status message of a failed attempt, with the reason of each step that ran in lookup order.
-    pub fn writeFailureMessage(self: *const GrammarLibraries, writer: *std.Io.Writer, grammar: BuiltInGrammar, failure: Failure) std.Io.Writer.Error!void {
-        const name = @tagName(grammar);
-        try writer.print("{s} highlighting unavailable: ", .{name});
-        switch (failure.store) {
-            .unpack_mismatch => try writer.writeAll("the embedded GrammarLibrary does not match its pin"),
-            .missing_symbol => try writer.print("the GrammarLibrary has no tree_sitter_{s}", .{name}),
-            .null_language => try writer.print("tree_sitter_{s} returned no language", .{name}),
-            .abi_mismatch => try writer.writeAll("the GrammarLibrary has an unsupported Tree-sitter ABI version"),
-            .no_store => try writer.writeAll("no store, because neither XDG_CACHE_HOME nor HOME is set"),
-            .store_noexec, .store_io, .memory_denied, .out_of_memory, .open_failed, .temp_store_foreign => |reason| {
-                try writer.print("store {s} {s}", .{ self.storeFolder() orelse "", phrase(reason) });
-            },
-        }
-        try writeReason(writer, failure, .store, failure.store);
-        if (failure.memory) |reason| {
-            try writer.print(", memory load {s}", .{phrase(reason)});
-            try writeReason(writer, failure, .memory, reason);
-        }
-        if (failure.temp_store) |reason| {
-            try writer.print(", temp store {s} ", .{self.tempStoreFolder()});
-            switch (reason) {
-                .temp_store_foreign => if (failure.foreign) |foreign| switch (foreign) {
-                    .owner => |uid| try writer.print("belongs to uid {d}", .{uid}),
-                    .symlink => try writer.writeAll("is a symlink"),
-                    .open => try writer.writeAll("is open to other users"),
-                    .root_open => try writer.writeAll("sits in a temp root that lets other users rename it"),
-                } else try writer.writeAll("fails the owner check"),
-                else => try writer.writeAll(phrase(reason)),
-            }
-            try writeReason(writer, failure, .temp_store, reason);
-        }
-    }
-
-    /// ` (<reason>)`, or ` (<reason>: <detail>)` when the step kept a `dlerror` text or an errno name.
-    fn writeReason(writer: *std.Io.Writer, failure: Failure, step: FailureStep, reason: FailureReason) std.Io.Writer.Error!void {
-        const detail = failure.detail.getPtrConst(step).text();
-        if (detail.len == 0) return writer.print(" ({t})", .{reason});
-        try writer.print(" ({t}: {s})", .{ reason, detail });
+    pub fn messageFolders(self: *const GrammarLibraries) MessageFolders {
+        return .{ .store = self.storeFolder(), .temp_store = self.tempStoreFolder() };
     }
 
     /// Runs the owner check, never makes a folder.
