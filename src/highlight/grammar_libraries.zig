@@ -750,7 +750,7 @@ const Run = struct {
         var step = switch (err) {
             error.OpenFailed => run.note(.open_failed, .open, err, @src()),
             error.MemoryDenied => run.note(.memory_denied, .open, err, @src()),
-            error.OutOfMemory => return run.note(.out_of_memory, .open, err, @src()),
+            error.OutOfMemory => run.note(.out_of_memory, .open, err, @src()),
         };
         step.failed.detail = .init(diag.text.items);
         return step;

@@ -218,7 +218,10 @@ const Counting = struct {
                 diag.set("EACCES");
                 return error.MemoryDenied;
             },
-            .out_of_memory => return error.OutOfMemory,
+            .out_of_memory => {
+                diag.set("ENOMEM");
+                return error.OutOfMemory;
+            },
             .fail => {
                 diag.set("injected openMemory failure");
                 return error.OpenFailed;
@@ -1465,7 +1468,7 @@ test "M33 loader an unpack_mismatch in the store ends the attempt" {
 test "M33 loader a Memory load out of memory ends the attempt before the temp store" {
     const h = try Harness.create(.{ .memory = .out_of_memory, .store_noexec = true, .temp_noexec = false });
     defer h.destroy();
-    try expectFailed(.{ .store = .store_noexec, .memory = .out_of_memory }, h.libraries.wait(.javascript));
+    try expectFailed(withDetail(.{ .store = .store_noexec, .memory = .out_of_memory }, .memory, "ENOMEM"), h.libraries.wait(.javascript));
     try testing.expectEqual(0, try entryCount(h.temp_root));
 }
 

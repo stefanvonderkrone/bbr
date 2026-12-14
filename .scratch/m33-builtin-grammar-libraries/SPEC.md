@@ -808,7 +808,7 @@ grammar_library: struct { grammar: BuiltInGrammar, outcome: Outcome },
   The store part and the temp store part name the build folder, as `bbr grammar status` does.
   For `temp_store_foreign`, the temp store part uses `Failure.foreign`. It names the owner, or says that the folder is a symlink, is open to other users, or sits in a temp root that lets other users rename it.
   So the user sees each problem that the user can fix.
-- The message also shows the `dlerror` text of each step that failed with `open_failed`, and the errno name of a Memory load that failed with `memory_denied`, after the reason of that step.
+- The message also shows the `dlerror` text of each step that failed with `open_failed`, and the errno name of a Memory load that failed with `memory_denied` or `out_of_memory`, after the reason of that step.
   The text follows the reason in the same parentheses, as in `(open_failed: <dlerror text>)` and `(memory_denied: EACCES)`.
   The errno name is the C name, such as `EACCES`.
   The operator asked for this on 2026-12-14.
