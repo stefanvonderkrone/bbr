@@ -3302,9 +3302,15 @@ pub const DisclosureBuild = struct {
                 .content_statuses = self.content_statuses,
             };
             if (self.kind == .enrichment) {
+                // Admission keeps a lease on each batch File until the batch ends.
+                for (self.enrichments.items) |enriched| self.cache_entries[enriched.index].leases += 1;
                 for (self.enrichments.items) |*enriched| {
                     if (enriched.hold) self.cache_entries[enriched.index].leases += 1;
                     file_enrichment.previewAdmission(enriched.index, &enriched.result, self.cache_policy, self.cache_focused, self.cache_entries, projection);
+                }
+                for (self.enrichments.items) |enriched| {
+                    self.cache_entries[enriched.index].leases -= 1;
+                    file_enrichment.previewCacheEnforcement(self.cache_policy, self.cache_focused, self.cache_entries, projection);
                 }
             } else {
                 file_enrichment.previewCacheEnforcement(self.cache_policy, self.cache_focused, self.cache_entries, projection);
@@ -10757,13 +10763,15 @@ pub const Presentation = struct {
         }
         for (job.enrichments.items) |*enriched| if (admissible(published, job, enriched) == .stale) return self.dropStaleRehighlights(published, job);
         for (job.enrichments.items) |*enriched| if (admissible(published, job, enriched) != .admit) return self.refuseEnrichments(published, job);
+        // A batch File keeps a lease until every admission of the batch ends, so an admission
+        // cannot evict a File whose re-highlight comes later in the batch. The worker preview
+        // does the same.
+        for (job.enrichments.items) |enriched| published.session.enrichment.holdAdmission(enriched.index);
         for (job.enrichments.items) |*enriched| {
             if (enriched.hold) {
                 published.session.enrichment.hold(enriched.index);
                 published.review_search.held.?[enriched.index] = true;
             }
-            // Each admission enforces the cache budget on the Storage that
-            // the previous admission left, as the worker preview did.
             published.session.enrichment.commitCacheUpdate();
             _ = published.session.enrichment.stageAdmission(enriched.index, &enriched.result) catch |err| switch (err) {
                 error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange, error.Stale => unreachable,
@@ -10771,6 +10779,7 @@ pub const Presentation = struct {
             // A re-highlight result still holds the replaced sides.
             enriched.result.deinit();
         }
+        for (job.enrichments.items) |enriched| _ = published.session.enrichment.finishLease(enriched.index);
         if (job.kind == .cache_update) {
             if (!job.cache_focused.isEmpty()) published.session.enrichment.focusAdmitted(job.cache_focused);
             published.session.enrichment.stageCacheVictims(job.cache_victims);

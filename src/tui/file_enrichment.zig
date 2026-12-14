@@ -964,6 +964,12 @@ pub const Storage = struct {
         self.revision +%= 1;
     }
 
+    /// Keeps a File of an admission batch out of cache enforcement until every admission of the
+    /// batch ends. Unlike a scan hold, it never outlives the batch. `finishLease` ends it.
+    pub fn holdAdmission(self: *Storage, file_idx: usize) void {
+        self.hold(file_idx);
+    }
+
     /// Call on the Presentation thread before releasing the final borrowed content.
     pub fn finishLease(self: *Storage, file_idx: usize) bool {
         self.finishLeaseDeferred(file_idx);

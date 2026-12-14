@@ -238,6 +238,34 @@ MUTATIONS = [
              "self.files[victim].new = retainedTerminalSide(self.files[victim].new);",
              "self.files[victim].new = retainedTerminalSide(self.files[victim].new);\n            self.files[victim].rehighlighting = false;",
              "test-rehighlight"),
+    Mutation("m33-rehighlight-batch-lease", PRESENTATION,
+             "for (job.enrichments.items) |enriched| published.session.enrichment.holdAdmission(enriched.index);\n"
+             "        for (job.enrichments.items) |*enriched| {\n"
+             "            if (enriched.hold) {\n"
+             "                published.session.enrichment.hold(enriched.index);\n"
+             "                published.review_search.held.?[enriched.index] = true;\n"
+             "            }\n"
+             "            published.session.enrichment.commitCacheUpdate();\n"
+             "            _ = published.session.enrichment.stageAdmission(enriched.index, &enriched.result) catch |err| switch (err) {\n"
+             "                error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange, error.Stale => unreachable,\n"
+             "            };\n"
+             "            // A re-highlight result still holds the replaced sides.\n"
+             "            enriched.result.deinit();\n"
+             "        }\n"
+             "        for (job.enrichments.items) |enriched| _ = published.session.enrichment.finishLease(enriched.index);",
+             "for (job.enrichments.items) |*enriched| {\n"
+             "            if (enriched.hold) {\n"
+             "                published.session.enrichment.hold(enriched.index);\n"
+             "                published.review_search.held.?[enriched.index] = true;\n"
+             "            }\n"
+             "            published.session.enrichment.commitCacheUpdate();\n"
+             "            _ = published.session.enrichment.stageAdmission(enriched.index, &enriched.result) catch |err| switch (err) {\n"
+             "                error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange, error.Stale => unreachable,\n"
+             "            };\n"
+             "            // A re-highlight result still holds the replaced sides.\n"
+             "            enriched.result.deinit();\n"
+             "        }",
+             "test-rehighlight"),
     Mutation("m33-readiness-keeps-press", PRESENTATION,
              "input != .code_highlight_completed and input != .grammar_library and !version_action",
              "input != .code_highlight_completed and !version_action",

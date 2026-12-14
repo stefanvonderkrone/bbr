@@ -407,6 +407,63 @@ test "M33 rehighlight a Refresh during a re-highlight drops its result with no m
     try testing.expectEqual(@as(usize, 1), (try h.newSpans(0)).len);
 }
 
+test "M33 rehighlight a batch whose first admission passes the cache budget keeps every re-highlight of the batch" {
+    const files = [_]TestFile{
+        .{ .path = "src/a.cpp", .content = "int a;\n" },
+        .{ .path = "src/b.cpp", .content = "int b;\n" },
+        .{ .path = "src/c.cpp", .content = "int c;\n" },
+        .{ .path = "src/d.cpp", .content = "int d;\n" },
+    };
+    var h: Harness = undefined;
+    try h.init(&files, .initEmpty(), .{ .reviews = undefined }, 4, 1);
+    defer h.deinit();
+    try h.state.dispatch(.ensure_focused_enrichment);
+    try h.settle();
+    for (1..files.len) |_| {
+        try h.state.dispatch(.{ .action = .next_file });
+        try h.state.dispatch(.ensure_focused_enrichment);
+        try h.settle();
+    }
+    try h.state.dispatch(.{ .action = .to_top });
+    try h.state.dispatch(.ensure_focused_enrichment);
+    try h.settle();
+    const storage = h.storage();
+    try testing.expect(storage.focused.contains(0) and storage.focused.contains(1));
+
+    try h.ready(.cpp);
+    var big: BigHighlighter = .{ .ready = grammars(&.{.cpp}), .cpp_spans = 4096 };
+    var completions: [2]presentation_mod.OwnedInput = undefined;
+    for (&completions) |*completed| {
+        var command = try h.take();
+        defer command.deinit();
+        if (command != .enrich_file or command.enrich_file.rehighlight == null) return error.ExpectedRehighlight;
+        completed.* = presentation_mod.executeRehighlight(testing.allocator, &command.enrich_file, big.highlighter(), .{});
+    }
+    // The reviewer leaves Files 0 and 1 while their re-highlights run.
+    try h.state.dispatch(.{ .action = .to_bottom });
+    try h.state.dispatch(.ensure_focused_enrichment);
+    try h.settle();
+    var inactive_bytes: usize = 0;
+    for (storage.files, 0..) |*file, index| {
+        if (!storage.focused.contains(index)) inactive_bytes += file.retainedBytes();
+    }
+    try testing.expect(!storage.focused.contains(0) and !storage.focused.contains(1));
+    try testing.expectEqual(storage.files[0].last_used, storage.files[1].last_used);
+    // Files 0 and 1 fill the budget. The cache picks File 0 among equals, so the admission of
+    // File 1 evicts File 0 before the admission of File 0 in the same batch.
+    storage.configureCache(.{ .max_retained_bytes = inactive_bytes });
+    if (completions[0].file_enrichment_completed.file_index == 0) std.mem.swap(presentation_mod.OwnedInput, &completions[0], &completions[1]);
+    for (completions) |completed| try h.state.dispatch(completed);
+    try h.settle();
+
+    try testing.expect(h.state.projection().action_error == null);
+    const inputs = h.state.published.?.disclosure_inputs;
+    for (0..files.len) |index| {
+        try testing.expect(!storage.rehighlightInFlight(index));
+        try testing.expectEqual(storage.file(index).new == .content, inputs.blobs[index].new != null);
+    }
+}
+
 /// Replaces the published Session with a new load of the same Review.
 fn refresh(h: *Harness) !void {
     const before = h.state.published.?.epoch;
