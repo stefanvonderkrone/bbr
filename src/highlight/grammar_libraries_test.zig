@@ -901,17 +901,86 @@ test "M33 loader the cleanup keeps an old build folder while its build loads, an
     try testing.expect(exists(h.storeFile(.javascript)));
 }
 
+/// The exclusive lock of a cleanup of another process on the own build folder. At the open
+/// number `release_at` of the load, before its lock, the cleanup deletes the folder when
+/// `delete` is true and ends.
+const Cleanup = struct {
+    var held: ?std.Io.Dir = null;
+    var path: []const u8 = "";
+    var release_at: usize = 0;
+    var delete = false;
+    var opens: std.atomic.Value(usize) = .init(0);
+
+    fn start(build: []const u8, release: usize, delete_folder: bool) !void {
+        path = build;
+        release_at = release;
+        delete = delete_folder;
+        opens.store(0, .monotonic);
+        held = try holdLock(build, .exclusive);
+    }
+
+    fn race(point: libraries_mod.Race) void {
+        if (point != .build_opened) return;
+        if (opens.fetchAdd(1, .monotonic) + 1 != release_at) return;
+        if (delete) std.Io.Dir.cwd().deleteTree(testing.io, path) catch |err| panicOn(err);
+        end();
+    }
+
+    fn end() void {
+        if (held) |dir| dir.close(testing.io);
+        held = null;
+    }
+};
+
+/// The state after the attempt ended. A load that blocks fails the test after 5 s instead of
+/// hanging it.
+fn waitBounded(h: *Harness, grammar: BuiltInGrammar) !LibraryState {
+    _ = h.libraries.request(grammar, .open);
+    for (0..500) |_| {
+        const state = h.libraries.state(grammar);
+        if (state != .loading) return state;
+        try testing.io.sleep(.fromMilliseconds(10), .awake);
+    }
+    return error.LoadDidNotEnd;
+}
+
 test "M33 loader a load that waits on the cleanup of its build folder makes the folder again and loads from it" {
     const h = try Harness.create(.{ .memory = .none });
     defer h.destroy();
     const build = try makeBuildFolder(h, h.store, &h.build_id, minute);
-    const cleanup = try holdLock(build, .exclusive);
-    try testing.expectEqual(null, h.libraries.request(.javascript, .open));
-    try testing.io.sleep(.fromMilliseconds(200), .awake);
-    try std.Io.Dir.cwd().deleteTree(testing.io, build);
-    cleanup.close(testing.io);
-    try expectReady(h.libraries.wait(.javascript));
-    try testing.expect(exists(h.storeFile(.javascript)));
+    try Cleanup.start(build, 2, true);
+    defer Cleanup.end();
+    h.libraries.loader.race = Cleanup.race;
+    try expectReady(try waitBounded(h, .javascript));
+    // The first open finds the lock held, the second the folder deleted, the third a new folder.
+    try testing.expectEqual(3, Cleanup.opens.load(.monotonic));
+    try testing.expectEqual(1, try entryCount(build));
+    try testing.expectEqualStrings(h.storeFile(.javascript), h.counting.files.items[0].path);
+}
+
+test "M33 loader a load whose build folder stays locked by a cleanup ends with store_io and goes on to the Memory load" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    const build = try makeBuildFolder(h, h.store, &h.build_id, minute);
+    try Cleanup.start(build, std.math.maxInt(usize), false);
+    defer Cleanup.end();
+    h.libraries.loader.race = Cleanup.race;
+    try expectReady(try waitBounded(h, .javascript));
+    try testing.expectEqual(0, h.counting.files.items.len);
+    try testing.expectEqual(1, h.counting.memories.items.len);
+    try testing.expectEqual(1, try entryCount(build));
+}
+
+test "M33 loader a load whose build folder a cleanup unlocks after some tries loads from the store" {
+    const h = try Harness.create(.{});
+    defer h.destroy();
+    const build = try makeBuildFolder(h, h.store, &h.build_id, minute);
+    try Cleanup.start(build, 3, false);
+    defer Cleanup.end();
+    h.libraries.loader.race = Cleanup.race;
+    try expectReady(try waitBounded(h, .javascript));
+    try testing.expectEqual(3, Cleanup.opens.load(.monotonic));
+    try testing.expectEqual(0, h.counting.memories.items.len);
     try testing.expectEqualStrings(h.storeFile(.javascript), h.counting.files.items[0].path);
 }
 

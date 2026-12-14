@@ -614,7 +614,8 @@ const Loader = struct {
 const Attempt = union(enum) { ready: *const c.TSLanguage, failed: Failure };
 
 /// `candidate_opened`: the cleanup opened a candidate and has no lock yet.
-pub const Race = enum { candidate_opened };
+/// `build_opened`: a load opened its build folder and has no lock yet.
+pub const Race = enum { candidate_opened, build_opened };
 
 fn load(loader: *Loader, diagnostic: diagnostics.Handle, grammar: BuiltInGrammar) std.Io.Cancelable!void {
     const result = attempt(loader, diagnostic, grammar) catch |err| switch (err) {
@@ -829,6 +830,7 @@ const Run = struct {
     /// Steps 2 and 3 in the build folder of the store or the temp store: a good file, or an
     /// unpack and a check of the new file.
     fn fromFolder(run: Run, store: Store, kind: StoreKind) std.Io.Cancelable!Step {
+        if (store.unlocked) |err| _ = run.diagnostic.failure(.open, .{ .zig = err }, @src());
         if ((store.made or try run.touchBuild(store)) and !run.loader.cleaned.getPtr(kind).swap(true, .monotonic)) {
             try run.deleteOldBuilds(store.target);
         }
@@ -890,8 +892,8 @@ const Run = struct {
             .not_made => return run.cleanupFailure(error.FileNotFound),
             .failed => |err| return run.cleanupFailure(err),
         };
-        // The lock stays until after `deleteDir`, so a build that opened the folder before
-        // waits for the delete and then finds it gone.
+        // The lock stays until after `deleteDir`, so a load that opened the folder before finds
+        // it locked and then gone.
         defer build.close(io);
         if (run.loader.race) |race| race(.candidate_opened);
         const locked = asFile(build).tryLock(io, .exclusive) catch |err| return run.cleanupFailure(err);
@@ -1044,6 +1046,8 @@ fn isBuildId(name: []const u8) bool {
 
 const StoreKind = enum { store, temp_store };
 
+const build_lock_tries = 20;
+
 /// For `flock` and `futimens` on an open folder.
 fn asFile(dir: std.Io.Dir) std.Io.File {
     return .{ .handle = dir.handle, .flags = .{ .nonblocking = false } };
@@ -1058,6 +1062,8 @@ const Store = struct {
     path: []const u8,
     /// True when this open made the build folder.
     made: bool,
+    /// The cause when the load could not lock `build`.
+    unlocked: ?anyerror = null,
 
     fn folder(store: Store) Folder {
         return .{ .dir = store.build, .path = store.path };
@@ -1116,39 +1122,65 @@ fn openTempStore(loader: *const Loader, purpose: Purpose, path_buffer: []u8) std
 fn openBuild(loader: *const Loader, target: std.Io.Dir, path_buffer: []u8, target_len: usize, purpose: Purpose) std.Io.Cancelable!Opened {
     const io = loader.io;
     const id = &loader.folders.build_id;
-    // A cleanup that held the lock first deletes the folder. The second open makes a new one,
-    // which is too young for any cleanup.
-    const build = for (0..2) |_| {
+    // A cleanup holds the lock only while it checks and deletes the folder. When it deleted the
+    // folder, the next open makes a new one, which is too young for any cleanup.
+    var unlocked: ?anyerror = null;
+    var cause: anyerror = undefined;
+    const build = for (0..build_lock_tries) |_| {
         const build = switch (try openPrivate(loader, target, id, purpose == .create)) {
             .open => |open| open,
             else => |other| return closeOpened(io, target, other.unopened()),
         };
         if (purpose == .inspect) break build;
-        if (lockBuild(io, target, id, build.dir)) |linked| {
-            if (linked) break build;
-        } else |err| {
+        if (loader.race) |race| race(.build_opened);
+        const lock = lockBuild(io, target, id, build.dir) catch |err| {
             build.dir.close(io);
             target.close(io);
             return failedOpen(err);
+        };
+        switch (lock) {
+            .locked => break build,
+            .unlocked => |err| {
+                unlocked = err;
+                break build;
+            },
+            .gone => cause = error.BuildFolderGone,
+            .busy => cause = error.BuildFolderBusy,
         }
         build.dir.close(io);
-    } else return closeOpened(io, target, .{ .failed = error.BuildFolderGone });
+        if (lock == .gone) continue;
+        io.sleep(.fromMilliseconds(10), .awake) catch |err| switch (err) {
+            error.Canceled => {
+                target.close(io);
+                return error.Canceled;
+            },
+        };
+    } else return closeOpened(io, target, .{ .failed = cause });
     const path = std.fmt.bufPrint(path_buffer[target_len..], "/{s}", .{id}) catch |err| {
         build.dir.close(io);
         return closeOpened(io, target, .{ .failed = err });
     };
-    return .{ .open = .{ .target = target, .build = build.dir, .path = path_buffer[0 .. target_len + path.len], .made = build.made } };
+    return .{ .open = .{ .target = target, .build = build.dir, .path = path_buffer[0 .. target_len + path.len], .made = build.made, .unlocked = unlocked } };
 }
 
-/// Takes a shared lock on `build`. False when the folder is no longer `id` in `target`,
-/// because a cleanup deleted it before the lock.
-fn lockBuild(io: std.Io, target: std.Io.Dir, id: []const u8, build: std.Io.Dir) !bool {
-    asFile(build).lock(io, .shared) catch |err| switch (err) {
-        // The cleanup cannot lock a folder on this file system either, so it deletes none.
-        error.FileLocksUnsupported => return true,
-        else => |e| return e,
+const BuildLock = union(enum) {
+    locked,
+    /// A cleanup holds the lock.
+    busy,
+    /// A cleanup deleted the folder before the lock.
+    gone,
+    /// The cleanup cannot lock a folder on this file system either, so it deletes none.
+    unlocked: anyerror,
+};
+
+/// Takes a shared lock on `build` without a wait, so a stopped cleanup cannot block the load.
+fn lockBuild(io: std.Io, target: std.Io.Dir, id: []const u8, build: std.Io.Dir) !BuildLock {
+    const locked = asFile(build).tryLock(io, .shared) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        else => |e| return .{ .unlocked = e },
     };
-    return isLinked(io, target, id, build);
+    if (!locked) return .busy;
+    return if (try isLinked(io, target, id, build)) .locked else .gone;
 }
 
 /// True when `name` in `parent` is still the folder `dir`. A deleted folder can give its inode
