@@ -130,8 +130,8 @@ pub const GrammarDelivery = enum {
 - `embedded` works for targets whose OS is `macos` or `linux` with a dynamic libc.
   The build fails in `embedded` mode for any other target, with a message that names `-Dgrammar-delivery=linked`.
   A static Linux executable cannot call `dlopen`, so it stays `linked`.
-- The default is `linked` until ticket 06.
-  Ticket 06 makes `embedded` the default for the targets that support it.
+- Ticket 06 made `embedded` the default for the targets that support it. Every other target keeps `linked` as the default.
+- `zig build test` uses its own `linked` bbr module and executable, so `-Dgrammar-delivery` does not reach a test.
 - The hermetic Capture tests and every test module that calls `addTreeSitter` stay `linked`, as answer 9 says.
 - `GrammarLibraries` compiles in both modes, so `zig build test` runs its tests.
   Its table of Embedded GrammarLibraries and its `LoaderOs` are parameters. The section "Load from memory" defines `LoaderOs`.
@@ -316,8 +316,10 @@ $XDG_CACHE_HOME/bbr/grammar-libraries/                   mode 0700
 - An unpack streams the decoder output into a new `.partial-` file and renames it to `file_name`.
   The rename replaces a damaged file in one step.
   The unpack never deletes the file of the current pin before the rename.
-- Each load sets the modification time of the store file to now after the pin check and before the open.
-  So the age rule of another process cannot delete the file between the check and the `dlopen`.
+- After the pin check and before the open, a load sets the modification time of the store file to now only when the file is older than 1 day.
+  So a file in use is always less than 1 day old at its open, and the age rule of another process, which deletes only files older than 30 days, cannot delete it between the check and the `dlopen`.
+  The operator chose this rule on 2026-12-14. On macOS, a `dlopen` of a file with a new modification time took 38.5 ms, and of an older file 0.3 ms, so a touch on every load cost about 40 ms on each warm start.
+  A file with a modification time in the future keeps it. `LoaderOs.now` gives the clock of this rule and of the age rule, so tests set the time.
 - After a rename, the unpack deletes the files in the same folder that no bbr used for a long time:
   - each other `bbr-grammar-<name>-*.<ext>` file with a modification time older than 30 days, and
   - each `.partial-` file older than 1 hour, from a crash during an unpack.
@@ -345,7 +347,7 @@ bbr uses it only when the store and, on Linux, the Memory load cannot give a loa
 - The folder name holds the effective user ID, such as `bbr-grammar-libraries-501`.
   The operator named `bbr-grammar-libraries`. Without the user ID, the first user of a shared `/tmp` would own the folder, and every other user of the machine would get `temp_store_foreign`.
   A `sudo` run would also leave a folder of root in the user's `$TMPDIR`. The user ID gives each user and root their own folder.
-- The temp store has the same rules as the store: the same file names, the pin check before each `dlopen`, `.partial-` files and an atomic rename, the modification time before each open, and the age rule.
+- The temp store has the same rules as the store: the same file names, the pin check before each `dlopen`, `.partial-` files and an atomic rename, the modification time before an open of a file older than 1 day, and the age rule.
   It is the same code with another root and the owner check below.
 - Only the first process that needs a Grammar pays the unpack. Later processes find the file, as they do in the store.
 
@@ -446,6 +448,8 @@ pub const LoaderOs = struct {
     lookup: *const fn (ctx: *anyopaque, handle: *anyopaque, symbol: [:0]const u8) ?*const anyopaque,
     /// True when the file system of the folder forbids executable mappings.
     forbidsExec: *const fn (ctx: *anyopaque, dir_path: [:0]const u8) bool,
+    /// The real clock, for the touch before an open and for the age rule. Tests set the time.
+    now: *const fn (ctx: *anyopaque, io: std.Io) std.Io.Timestamp,
 };
 
 pub const OpenError = error{ OpenFailed, MemoryDenied, OutOfMemory };

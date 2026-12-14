@@ -32,6 +32,10 @@ bbr unpacks a GrammarLibrary into the store on the first use of its Grammar.
   - On macOS, the same with no cache home, so the temp store runs. Measure the first process and a second process, which must skip the unpack.
   - Steady-state Highlighting cost with the existing `bbr-bench` cases. It must not change.
   Follow the `benchmark-checklist` skill and explain each number.
+- Operator decision, 2026-12-14: before `dlopen`, set the modification time of the store file only when it is older than 1 day.
+  Ticket 05 measured that the touch on every load costs about 40 ms on each warm start on macOS (`dlopen` 38.5 ms with the touch, 0.3 ms without).
+  The 30-day age rule stays safe, because a used file gets a new time at least once a day.
+  Keep the guard against the age rule deleting a file in use, adapt it, and add a test with a clock seam that fails before the change.
 
 ## Check
 
