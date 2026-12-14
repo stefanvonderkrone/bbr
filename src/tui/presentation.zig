@@ -13215,6 +13215,8 @@ pub const Presentation = struct {
             if (completed.failure != null) return;
             const result = completed.result orelse return;
             if (published.code_highlighting.admit(self.allocator, body, completed.identity.block, result) catch |err| {
+                // A failed re-highlight keeps the earlier result, so a later readiness event can retry it.
+                if (state.result != null) state.state = .ready;
                 self.reportFailure(.highlighting, .admission, err, @src());
                 return;
             }) {

@@ -675,6 +675,34 @@ test "M33 rehighlight a code block whose Highlighting runs during the event gets
     try testing.expect(try nextCodeJob(state) == null);
 }
 
+test "M33 rehighlight a code block whose re-highlight admission runs out of memory is retried by a later readiness event" {
+    const fixture = try codeState("```cpp\nint x = 1;\n```");
+    defer freeCodeState(fixture);
+    const state = fixture.state;
+    var highlighter: FakeHighlighter = .{};
+    const first = (try nextCodeJob(state)) orelse return error.MissingCodeJob;
+    try state.dispatch(.{ .code_highlight_completed = first.execute(highlighter.highlighter()) });
+    try testing.expectEqual(@as(?usize, 0), blockSpans(state, 0));
+
+    try state.dispatch(.{ .grammar_library = .{ .grammar = .cpp, .outcome = .ready } });
+    const second = (try nextCodeJob(state)) orelse return error.MissingCodeJob;
+    const completed = second.execute(highlighter.highlighter());
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    const allocator = state.allocator;
+    state.allocator = failing.allocator();
+    const outcome = state.dispatch(.{ .code_highlight_completed = completed });
+    state.allocator = allocator;
+    try outcome;
+    try testing.expect(failing.has_induced_failure);
+    try testing.expect(try nextCodeJob(state) == null);
+
+    highlighter.ready = grammars(&.{.cpp});
+    try state.dispatch(.{ .grammar_library = .{ .grammar = .json, .outcome = .ready } });
+    const third = (try nextCodeJob(state)) orelse return error.MissingCodeJob;
+    try state.dispatch(.{ .code_highlight_completed = third.execute(highlighter.highlighter()) });
+    try testing.expect((blockSpans(state, 0) orelse 0) > 0);
+}
+
 /// A `.cpp` block gets `cpp_spans` Spans on its first byte and awaits `cpp` until it is ready.
 /// Then it gets one Span more.
 /// Any other block gets one Span.
