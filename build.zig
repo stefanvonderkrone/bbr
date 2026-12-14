@@ -37,7 +37,11 @@ pub fn build(b: *std.Build) void {
     else
         null;
     const optimize = b.standardOptimizeOption(.{});
-    const grammar_delivery = b.option(GrammarDelivery, "grammar-delivery", "linked (default) links every parser. embedded embeds compressed GrammarLibraries.") orelse .linked;
+    const grammar_delivery = b.option(
+        GrammarDelivery,
+        "grammar-delivery",
+        "embedded embeds compressed GrammarLibraries, the default for macOS and Linux with a dynamic glibc. linked links every parser, the default for every other target.",
+    ) orelse if (supportsGrammarLibraries(target.result)) GrammarDelivery.embedded else .linked;
     const install_grammar_libraries = b.option(bool, "install-grammar-libraries", "Install each GrammarLibrary into lib/bbr/grammar-libraries/<target>/ (needs -Dgrammar-delivery=embedded)") orelse false;
     if (grammar_delivery == .embedded and !supportsGrammarLibraries(target.result)) std.process.fatal(
         "-Dgrammar-delivery=embedded needs a macOS target or a Linux target with a dynamic glibc, not {s}-{s}-{s}. Use -Dgrammar-delivery=linked.",

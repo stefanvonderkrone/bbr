@@ -110,6 +110,8 @@ jobs:
           test "$RUNNER_ARCH" = "$EXPECTED_ARCH"
       - name: Run hermetic tests
         run: zig build test --summary all
+      - name: GrammarLibraries and the pinned xz encoder
+        run: zig build test-grammar-libraries -Doptimize=ReleaseSafe --summary all
       - name: Build release binary
         run: zig build -Doptimize=ReleaseSafe --summary all
       - name: Check version and package binary
