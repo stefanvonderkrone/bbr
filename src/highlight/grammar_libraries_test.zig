@@ -878,7 +878,8 @@ test "M33 loader two builds that run in turns for 93 days, each at least once in
 
 /// Opens the folder at `path` and takes `lock` on it, as another process would.
 fn holdLock(path: []const u8, lock: std.Io.File.Lock) !std.Io.Dir {
-    const dir = try std.Io.Dir.cwd().openDir(testing.io, path, .{});
+    // Linux opens a folder without `iterate` with `O_PATH`, and `flock` rejects such a handle.
+    const dir = try std.Io.Dir.cwd().openDir(testing.io, path, .{ .iterate = true });
     errdefer dir.close(testing.io);
     const file: std.Io.File = .{ .handle = dir.handle, .flags = .{ .nonblocking = false } };
     try testing.expect(try file.tryLock(testing.io, lock));
