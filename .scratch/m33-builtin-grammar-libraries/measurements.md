@@ -270,6 +270,66 @@ Each value is the `median_ns` of the harness (15 samples after 2 warmups). The t
 - After each temporary patch, `git checkout -- .` and the removal of the new files gave `git status --short` with no output. The final state is branch `m33-builtin-grammar-libraries` at `a8b061c5`, plus this file.
 - The large temporary caches, builds, and run folders were deleted after the runs.
 
+### Ticket 07: build folders
+
+Ticket 07 moves each store file into one build folder per build. A warm start sets the time of the build folder at most once a day, and the cleanup of other build folders runs right after that touch. The ticket requires that the warm start does not get slower than at the head of ticket 06.
+
+Method:
+
+- Host and toolchain as in "Method of ticket 06". The series ran on 2026-12-14 with a 1-minute load of 4.1 to 4.6.
+- Side A is commit `dffd502d`, the head of ticket 06. Side B is commit `b3550cde`, the head of ticket 07.
+  Each side was built once with `-Doptimize=ReleaseSafe` and the default GrammarDelivery (`embedded`) into its own prefix. The probe patch of ticket 06 was applied before each build and reverted after it.
+- The probe points are the same on both sides. Two points changed place because the code changed: the pin check marks now wrap the `checkFile` call in the new `openChecked`, and the touch mark is in the new folder touch.
+  Both sides also mark the start of the store folder step (`fromFolder`). Side B also marks the start and the end of the cleanup.
+- The TUI method of the section "TUI: first frame, first answered input, and first Spans": tmux 140 by 44, `env -i`, the `verify-bbr` fixture with `BBR_VERIFY_CPP=1`, and the small `main.cpp`. Spans runs only, no key.
+- Warm store: each side had its own `XDG_CACHE_HOME` for the whole series, filled by one earlier process of the same build.
+- A third case, "B, folder 2 days old", used build B with its own `XDG_CACHE_HOME`, also filled by an earlier process of build B.
+  Before each run, the driver set the modification time of the build folder to 2 days ago. It also made 3 other build folders with mode 0700 and one file each, 5, 20, and 40 days old. So each run of this case did the folder touch and the cleanup.
+- Each cycle ran A, B, and "B, folder 2 days old" in turn. One unreported cycle came first, then 7 reported cycles.
+
+Time from exec, median and range, 7 runs each:
+
+| Side | First review frame (plain) | Frame with Spans | Plain to Spans |
+| --- | --- | --- | --- |
+| A, ticket 06 | 135.2 ms, 108.7 to 153.5 | 231.3 ms, 200.5 to 260.1 | 95.8 ms, 91.6 to 114.0 |
+| B, ticket 07 | 135.2 ms, 123.9 to 157.4 | 232.4 ms, 218.5 to 261.7 | 97.0 ms, 93.8 to 104.4 |
+| B, folder 2 days old | 139.8 ms, 114.7 to 171.8 | 235.0 ms, 212.1 to 289.4 | 98.2 ms, 93.5 to 117.6 |
+
+Loader steps of `cpp`, median and range, 7 runs each:
+
+| Step | A, ticket 06 | B, ticket 07 | B, folder 2 days old |
+| --- | --- | --- | --- |
+| GrammarLibrary request to `finish` | 3.09 ms, 2.86 to 3.95 | 3.20 ms, 2.94 to 3.87 | 3.22 ms, 3.14 to 4.20 |
+| Request to the store folder step (store open) | 0.17 ms, 0.14 to 0.97 | 0.22 ms, 0.17 to 1.00 | 0.17 ms, 0.16 to 0.23 |
+| Store folder step to pin check (folder stat, touch, cleanup) | 0.01 ms, 0.01 to 0.03 | 0.01 ms, 0.01 to 0.01 | 0.27 ms, 0.24 to 0.53 |
+| Cleanup of other build folders | none | none | 0.22 ms, 0.19 to 0.47 |
+| Pin check before `dlopen` | 2.52 ms, 2.43 to 2.80 | 2.50 ms, 2.43 to 2.72 | 2.49 ms, 2.42 to 3.05 |
+| `dlopen`, lookup, call | 0.31 ms, 0.25 to 0.35 | 0.32 ms, 0.30 to 0.39 | 0.29 ms, 0.26 to 0.60 |
+| Query preparation of `cpp` | 84.0 ms, 80.8 to 101.1 | 84.0 ms, 82.3 to 91.5 | 86.6 ms, 81.1 to 103.4 |
+
+- Verdict: no measurable difference. The warm start of ticket 07 is not slower than the warm start of ticket 06. In each row, the ranges of A and B overlap, and the difference of the medians is smaller than the range of each side.
+- Request to `finish` is 0.11 ms longer in the median for B. Of this, 0.06 ms is the store open, which in B also opens the build folder and checks its owner and mode. Both values are inside the run-to-run range.
+- The once-a-day path costs about 0.27 ms: the stat and the touch of the build folder and the cleanup of 3 other build folders. Request to `finish` stays inside the range of a warm start of ticket 06.
+- The frame times of "B, folder 2 days old" have wider ranges than A and B. The loader step to `finish` does not explain that, because it differs by at most 0.4 ms. Noise from other programs is the likely cause. This is an inference.
+
+What limits each number:
+
+- First review frame: the start of bbr and the review load. The loader runs on its own task after the first review frame, so ticket 07 cannot change it.
+- Frame with Spans: the first review frame, then the query preparation of `cpp` (about 84 ms), as in ticket 06.
+- Request to `finish`: the pin check, 2.5 of 3.1 to 3.2 ms. It reads the 5.8 MB file and computes its SHA-256 on every start, on both sides.
+- The once-a-day path: the cleanup, 0.22 ms for 3 folders. Each folder costs an `openat`, a `fstat`, a list, and, for the 40-day folder, an unlink and a `rmdir`.
+
+Proof that the work happened:
+
+- 21 of 21 runs reached `finish cpp ready`, painted the File first with 7 colors and then with 11 colors, and returned Spans for `main.cpp`. No run timed out.
+- No reported run of any side unpacked a file. So all 21 runs were warm starts.
+- No run of A or B did a touch or a cleanup. 7 of 7 runs of "B, folder 2 days old" did the touch and the cleanup.
+- After each A run, the store held one file, `bbr/grammar-libraries/macos-aarch64/bbr-grammar-cpp-<16 hex>.dylib`, 5,768,488 bytes, mode 0600.
+  After each B run and each run of "B, folder 2 days old", the store held that file in `bbr/grammar-libraries/macos-aarch64/<16 hex>/`, with the same size and mode.
+- After each run of "B, folder 2 days old", the 40-day folder was gone, the 5-day and 20-day folders stayed, and the build folder had the time of the run.
+- After the runs, `git checkout -- .` and the removal of `src/probe.zig` gave `git status --short` with no output. The final state is branch `m33-builtin-grammar-libraries` at `b3550cde`, plus this file.
+- The drivers, the raw data, and the summary are in `<tmp>/m33t06/M7/`. They are not committed.
+
 ## Pinned liblzma encoder
 
 The operator asked for a pin of the compressor itself.
