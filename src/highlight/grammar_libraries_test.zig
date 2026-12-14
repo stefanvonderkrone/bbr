@@ -1537,13 +1537,20 @@ test "M33 loader a second GrammarLibraries with the same temp root loads with no
 }
 
 test "M33 loader a temp store folder of another owner gives temp_store_foreign with .owner and stays as it was" {
-    var random: [4]u8 = undefined;
-    testing.io.random(&random);
-    const euid: std.posix.uid_t = 2_000_000_000 + std.mem.readInt(u32, &random, .little) % 100_000_000;
+    // The temp root of the harness belongs to this user, not to the test euid, so it fails the
+    // rule of the root. /tmp belongs to root. The test deletes only a folder that it made.
     var buffer: [64]u8 = undefined;
-    const folder = try std.fmt.bufPrint(&buffer, "/tmp/bbr-grammar-libraries-{d}", .{euid});
-    try std.Io.Dir.cwd().deleteTree(testing.io, folder);
-    try std.Io.Dir.cwd().createDir(testing.io, folder, .fromMode(0o700));
+    const euid: std.posix.uid_t, const folder = while (true) {
+        var random: [4]u8 = undefined;
+        testing.io.random(&random);
+        const euid: std.posix.uid_t = 2_000_000_000 + std.mem.readInt(u32, &random, .little) % 100_000_000;
+        const folder = try std.fmt.bufPrint(&buffer, "/tmp/bbr-grammar-libraries-{d}", .{euid});
+        std.Io.Dir.cwd().createDir(testing.io, folder, .fromMode(0o700)) catch |err| switch (err) {
+            error.PathAlreadyExists => continue,
+            else => |e| return e,
+        };
+        break .{ euid, folder };
+    };
     defer std.Io.Dir.cwd().deleteTree(testing.io, folder) catch {};
     const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false, .euid = euid, .temp_root = "/tmp" });
     defer h.destroy();
