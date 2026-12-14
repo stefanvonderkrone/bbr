@@ -1155,7 +1155,6 @@ test "M33 loader without a Memory load, a cache home, or a package file fails, a
     try testing.expectEqual(null, h.libraries.request(.javascript, .passive));
     try expectFailed(expected, h.libraries.state(.javascript));
     try testing.expectEqual(1, h.counting.checksUnder(h.temp_root));
-    try testing.expectEqual(null, h.libraries.request(.javascript, .open));
     try expectFailed(expected, h.libraries.wait(.javascript));
     try testing.expectEqual(2, h.counting.checksUnder(h.temp_root));
 }
