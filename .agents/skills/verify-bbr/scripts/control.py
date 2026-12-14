@@ -88,6 +88,22 @@ def snapshot(evidence, state, label):
     return text
 
 
+def watch(evidence, state, label, seconds):
+    """Capture each distinct screen for `seconds`, so a change between two frames has its own evidence."""
+    previous = None
+    frames = 0
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        ansi = tmux(state, "capture-pane", "-p", "-e", "-t", "verify:0.0")
+        if ansi != previous:
+            (evidence / f"{label}-{frames:03d}.ansi").write_text(ansi)
+            (evidence / f"{label}-{frames:03d}.txt").write_text(capture(state))
+            previous = ansi
+            frames += 1
+        time.sleep(0.02)
+    return frames
+
+
 def wait_for(state, text):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
@@ -114,6 +130,9 @@ def launch(evidence, state):
     state["server_pid"] = int(tmux(state, "display-message", "-p", "#{pid}"))
     state["pane_pid"] = int(tmux(state, "display-message", "-p", "-t", "verify:0.0", "#{pane_pid}"))
     save(evidence / "instance.json", state)
+    # BBR_VERIFY_WATCH=<seconds> keeps each distinct screen from the first frame as start-NNN.
+    if os.environ.get("BBR_VERIFY_WATCH"):
+        watch(evidence, state, "start", float(os.environ["BBR_VERIFY_WATCH"]))
     wait_for(state, "VERIFY_NEW")
     snapshot(evidence, state, "launch")
 
@@ -142,7 +161,7 @@ def cleanup(evidence, state):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["launch", "doctor", "keys", "text", "capture", "wait", "restart", "db", "cleanup"])
+    parser.add_argument("command", choices=["launch", "doctor", "keys", "text", "capture", "watch", "wait", "restart", "db", "cleanup"])
     parser.add_argument("values", nargs="*")
     args = parser.parse_args()
     if args.command == "launch":
@@ -154,7 +173,10 @@ def main():
         save(evidence / "instance.json", state)
         try:
             # A stale zig-out binary would pass a drive that the source fails.
-            subprocess.run(["zig", "build"], cwd=ROOT, check=True, stdout=sys.stderr, timeout=COMMAND_TIMEOUT)
+            # BBR_VERIFY_BUILD_ARGS adds `zig build` options, such as -Dgrammar-delivery=embedded.
+            build_args = shlex.split(os.environ.get("BBR_VERIFY_BUILD_ARGS", ""))
+            state["build_args"] = build_args
+            subprocess.run(["zig", "build", *build_args], cwd=ROOT, check=True, stdout=sys.stderr, timeout=COMMAND_TIMEOUT)
             shutil.copy2(state["source_binary"], scratch / "bbr")
             state["sha256"] = digest(scratch / "bbr")
             state["version"] = run(str(scratch / "bbr"), "--version").strip()
@@ -177,6 +199,8 @@ def main():
             lines[19] = "VERIFY_NEW\n"
             (repo / "sample.txt").write_text("".join(lines))
             (repo / "notes.txt").write_text("VERIFY_NOTES\n")
+            if os.environ.get("BBR_VERIFY_CPP") == "1":
+                (repo / "main.cpp").write_text("int verify_cpp() {\n    return 42; // VERIFY_CPP\n}\n")
             git("add", ".")
             git("commit", "-m", "Seed review")
             (evidence / "fixture.diff").write_text(git("diff", "main", "review"))
@@ -215,6 +239,8 @@ def main():
             tmux(state, "send-keys", "-t", "verify:0.0", *args.values)
     elif args.command == "capture":
         print(snapshot(evidence, state, args.values[0]), end="")
+    elif args.command == "watch":
+        print(watch(evidence, state, args.values[0], float(args.values[1])))
     elif args.command == "wait":
         wait_for(state, " ".join(args.values))
     elif args.command == "restart":

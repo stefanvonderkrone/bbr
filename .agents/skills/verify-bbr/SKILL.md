@@ -122,6 +122,14 @@ Use these commands for Draft evidence and a fresh TUI process with the same priv
 ```
 
 `db` reads Draft rows without changes and writes `drafts.json` in the evidence directory.
+`watch <label> <seconds>` saves each distinct screen as `<label>-NNN.txt` and `<label>-NNN.ansi`.
+
+`launch` reads three optional environment variables:
+
+- `BBR_VERIFY_BUILD_ARGS=<options>` adds `zig build` options, such as `-Dgrammar-delivery=embedded`.
+  Build the same options once before `launch`, because its build has a 60-second limit.
+- `BBR_VERIFY_CPP=1` adds `main.cpp` to the review commit.
+- `BBR_VERIFY_WATCH=<seconds>` runs `watch start <seconds>` from the first frame, before the readiness wait.
 `restart` stops the private tmux server and starts a new process with the same Refs and `HOME`.
 Capture before restart because it replaces `launch.txt` and `launch.ansi`.
 `BBR_VERIFY_RUN` must stay set for every command after `launch`.
