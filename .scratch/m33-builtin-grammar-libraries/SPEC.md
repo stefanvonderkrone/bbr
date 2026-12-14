@@ -766,13 +766,15 @@ grammar_library: struct { grammar: BuiltInGrammar, outcome: Outcome },
   It also clears the Review Search `acquired` mark of each File that now needs a re-highlight.
   Review Search sets `done` from `enrichmentNeed`, so it waits for these Files.
 - On `failed`, Presentation shows one status message with the reason of each step that ran, in the order of the lookup.
-  An example on Linux is `sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64 forbids executable files (store_noexec), memory load denied (memory_denied), temp store /tmp/bbr-grammar-libraries-1000 belongs to uid 1001 (temp_store_foreign)`.
+  An example on Linux is `sql highlighting unavailable: store /home/u/.cache/bbr/grammar-libraries/linux-x86_64 forbids executable files (store_noexec), memory load denied (memory_denied: EACCES), temp store /tmp/bbr-grammar-libraries-1000 belongs to uid 1001 (temp_store_foreign)`.
   For `no_store`, the store part says that neither `XDG_CACHE_HOME` nor `HOME` is set.
   For `temp_store_foreign`, the temp store part uses `Failure.foreign`. It names the folder and its owner, or says that the folder is a symlink, is open to other users, or sits in a temp root that lets other users rename it.
   So the user sees each problem that the user can fix.
 - The message also shows the `dlerror` text of each step that failed with `open_failed`, and the errno name of a Memory load that failed with `memory_denied`, after the reason of that step.
+  The text follows the reason in the same parentheses, as in `(open_failed: <dlerror text>)` and `(memory_denied: EACCES)`.
+  The errno name is the C name, such as `EACCES`.
   The operator asked for this on 2026-12-14.
-  `Failure` holds the text of each step in a fixed buffer, `Failure.detail`, so the Outcome owns no memory. A longer text is cut.
+  `Failure` holds the text of each step in a fixed buffer, `Failure.detail`, so the Outcome owns no memory. A longer text is cut before the first UTF-8 sequence that does not fit.
   The message passes the terminal text filter like all TUI text, because `dlerror` text can hold any byte of a path.
   The diagnostic log takes only the closed cause of each step, with no free text and no path.
 - Presentation shows the message for the first failure of a Grammar in the process, and again only when the `Failure` changes. `Failure.eql` compares the reasons, `foreign`, and the text of each `detail`.
