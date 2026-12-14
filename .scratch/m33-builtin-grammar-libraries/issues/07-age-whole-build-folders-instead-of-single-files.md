@@ -86,6 +86,17 @@ OCR round 1, 2026-12-14, on `dffd502d..b3550cde`:
 - Fixed. Nitpick, the README said "16 hex digits". It now says "16 lowercase hex digits".
 - Fixed. The README, ADR-0020, and the SPEC said that a build that runs keeps its folder. They now say that only a load from a store keeps a build folder in that store, and they describe the lock.
 
+OCR round 2, 2026-12-14, on `dffd502d..490d31d3`:
+
+- Fixed. The cleanup removed a folder by name without a check that the name still pointed to the locked folder. Two cleanups and a new load could make it remove the new empty folder of the load. The cleanup now makes an identity check right before `deleteDir`.
+- Fixed. The identity check compared only the inode number, which a new folder can reuse. `isLinked` now also requires at least one link on the open folder. The load and the cleanup share this one function.
+- Dismissed. A second identity check before the loop over the files. The cleanup deletes the files through the open folder, so only `deleteDir` goes by name. With two checks, a guard that removes either check passes.
+- Dismissed. The device number in the identity check. `std.Io.File.Stat` of Zig 0.16 has no device field, and the name and the open folder come from the same open `<target_name>` folder. Only a mount on `<build_id>` gives another device, and that needs root.
+- Fixed. A lock error of the load other than `FileLocksUnsupported` failed the step with `store_io`. Each lock error other than `error.Canceled` now lets the load go on without the lock and goes to the diagnostic log.
+- Fixed. The load took a blocking `flock(LOCK_SH)`, so a stopped cleanup could block the load and `deinit` forever. The load now takes the lock without a wait and opens the folder again after 10 ms, at most 20 times. Then the step fails with `store_io` and `BuildFolderBusy`.
+- Fixed. The README, ADR-0020, and the SPEC said "at most once per process" and "at most once a day per build". They now say once per process for each store, that two processes of one build can both clean up, what a file system without `flock` does, the lock without a wait, and the identity check.
+- Noted. In a Linux arm64 container, `flock` on an `O_PATH` handle of a test failed with `EBADF`. The parent fixed the test in `22c1a03f`. The loader opens build folders with `iterate`, so it was not affected. All 76 loader tests then passed in Linux arm64 as uid 1000 and as root.
+
 ## Completion notes
 
 2026-12-14, branch `m33-builtin-grammar-libraries`, commits `b7a6c10e` to `86936fa4` and the commit of these notes.
@@ -142,8 +153,13 @@ OCR round 1, 2026-12-14, on `dffd502d..b3550cde`:
 | `m33-build-lock` | A load takes no lock on its build folder | caught |
 | `m33-build-lock-recheck` | A load uses a build folder that a cleanup removed while the load waited | caught |
 | `m33-cleanup-once` | Each loader task that sets the folder time runs the cleanup | caught |
+| `m33-cleanup-same-folder` | The cleanup removes a folder without the identity check | caught |
+| `m33-build-lock-retry` | A load tries the lock once | caught |
+| `m33-build-lock-wait` | A load waits on the lock | caught |
 
 All 39 `m33-*` entries report `caught` after the fixes of OCR round 1, each run alone with `--jobs 1`.
+After the fixes of OCR round 2, `m33-build-lock-recheck` mutates `.gone => cause = error.BuildFolderGone,` to `.gone => break build,`, and all 42 `m33-*` entries report `caught`, each run alone with `--jobs 1`.
+No guard covers the link count in `isLinked`. No test can make a new folder reuse the inode number of a deleted one.
 The first snippet of `m33-cleanup-age` removed the age check and left two unused names, so it did not compile. The entry now compares with the smallest `i96` instead.
 
 ### OCR round 1 fixes
@@ -164,6 +180,20 @@ The first snippet of `m33-cleanup-age` removed the age check and left two unused
 - `zig build test` through the slot script and `zig build test-grammar-libraries` (Debug) exited 0 on the code of `d848bae7`.
 - No test makes `flock` fail with an error other than a busy lock. That branch is the same `cleanupFailure` call as the other failures of the cleanup.
 
+### OCR round 2 fixes
+
+- Commits `2bc6045f` to `7e327998` and the commit of these notes.
+- `isLinked` is the one identity check. It reads the open folder with `fstat` and returns false when the folder has 0 links. Then it reads `<name>` without following a symlink and compares the inode. Linux gives a deleted folder 0 links. macOS keeps the link count but gives each new folder a new inode number.
+- `deleteOldBuild` calls `isLinked` right before `deleteDir` and skips the folder when it returns false.
+- `lockBuild` takes `tryLock(.shared)` and returns `BuildLock`: `locked`, `busy`, `gone`, or `unlocked` with the cause. `openBuild` tries at most `build_lock_tries` (20) times. After `busy` it sleeps 10 ms with the cancelable `io.sleep`. After `gone` it opens again at once. `Store.unlocked` carries the lock cause to `fromFolder`, which logs it.
+- `Loader.race` is a test seam. The loader calls it after the cleanup opened a candidate and after a load opened its build folder, both before the lock.
+- Tests that failed before the fixes, with the seam in the old code:
+  - "the cleanup keeps a new build folder that took the name of the old folder it opened": `TestUnexpectedResult` at `expect(exists(old))`.
+  - "a load that waits on the cleanup of its build folder makes the folder again and loads from it": `error.LoadDidNotEnd` in `waitBounded`. It no longer waits a fixed 200 ms. The seam deletes the folder and ends the lock at the second open, and the test checks 3 opens: the lock held, the folder gone, and the new folder.
+  - "a load whose build folder stays locked by a cleanup ends with store_io and goes on to the Memory load": `error.LoadDidNotEnd`.
+  - "a load whose build folder a cleanup unlocks after some tries loads from the store": `error.LoadDidNotEnd`.
+- No test makes `flock` fail with an error other than a busy lock. That branch of the load is one switch prong into `Store.unlocked`.
+
 ### Verification
 
 - `zig build test` through the slot script exited 0 at `86936fa4`.
@@ -172,3 +202,4 @@ The first snippet of `m33-cleanup-age` removed the age check and left two unused
 - A ReleaseSafe `bbr grammar status` with an empty `XDG_CACHE_HOME` printed the store line `.../cache/bbr/grammar-libraries/macos-aarch64/6d4d6863fb502456	usable` and the cpp line `cpp	not unpacked	embedded=234584	unpacked=5768488	.../macos-aarch64/6d4d6863fb502456/bbr-grammar-cpp-23c2748b50446a12.dylib	MIT`.
 - With a fake build folder 40 days old, a fake one 10 days old, and the own build folder of the Debug embedded capture dump 2 days old, one run of the dump deleted the 40-day folder. It kept the 10-day folder and set its own folder to the current time.
 - The warm start measurement in the TUI is left to the parent session.
+- After OCR round 2: `zig build test` through the slot script and `zig build test-grammar-libraries` (Debug) exited 0. The loader tests for `aarch64-linux-gnu` ended with "77 passed; 2 skipped; 0 failed." in Linux arm64 as uid 1000 and as root, each with exit code 0.
