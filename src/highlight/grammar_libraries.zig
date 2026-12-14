@@ -498,17 +498,17 @@ pub const GrammarLibraries = struct {
             .damaged => .{ .package_damaged = store_file },
             .missing => .{ .store = store_file },
         };
-        const folder: ?[]const u8 = if (file_state == .package) loader.folders.package else switch (store_file) {
-            .unpacked, .damaged => loader.store_build_folder,
-            .temp_unpacked, .temp_damaged => temp_folder,
-            .not_unpacked => if (try self.storeStatus() == .usable)
-                loader.store_build_folder
-            else if (loader.os.openMemory != null)
-                null
-            else switch (try self.tempStoreStatus()) {
-                .usable, .not_made => loader.temp_build_folder,
-                .forbids_exec, .foreign => null,
-            },
+        // The state tells which file is on disk. The path follows the lookup order of the next
+        // load: a usable store gets the file or an unpack before the Memory load and the temp store.
+        const folder: ?[]const u8 = if (file_state == .package)
+            loader.folders.package
+        else if (try self.storeStatus() == .usable)
+            loader.store_build_folder
+        else if (loader.os.openMemory != null)
+            null
+        else switch (try self.tempStoreStatus()) {
+            .usable, .not_made => temp_folder orelse loader.temp_build_folder,
+            .forbids_exec, .foreign => null,
         };
         return .{ .state = file_state, .path = if (folder) |path| try std.fs.path.join(gpa, &.{ path, entry.file_name }) else null };
     }

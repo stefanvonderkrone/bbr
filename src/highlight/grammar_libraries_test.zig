@@ -1728,6 +1728,32 @@ test "M33 loader status reports temp unpacked and temp damaged with the temp sto
     try expectFileStatus(h, .{ .store = .temp_damaged }, h.tempFile(.javascript));
 }
 
+test "M33 loader status gives a pinned file on a store that forbids executable files but the temp store path" {
+    const h = try Harness.create(.{ .memory = .none, .temp_noexec = false });
+    defer h.destroy();
+    try expectReady(h.libraries.wait(.javascript));
+    h.counting.noexec[0] = h.store;
+    try testing.expectEqual(StoreStatus.forbids_exec, try h.libraries.storeStatus());
+    try expectFileStatus(h, .{ .store = .unpacked }, h.tempFile(.javascript));
+}
+
+test "M33 loader status gives a temp unpacked file the path that the next load uses" {
+    const h = try Harness.create(.{ .memory = .none, .store_noexec = true, .temp_noexec = false });
+    defer h.destroy();
+    try expectReady(h.libraries.wait(.javascript));
+    h.counting.noexec[0] = null;
+    try expectFileStatus(h, .{ .store = .temp_unpacked }, h.storeFile(.javascript));
+    try writePath(h.tempFile(.javascript), h.damaged());
+    try expectFileStatus(h, .{ .store = .temp_damaged }, h.storeFile(.javascript));
+}
+
+test "M33 loader status gives no path to a temp unpacked file when a Memory load comes first" {
+    const h = try Harness.create(.{ .memory = .deny, .store_noexec = true, .temp_noexec = false });
+    defer h.destroy();
+    try expectReady(h.libraries.wait(.javascript));
+    try expectFileStatus(h, .{ .store = .temp_unpacked }, null);
+}
+
 test "M33 loader status shows the temp store path under the real temp root before and after a load" {
     const base = try makeTempBase(testing.allocator);
     defer testing.allocator.free(base);
