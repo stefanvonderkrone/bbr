@@ -678,6 +678,13 @@ const FileCheck = enum { missing, damaged, matches };
 
 /// Reads `file_name` and compares its size and SHA-256 with the pin.
 fn checkFile(io: std.Io, folder: Folder, entry: *const Entry) !FileCheck {
+    // The open of a FIFO waits for a writer, so only a regular file gets to the open.
+    const found = folder.dir.statFile(io, entry.file_name, .{ .follow_symlinks = folder.follow_symlinks }) catch |err| switch (err) {
+        error.FileNotFound => return .missing,
+        error.SymLinkLoop => return .damaged,
+        else => |e| return e,
+    };
+    if (found.kind != .file) return .damaged;
     const file = folder.dir.openFile(io, entry.file_name, .{ .follow_symlinks = folder.follow_symlinks }) catch |err| switch (err) {
         error.FileNotFound => return .missing,
         error.SymLinkLoop, error.IsDir => return .damaged,

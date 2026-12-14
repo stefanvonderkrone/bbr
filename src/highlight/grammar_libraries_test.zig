@@ -1754,6 +1754,21 @@ test "M33 loader status gives no path to a temp unpacked file when a Memory load
     try expectFileStatus(h, .{ .store = .temp_unpacked }, null);
 }
 
+extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+
+test "M33 loader a FIFO with the name of a GrammarLibrary is damaged without a wait for a writer, and a load replaces it" {
+    const h = try Harness.create(.{ .memory = .none });
+    defer h.destroy();
+    try expectReady(h.libraries.wait(.javascript));
+    const fifo = try testing.allocator.dupeZ(u8, h.storeFile(.javascript));
+    defer testing.allocator.free(fifo);
+    try std.Io.Dir.cwd().deleteFile(testing.io, fifo);
+    try testing.expectEqual(0, mkfifo(fifo, 0o600));
+    try expectFileStatus(h, .{ .store = .damaged }, h.storeFile(.javascript));
+    try h.runBuild(h.build_id, std.Io.Clock.real.now(testing.io));
+    try testing.expectEqual(.file, (try std.Io.Dir.cwd().statFile(testing.io, fifo, .{ .follow_symlinks = false })).kind);
+}
+
 test "M33 loader status shows the temp store path under the real temp root before and after a load" {
     const base = try makeTempBase(testing.allocator);
     defer testing.allocator.free(base);
