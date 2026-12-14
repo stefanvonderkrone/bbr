@@ -97,6 +97,15 @@ OCR round 2, 2026-12-14, on `dffd502d..490d31d3`:
 - Fixed. The README, ADR-0020, and the SPEC said "at most once per process" and "at most once a day per build". They now say once per process for each store, that two processes of one build can both clean up, what a file system without `flock` does, the lock without a wait, and the identity check.
 - Noted. In a Linux arm64 container, `flock` on an `O_PATH` handle of a test failed with `EBADF`. The parent fixed the test in `22c1a03f`. The loader opens build folders with `iterate`, so it was not affected. All 76 loader tests then passed in Linux arm64 as uid 1000 and as root.
 
+OCR round 3, 2026-12-14, on `dffd502d..1e6b092e`:
+
+- Fixed. A retry after a busy lock lost the fact that the first try made the build folder, so the cleanup of old build folders came up to 1 day late. `openBuild` now keeps `made` across the tries. The test "a load that made its build folder still cleans up after a busy lock" failed before with `TestUnexpectedResult` at `!exists(old)`. Guard `m33-build-lock-keeps-made`.
+- Fixed. The load slept 10 ms after its last busy try. It now gives up at once. README, ADR-0020, and the SPEC say "at most 20 tries in all".
+- Fixed. The doc comment of `BuildLock.unlocked` now covers every lock error.
+- Dismissed. A busy lock shows `store_io` in the status message, and `BuildFolderBusy` goes only to the diagnostic log. The message names the step and the folder, which is what the user can act on.
+- Dismissed. No test removes the 10 ms sleep. The seam releases the lock by the count of opens, so a test of the sleep would depend on time.
+- The loader tests passed in the Linux arm64 container as uid 1000 and as root: 78 passed, 2 skipped, 0 failed.
+
 ## Completion notes
 
 2026-12-14, branch `m33-builtin-grammar-libraries`, commits `b7a6c10e` to `86936fa4` and the commit of these notes.
