@@ -1,6 +1,6 @@
 # 10: Jump to the item of a pressed Scroll Mark
 
-Status: needs-triage
+Status: ready-for-human
 Blocked by: 07
 Spec: [M30 spec](../SPEC.md)
 
@@ -43,3 +43,17 @@ It expects the Draft header in the visible DiffPane rows.
 A press on the mark of a closed Outdated section shows that section row.
 `scroll_marks.outdatedSectionRow` gives the row, and `pressScrollBar` centers it.
 A general jump for this ticket can replace that function with a target row for every mark kind.
+
+### 2026-12-14 triage
+
+Status: `ready-for-human`. Placement: a follow-up milestone, not M30.
+
+Reason. The SPEC lists the jump under Out of Scope, and the M30 press works as specified.
+The table above shows a real gap on long Buffers, so the jump is worth a later ticket.
+The change touches the press design of every mark kind, so it needs its own SPEC change and tests.
+
+Product question. Does a press on a Scroll Mark scroll to the first row of the winning item in the pressed cell?
+
+Recommended answer. Yes, in a follow-up.
+`scroll_marks.project` returns the target row beside the mark kind, and `pressScrollBar` centers that row.
+This replaces `scroll_marks.outdatedSectionRow` with one target row for every mark kind.
