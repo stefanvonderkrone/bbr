@@ -72,46 +72,34 @@ pub fn build(b: *std.Build) void {
     const vaxis = b.dependency("vaxis", .{ .target = target, .optimize = optimize });
     const zf = b.dependency("zf", .{ .target = target, .optimize = optimize });
 
-    const exe_mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        // The vendored SQLite amalgamation is compiled into the executable (it
-        // needs libc). The pure `bbr` module stays C-free so its tests run with
-        // no C toolchain — the persistence seam is faked there (ADR-0003, 0006).
-        .link_libc = true,
-        // A release binary carries no DWARF debug info.
-        .strip = optimize != .Debug,
-        .imports = &.{
-            .{ .name = "bbr", .module = mod },
-            .{ .name = "vaxis", .module = vaxis.module("vaxis") },
-            .{ .name = "zf", .module = zf.module("zf") },
-        },
-    });
-    const build_options = b.addOptions();
-    build_options.addOption([]const u8, "version", version);
-    exe_mod.addOptions("build_options", build_options);
-    exe_mod.addAnonymousImport("bbr_verbs_md", .{ .root_source_file = b.path("skills/bbr/VERBS.md") });
-    exe_mod.addAnonymousImport("bbr_skill_md", .{ .root_source_file = b.path("skills/bbr/SKILL.md") });
-    addSqlite(b, exe_mod);
-    addTreeSitter(b, exe_mod, grammar_delivery);
-    addRe2(b, exe_mod, target, macos_sdk);
-
-    const exe = b.addExecutable(.{ .name = "bbr", .root_module = exe_mod });
-    b.installArtifact(exe);
-    // The release workflow runs the test step before the release build, so this also stops a release.
-    if (exe.root_module.resolved_target.?.query.isNativeCpu() and requested_cpu != .native) test_step.dependOn(&b.addFail(
-        "bbr targets the CPU of the build machine, so a release binary can fail on an older CPU of its target. Resolve the target with .cpu_model = .baseline in build.zig, or pass -Dcpu=native on purpose.",
-    ).step);
-
     // No step of `zig build test` depends on these tools, so the test step compiles no liblzma file.
     const pack_tools: PackTools = .{ .xz_pack = addXzPack(b), .pack = addPackTool(b) };
     const grammar_libraries: ?GrammarLibraries = if (supportsGrammarLibraries(target.result))
         addGrammarLibraries(b, pack_tools, target, optimize, install_grammar_libraries)
     else
         null;
+    const build_options = b.addOptions();
+    build_options.addOption([]const u8, "version", version);
+    const bbr: Bbr = .{
+        .core = mod,
+        .vaxis = vaxis.module("vaxis"),
+        .zf = zf.module("zf"),
+        .build_options = build_options,
+        .target = target,
+        .optimize = optimize,
+        .macos_sdk = macos_sdk,
+        .grammar_libraries = if (grammar_libraries) |libraries| libraries.module else null,
+    };
+    const exe = bbr.executable(b, grammar_delivery);
+    b.installArtifact(exe);
+    // Every test builds bbr `linked`, so `-Dgrammar-delivery` reaches no test and the test step runs no pack step.
+    const test_exe = if (grammar_delivery == .linked) exe else bbr.executable(b, .linked);
+    // The release workflow runs the test step before the release build, so this also stops a release.
+    if (exe.root_module.resolved_target.?.query.isNativeCpu() and requested_cpu != .native) test_step.dependOn(&b.addFail(
+        "bbr targets the CPU of the build machine, so a release binary can fail on an older CPU of its target. Resolve the target with .cpu_model = .baseline in build.zig, or pass -Dcpu=native on purpose.",
+    ).step);
+
     if (grammar_delivery == .embedded) {
-        exe_mod.addImport("grammar_libraries", grammar_libraries.?.module);
         if (grammar_libraries.?.installable) |libraries| b.getInstallStep().dependOn(&b.addInstallDirectory(.{
             .source_dir = libraries,
             .install_dir = .lib,
@@ -239,28 +227,7 @@ pub fn build(b: *std.Build) void {
         addTreeSitter(b, embedded_dump_mod, .embedded);
         addRe2(b, embedded_dump_mod, target, macos_sdk);
         const embedded_dump = b.addExecutable(.{ .name = "bbr-embedded-capture-dump", .root_module = embedded_dump_mod });
-        const embedded_exe = if (grammar_delivery == .embedded) exe else embedded: {
-            const embedded_mod = b.createModule(.{
-                .root_source_file = b.path("src/main.zig"),
-                .target = target,
-                .optimize = optimize,
-                .link_libc = true,
-                .strip = optimize != .Debug,
-                .imports = &.{
-                    .{ .name = "bbr", .module = mod },
-                    .{ .name = "vaxis", .module = vaxis.module("vaxis") },
-                    .{ .name = "zf", .module = zf.module("zf") },
-                    .{ .name = "grammar_libraries", .module = libraries.module },
-                },
-            });
-            embedded_mod.addOptions("build_options", build_options);
-            embedded_mod.addAnonymousImport("bbr_verbs_md", .{ .root_source_file = b.path("skills/bbr/VERBS.md") });
-            embedded_mod.addAnonymousImport("bbr_skill_md", .{ .root_source_file = b.path("skills/bbr/SKILL.md") });
-            addSqlite(b, embedded_mod);
-            addTreeSitter(b, embedded_mod, .embedded);
-            addRe2(b, embedded_mod, target, macos_sdk);
-            break :embedded b.addExecutable(.{ .name = "bbr", .root_module = embedded_mod });
-        };
+        const embedded_exe = if (grammar_delivery == .embedded) exe else bbr.executable(b, .embedded);
         grammar_libraries_step.dependOn(&embedded_dump.step);
         grammar_libraries_step.dependOn(&embedded_exe.step);
         const host = b.graph.host.result;
@@ -363,11 +330,11 @@ pub fn build(b: *std.Build) void {
     // `zig build test` runs the core module's tests and the exe module's tests.
     const mod_tests = b.addTest(.{ .root_module = mod });
     const run_mod_tests = b.addRunArtifact(mod_tests);
-    const exe_tests = b.addTest(.{ .root_module = exe.root_module });
+    const exe_tests = b.addTest(.{ .root_module = test_exe.root_module });
     const run_exe_tests = b.addRunArtifact(exe_tests);
     const review_recovery_tests = b.addTest(.{
         .name = "review-recovery-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"Review recovery"},
     });
     const run_review_recovery_tests = b.addRunArtifact(review_recovery_tests);
@@ -381,7 +348,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_version_tests = b.addRunArtifact(version_tests);
-    const version_command = b.addRunArtifact(exe);
+    const version_command = b.addRunArtifact(test_exe);
     version_command.addArg("--version");
     inline for (.{ "BITBUCKET_USERNAME", "BITBUCKET_TOKEN", "BITBUCKET_WORKSPACE", "HOME", "XDG_CONFIG_HOME" }) |name| {
         version_command.removeEnvironmentVariable(name);
@@ -406,7 +373,7 @@ pub fn build(b: *std.Build) void {
         "tools/check_tui_boundaries.py",    "tools/check_task_spawns.py",       "tools/check_read_limits.py",
         "tools/check_dependency_pins.py",   "tools/check_test_reach.py",        "tools/check_review_rules.py",
     }) |path| test_step.dependOn(&addToolCheck(b, path, install_facts, source_tree).step);
-    const diagnostic_tests = b.addTest(.{ .root_module = exe.root_module, .filters = &.{"diagnostics"} });
+    const diagnostic_tests = b.addTest(.{ .root_module = test_exe.root_module, .filters = &.{"diagnostics"} });
     const diagnostic_core_tests = b.addTest(.{ .root_module = mod, .filters = &.{"diagnostics"} });
     const diagnostic_step = b.step("test-diagnostics", "Run diagnostic logging checks");
     diagnostic_step.dependOn(&diagnostic_check.step);
@@ -422,11 +389,11 @@ pub fn build(b: *std.Build) void {
         diagnostic_step.dependOn(&run.step);
     }
     const cli_test_step = b.step("test-cli", "Run hermetic Python CLI checks (requires python3)");
-    addTestScripts(b, exe, install_facts, source_tree, test_step, cli_test_step);
+    addTestScripts(b, test_exe, install_facts, source_tree, test_step, cli_test_step);
 
     const re2_tests = b.addTest(.{
         .name = "re2-wrapper-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"RE2 wrapper"},
     });
     const run_re2_tests = b.addRunArtifact(re2_tests);
@@ -435,7 +402,7 @@ pub fn build(b: *std.Build) void {
 
     const selected_version_hardening_tests = b.addTest(.{
         .name = "selected-version-hardening-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"M20 hardening"},
     });
     const run_selected_version_hardening_tests = b.addRunArtifact(selected_version_hardening_tests);
@@ -444,7 +411,7 @@ pub fn build(b: *std.Build) void {
 
     const search_kernel_tests = b.addTest(.{
         .name = "search-kernel-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"M21 kernel"},
     });
     const run_search_kernel_tests = b.addRunArtifact(search_kernel_tests);
@@ -453,14 +420,14 @@ pub fn build(b: *std.Build) void {
 
     // The fingerprint and the fake live in the `bbr` module, Presentation and SQLite in the executable.
     const file_read_step = b.step("test-file-read", "Run M22 File read state tests");
-    for ([_]*std.Build.Module{ mod, exe.root_module }) |root_module| {
+    for ([_]*std.Build.Module{ mod, test_exe.root_module }) |root_module| {
         const file_read_tests = b.addTest(.{ .name = "file-read-tests", .root_module = root_module, .filters = &.{"M22 read"} });
         file_read_step.dependOn(&b.addRunArtifact(file_read_tests).step);
     }
 
     const authored_search_tests = b.addTest(.{
         .name = "authored-search-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"M21 authored"},
     });
     const authored_search_step = b.step("test-authored-search", "Run authored Review Search tests");
@@ -468,7 +435,7 @@ pub fn build(b: *std.Build) void {
 
     const reply_ancestry_tests = b.addTest(.{
         .name = "reply-ancestry-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"M23 ancestry"},
     });
     const reply_ancestry_step = b.step("test-reply-ancestry", "Run Reply ancestry presentation tests");
@@ -476,7 +443,7 @@ pub fn build(b: *std.Build) void {
 
     const yank_tests = b.addTest(.{
         .name = "yank-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"yank"},
     });
     const yank_step = b.step("test-yank", "Run Presentation yank tests");
@@ -484,7 +451,7 @@ pub fn build(b: *std.Build) void {
 
     const external_edit_tests = b.addTest(.{
         .name = "external-edit-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"External Edit"},
     });
     const external_edit_test_step = b.step("test-external-edit", "Run External Edit lifecycle tests");
@@ -492,7 +459,7 @@ pub fn build(b: *std.Build) void {
 
     const inline_tests = b.addTest(.{
         .name = "inline-markdown-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"M23 inline"},
     });
     const inline_step = b.step("test-inline-markdown", "Run inline Markdown presentation tests");
@@ -500,35 +467,35 @@ pub fn build(b: *std.Build) void {
 
     const literal_tests = b.addTest(.{
         .name = "literal-code-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"M23 literal"},
     });
     const literal_step = b.step("test-literal-code", "Run literal code presentation tests");
     literal_step.dependOn(&b.addRunArtifact(literal_tests).step);
 
-    const code_tests = b.addTest(.{ .name = "code-highlighting-tests", .root_module = exe.root_module, .filters = &.{"M23 highlighting"} });
+    const code_tests = b.addTest(.{ .name = "code-highlighting-tests", .root_module = test_exe.root_module, .filters = &.{"M23 highlighting"} });
     const code_step = b.step("test-code-highlighting", "Run fenced-code Highlighting tests");
     code_step.dependOn(&b.addRunArtifact(code_tests).step);
 
-    const rehighlight_tests = b.addTest(.{ .name = "rehighlight-tests", .root_module = exe.root_module, .filters = &.{"M33 rehighlight"} });
+    const rehighlight_tests = b.addTest(.{ .name = "rehighlight-tests", .root_module = test_exe.root_module, .filters = &.{"M33 rehighlight"} });
     const rehighlight_step = b.step("test-rehighlight", "Run M33 re-highlight tests");
     rehighlight_step.dependOn(&b.addRunArtifact(rehighlight_tests).step);
 
     const builtin_grammar_step = b.step("test-builtin-grammars", "Run M27 BuiltInGrammar and Injection tests");
-    for ([_]*std.Build.Module{ mod, exe.root_module }) |root_module| {
+    for ([_]*std.Build.Module{ mod, test_exe.root_module }) |root_module| {
         const builtin_grammar_tests = b.addTest(.{ .name = "builtin-grammar-tests", .root_module = root_module, .filters = &.{"M27"} });
         builtin_grammar_step.dependOn(&b.addRunArtifact(builtin_grammar_tests).step);
     }
 
     const terminal_text_step = b.step("test-terminal-text", "Run terminal text filter and rejection redaction tests");
-    for ([_]*std.Build.Module{ mod, exe.root_module }) |root_module| {
+    for ([_]*std.Build.Module{ mod, test_exe.root_module }) |root_module| {
         const terminal_text_tests = b.addTest(.{ .name = "terminal-text-tests", .root_module = root_module, .filters = &.{"terminal text:"} });
         terminal_text_step.dependOn(&b.addRunArtifact(terminal_text_tests).step);
     }
 
     const container_tests = b.addTest(.{
         .name = "container-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"M23 containers"},
     });
     const container_step = b.step("test-containers", "Run list and quote presentation tests");
@@ -536,7 +503,7 @@ pub fn build(b: *std.Build) void {
 
     const link_tests = b.addTest(.{
         .name = "link-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"M23 links"},
     });
     const link_step = b.step("test-links", "Run link and reference presentation tests");
@@ -544,7 +511,7 @@ pub fn build(b: *std.Build) void {
 
     const table_tests = b.addTest(.{
         .name = "table-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"M23 tables"},
     });
     const table_step = b.step("test-tables", "Run table presentation tests");
@@ -552,7 +519,7 @@ pub fn build(b: *std.Build) void {
 
     const emoji_tests = b.addTest(.{
         .name = "emoji-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"M23 emoji"},
     });
     const emoji_step = b.step("test-emoji", "Run emoji conversion and search tests");
@@ -560,7 +527,7 @@ pub fn build(b: *std.Build) void {
 
     const acceptance_tests = b.addTest(.{
         .name = "m23-acceptance-tests",
-        .root_module = exe.root_module,
+        .root_module = test_exe.root_module,
         .filters = &.{"M23 acceptance"},
     });
     const acceptance_step = b.step("test-m23-acceptance", "Run combined M23 acceptance tests");
@@ -613,7 +580,7 @@ pub fn build(b: *std.Build) void {
     lifecycle_mod.addImport("highlight_runtime", highlight_runtime);
     const lifecycle_test = b.addExecutable(.{ .name = "grammar-cli-integration", .root_module = lifecycle_mod });
     const run_user_grammar_load_test = b.addRunArtifact(lifecycle_test);
-    run_user_grammar_load_test.addArtifactArg(exe);
+    run_user_grammar_load_test.addArtifactArg(test_exe);
     run_user_grammar_load_test.addArtifactArg(grammar_fixture);
     run_user_grammar_load_test.addArtifactArg(lifecycle_test);
     run_user_grammar_load_test.addArg("load-smoke");
@@ -621,7 +588,7 @@ pub fn build(b: *std.Build) void {
     const user_grammar_load_test_step = b.step("test-user-grammar-load", "Run the native UserGrammar fixture load smoke test");
     user_grammar_load_test_step.dependOn(&run_user_grammar_load_test.step);
     const run_lifecycle_test = b.addRunArtifact(lifecycle_test);
-    run_lifecycle_test.addArtifactArg(exe);
+    run_lifecycle_test.addArtifactArg(test_exe);
     run_lifecycle_test.addArtifactArg(grammar_fixture);
     run_lifecycle_test.addArtifactArg(lifecycle_test);
     expectSuccess(run_lifecycle_test, source_tree);
@@ -641,6 +608,47 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_pack_tests.step);
     b.step("test-grammar-library-pack", "Run the tests of tools/pack_grammar_libraries.zig").dependOn(&run_pack_tests.step);
 }
+
+/// The parts that every bbr executable shares. Only the GrammarDelivery differs between the installed
+/// executable, the linked executable of the tests, and the embedded executable of `test-grammar-libraries`.
+const Bbr = struct {
+    core: *std.Build.Module,
+    vaxis: *std.Build.Module,
+    zf: *std.Build.Module,
+    build_options: *std.Build.Step.Options,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    macos_sdk: ?[]const u8,
+    /// Null for a target that `supportsGrammarLibraries` refuses.
+    grammar_libraries: ?*std.Build.Module,
+
+    fn executable(bbr: Bbr, b: *std.Build, delivery: GrammarDelivery) *std.Build.Step.Compile {
+        const root = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = bbr.target,
+            .optimize = bbr.optimize,
+            // The vendored SQLite amalgamation is compiled into the executable (it
+            // needs libc). The pure `bbr` module stays C-free so its tests run with
+            // no C toolchain — the persistence seam is faked there (ADR-0003, 0006).
+            .link_libc = true,
+            // A release binary carries no DWARF debug info.
+            .strip = bbr.optimize != .Debug,
+            .imports = &.{
+                .{ .name = "bbr", .module = bbr.core },
+                .{ .name = "vaxis", .module = bbr.vaxis },
+                .{ .name = "zf", .module = bbr.zf },
+            },
+        });
+        root.addOptions("build_options", bbr.build_options);
+        root.addAnonymousImport("bbr_verbs_md", .{ .root_source_file = b.path("skills/bbr/VERBS.md") });
+        root.addAnonymousImport("bbr_skill_md", .{ .root_source_file = b.path("skills/bbr/SKILL.md") });
+        addSqlite(b, root);
+        addTreeSitter(b, root, delivery);
+        addRe2(b, root, bbr.target, bbr.macos_sdk);
+        if (delivery == .embedded) root.addImport("grammar_libraries", bbr.grammar_libraries.?);
+        return b.addExecutable(.{ .name = "bbr", .root_module = root });
+    }
+};
 
 fn supportsGrammarLibraries(target: std.Target) bool {
     return target.os.tag == .macos or (target.os.tag == .linux and target.isGnuLibC());
