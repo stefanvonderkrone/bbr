@@ -66,6 +66,40 @@ pub const Failure = struct {
     temp_store: ?FailureReason = null,
     /// Set when `temp_store` is `temp_store_foreign`.
     foreign: ?Foreign = null,
+    /// The `dlerror` text or the errno name of each step, for the status message only.
+    detail: std.EnumArray(FailureStep, Detail) = .initFill(.{}),
+
+    pub fn eql(a: Failure, b: Failure) bool {
+        if (a.store != b.store or !std.meta.eql(a.memory, b.memory) or !std.meta.eql(a.temp_store, b.temp_store)) return false;
+        if (!std.meta.eql(a.foreign, b.foreign)) return false;
+        for (std.enums.values(FailureStep)) |step| {
+            if (!std.mem.eql(u8, a.detail.getPtrConst(step).text(), b.detail.getPtrConst(step).text())) return false;
+        }
+        return true;
+    }
+};
+
+pub const FailureStep = enum { store, memory, temp_store };
+
+/// A copy of the `dlerror` text or the errno name, cut to the buffer.
+pub const Detail = struct {
+    bytes: [200]u8 = undefined,
+    len: u8 = 0,
+
+    /// Cuts a longer text before the UTF-8 sequence that does not fit.
+    pub fn init(text_bytes: []const u8) Detail {
+        var len = @min(text_bytes.len, 200);
+        if (len < text_bytes.len) {
+            while (len > 0 and text_bytes[len] & 0xc0 == 0x80) len -= 1;
+        }
+        var detail: Detail = .{ .len = @intCast(len) };
+        @memcpy(detail.bytes[0..len], text_bytes[0..len]);
+        return detail;
+    }
+
+    pub fn text(self: *const Detail) []const u8 {
+        return self.bytes[0..self.len];
+    }
 };
 
 pub const Foreign = union(enum) {
@@ -304,8 +338,11 @@ pub const GrammarLibraries = struct {
                 try writer.print("store {s} {s}", .{ self.storeFolder() orelse "", phrase(reason) });
             },
         }
-        try writer.print(" ({s})", .{@tagName(failure.store)});
-        if (failure.memory) |reason| try writer.print(", memory load {s} ({s})", .{ phrase(reason), @tagName(reason) });
+        try writeReason(writer, failure, .store, failure.store);
+        if (failure.memory) |reason| {
+            try writer.print(", memory load {s}", .{phrase(reason)});
+            try writeReason(writer, failure, .memory, reason);
+        }
         if (failure.temp_store) |reason| {
             try writer.print(", temp store {s} ", .{self.tempStoreFolder()});
             switch (reason) {
@@ -317,8 +354,15 @@ pub const GrammarLibraries = struct {
                 } else try writer.writeAll("fails the owner check"),
                 else => try writer.writeAll(phrase(reason)),
             }
-            try writer.print(" ({s})", .{@tagName(reason)});
+            try writeReason(writer, failure, .temp_store, reason);
         }
+    }
+
+    /// ` (<reason>)`, or ` (<reason>: <detail>)` when the step kept a `dlerror` text or an errno name.
+    fn writeReason(writer: *std.Io.Writer, failure: Failure, step: FailureStep, reason: FailureReason) std.Io.Writer.Error!void {
+        const detail = failure.detail.getPtrConst(step).text();
+        if (detail.len == 0) return writer.print(" ({t})", .{reason});
+        try writer.print(" ({t}: {s})", .{ reason, detail });
     }
 
     /// Runs the owner check, never makes a folder.
@@ -518,23 +562,33 @@ fn load(loader: *Loader, diagnostic: diagnostics.Handle, grammar: BuiltInGrammar
 const Place = enum { package, store, memory, temp_store };
 const lookup_order = [_]Place{ .package, .store, .memory, .temp_store };
 
-const Step = union(enum) { loaded: *const c.TSLanguage, failed: FailureReason };
+const Step = union(enum) {
+    loaded: *const c.TSLanguage,
+    failed: struct { reason: FailureReason, detail: Detail = .{} },
+};
 
 fn attempt(loader: *Loader, diagnostic: diagnostics.Handle, grammar: BuiltInGrammar) std.Io.Cancelable!Attempt {
     const run: Run = .{ .loader = loader, .entry = loader.table.getPtrConst(grammar), .diagnostic = diagnostic };
     var failure: Failure = .{ .store = .no_store };
     for (lookup_order) |place| {
         const step = (try run.from(place, &failure.foreign)) orelse continue;
-        const reason = switch (step) {
+        const failed = switch (step) {
             .loaded => |language| return .{ .ready = language },
-            .failed => |reason| reason,
+            .failed => |failed| failed,
         };
+        const reason = failed.reason;
         switch (reason) {
             .unpack_mismatch, .missing_symbol, .null_language, .abi_mismatch => return .{ .failed = .{ .store = reason } },
             else => {},
         }
-        switch (place) {
-            .package, .store => failure.store = reason,
+        const at: FailureStep = switch (place) {
+            .package, .store => .store,
+            .memory => .memory,
+            .temp_store => .temp_store,
+        };
+        failure.detail.set(at, failed.detail);
+        switch (at) {
+            .store => failure.store = reason,
             .memory => failure.memory = reason,
             .temp_store => failure.temp_store = reason,
         }
@@ -604,7 +658,7 @@ const Run = struct {
     /// Records the cause in the diagnostic log and returns the reason.
     fn note(run: Run, reason: FailureReason, phase: diagnostics.Phase, cause: anyerror, comptime source: std.builtin.SourceLocation) Step {
         _ = run.diagnostic.failure(phase, .{ .zig = cause }, source);
-        return .{ .failed = reason };
+        return .{ .failed = .{ .reason = reason } };
     }
 
     /// `note` for an error that can be `error.Canceled`, which ends the task instead.
@@ -615,12 +669,15 @@ const Run = struct {
         };
     }
 
-    fn openFailure(run: Run, err: OpenError) Step {
-        return switch (err) {
+    /// The text of `diag` goes only into the Failure, because the log takes no free text.
+    fn openFailure(run: Run, err: OpenError, diag: *const Diagnostic) Step {
+        var step = switch (err) {
             error.OpenFailed => run.note(.open_failed, .open, err, @src()),
             error.MemoryDenied => run.note(.memory_denied, .open, err, @src()),
-            error.OutOfMemory => run.note(.out_of_memory, .open, err, @src()),
+            error.OutOfMemory => return run.note(.out_of_memory, .open, err, @src()),
         };
+        step.failed.detail = .init(diag.text.items);
+        return step;
     }
 
     fn fromPackage(run: Run) std.Io.Cancelable!?Step {
@@ -680,7 +737,7 @@ const Run = struct {
         const name = std.fmt.bufPrintSentinel(&name_buffer, "bbr-grammar-{s}", .{entry.name}, 0) catch |err| return run.note(.open_failed, .open, err, @src());
         var diag_buffer: [512]u8 = undefined;
         var diag: Diagnostic = .init(&diag_buffer);
-        const handle = openMemory(run.loader.os.ctx, name, decoded, &diag) catch |err| return run.openFailure(err);
+        const handle = openMemory(run.loader.os.ctx, name, decoded, &diag) catch |err| return run.openFailure(err, &diag);
         return run.finishLoad(handle);
     }
 
@@ -739,7 +796,7 @@ const Run = struct {
         const path = std.fmt.bufPrintSentinel(&path_buffer, "{s}/{s}", .{ folder.path, entry.file_name }, 0) catch |err| return .{ .step = run.note(.store_io, .open, err, @src()) };
         var diag_buffer: [512]u8 = undefined;
         var diag: Diagnostic = .init(&diag_buffer);
-        const handle = run.loader.os.openFile(run.loader.os.ctx, path, &diag) catch |err| return .{ .step = run.openFailure(err) };
+        const handle = run.loader.os.openFile(run.loader.os.ctx, path, &diag) catch |err| return .{ .step = run.openFailure(err, &diag) };
         return .{ .step = run.finishLoad(handle) };
     }
 

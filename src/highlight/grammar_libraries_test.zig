@@ -15,6 +15,8 @@ const native = libraries_mod.native;
 const Table = libraries_mod.Table;
 const LibraryState = libraries_mod.LibraryState;
 const Failure = libraries_mod.Failure;
+const FailureStep = libraries_mod.FailureStep;
+const Detail = libraries_mod.Detail;
 const Outcome = libraries_mod.Outcome;
 const Listener = libraries_mod.Listener;
 const FileState = libraries_mod.FileState;
@@ -206,7 +208,7 @@ const Counting = struct {
         switch (self.memory) {
             .none => unreachable,
             .deny => {
-                diag.set("ACCES");
+                diag.set("EACCES");
                 return error.MemoryDenied;
             },
             .out_of_memory => return error.OutOfMemory,
@@ -464,7 +466,13 @@ fn expectReady(actual: LibraryState) !void {
 
 fn expectFailed(expected: Failure, actual: LibraryState) !void {
     switch (actual) {
-        .failed => |failure| try testing.expectEqualDeep(expected, failure),
+        .failed => |failure| if (!expected.eql(failure)) {
+            std.debug.print("expected {any}, found {any}\n", .{ expected, failure });
+            for (std.enums.values(FailureStep)) |step| {
+                std.debug.print("{t}: expected \"{s}\", found \"{s}\"\n", .{ step, expected.detail.getPtrConst(step).text(), failure.detail.getPtrConst(step).text() });
+            }
+            return error.TestExpectedEqual;
+        },
         else => {
             std.debug.print("expected failed {any}, found {any}\n", .{ expected, actual });
             return error.TestExpectedEqual;
@@ -743,7 +751,7 @@ test "M33 loader the listener gets the readiness event of each attempt outside t
     try testing.expectEqual(2, events.count);
     try testing.expect(events.outcomes[0].? == .ready);
     try expectReady(events.states[0].?);
-    try testing.expectEqualDeep(Outcome{ .failed = .{ .store = .unpack_mismatch } }, events.outcomes[1].?);
+    try expectFailed(.{ .store = .unpack_mismatch }, .{ .failed = events.outcomes[1].?.failed });
     try expectFailed(.{ .store = .unpack_mismatch }, events.states[1].?);
 }
 
@@ -886,8 +894,55 @@ test "M33 loader without a Memory load and a cache home the attempt fails with n
 test "M33 loader a denied Memory load goes on to the temp store" {
     const h = try Harness.create(.{ .memory = .deny, .store_noexec = true });
     defer h.destroy();
-    try expectFailed(.{ .store = .store_noexec, .memory = .memory_denied, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try expectFailed(withDetail(.{ .store = .store_noexec, .memory = .memory_denied, .temp_store = .store_noexec }, .memory, "EACCES"), h.libraries.wait(.javascript));
     try testing.expectEqual(1, h.counting.memories.items.len);
+}
+
+fn withDetail(failure: Failure, step: FailureStep, text: []const u8) Failure {
+    var result = failure;
+    result.detail.set(step, .init(text));
+    return result;
+}
+
+test "M33 loader a store file that fails its open keeps the dlopen text for the status message" {
+    const h = try Harness.create(.{ .memory = .none, .fail_file_opens = true });
+    defer h.destroy();
+    try writePath(h.storeFile(.javascript), h.fixture.library);
+    const failure = h.libraries.wait(.javascript).failed;
+    try expectFailed(withDetail(.{ .store = .open_failed, .temp_store = .store_noexec }, .store, "injected openFile failure"), .{ .failed = failure });
+    var message: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer message.deinit();
+    try h.libraries.writeFailureMessage(&message.writer, .javascript, failure);
+    const expected = try std.fmt.allocPrint(testing.allocator, "javascript highlighting unavailable: store {s} failed to load the GrammarLibrary (open_failed: injected openFile failure), temp store {s} forbids executable files (store_noexec)", .{ h.store, h.userFolder() });
+    defer testing.allocator.free(expected);
+    try testing.expectEqualStrings(expected, message.written());
+}
+
+test "M33 loader a Detail keeps a short text and cuts a long one before a UTF-8 sequence" {
+    try testing.expectEqualStrings("EACCES", Detail.init("EACCES").text());
+    try testing.expectEqualStrings("", Detail.init("").text());
+    const exact = "x" ** 200;
+    try testing.expectEqualStrings(exact, Detail.init(exact).text());
+    const split = "x" ** 199 ++ "\u{e9}" ++ "tail";
+    try testing.expectEqualStrings("x" ** 199, Detail.init(split).text());
+    const four = "x" ** 197 ++ "\u{1F600}" ++ "tail";
+    try testing.expectEqualStrings("x" ** 197, Detail.init(four).text());
+    const fits = "x" ** 198 ++ "\u{e9}";
+    try testing.expectEqualStrings(fits, Detail.init(fits ++ "tail").text());
+}
+
+test "M33 loader Failure.eql compares each detail text and ignores the bytes past it" {
+    const base: Failure = .{ .store = .open_failed, .memory = .memory_denied };
+    var a = withDetail(base, .memory, "EACCES");
+    var b = withDetail(base, .memory, "EACCES");
+    @memset(a.detail.getPtr(.memory).bytes[6..], 'a');
+    @memset(b.detail.getPtr(.memory).bytes[6..], 'b');
+    try testing.expect(a.eql(b));
+    try testing.expect(!a.eql(withDetail(base, .memory, "EPERM")));
+    try testing.expect(!a.eql(withDetail(base, .store, "EACCES")));
+    try testing.expect(!base.eql(withDetail(base, .temp_store, "x")));
+    try testing.expect(!base.eql(.{ .store = .open_failed, .memory = .out_of_memory }));
+    try testing.expect(!base.eql(.{ .store = .open_failed, .memory = .memory_denied, .foreign = .open }));
 }
 
 test "M33 loader an unpack_mismatch ends the attempt before the Memory load and the temp store" {
@@ -919,7 +974,7 @@ test "M33 loader a memfd_create that returns EACCES runs once and gives memory_d
     const h = try Harness.create(.{ .memory = .memfd_eacces, .store_noexec = true });
     defer h.destroy();
     EaccesMemfd.calls.store(0, .monotonic);
-    try expectFailed(.{ .store = .store_noexec, .memory = .memory_denied, .temp_store = .store_noexec }, h.libraries.wait(.javascript));
+    try expectFailed(withDetail(.{ .store = .store_noexec, .memory = .memory_denied, .temp_store = .store_noexec }, .memory, "EACCES"), h.libraries.wait(.javascript));
     try testing.expectEqual(1, EaccesMemfd.calls.load(.monotonic));
 }
 
@@ -1065,7 +1120,7 @@ test "M33 loader when every step fails one status message names the store, the M
     var message: std.Io.Writer.Allocating = .init(testing.allocator);
     defer message.deinit();
     try h.libraries.writeFailureMessage(&message.writer, .javascript, failure);
-    const expected = try std.fmt.allocPrint(testing.allocator, "javascript highlighting unavailable: store {s} forbids executable files (store_noexec), memory load denied (memory_denied), temp store {s} forbids executable files (store_noexec)", .{ h.store, h.userFolder() });
+    const expected = try std.fmt.allocPrint(testing.allocator, "javascript highlighting unavailable: store {s} forbids executable files (store_noexec), memory load denied (memory_denied: EACCES), temp store {s} forbids executable files (store_noexec)", .{ h.store, h.userFolder() });
     defer testing.allocator.free(expected);
     try testing.expectEqualStrings(expected, message.written());
 }

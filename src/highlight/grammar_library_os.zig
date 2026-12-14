@@ -23,6 +23,14 @@ pub const Diagnostic = struct {
             error.OutOfMemory => unreachable,
         };
     }
+
+    /// The C name of the errno, such as `EACCES`.
+    pub fn setErrno(self: *Diagnostic, errno: linux.E) void {
+        var buffer: [32]u8 = undefined;
+        self.set(std.fmt.bufPrint(&buffer, "E{t}", .{errno}) catch |err| switch (err) {
+            error.NoSpaceLeft => unreachable,
+        });
+    }
 };
 
 pub const LoaderOs = struct {
@@ -163,12 +171,12 @@ pub fn createMemfd(memfd_create: MemfdCreate, name: [:0]const u8, diag: *Diagnos
                 continue;
             },
             .NOMEM => {
-                diag.set(@tagName(errno));
+                diag.setErrno(errno);
                 return error.OutOfMemory;
             },
             else => {},
         }
-        diag.set(@tagName(errno));
+        diag.setErrno(errno);
         return error.MemoryDenied;
     }
 }
@@ -187,11 +195,11 @@ pub fn openMemoryWith(memfd_create: MemfdCreate, name: [:0]const u8, bytes: []co
             .SUCCESS => written += rc,
             .INTR => {},
             .NOMEM, .NOSPC => {
-                diag.set(@tagName(errno));
+                diag.setErrno(errno);
                 return error.OutOfMemory;
             },
             else => {
-                diag.set(@tagName(errno));
+                diag.setErrno(errno);
                 return error.OpenFailed;
             },
         }
@@ -281,11 +289,11 @@ test "M33 loader memfd_create gets MFD_EXEC and retries once with MFD_CLOEXEC on
 test "M33 loader memfd_create denials never retry and keep the errno name" {
     var buffer: [64]u8 = undefined;
     var diag: Diagnostic = .init(&buffer);
-    for ([_]linux.E{ .ACCES, .PERM, .NOSYS, .MFILE, .NFILE }) |e| {
+    inline for ([_]linux.E{ .ACCES, .PERM, .NOSYS, .MFILE, .NFILE }) |e| {
         ScriptedMemfd.script(errnoResult(e), 7);
         try testing.expectError(error.MemoryDenied, createMemfd(ScriptedMemfd.create, "bbr-grammar-sql", &diag));
         try testing.expectEqual(1, ScriptedMemfd.calls);
-        try testing.expectEqualStrings(@tagName(e), diag.text.items);
+        try testing.expectEqualStrings("E" ++ @tagName(e), diag.text.items);
     }
     ScriptedMemfd.script(errnoResult(.NOMEM), 7);
     try testing.expectError(error.OutOfMemory, createMemfd(ScriptedMemfd.create, "bbr-grammar-sql", &diag));
