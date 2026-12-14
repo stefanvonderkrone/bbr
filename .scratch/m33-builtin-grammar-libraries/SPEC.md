@@ -1,6 +1,6 @@
 # M33 BuiltInGrammar libraries on demand
 
-Status: open
+Status: resolved
 Milestone: M33
 
 The [M33 brief](brief.md) records the first design and the grilling answers of 2026-12-13.
@@ -290,11 +290,18 @@ Cost:
 ### GrammarLibrary store
 
 ```text
-$XDG_CACHE_HOME/bbr/grammar-libraries/                   mode 0700
-  <target_name>/                                         mode 0700
-    bbr-grammar-<name>-<sha16>.<ext>                     mode 0600, the file_name
-    .partial-bbr-grammar-<name>-<sha16>.<ext>-<16 hex>   mode 0600, an unpack in progress
+$XDG_CACHE_HOME/bbr/grammar-libraries/                     mode 0700
+  <target_name>/                                           mode 0700
+    <build_id>/                                            mode 0700, one build folder per pin set
+      bbr-grammar-<name>-<sha16>.<ext>                     mode 0600, the file_name
+      .partial-bbr-grammar-<name>-<sha16>.<ext>-<16 hex>   mode 0600, an unpack in progress
 ```
+
+- `build_id` is the first 16 hex digits of a SHA-256 over the Embedded GrammarLibrary table: for each entry in `BuiltInGrammar` order, the name, a 0 byte, and the 32 bytes of the pin.
+  `buildId(table: *const Table) BuildId` computes it, with `BuildId = [16]u8`. The executable calls it at comptime, and the tests call it on the fixture table.
+  `Folders.build_id` carries it into `GrammarLibraries.init`, next to the table.
+- Two builds share a build folder exactly when they embed the same bytes. So a new bbr version whose parsers did not change reuses the unpacked files, and no build loads a file of another pin set from its own folder.
+  A Debug and a ReleaseSafe build of the same source do not share a build folder, because each GrammarLibrary uses the optimize mode of the executable.
 
 - `src/xdg.zig` gets `cacheHome`: `$XDG_CACHE_HOME`, else `$HOME/.cache`, else null.
   `tools/check_xdg_reads.py` adds `XDG_CACHE_HOME` to its list.
@@ -302,8 +309,8 @@ $XDG_CACHE_HOME/bbr/grammar-libraries/                   mode 0700
   So it lives under the cache home, not the data home that the brief named. The operator confirmed this.
 - bbr makes `<cache home>/bbr` with mode 0700 when it is missing. Other features share this folder, so bbr does not check its mode for group and others.
 - The real path of `<cache home>/bbr` and each folder above it must follow the rule of the temp root in "Temp store". Else the store is not usable and gives `store_io`.
-  `dlopen` gets a path built from that real path and `grammar-libraries/<target_name>/<file_name>`.
-- `grammar-libraries` and `<target_name>` belong to this feature. They get the rule of the temp store folders in steps 2 and 3 of "Temp store".
+  `dlopen` gets a path built from that real path and `grammar-libraries/<target_name>/<build_id>/<file_name>`.
+- `grammar-libraries`, `<target_name>`, and `<build_id>` belong to this feature. They get the rule of the temp store folders in steps 2 and 3 of "Temp store".
   bbr calls `mkdirat` with mode 0700 and accepts `EEXIST`. Then it opens the folder with `openat` and `O_DIRECTORY | O_NOFOLLOW`.
   The owner must be `LoaderOs.euid`, and the mode must give no access to group and others.
 - A folder that fails this rule gives `store_io`, and the diagnostic log records `StoreForeign`.
@@ -316,16 +323,21 @@ $XDG_CACHE_HOME/bbr/grammar-libraries/                   mode 0700
 - An unpack streams the decoder output into a new `.partial-` file and renames it to `file_name`.
   The rename replaces a damaged file in one step.
   The unpack never deletes the file of the current pin before the rename.
-- After the pin check and before the open, a load sets the modification time of the store file to now only when the file is older than 1 day.
-  So a file in use is always less than 1 day old at its open, and the age rule of another process, which deletes only files older than 30 days, cannot delete it between the check and the `dlopen`.
-  The operator chose this rule on 2026-12-14. On macOS, a `dlopen` of a file with a new modification time took 38.5 ms, and of an older file 0.3 ms, so a touch on every load cost about 40 ms on each warm start.
-  A file with a modification time in the future keeps it. `LoaderOs.now` gives the clock of this rule and of the age rule, so tests set the time.
-- After a rename, the unpack deletes the files in the same folder that no bbr used for a long time:
-  - each other `bbr-grammar-<name>-*.<ext>` file with a modification time older than 30 days, and
-  - each `.partial-` file older than 1 hour, from a crash during an unpack.
-  So a Debug and a ReleaseSafe build, or two bbr versions, can share a store and never delete each other's files.
-  A file that a process opened in the last 30 days stays, so no process loses a file between its check and its `dlopen`.
-- The age rule runs only for the Grammar that a process unpacks. So the file of an old build stays when no later build unpacks its Grammar more than 30 days after its last use. The store holds only the Grammars that some build loaded. OCR round 3 of ticket 06 found this gap, and it is an operator question.
+- Before the pin check of a file in its build folder, the loader sets the modification time of the build folder to `LoaderOs.now` when the folder is older than 1 day.
+  A file keeps its own modification time, because the cleanup reads only the time of build folders.
+  The operator chose the touch at most once a day on 2026-12-14. On macOS, a `dlopen` of a file with a new modification time took 38.5 ms, and of an older file 0.3 ms. The folder touch does not change the time of a file.
+  A folder with a modification time in the future keeps it. `LoaderOs.now` gives the clock of this rule and of the cleanup, so tests set the time.
+- The cleanup runs in the loader task right after the loader made its build folder or set the time of its build folder.
+  So it runs at most once a day per build, and a warm start in the same day lists no folder.
+  A cleanup at startup would list `<target_name>/` on every start. A cleanup only after an unpack would never run in a build that has unpacked all its Grammars.
+- The cleanup deletes each other build folder in the same `<target_name>/` whose modification time is older than 31 days.
+  The limit is 30 days plus the 1-day touch interval. A build folder that its build used in the last 30 days is at most 31 days old, so two builds that each run at least once in 30 days never delete each other's folder.
+- The cleanup considers only entries whose name is 16 lowercase hex digits.
+  It opens each with the same owner check as the store folders: `openat` with `O_DIRECTORY | O_NOFOLLOW`, the owner must be `LoaderOs.euid`, and the mode must give no access to group and others. A symlink, a folder of another owner, or a folder open to group or others stays.
+  Inside the folder, it deletes only regular files with `unlinkat` on the open folder, then removes the folder. It never follows a symlink.
+- A folder that vanishes, or that fails to delete, is harmless. The cleanup records the closed cause in the diagnostic log, with no path, and goes on.
+- After a rename, the unpack deletes each `.partial-` file older than 1 hour in its own build folder, from a crash during an unpack.
+- M33 is not released, so no store holds files of the old layout directly in `<target_name>/`. bbr does not delete them.
 - The package folder has the same file names. bbr only reads it.
 
 ### Temp store
@@ -336,8 +348,9 @@ bbr uses it only when the store and, on Linux, the Memory load cannot give a loa
 ```text
 <temp root>/bbr-grammar-libraries-<euid>/   mode 0700, owned by the user that runs bbr
   <target_name>/                            mode 0700, owned by the user that runs bbr
-    bbr-grammar-<name>-<sha16>.<ext>        mode 0600, the file_name
-    .partial-...                            mode 0600, an unpack in progress
+    <build_id>/                             mode 0700, owned by the user that runs bbr
+      bbr-grammar-<name>-<sha16>.<ext>      mode 0600, the file_name
+      .partial-...                          mode 0600, an unpack in progress
 ```
 
 - The temp root is `$TMPDIR` when it is set, absolute, and a folder. Else it is `/tmp`.
@@ -347,7 +360,7 @@ bbr uses it only when the store and, on Linux, the Memory load cannot give a loa
 - The folder name holds the effective user ID, such as `bbr-grammar-libraries-501`.
   The operator named `bbr-grammar-libraries`. Without the user ID, the first user of a shared `/tmp` would own the folder, and every other user of the machine would get `temp_store_foreign`.
   A `sudo` run would also leave a folder of root in the user's `$TMPDIR`. The user ID gives each user and root their own folder.
-- The temp store has the same rules as the store: the same file names, the pin check before each `dlopen`, `.partial-` files and an atomic rename, the modification time before an open of a file older than 1 day, and the age rule.
+- The temp store has the same rules as the store: the same file names, the pin check before each `dlopen`, `.partial-` files and an atomic rename, build folders, the folder touch, and the cleanup of other build folders.
   It is the same code with another root and the owner check below.
 - Only the first process that needs a Grammar pays the unpack. Later processes find the file, as they do in the store.
 
@@ -368,12 +381,13 @@ The steps of the temp store, in this order:
    Its owner must be the effective user ID, else `temp_store_foreign` with the kind `owner` and the owner's user ID.
    Its mode must give no access to group and others (`mode & 0o077 == 0`), else `temp_store_foreign` with the kind `open`.
 4. bbr asks `LoaderOs.forbidsExec` on the checked `<target_name>` folder. A noexec temp root gives `store_noexec`.
+   Then bbr makes and checks `<build_id>` in `<target_name>` as in steps 2 and 3.
 5. bbr reads, writes, and renames files with `openat` and `renameat` on the open folder, and opens each file with `O_NOFOLLOW`.
-6. bbr gives `dlopen` the path `<real root>/bbr-grammar-libraries-<euid>/<target_name>/<file_name>`.
+6. bbr gives `dlopen` the path `<real root>/bbr-grammar-libraries-<euid>/<target_name>/<build_id>/<file_name>`.
    `<real root>` is the path of the open root: `fcntl(F_GETPATH)` on macOS and `readlink("/proc/self/fd/<fd>")` on Linux.
    No other user can change that path between the check and the `dlopen`.
    The root belongs to the user or to root, and other users cannot write it, or its sticky bit stops them from renaming entries that they do not own.
-   Both folders below it belong to the user and have mode 0700.
+   The three folders below it belong to the user and have mode 0700.
 
 - bbr does not read, write, change the mode of, rename, or delete a folder that fails the check.
 - So a user who makes another user's folder `/tmp/bbr-grammar-libraries-<euid>` first can stop that user's temp store on Linux.
@@ -644,7 +658,7 @@ Transitions:
 - A request never blocks and never reads the disk.
 - The loader task never runs on the input or paint path.
   `GrammarLibraries` owns an `std.Io.Group` and starts each loader task in it.
-  `deinit` cancels the group and awaits it. A canceled unpack leaves a `.partial-` file, which the age rule above deletes later.
+  `deinit` cancels the group and awaits it. A canceled unpack leaves a `.partial-` file, which the `.partial-` rule above deletes later.
 - The TUI installs the readiness callback after Presentation starts and removes it before Presentation's `deinit`.
   The callback never blocks, as the section "Readiness event" says, so a late event after the removal is dropped.
 - A CLI caller, such as the capture dump, uses `wait`.
@@ -806,9 +820,9 @@ M33 adds one verb:
   `package`, `unpacked`, and `temp unpacked` mean that the package folder, the store, or the temp store holds a file that matches the pin. The state names the first of them in the lookup order.
   `damaged` and `temp damaged` mean that the store or the temp store holds `file_name` with other bytes. The next load that uses that store replaces it.
   `package damaged` means that the package folder holds `file_name` with other bytes. bbr skips it, and the line also shows the store state.
-- Before the Grammar lines, `status` prints one line with the store folder and one of `usable`, `no cache home`, `forbids executable files`, `belongs to another user or is open to other users`, or `cannot be opened`.
+- Before the Grammar lines, `status` prints one line with the build folder in the store and one of `usable`, `no cache home`, `forbids executable files`, `belongs to another user or is open to other users`, or `cannot be opened`.
   On Linux, each value except `usable` adds `, tries memory`, because `status` never creates a memfd and cannot know that a Memory load works.
-- A second line shows the temp store folder and one of `usable`, `not made`, `forbids executable files`, `belongs to uid <n>`, `symlink`, `open to other users`, or `temp root open to other users`.
+- A second line shows the build folder in the temp store and one of `usable`, `not made`, `forbids executable files`, `belongs to uid <n>`, `symlink`, `open to other users`, or `temp root open to other users`.
   `status` runs the owner check, but it never makes a folder.
 - `status` reads and checks files. It never unpacks and never calls `dlopen`.
 - `status` earns its place, because it is the only view outside the TUI of where a Grammar's file comes from and whether it matches its pin.
@@ -816,7 +830,7 @@ M33 adds one verb:
   The reason of a failed `dlopen` is in the TUI status message and the diagnostic log, not in `status`.
 - M33 has no `fetch`, no import, and no `prune`.
   `fetch` and the import served the download. Each build now carries its own bytes.
-  `prune` is not needed when each unpack deletes the old files of its Grammar. The files of a Grammar that no later build unpacks stay. Deleting the store removes them.
+  `prune` is not needed, because the cleanup deletes the build folder of an old build 31 days after its last use. Deleting the store removes all build folders at once.
   One build fills at most 50,954,624 bytes of store on `macos-aarch64`, the raw sum of its 29 GrammarLibraries.
 
 ## Tests
@@ -834,7 +848,7 @@ M33 adds one verb:
 - The pack tool decodes every Embedded GrammarLibrary in memory and compares the size and the SHA-256 with the pin, in every build.
 - The step `test-grammar-libraries` compresses `tests/fixtures/xz_pack_input.bin` with the pinned encoder and compares the SHA-256 of the stream with a value pinned in `build.zig`. CI runs it on all four runners.
 - Loader tests run in `zig build test` with a temporary store and package folder, the fixture table, and the counting `LoaderOs` of the section "Delivery".
-  They cover a damaged store file, a damaged package file, a missing cache home, the age rule, request kinds, and concurrent requests.
+  They cover a damaged store file, a damaged package file, a missing cache home, build folders, the folder touch, the cleanup of other build folders, request kinds, and concurrent requests.
   The counting `LoaderOs` proves that no open ran on a file or on bytes that failed their check.
 - Loader tests for the fallback order use the counting `LoaderOs` and a temporary folder as the temp root.
   The counting `forbidsExec` answers per folder, so a test can make the store or the temp root unusable.
@@ -860,7 +874,7 @@ M33 adds one verb:
   - The temp store folder is a symlink to a folder of the user. The `Failure` holds `temp_store_foreign` with `.symlink`, and the target folder gets no file.
   - The temp root has mode 0777 and no sticky bit. The `Failure` holds `temp_store_foreign` with `.root_open`.
   - The temp root has mode 0555. The `Failure` holds `store_io`.
-  - The age rule deletes an old file of another digest in the temp store, as in the store.
+  - The cleanup deletes an old build folder in the temp store, as in the store.
   - Every step fails. One status message names the store folder, the Memory load, and the temp store folder with its reason.
 - OS tests run in `zig build test` with `LoaderOs.native`:
   - On Linux, `openMemory` loads the bytes of the `bbr-user-grammar-fixture` library, and `tree_sitter_javascript` returns a `TSLanguage` that is not null.

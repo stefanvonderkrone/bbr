@@ -1,6 +1,6 @@
 # 07: Age whole build folders instead of single files
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 06
 Spec: [M33 SPEC](../SPEC.md)
 
@@ -73,3 +73,66 @@ The operator decided on 2026-12-14 to replace the rule for single files with fol
   - The temp store follows the same rules.
 - `zig build test` passes. Check the exit code.
 - Each guard reports `caught`.
+
+## Completion notes
+
+2026-12-14, branch `m33-builtin-grammar-libraries`, commits `b7a6c10e` to `86936fa4` and the commit of these notes.
+
+### Data shapes
+
+- `BuildId = [16]u8` holds 16 lowercase hex digits. `buildId(table: *const Table) BuildId` hashes the name, a 0 byte, and the pin of each entry in `BuiltInGrammar` order. The executable computes `grammar_library_delivery.build_id` at comptime, and the tests call the same function on the fixture table.
+- `Folders.build_id` carries the id into `GrammarLibraries.init`, next to the table.
+- `Store` is the open build folder: the open `<target_name>` folder for the cleanup, the open build folder, its absolute path for `dlopen`, and `made`, which is true when this open made the build folder.
+  `Opened.open` holds a `Store`. `openStore` and `openTempStore` both end in one `openBuild`, so the store and the temp store share the code below `<target_name>`.
+- `openPrivate` returns `Private`, the result of the check of one private folder, with `made`. The build folder, the cleanup candidates, and the other store folders all use it.
+- `FileCheck` is a plain enum again, because no file time is read.
+
+### Change
+
+- The store and the temp store put each file in `<target_name>/<build_id>/`. The build folder gets `mkdirat` with mode 0700 and the owner and mode check. A failure gives `store_io`, or `temp_store_foreign` in the temp store.
+- Before the pin check, `touchBuild` sets the time of the build folder to `LoaderOs.now` when the folder is older than 1 day. The touch of single files is gone.
+- After `touchBuild` set the time, or after the open made the build folder, `deleteOldBuilds` lists `<target_name>/`. It opens each other entry with a build id name through `openPrivate` and deletes it when it is older than 31 days. It deletes only regular files inside, then calls `deleteDir`. A symlink, a folder of another owner, and a folder open to others stay. Each other failure goes to the diagnostic log as a closed cause.
+- After an unpack, `deleteOldPartials` deletes each `.partial-` file older than 1 hour in the own build folder. `maxAge`, `isFileOf`, and the 30-day rule for other digests are gone.
+- `bbr grammar status` shows the build folder in the store line and in the temp store line, and the file paths below it. The temp store line says `not made` until the build folder exists.
+- `tools/check_grammar_library_delivery.py` takes the store and temp store folders from the status lines and requires a single build folder with a 16-hex-digit name below `<target_name>/`.
+- README, ADR-0020, and the SPEC sections "GrammarLibrary store", "Temp store", "Commands", and "Tests" describe the build folder and the new rule.
+
+### Tests and fail-before proof
+
+- "the build id is equal for equal tables and changes when one pin changes" failed to compile before the code: `root source file struct 'grammar_libraries' has no member named 'buildId'`. With the pin left out of the hash, it failed with `TestUnexpectedResult` at the check for another pin.
+- Before the build folders, 20 loader tests failed. Examples:
+  - "an empty store gets the file with mode 0600 in its build folder, all folders with mode 0700": `error.FileNotFound` at the mode of the build folder.
+  - "a build folder open to other users gives store_io ...": `expected failed .{ .store = .store_io, ... }, found .{ .ready = ... }`.
+  - "the cleanup deletes another build folder older than 31 days and keeps a younger one": `TestUnexpectedResult` at `expect(!exists(old))`.
+  - "a build folder older than 1 day gets the clock's time before the open of its file" and "a build folder used within the last day keeps its modification time": `expectEqualStrings` of the opened path.
+  - "a file in use is never deleted: build B cleans up at day 30 and at day 31 minus 1 minute" and "two builds that run in turns for 90 days": `TestUnexpectedResult` at the file of the first build.
+  - "a build folder that the cleanup cannot delete leaves the load ready and logs only the cause": `expected 1, found 2`.
+  - "the temp store gets a build folder and deletes another build folder older than 31 days" and "an unpack deletes a partial file older than 1 hour in its own build folder": `TestUnexpectedResult`.
+  - The status tests failed with the old path in `expectEqualStrings`.
+- "the cleanup keeps a symlink with a build id name and a build folder open to other users" passed before, because the old code deleted no folder. The guard `m33-cleanup-owner` shows that it fails without the check.
+- A folder of another owner needs `chown`. "the cleanup keeps a build folder of another owner" runs only as root and skips otherwise. The owner branch is the same `openPrivate` line that the guard `m33-temp-store-owner` covers with a fake `LoaderOs.euid`.
+- A folder that vanishes between the listing and the open needs a race. The closest test uses an entry with a build id name that is a file, and a folder whose `deleteDir` fails with `DirNotEmpty`. These failures go through the same branches as a vanished folder (`FileNotFound`). The load stays `ready`, and the log holds `error=NotDir` and `error=DirNotEmpty` and no path.
+- `tools/check_grammar_library_delivery_test.py` got the case `test_store_without_build_folder_fails`. Against the old checker it failed with `AssertionError: 0 == 0`. Against the old checker, nine other cases failed with `store status has the wrong folder`, because the fake now prints build folders.
+
+### Guard entries
+
+| Entry | Mutation | Result |
+| --- | --- | --- |
+| `m33-touch-old-file` | Never touch the build folder | caught |
+| `m33-touch-once-a-day` | Touch the build folder on every open | caught |
+| `m33-cleanup-age` | Delete another build folder of any age | caught |
+| `m33-cleanup-owner` | Open each candidate without the owner and mode check | caught |
+| `m33-pin-before-open-file` | New snippet for the changed switch | caught |
+| `m33-temp-store-owner`, `m33-store-owner` | New snippets for `Private` | caught |
+
+All 34 `m33-*` entries report `caught`, each run alone with `--jobs 1`.
+The first snippet of `m33-cleanup-age` removed the age check and left two unused names, so it did not compile. The entry now compares with the smallest `i96` instead.
+
+### Verification
+
+- `zig build test` through the slot script exited 0 at `86936fa4`.
+- `zig build test-grammar-libraries` (Debug) exited 0 at `261d0932`.
+- `zig fmt --check src build.zig tests` and `python3 tools/check_agent_docs.py` pass.
+- A ReleaseSafe `bbr grammar status` with an empty `XDG_CACHE_HOME` printed the store line `.../cache/bbr/grammar-libraries/macos-aarch64/6d4d6863fb502456	usable` and the cpp line `cpp	not unpacked	embedded=234584	unpacked=5768488	.../macos-aarch64/6d4d6863fb502456/bbr-grammar-cpp-23c2748b50446a12.dylib	MIT`.
+- With a fake build folder 40 days old, a fake one 10 days old, and the own build folder of the Debug embedded capture dump 2 days old, one run of the dump deleted the 40-day folder. It kept the 10-day folder and set its own folder to the current time.
+- The warm start measurement in the TUI is left to the parent session.
