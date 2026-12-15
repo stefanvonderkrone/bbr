@@ -179,7 +179,8 @@ class GuardMutationBuildsTest(unittest.TestCase):
         out, problems = builds.report([(None, "grammars"), (fake_entry("hung-entry"), "grammars"), (fake_entry("quick-entry"), "grammars")],
                                       budget=1700)
         self.assertIn("TIMEOUT   hung-entry (1200.0s)", out)
-        self.assertIn("the run budget of 1700 s ran out", out)
+        self.assertIn("did not end, because the run budget of 1700 s ran out", out)
+        self.assertIn("the build did not start", out)
         self.assertIn("TIMEOUT   quick-entry (0.0s)", out)
         self.assertEqual(problems, ["hung-entry", "quick-entry"])
 
