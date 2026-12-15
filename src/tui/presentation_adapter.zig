@@ -554,9 +554,20 @@ pub fn saveSummaryCache(io: std.Io, path: []const u8, command: *presentation.Sav
 }
 
 fn writeSummaryCache(io: std.Io, path: []const u8, bytes: []const u8) !void {
-    var dir = try std.Io.Dir.cwd().createDirPathOpen(io, std.fs.path.dirname(path) orelse ".", .{});
+    const cwd = std.Io.Dir.cwd();
+    // Rename over the resolved target, so a symlinked Summary Cache file keeps its link.
+    var target_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const target = target: {
+        var link_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        _ = cwd.readLink(io, path, &link_buffer) catch |err| switch (err) {
+            error.NotLink, error.FileNotFound => break :target path,
+            else => return err,
+        };
+        break :target target_buffer[0..try cwd.realPathFile(io, path, &target_buffer)];
+    };
+    var dir = try cwd.createDirPathOpen(io, std.fs.path.dirname(target) orelse ".", .{});
     defer dir.close(io);
-    const name = std.fs.path.basename(path);
+    const name = std.fs.path.basename(target);
     var atomic = try dir.createFileAtomic(io, name, .{ .replace = true, .permissions = summary_cache_permissions });
     defer atomic.deinit(io);
     try atomic.file.writeStreamingAll(io, bytes);
@@ -920,6 +931,26 @@ const test_cache_snapshot: summary_cache.Snapshot = .{
     .workspace = "check24",
     .repositories = &.{.{ .summary = .{ .slug = "api", .name = "API", .updated_on = 3 }, .pull_requests = &test_cache_prs }},
 };
+
+test "M24 cache the save worker writes through a symlinked Summary Cache file and keeps the link" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "state/bbr");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "kept.json", .data = "old" });
+    try tmp.dir.symLink(testing.io, "../../kept.json", "state/bbr/browser-cache.json", .{});
+    const path = try testCachePath(&tmp, "state/bbr/browser-cache.json");
+    defer testing.allocator.free(path);
+
+    var saved = saveSummaryCache(testing.io, path, try testSaveCommand(test_account, test_cache_snapshot));
+    defer saved.deinit();
+    try testing.expect(saved.summary_cache_saved.saved);
+    var link_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const link_len = try tmp.dir.readLink(testing.io, "state/bbr/browser-cache.json", &link_buffer);
+    try testing.expectEqualStrings("../../kept.json", link_buffer[0..link_len]);
+    const bytes = try tmp.dir.readFileAlloc(testing.io, "kept.json", testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(bytes);
+    try testing.expect(std.mem.indexOf(u8, bytes, "\"check24\"") != null);
+}
 
 test "M24 cache the save worker creates the directory and writes mode 0600, and the load worker reads it back" {
     var tmp = testing.tmpDir(.{});

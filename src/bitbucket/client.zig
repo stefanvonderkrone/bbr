@@ -2745,9 +2745,7 @@ pub const NewComment = struct {
     }
 };
 
-/// Percent-encode `raw` into `buf`, escaping everything outside the RFC 3986
-/// unreserved set. Keeps the `q` filter (with its `=`, quotes, spaces) safe as
-/// a single query-parameter value.
+/// The URL `base_url ++ root`, one percent-encoded path segment per name, and `suffix` formatted with `args`.
 fn pathUrl(diagnostic: diagnostics.Handle, allocator: Allocator, comptime root: []const u8, segments: []const []const u8, comptime suffix: []const u8, args: anytype) ![]u8 {
     var url: std.ArrayList(u8) = .empty;
     defer url.deinit(allocator);
@@ -2767,6 +2765,9 @@ fn appendPath(diagnostic: diagnostics.Handle, allocator: Allocator, url: *std.Ar
     }
 }
 
+/// Percent-encode `raw` into `buf`, escaping everything outside the RFC 3986
+/// unreserved set. Keeps the `q` filter (with its `=`, quotes, spaces) safe as
+/// a single query-parameter value.
 fn percentEncodeInto(allocator: Allocator, buf: *std.ArrayList(u8), raw: []const u8) !void {
     for (raw) |c| {
         if (isUnreserved(c)) {
