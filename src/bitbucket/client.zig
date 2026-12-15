@@ -493,6 +493,8 @@ pub const Client = struct {
     fn missingShapeField(self: Client, allocator: Allocator, first_url: []const u8, comptime fields: []const []const u8, participants: ?*usize) !?[]const u8 {
         var url = try allocator.dupe(u8, first_url);
         defer allocator.free(url);
+        var followed: FollowedPages = .{};
+        defer followed.deinit(allocator);
         while (true) {
             const body = try self.requestJson(allocator, .GET, url, null);
             defer allocator.free(body);
@@ -514,6 +516,7 @@ pub const Client = struct {
             }
             const next = jsonPath(parsed.value, "next") orelse break;
             if (next != .string) break;
+            try followed.follow(self.diagnostic, allocator, url, next.string);
             const next_url = try allocator.dupe(u8, next.string);
             allocator.free(url);
             url = next_url;
@@ -7123,6 +7126,18 @@ test "M24 acquisition the Browser shape check names the first missing required f
         try testing.expectEqual(case.list, missing.list);
         try testing.expectEqualStrings(case.field, missing.field);
     }
+}
+
+test "M24 acquisition the Browser shape check rejects a next link that repeats a page" {
+    const page2 = "https://api.bitbucket.org/2.0/repositories/check24?page=2";
+    const value = "{\"slug\":\"sample\",\"name\":\"Sample\",\"updated_on\":null}";
+    const responses = [_]@import("../http/fake_client.zig").Canned{
+        .{ .body = "{\"values\":[" ++ value ++ "],\"next\":\"" ++ page2 ++ "\"}" },
+        .{ .body = "{\"values\":[" ++ value ++ "],\"next\":\"" ++ page2 ++ "\"}" },
+    };
+    var fake: FakeHttpClient = .{ .responses = &responses, .status = 500 };
+    try testing.expectError(error.MalformedResponse, Client.init(fake.httpClient(), testCredential()).checkBrowserShape(testing.allocator, null));
+    try testing.expectEqual(@as(usize, 2), fake.call_count);
 }
 
 test "M24 acquisition the Browser shape check uses the named Repository" {
