@@ -40,9 +40,10 @@ These tools check data or build output, not source lines. They stay out of scope
 ## What to build
 
 1. For each candidate, write down the rule it protects and how it finds a break.
-2. Give each candidate one verdict:
+2. Give each candidate one verdict. Try the verdicts in this order, and take the first one that can carry the rule:
    - **Type:** a type, an API boundary, or a private field makes the break impossible to compile. Then delete the check.
    - **Test:** a behavior test or a guard mutation in `tools/check_guard_mutations.py` proves the rule. Then delete the check.
+   - **AST check:** only when a type and a test cannot carry the rule. Rewrite the check on the syntax facts of `tools/zig_facts.zig`, which parses with `std.zig.Ast`. Drop `re` and `source_lines.py` from it. Say why a type and a test cannot carry the rule. An AST check sees syntax only. It does not know types, follow imports, or run comptime, so an alias can still pass it.
    - **Delete:** the rule no longer matters, or the compiler already enforces it.
    - **Keep:** the tool does not match source lines after all. Say why.
 3. Split the work into one ticket per tool or per group of tools, so that each change gets its own review.
@@ -52,4 +53,5 @@ These tools check data or build output, not source lines. They stay out of scope
 
 - The audit table lists every candidate with its rule and its verdict.
 - Each replacement test fails when the rule breaks, and the ticket shows that failure.
+- No remaining check matches Zig source with `re` or `source_lines.py`.
 - `zig build test`, `zig fmt --check src build.zig tests`, and `python3 tools/check_agent_docs.py` pass.
