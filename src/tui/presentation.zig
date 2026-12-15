@@ -556,6 +556,44 @@ test "pending disclosure toggle two quick toggles over Review Search disclosures
     try testing.expect(disclosureExpanded(state.published.?, second));
 }
 
+test "pending disclosure toggle over a pending Buffer Search reveal does not keep the reveal after the search clears" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 2 }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDisclosureSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 100, .rows = 40 },
+    });
+    defer state.deinit();
+    const thread: buffer_mod.DisclosureKey = .{ .resolved_thread = 1 };
+
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try state.dispatch(.{ .key = .{ .codepoint = 'e', .text = "eight" } });
+    try completeBufferSearchScan(&state);
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try settleDisclosureBuilds(&state);
+    try testing.expect(disclosureExpanded(state.published.?, thread));
+    try state.dispatch(.{ .action = .to_top });
+    try settleDisclosureBuilds(&state);
+    try testing.expect(!disclosureExpanded(state.published.?, thread));
+
+    try state.dispatch(.{ .action = .next_search_occurrence });
+    const reveal = try takeDisclosureBuild(&state);
+    const fold = for (state.published.?.buffer.rows, 0..) |row, index| {
+        if (row == .disclosure and row.disclosure.kind == .fold) break index;
+    } else return error.MissingFold;
+    const fold_key = buffer_mod.disclosureKey(state.published.?.buffer.rows[fold]).?;
+    try jumpToBufferRow(state.published.?, fold);
+    try state.dispatch(.{ .action = .toggle_disclosure });
+    reveal.build();
+    try state.dispatch(.{ .buffer_disclosure_built = reveal });
+    try settleDisclosureBuilds(&state);
+    try state.dispatch(.{ .action = .clear_buffer_search });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(disclosureExpanded(state.published.?, fold_key));
+    try testing.expect(!disclosureExpanded(state.published.?, thread));
+}
+
 test "pending disclosure toggle a failed toggle build does not come back with the next toggle" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
@@ -5085,8 +5123,9 @@ const Published = struct {
     pending_review_location: ?ReviewLocation = null,
     buffer_search: BufferSearchState,
     search_generation: u64 = 0,
-    /// The latest accepted disclosure build until it lands. A toggle starts
-    /// from its target, so a toggle before the landing keeps the earlier one.
+    /// The latest toggle build until it lands. A toggle starts from its
+    /// target, so a toggle before the landing keeps the earlier one. Search
+    /// builds own a Buffer Search baseline, so a toggle never starts from them.
     pending_disclosure: ?PendingDisclosure = null,
     view_generation: u64 = 0,
     pending_view: ?struct { request_id: u64, preferences: Preferences, isolated_file: ?usize, geometry: frame_mod.Geometry, navigation_policy: DisclosureBuild.NavigationPolicy, navigation_file: ?usize } = null,
@@ -11954,7 +11993,7 @@ pub const Presentation = struct {
         job.kind = kind;
         job.result_error = result_error;
         if (kind == .restore) published.buffer_search.noteRestore(job);
-        published.notePendingDisclosure(job);
+        if (kind == .general) published.notePendingDisclosure(job);
         self.commands.appendAssumeCapacity(.{ .build_buffer_disclosure = job });
         return job;
     }
