@@ -762,13 +762,19 @@ fn themeSaveOutcome(err: anyerror) presentation.ThemePersisted.Outcome {
     };
 }
 
-/// `Re-anchor local Draft #7 → src/f.zig new 12-14 · Enter accept · Esc cancel`
+/// `Re-anchor local Draft #7 → src/f.zig new 12-14 · Enter accept · Esc cancel`.
+/// The re-anchor keys work only in the DiffPane, so the Comment Overview
+/// shows `Re-anchor local Draft #7 paused · g d resume`.
 fn reanchorStatus(
     frame: std.mem.Allocator,
     projection: presentation.Projection,
     visible_key: ?presentation.OwnedReviewIdentity,
     reanchor: presentation.ReanchorProjection,
 ) []const u8 {
+    if (projection.review) |review| if (review.frame.main_pane == .comment_overview)
+        return std.fmt.allocPrint(frame, "Re-anchor local Draft #{d} paused · g d resume", .{reanchor.temp_id}) catch |err| switch (err) {
+            error.OutOfMemory => "Re-anchor local Draft paused · g d resume",
+        };
     const fallback = "Re-anchor local Draft · Enter accept · Esc cancel";
     const detail = if (reanchor.candidate) |candidate| std.fmt.allocPrint(frame, "{s} {s} {d}-{d}", .{
         candidate.path,
@@ -2191,6 +2197,23 @@ test "a re-anchor banner shows no action error of another PullRequest" {
     try std.testing.expectEqualStrings(own, presentationStatus(frame.allocator(), projection, key).?);
     projection.action_error_key = null;
     try std.testing.expectEqualStrings(own, presentationStatus(frame.allocator(), projection, visible).?);
+}
+
+test "M29 overview an armed re-anchor banner names only the keys of the shown Main Pane" {
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{});
+    defer state.deinit();
+    var frame = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer frame.deinit();
+    var projection = state.projection();
+    projection.reanchor = .{ .temp_id = 3, .candidate = .{ .path = "src/f.zig", .side = .new, .top = 12, .bottom = 14 }, .refusal = null };
+    var review = try render.overviewTestReview(.{ .cols = 90, .rows = 20 }, render.overview_test_frame);
+    projection.review = review;
+    try std.testing.expectEqualStrings("Re-anchor local Draft #3 paused · g d resume", presentationStatus(frame.allocator(), projection, null).?);
+    review.frame.main_pane = .diff_pane;
+    projection.review = review;
+    try std.testing.expectEqualStrings("Re-anchor local Draft #3 → src/f.zig new 12-14 · Enter accept · Esc cancel", presentationStatus(frame.allocator(), projection, null).?);
 }
 
 const TestStatus = struct {
