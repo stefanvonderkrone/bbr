@@ -177,7 +177,7 @@ const test_prs = [_]PullRequestSummary{
 const test_snapshot: Snapshot = .{
     .workspace = "check24",
     .repositories = &.{
-        .{ .summary = .{ .slug = "pr-webapp", .name = "PR Webapp", .updated_on = 1761730000 }, .pull_requests = &test_prs },
+        .{ .summary = .{ .slug = "sample", .name = "Sample", .updated_on = 1761730000 }, .pull_requests = &test_prs },
         .{ .summary = .{ .slug = "api", .name = "API", .updated_on = null }, .pull_requests = null },
         .{ .summary = .{ .slug = "empty", .name = "Empty", .updated_on = 1 }, .pull_requests = &.{} },
     },

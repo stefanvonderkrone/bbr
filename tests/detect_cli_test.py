@@ -43,8 +43,8 @@ with tempfile.TemporaryDirectory(prefix="bbr-detect-test-") as root:
     assert b"reason:" not in output, output
 
     # A named Repository outside Git stays expanded.
-    output = detect(env, work, ["pr-webapp"])
-    assert output.endswith(b"resolved: browser pr-webapp expanded\n"), output
+    output = detect(env, work, ["sample"])
+    assert output.endswith(b"resolved: browser sample expanded\n"), output
     assert b"reason:" not in output, output
 
     # `bbr detect` never reads or writes the Summary Cache.

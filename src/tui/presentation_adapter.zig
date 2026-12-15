@@ -1019,7 +1019,7 @@ test "M24 startup the detection worker opens one AdjacentPullRequest and turns a
     const credential: bbr.bitbucket.Credential = .{ .username = "u", .token = "t", .workspace = "check24" };
     const command: presentation.DetectAdjacentPullRequests = .{ .command_id = 6, .detection = .{
         .workspace = try browser.Name.init("check24"),
-        .repository = try browser.Name.init("pr-webapp"),
+        .repository = try browser.Name.init("sample"),
         .branch = try browser.Name.init("feature/x"),
         .named = true,
     } };
@@ -1028,12 +1028,12 @@ test "M24 startup the detection worker opens one AdjacentPullRequest and turns a
     };
     const opened = detectAdjacentPullRequests(testing.allocator, bbr.bitbucket.Client.init(one.httpClient(), credential), command);
     try testing.expectEqual(@as(presentation.CommandId, 6), opened.adjacent_detected.command_id);
-    try testing.expect(presentation.OwnedReviewIdentity.eql(try .init("check24", "pr-webapp", 99), opened.adjacent_detected.outcome.open));
+    try testing.expect(presentation.OwnedReviewIdentity.eql(try .init("check24", "sample", 99), opened.adjacent_detected.outcome.open));
 
     var failing: bbr.http.FakeHttpClient = .{ .status = 404, .body = "{}" };
     const failed = detectAdjacentPullRequests(testing.allocator, bbr.bitbucket.Client.init(failing.httpClient(), credential), command);
     const start = failed.adjacent_detected.outcome.browse;
     try testing.expectEqualStrings("check24", start.workspace.slice());
-    try testing.expectEqualStrings("pr-webapp", start.repository.?.slice());
+    try testing.expectEqualStrings("sample", start.repository.?.slice());
     try testing.expect(start.pull_request_id == null);
 }

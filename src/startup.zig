@@ -283,7 +283,7 @@ test "M24 startup every Inspection and Outcome" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const remote: @import("git/remote.zig").Remote = .{ .workspace = "check24", .repo_slug = "pr-webapp" };
+    const remote: @import("git/remote.zig").Remote = .{ .workspace = "check24", .repo_slug = "sample" };
 
     // Inspection: a named Repository with a branch, then with each Git error.
     var git: FakeGitClient = .{ .branch = "feature/x" };
@@ -294,28 +294,28 @@ test "M24 startup every Inspection and Outcome" {
     }
     // No argument: the Remote Repository, a detached HEAD, and no Remote.
     git = .{ .branch = "feature/x", .remote_result = remote };
-    try expectDetect("pr-webapp", false, inspect(a, git.gitClient(), "check24", .{}, .{}));
+    try expectDetect("sample", false, inspect(a, git.gitClient(), "check24", .{}, .{}));
     git = .{ .branch = GitError.DetachedHead, .remote_result = remote };
-    try expectBrowse(.{ .repository = "pr-webapp" }, (inspect(a, git.gitClient(), "check24", .{}, .{})).browse);
+    try expectBrowse(.{ .repository = "sample" }, (inspect(a, git.gitClient(), "check24", .{}, .{})).browse);
     for ([_]anyerror{ GitError.NotAGitRepo, GitError.NoRemote }) |err| {
         git = .{ .branch = "feature/x", .remote_result = err };
         try expectBrowse(.{}, (inspect(a, git.gitClient(), "check24", .{}, .{})).browse);
     }
 
     // Outcome: one, several, and no AdjacentPullRequest.
-    const detection: Detection = .{ .repository = "pr-webapp", .branch = "feature/x", .named = false };
+    const detection: Detection = .{ .repository = "sample", .branch = "feature/x", .named = false };
     var http: FakeHttpClient = .{ .body = one_match };
     var outcome = detect(a, Client.init(http.httpClient(), testCred()), detection);
-    try testing.expectEqualStrings("pr-webapp", outcome.open.repository);
+    try testing.expectEqualStrings("sample", outcome.open.repository);
     try testing.expectEqual(@as(u64, 99), outcome.open.id);
 
     http = .{ .body = two_matches };
     outcome = detect(a, Client.init(http.httpClient(), testCred()), detection);
-    try expectBrowse(.{ .repository = "pr-webapp", .pull_request_id = 104 }, outcome.browse);
+    try expectBrowse(.{ .repository = "sample", .pull_request_id = 104 }, outcome.browse);
 
     http = .{ .body = no_values };
     outcome = detect(a, Client.init(http.httpClient(), testCred()), detection);
-    try expectBrowse(.{ .repository = "pr-webapp" }, outcome.browse);
+    try expectBrowse(.{ .repository = "sample" }, outcome.browse);
 
     // A failed list request: plain without an argument, expanded with one.
     http = .{ .status = 404, .body = "{}" };
@@ -325,7 +325,7 @@ test "M24 startup every Inspection and Outcome" {
     var named = detection;
     named.named = true;
     outcome = detect(a, Client.init(http.httpClient(), testCred()), named);
-    try expectBrowse(.{ .repository = "pr-webapp" }, outcome.failed.browse);
+    try expectBrowse(.{ .repository = "sample" }, outcome.failed.browse);
 }
 
 test "M24 startup a Remote in another Workspace gives a plain Browser, and ASCII case does not matter" {
@@ -333,13 +333,13 @@ test "M24 startup a Remote in another Workspace gives a plain Browser, and ASCII
     defer arena.deinit();
     const a = arena.allocator();
 
-    var git: FakeGitClient = .{ .branch = "feature/x", .remote_result = .{ .workspace = "elsewhere", .repo_slug = "pr-webapp" } };
+    var git: FakeGitClient = .{ .branch = "feature/x", .remote_result = .{ .workspace = "elsewhere", .repo_slug = "sample" } };
     try expectBrowse(.{}, (inspect(a, git.gitClient(), "check24", .{}, .{})).browse);
     git.branch = GitError.DetachedHead;
     try expectBrowse(.{}, (inspect(a, git.gitClient(), "check24", .{}, .{})).browse);
 
-    git = .{ .branch = "feature/x", .remote_result = .{ .workspace = "Check24", .repo_slug = "pr-webapp" } };
-    try expectDetect("pr-webapp", false, inspect(a, git.gitClient(), "CHECK24", .{}, .{}));
+    git = .{ .branch = "feature/x", .remote_result = .{ .workspace = "Check24", .repo_slug = "sample" } };
+    try expectDetect("sample", false, inspect(a, git.gitClient(), "CHECK24", .{}, .{}));
 }
 
 test "M24 startup the URL and the <repo> <id> paths open directly without Git" {
@@ -348,8 +348,8 @@ test "M24 startup the URL and the <repo> <id> paths open directly without Git" {
     const a = arena.allocator();
     var git: FakeGitClient = .{ .branch = GitError.NotAGitRepo };
 
-    const pasted = try start(a, git.gitClient(), "check24", .{ .url = "https://bitbucket.org/check24/pr-webapp/pull-requests/1726" }, .{});
-    try testing.expectEqualStrings("pr-webapp", pasted.open.repository);
+    const pasted = try start(a, git.gitClient(), "check24", .{ .url = "https://bitbucket.org/check24/sample/pull-requests/1726" }, .{});
+    try testing.expectEqualStrings("sample", pasted.open.repository);
     try testing.expectEqual(@as(u64, 1726), pasted.open.id);
 
     const explicit = try start(a, git.gitClient(), "check24", .{ .repo_slug = "myrepo", .id = 7 }, .{});
@@ -364,16 +364,16 @@ test "M24 startup the URL and the <repo> <id> paths open directly without Git" {
 test "M24 startup describe prints each bbr detect line" {
     var buffer: [512]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
-    try describe(.{ .open = .{ .repository = "pr-webapp", .id = 99 } }, &writer);
-    try describe(.{ .browse = .{ .repository = "pr-webapp", .pull_request_id = 104 } }, &writer);
-    try describe(.{ .browse = .{ .repository = "pr-webapp" } }, &writer);
+    try describe(.{ .open = .{ .repository = "sample", .id = 99 } }, &writer);
+    try describe(.{ .browse = .{ .repository = "sample", .pull_request_id = 104 } }, &writer);
+    try describe(.{ .browse = .{ .repository = "sample" } }, &writer);
     try describe(.{ .browse = .{} }, &writer);
     try describe(.{ .failed = .{ .reason = error.NotFound, .browse = .{ .repository = "named" } } }, &writer);
     try describe(.{ .failed = .{ .reason = error.Unauthorized, .browse = .{} } }, &writer);
     try testing.expectEqualStrings(
-        \\resolved: open pr-webapp #99
-        \\resolved: browser pr-webapp expanded, focus #104
-        \\resolved: browser pr-webapp expanded
+        \\resolved: open sample #99
+        \\resolved: browser sample expanded, focus #104
+        \\resolved: browser sample expanded
         \\resolved: browser
         \\reason: NotFound
         \\resolved: browser named expanded

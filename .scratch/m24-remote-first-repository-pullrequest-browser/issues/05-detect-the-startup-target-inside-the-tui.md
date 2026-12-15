@@ -116,7 +116,7 @@ This commit implements the ticket.
 - `src/tui/presentation_adapter.zig`: "M24 startup the detection worker opens one AdjacentPullRequest and turns a failure into a plain Browser".
 - `src/tui/keymap.zig`: "M24 startup only quit resolves in the Detecting Frame".
 - `src/tui/render.zig`: "M24 startup the Detecting Frame names the branch in the loading dialog".
-- `tests/detect_cli_test.py`: `bbr detect` outside Git prints `resolved: browser` and exits `0`. `bbr detect pr-webapp` prints `resolved: browser pr-webapp expanded`. A dead proxy proves that no request goes out, and no state directory appears.
+- `tests/detect_cli_test.py`: `bbr detect` outside Git prints `resolved: browser` and exits `0`. `bbr detect sample` prints `resolved: browser sample expanded`. A dead proxy proves that no request goes out, and no state directory appears.
 - This commit deletes the seven old startup tests. They tested `resolve`, the pre-filtered Picker, the all-open Picker, and `empty`, which no longer exist.
 
 ### Review

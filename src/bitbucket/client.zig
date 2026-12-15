@@ -6910,10 +6910,10 @@ test "review followups commits prefer linked display name and retain raw-only au
 }
 
 const m24_repositories_url = "https://api.bitbucket.org/2.0/repositories/check24?pagelen=100&sort=-updated_on&fields=values.slug,values.name,values.updated_on,next";
-const m24_pull_requests_url = "https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/pullrequests?pagelen=50&state=OPEN" ++ pull_request_fields;
+const m24_pull_requests_url = "https://api.bitbucket.org/2.0/repositories/check24/sample/pullrequests?pagelen=50&state=OPEN" ++ pull_request_fields;
 const m24_repository_pages = [_]@import("../http/fake_client.zig").Canned{
     .{ .body =
-    \\{"values":[{"slug":"pr-webapp","name":"PR Webapp","updated_on":"2026-10-29T09:26:40+00:00"},{"slug":"api","name":"API","updated_on":"2024-02-29T23:59:59Z"}],"next":"https://api.bitbucket.org/2.0/repositories/check24?page=2"}
+    \\{"values":[{"slug":"sample","name":"Sample","updated_on":"2026-10-29T09:26:40+00:00"},{"slug":"api","name":"API","updated_on":"2024-02-29T23:59:59Z"}],"next":"https://api.bitbucket.org/2.0/repositories/check24?page=2"}
     },
     .{ .body =
     \\{"values":[{"slug":"docs","name":"Docs","updated_on":"1969-12-31T23:00:00-01:30"}],"next":"https://api.bitbucket.org/2.0/repositories/check24?page=3"}
@@ -6926,7 +6926,7 @@ const m24_pull_request_page =
     \\{"id":7,"title":"Fix the cart","state":"OPEN","draft":false,"updated_on":"2026-10-29T09:26:40+00:00","author":{"display_name":"Ada"},"source":{"branch":{"name":"feature/cart"}},"destination":{"branch":{"name":"main"}},"participants":[{"approved":true,"state":"approved"},{"approved":false,"state":"changes_requested"},{"approved":false,"state":null},{"approved":true,"state":"approved"},{"approved":false,"state":"changes_requested"},{"approved":false,"state":"changes_requested"}]}
 ;
 const m24_pull_request_pages = [_]@import("../http/fake_client.zig").Canned{
-    .{ .body = "{\"values\":[" ++ m24_pull_request_page ++ "],\"next\":\"https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/pullrequests?page=2\"}" },
+    .{ .body = "{\"values\":[" ++ m24_pull_request_page ++ "],\"next\":\"https://api.bitbucket.org/2.0/repositories/check24/sample/pullrequests?page=2\"}" },
     .{ .body =
     \\{"values":[{"id":3,"title":"Docs","state":"OPEN","draft":true,"updated_on":null,"author":{"display_name":"Grace"},"source":{"branch":{"name":"docs"}},"destination":{"branch":{"name":"main"}},"participants":[]}]}
     },
@@ -6940,7 +6940,7 @@ test "M24 acquisition Repository Summaries follow every page in order with the B
     try testing.expectEqualStrings(m24_repositories_url, fake.urlAt(0).?);
     try testing.expectEqualStrings("https://api.bitbucket.org/2.0/repositories/check24?page=3", fake.urlAt(2).?);
     const expected = [_]types.RepositorySummary{
-        .{ .slug = "pr-webapp", .name = "PR Webapp", .updated_on = 1793266000 },
+        .{ .slug = "sample", .name = "Sample", .updated_on = 1793266000 },
         .{ .slug = "api", .name = "API", .updated_on = 1709251199 },
         .{ .slug = "docs", .name = "Docs", .updated_on = 1800 },
         .{ .slug = "infra", .name = "Infra", .updated_on = 1793266000 },
@@ -6956,7 +6956,7 @@ test "M24 acquisition Repository Summaries follow every page in order with the B
 
 test "M24 acquisition open PullRequest Summaries count approvals and changes-requested participants" {
     var fake: FakeHttpClient = .{ .responses = &m24_pull_request_pages };
-    const items = try Client.init(fake.httpClient(), testCredential()).listPullRequests(testing.allocator, "pr-webapp", .{});
+    const items = try Client.init(fake.httpClient(), testCredential()).listPullRequests(testing.allocator, "sample", .{});
     defer deinitSummaries(testing.allocator, items);
     try testing.expectEqual(@as(usize, 2), fake.call_count);
     try testing.expectEqualStrings(m24_pull_requests_url, fake.urlAt(0).?);
@@ -7018,7 +7018,7 @@ fn m24ListCount(allocator: Allocator, bb: Client, list: M24List) !usize {
             return items.len;
         },
         .pull_requests => {
-            const items = try bb.listPullRequests(allocator, "pr-webapp", .{});
+            const items = try bb.listPullRequests(allocator, "sample", .{});
             defer deinitSummaries(allocator, items);
             return items.len;
         },
@@ -7067,14 +7067,14 @@ test "M24 acquisition allocation failures release every page" {
 
 test "M24 acquisition the Browser shape check passes a complete response and counts participants" {
     const repository: @import("../http/fake_client.zig").Canned = .{ .body =
-        \\{"values":[{"slug":"pr-webapp","name":"PR Webapp","updated_on":"2026-10-29T09:26:40+00:00"},{"slug":"api","name":"API","updated_on":null}]}
+        \\{"values":[{"slug":"sample","name":"Sample","updated_on":"2026-10-29T09:26:40+00:00"},{"slug":"api","name":"API","updated_on":null}]}
     };
     const responses = [_]@import("../http/fake_client.zig").Canned{ repository, repository } ++ m24_pull_request_pages ++ m24_pull_request_pages;
     var fake: FakeHttpClient = .{ .responses = &responses };
     const shape = try Client.init(fake.httpClient(), testCredential()).checkBrowserShape(testing.allocator, null);
     defer shape.deinit(testing.allocator);
     try testing.expectEqual(@as(?BrowserShape.MissingField, null), shape.missing);
-    try testing.expectEqualStrings("pr-webapp", shape.repository);
+    try testing.expectEqualStrings("sample", shape.repository);
     try testing.expectEqual(@as(usize, 2), shape.repositories);
     try testing.expectEqual(@as(usize, 2), shape.pull_requests);
     try testing.expectEqual(@as(usize, 6), shape.participants);
@@ -7084,7 +7084,7 @@ test "M24 acquisition the Browser shape check passes a complete response and cou
 }
 
 test "M24 acquisition the Browser shape check names the first missing required field" {
-    const complete_repository = "{\"values\":[{\"slug\":\"pr-webapp\",\"name\":\"PR Webapp\",\"updated_on\":\"2026-10-29T09:26:40+00:00\"}]}";
+    const complete_repository = "{\"values\":[{\"slug\":\"sample\",\"name\":\"Sample\",\"updated_on\":\"2026-10-29T09:26:40+00:00\"}]}";
     const cases = [_]struct { repository: []const u8, pull_request: []const u8, list: @FieldType(BrowserShape.MissingField, "list"), field: []const u8 }{
         .{ .repository = "{\"values\":[{\"slug\":\"r\",\"name\":\"R\"}]}", .pull_request = "", .list = .repositories, .field = "updated_on" },
         .{ .repository = "{\"values\":[{\"name\":\"R\",\"updated_on\":null}]}", .pull_request = "", .list = .repositories, .field = "slug" },
@@ -7131,9 +7131,9 @@ test "M24 acquisition the Browser shape check uses the named Repository" {
     };
     var fake: FakeHttpClient = .{ .responses = &responses };
     const bb = Client.init(fake.httpClient(), testCredential());
-    const shape = try bb.checkBrowserShape(testing.allocator, "pr-webapp");
+    const shape = try bb.checkBrowserShape(testing.allocator, "sample");
     defer shape.deinit(testing.allocator);
-    try testing.expectEqualStrings("pr-webapp", shape.repository);
+    try testing.expectEqualStrings("sample", shape.repository);
     try testing.expectEqual(@as(?BrowserShape.MissingField, null), shape.missing);
     try testing.expectEqualStrings(m24_pull_requests_url, fake.urlAt(2).?);
     var empty: FakeHttpClient = .{ .body = "{\"values\":[]}" };

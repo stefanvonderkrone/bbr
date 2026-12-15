@@ -6771,7 +6771,7 @@ fn browserTestNodes(a: std.mem.Allocator, title: []const u8) ![2]browser.Reposit
         .changes_requested_count = 1,
     }});
     return .{
-        .{ .summary = .{ .slug = "pr-webapp", .name = "PR Webapp", .updated_on = 1793318400 }, .expanded = true, .pull_requests = .{ .settled = .{ .loaded = prs } } },
+        .{ .summary = .{ .slug = "sample", .name = "Sample", .updated_on = 1793318400 }, .expanded = true, .pull_requests = .{ .settled = .{ .loaded = prs } } },
         .{ .summary = .{ .slug = "api", .name = "api", .updated_on = null } },
     };
 }
@@ -6895,7 +6895,7 @@ test "M24 browser entries show their facts and truncate the title first" {
 
     const content = childRect(win, @import("frame.zig").browserEntries(.{ .cols = 80, .rows = 8 }));
     const repository = try browserRowText(a, content, 0);
-    try testing.expect(std.mem.startsWith(u8, repository, "▾ PR Webapp  pr-webapp"));
+    try testing.expect(std.mem.startsWith(u8, repository, "▾ Sample  sample"));
     try testing.expect(std.mem.endsWith(u8, repository, "2026-10-30  1"));
     const pull_request = try browserRowText(a, content, 1);
     try testing.expect(std.mem.startsWith(u8, pull_request, "  #7 Fix the cart"));

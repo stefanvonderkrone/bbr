@@ -512,8 +512,8 @@ The file is JSON with this shape:
   "workspace": "check24",
   "repositories": [
     {
-      "slug": "pr-webapp",
-      "name": "PR Webapp",
+      "slug": "sample",
+      "name": "Sample",
       "updated_on": 1761730000,
       "pull_requests": [
         {

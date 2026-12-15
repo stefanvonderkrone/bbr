@@ -1682,7 +1682,7 @@ test "M24 cache the Summary Cache path lives under the XDG state home" {
 }
 
 test "M24 acquisition check-browser fails when a required field is missing" {
-    var repository = "pr-webapp".*;
+    var repository = "sample".*;
     var output: [512]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&output);
     try std.testing.expectError(error.MissingBrowserField, printBrowserShape(&writer, .{ .repository = &repository, .missing = .{ .list = .pull_requests, .field = "participants.state" } }));
@@ -1691,7 +1691,7 @@ test "M24 acquisition check-browser fails when a required field is missing" {
     writer = .fixed(&output);
     try printBrowserShape(&writer, .{ .repository = &repository, .repositories = 3, .pull_requests = 2, .participants = 4, .approvals = 1, .changes_requested = 2 });
     try std.testing.expectEqualStrings(
-        "ok: 3 Repositories\npr-webapp: 2 open PullRequests\nparticipants: 4 seen with approved and state, 1 approvals, 2 changes requested\n",
+        "ok: 3 Repositories\nsample: 2 open PullRequests\nparticipants: 4 seen with approved and state, 1 approvals, 2 changes requested\n",
         writer.buffered(),
     );
 }
