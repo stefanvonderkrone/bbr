@@ -1,6 +1,6 @@
 # 10: Give the re-anchor keys a fixed help section
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 Spec: [M29 spec](../SPEC.md)
 
@@ -21,3 +21,9 @@ So the M29 fix commits do not add it.
 2. Add its section to `help.fixed_sections`.
 3. Move the re-anchor branch of `applyKey` into the switch.
 4. Update the help tests that count sections.
+
+## Triage
+
+Follow-up, not M29.
+The re-anchor branch of `applyKey` predates M29, and a new help section changes the help output for every Review.
+The merge of `main` keeps `help.FixedKeyInput`, so the fix is one enum value, one section, and one move into the switch.

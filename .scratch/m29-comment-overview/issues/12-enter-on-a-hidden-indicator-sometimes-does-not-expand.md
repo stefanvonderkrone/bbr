@@ -1,6 +1,6 @@
 # 12: Enter on a hidden indicator sometimes does not expand
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 Spec: [M29 spec](../SPEC.md)
 
@@ -33,3 +33,18 @@ A Draft card can map Enter to the Composer or another Draft Action before the di
 2. Add a Presentation test that fails before the fix.
 
 ## Comments
+
+## Triage
+
+Follow-up on `main`, not M29. A Presentation test reproduces the defect on `main` and on the M29 branch with the same result.
+One Enter on the indicator of a Draft or a Draft Reply always expands it.
+The test covered a `down` walk, an `up` walk, a Count jump, and a half page, at two widths and in both Layouts.
+The defect needs two Enters on two cards before the first disclosure build lands.
+Then the first card stays collapsed and only the second card expands.
+
+Cause: `toggleDisclosure` in `src/tui/presentation.zig` builds its target from `published.disclosure_keys` and `published.expanded_disclosures`, not from the pending accepted target.
+So the second target does not contain the first key.
+`queueAcceptedDisclosure` then replaces the queued job, or `acceptAcceptedDisclosure` drops the in-flight job with an old `request_id`.
+The fix takes the base and the add or remove choice from the pending target.
+
+The failing test: expand Draft 10, take its build command, move to Draft Reply 11, press Enter, land the first build, settle, and expect both cards expanded.

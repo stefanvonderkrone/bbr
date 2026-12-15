@@ -1,6 +1,6 @@
 # 09: Make Sidebar Motions visible while the Comment Overview shows
 
-Status: needs-triage
+Status: needs-info
 Blocked by: none
 Spec: [M29 spec](../SPEC.md)
 
@@ -25,3 +25,10 @@ Choose one behavior for Sidebar Motions while the Comment Overview shows:
 - Keep the current behavior, which moves the hidden DiffPane.
 
 The brief and the SPEC do not decide this.
+
+## Triage
+
+Follow-up, not M29.
+The behavior matches `main` for every File Tree entry, and the Comment Overview does not make it worse.
+The choice between the three behaviors is a product call that the brief and the SPEC leave open.
+The operator picks one behavior. Then the ticket becomes `ready-for-agent`.

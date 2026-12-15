@@ -30,3 +30,10 @@ The operator answered on 2026-11-10.
 6. The expanded state of a card in the Comment Overview stays separate from the DiffPane disclosure state.
 
 ## Comments
+
+## Triage
+
+Follow-up, not M29.
+The change replaces the one-row Overview Entry of the SPEC with a full ReviewCard, wrapping, a second disclosure state, and query highlights.
+It touches the listing model, the scroll unit, hit testing, and the new entries scroll bar.
+Landing M29 first keeps the pull request reviewable and gives this ticket a merged base.
