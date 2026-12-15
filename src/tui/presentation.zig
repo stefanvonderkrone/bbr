@@ -1562,6 +1562,12 @@ pub const StartupDetection = struct {
     branch: browser_mod.Name,
     /// True when `<repo-slug>` named the Repository.
     named: bool,
+
+    /// The Browser Start when the detection cannot run or fails. A named
+    /// Repository stays expanded.
+    pub fn fallback(self: StartupDetection) BrowserStart {
+        return .{ .workspace = self.workspace, .repository = if (self.named) self.repository else null };
+    }
 };
 
 pub const DetectAdjacentPullRequests = struct {
@@ -2248,7 +2254,7 @@ pub const OwnedCommand = union(enum) {
             .detect_adjacent_pull_requests => |detect| .{ .adjacent_detected = .{
                 .evidence = failure,
                 .command_id = detect.command_id,
-                .outcome = .{ .browse = .{ .workspace = detect.detection.workspace } },
+                .outcome = .{ .browse = detect.detection.fallback() },
             } },
             .list_browser_repositories => |list| .{ .browser_repositories_loaded = .{
                 .evidence = failure,
@@ -2532,7 +2538,7 @@ const LaunchFailureFixture = struct {
             .adjacent_detected => |detected| {
                 try testing.expectEqual(command_id, detected.command_id);
                 try testing.expectEqualStrings("workspace", detected.outcome.browse.workspace.slice());
-                try testing.expect(detected.outcome.browse.repository == null);
+                try testing.expectEqualStrings("repo", detected.outcome.browse.repository.?.slice());
                 try testing.expect(detected.outcome.browse.pull_request_id == null);
             },
             inline .browser_repositories_loaded, .browser_pull_requests_loaded => |loaded| {
@@ -8755,10 +8761,13 @@ pub const Presentation = struct {
                 self.scrollPane(published, .diff, if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
             },
             .scroll_bar => |hit| {
-                if (hit.bar == .browser) return (self.browser orelse return).scrollBy(if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
-                if (hit.bar != .diff_pane or !self.frameProjection().panes.mark_column.contains(mouse.col, mouse.row)) return;
-                const published = self.published orelse return;
-                self.scrollPane(published, .diff, if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
+                if (hit.bar == .browser) {
+                    (self.browser orelse return).scrollBy(if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
+                } else {
+                    if (hit.bar != .diff_pane or !self.frameProjection().panes.mark_column.contains(mouse.col, mouse.row)) return;
+                    const published = self.published orelse return;
+                    self.scrollPane(published, .diff, if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
+                }
             },
             .overview_entry, .diff => {
                 const published = self.published orelse return;
@@ -9001,7 +9010,7 @@ pub const Presentation = struct {
         var write: usize = 0;
         for (self.commands.items) |command_value| {
             var command = command_value;
-            if (command == .report_diagnostic or command == .post_draft or command == .update_comment or command == .delete_comment or command == .change_reviewer_verdict or command == .wait_submission or command == .check_recovery or command == .find_duplicate) {
+            if (command == .report_diagnostic or command == .post_draft or command == .update_comment or command == .delete_comment or command == .change_reviewer_verdict or command == .wait_submission or command == .check_recovery or command == .find_duplicate or command == .save_summary_cache) {
                 self.commands.items[write] = command;
                 write += 1;
             } else {
@@ -15796,7 +15805,7 @@ pub const Presentation = struct {
     fn detectStartup(self: *Presentation, detection: StartupDetection) void {
         self.commands.ensureUnusedCapacity(self.allocator, 1) catch |err| {
             self.reportFailure(.startup_detection, .admission, err, @src());
-            return self.startBrowser(.{ .workspace = detection.workspace });
+            return self.startBrowser(detection.fallback());
         };
         self.commands.appendAssumeCapacity(.{ .detect_adjacent_pull_requests = .{ .detection = detection } });
         self.surface = .{ .detecting = detection.branch };
@@ -15877,8 +15886,7 @@ pub const Presentation = struct {
 
     fn clickBrowserEntry(self: *Presentation, index: usize) void {
         const state = self.browser orelse return;
-        if (state.cursor_index == index) return self.applyBrowserAction(.open_browser_entry);
-        state.select(index);
+        if (state.cursor_index == index) self.applyBrowserAction(.open_browser_entry) else state.select(index);
         self.interaction_revision +%= 1;
     }
 
@@ -15959,6 +15967,7 @@ pub const Presentation = struct {
                 },
             };
             self.commands.ensureUnusedCapacity(self.allocator, 1) catch |err| {
+                load.request = null;
                 self.reportFailure(.browser_list, .admission, err, @src());
                 return self.refuse(.out_of_memory);
             };
@@ -16016,7 +16025,8 @@ pub const Presentation = struct {
             },
             else => {},
         };
-        if (loaded.outcome == .loaded) self.saveSummaryCache(state);
+        // A list that a failure dropped leaves the saved copy stale too.
+        if (state.nodes.items[node].pull_requests.settled.list() == null or loaded.outcome == .loaded) self.saveSummaryCache(state);
         self.pumpBrowserLoads(state);
         self.rebuildBrowser(state);
     }
@@ -16026,9 +16036,14 @@ pub const Presentation = struct {
     fn acceptSummaryCache(self: *Presentation, loaded: SummaryCacheLoaded) void {
         var input: OwnedInput = .{ .summary_cache_loaded = loaded };
         if (!self.consumeCommand(loaded.command_id, .load_summary_cache)) return input.deinit();
-        const cache = loaded.cache orelse return;
         const state = self.browser orelse return input.deinit();
-        if (state.repositories.loaded != null) return input.deinit();
+        const cache = loaded.cache orelse return self.saveSummaryCache(state);
+        if (state.repositories.loaded != null) {
+            defer input.deinit();
+            state.fillPullRequestsFromCache(cache.snapshot) catch |err| return self.reportFailure(.summary_cache, .prepare, err, @src());
+            self.rebuildBrowser(state);
+            return self.saveSummaryCache(state);
+        }
         state.fillFromCache(cache) catch |err| {
             self.reportFailure(.summary_cache, .prepare, err, @src());
             return input.deinit();
@@ -16041,7 +16056,8 @@ pub const Presentation = struct {
         if (!self.consumeCommand(saved.command_id, .save_summary_cache)) return;
         if (!self.summary_cache_save_waiting) return;
         self.summary_cache_save_waiting = false;
-        if (self.browser) |state| self.saveSummaryCache(state);
+        // The waiting save was requested before any quit, so it still runs.
+        if (self.browser) |state| self.queueSummaryCacheSave(state);
     }
 
     /// Queues a save of the current Browser. At most one save runs. A save
@@ -16049,7 +16065,16 @@ pub const Presentation = struct {
     /// a Repository list filled is saved, so a save never drops the
     /// Repositories that the Summary Cache still holds.
     fn saveSummaryCache(self: *Presentation, state: *const browser_mod.Browser) void {
-        if (self.dependencies.summary_cache == null or self.shutdown_requested or state.repositories.loaded == null) return;
+        if (self.shutdown_requested) return;
+        self.queueSummaryCacheSave(state);
+    }
+
+    /// A save waits for a Summary Cache load in flight, whose PullRequest
+    /// lists it must keep.
+    fn queueSummaryCacheSave(self: *Presentation, state: *const browser_mod.Browser) void {
+        if (self.dependencies.summary_cache == null or state.repositories.loaded == null) return;
+        for (self.commands.items) |queued| if (queued == .load_summary_cache) return;
+        for (self.issued_commands.items) |issued| if (issued.target == .load_summary_cache) return;
         for (self.issued_commands.items) |issued| if (issued.target == .save_summary_cache) {
             self.summary_cache_save_waiting = true;
             return;
@@ -46525,7 +46550,8 @@ test "M24 cache a newer Snapshot replaces a waiting save, and only one save runs
     defer arena.deinit();
 
     try browserKey(&presentation, 'b');
-    _ = try takeLoadSummaryCacheCommand(&presentation);
+    const cache_load = try takeLoadSummaryCacheCommand(&presentation);
+    try presentation.dispatch(.{ .summary_cache_loaded = .{ .command_id = cache_load.command_id, .cache = null } });
     const repositories = try takeBrowserRepositoriesCommand(&presentation);
     const repo = try takeBrowserPullRequestsCommand(&presentation, "repo");
     try completeBrowserRepositories(&presentation, repositories, &.{ "repo", "api", "web" });
@@ -46562,7 +46588,8 @@ test "M24 cache a failed save leaves the Browser unchanged" {
     defer arena.deinit();
 
     try browserKey(&presentation, 'b');
-    _ = try takeLoadSummaryCacheCommand(&presentation);
+    const load = try takeLoadSummaryCacheCommand(&presentation);
+    try presentation.dispatch(.{ .summary_cache_loaded = .{ .command_id = load.command_id, .cache = null } });
     const repositories = try takeBrowserRepositoriesCommand(&presentation);
     _ = try takeBrowserPullRequestsCommand(&presentation, "repo");
     try completeBrowserRepositories(&presentation, repositories, &.{ "repo", "api" });
@@ -49231,4 +49258,162 @@ test "a resize, a Changes-scope File Enrichment, and the fetched scope reuse the
     try completeQueuedTestWork(&presentation);
     try testing.expect(corpus != published.search_corpus.?);
     try testing.expectEqual(@as(usize, 6), acceptedTestOccurrences(&presentation).len);
+}
+
+test "M24 startup a failed launch of a named detection keeps its Repository expanded" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{ .geometry = browser_test_geometry });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .detect_startup = .{
+        .workspace = try browser_mod.Name.init("check24"),
+        .repository = try browser_mod.Name.init("repo"),
+        .branch = try browser_mod.Name.init("feature/x"),
+        .named = true,
+    } });
+    var command: OwnedCommand = .{ .detect_adjacent_pull_requests = try takeDetectCommand(&presentation) };
+    try presentation.dispatch(try command.launchFailed(error.ConcurrencyUnavailable));
+    const state = presentation.browser.?;
+    try testing.expectEqual(@as(usize, 1), state.nodes.items.len);
+    try testing.expectEqualStrings("repo", state.nodes.items[0].summary.slug);
+    try testing.expect(state.nodes.items[0].expanded);
+}
+
+test "M24 browser the wheel on the Browser scroll bar and a click that opens a row repaint" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try browserTestPresentation(&store, .{ .reviews = undefined, .mouse_enabled = true });
+    defer presentation.deinit();
+    try openLoadedBrowser(&presentation, &.{ "repo", "a1", "a2", "a3" }, &(.{1} ** 40));
+    const track = m30Scroll(&presentation, .browser).track;
+    const before_wheel = presentation.projection().revision;
+    try presentation.dispatch(.{ .mouse = .{ .col = track.x, .row = track.y, .button = .wheel_down, .type = .press } });
+    try testing.expect(m30Scroll(&presentation, .browser).offset > 0);
+    try testing.expect(!std.meta.eql(before_wheel, presentation.projection().revision));
+
+    try browserKey(&presentation, 'g');
+    try browserKey(&presentation, 'g');
+    const content = frame_mod.browserEntries(browser_test_geometry);
+    const row = content.y + @as(u16, @intCast(presentation.browser.?.cursor_index.? - presentation.browser.?.scroll));
+    try testing.expect(presentation.browser.?.nodes.items[0].expanded);
+    const before_click = presentation.projection().revision;
+    for ([_]MouseType{ .press, .release }) |kind| try presentation.dispatch(.{ .mouse = .{ .col = content.x + 2, .row = row, .button = .left, .type = kind } });
+    try testing.expect(!presentation.browser.?.nodes.items[0].expanded);
+    try testing.expect(!std.meta.eql(before_click, presentation.projection().revision));
+}
+
+test "M24 browser a failed load admission lets the next expansion retry" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var failing = testing.FailingAllocator.init(testing.allocator, .{});
+    var presentation = try Presentation.init(failing.allocator(), .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("check24", "repo", 1), .session = try testSession(testing.allocator, 1, 'a') },
+        .geometry = browser_test_geometry,
+    });
+    defer presentation.deinit();
+    try openLoadedBrowser(&presentation, &.{ "repo", "api" }, &.{1});
+    try browserCursorTo(&presentation, "api");
+    presentation.commands.clearAndFree(failing.allocator());
+    failing.fail_index = failing.alloc_index;
+    try browserKey(&presentation, 'l');
+    failing.fail_index = std.math.maxInt(usize);
+    try expectNoCommand(&presentation);
+    try presentation.browser.?.rebuild();
+    try browserCursorTo(&presentation, "api");
+    try browserKey(&presentation, 'l');
+    _ = try takeBrowserPullRequestsCommand(&presentation, "api");
+}
+
+test "M24 cache a refresh that drops a PullRequest list saves the Summary Cache" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try browserTestPresentation(&store, .{ .reviews = undefined, .summary_cache = test_summary_cache_account });
+    defer presentation.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try browserKey(&presentation, 'b');
+    const load = try takeLoadSummaryCacheCommand(&presentation);
+    try presentation.dispatch(.{ .summary_cache_loaded = .{ .command_id = load.command_id, .cache = null } });
+    const repositories = try takeBrowserRepositoriesCommand(&presentation);
+    const repo = try takeBrowserPullRequestsCommand(&presentation, "repo");
+    try completeBrowserRepositories(&presentation, repositories, &.{"repo"});
+    try completeBrowserPullRequests(&presentation, repo, &.{1});
+    const first = try takeSaveSummaryCacheCommand(&presentation, arena.allocator());
+    try presentation.dispatch(.{ .summary_cache_saved = .{ .command_id = first.command_id, .saved = true } });
+
+    try browserKey(&presentation, 'R');
+    const again = try takeBrowserRepositoriesCommand(&presentation);
+    const refreshed = try takeBrowserPullRequestsCommand(&presentation, "repo");
+    try completeBrowserRepositories(&presentation, again, &.{"repo"});
+    const second = try takeSaveSummaryCacheCommand(&presentation, arena.allocator());
+    try presentation.dispatch(.{ .summary_cache_saved = .{ .command_id = second.command_id, .saved = true } });
+    try failBrowserPullRequests(&presentation, refreshed, error.Forbidden);
+    const dropped = try takeSaveSummaryCacheCommand(&presentation, arena.allocator());
+    try testing.expect(snapshotPullRequestIds(dropped.snapshot, "repo") == null);
+}
+
+test "M24 cache a Summary Cache that lands after the Repository list keeps the cached PullRequests" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try browserTestPresentation(&store, .{ .reviews = undefined, .summary_cache = test_summary_cache_account });
+    defer presentation.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try browserKey(&presentation, 'b');
+    const load = try takeLoadSummaryCacheCommand(&presentation);
+    const repositories = try takeBrowserRepositoriesCommand(&presentation);
+    _ = try takeBrowserPullRequestsCommand(&presentation, "repo");
+    try completeBrowserRepositories(&presentation, repositories, &.{ "repo", "api" });
+    try testing.expectEqual(@as(usize, 0), queuedSummaryCacheSaves(&presentation));
+
+    try presentation.dispatch(.{ .summary_cache_loaded = .{ .command_id = load.command_id, .cache = try summaryCacheFixture("check24", &.{
+        .{ .slug = "api", .name = "API", .ids = &.{7} },
+    }) } });
+    const state = presentation.browser.?;
+    try testing.expect(state.nodes.items[state.findNode("api").?].pull_requests.settled == .cached);
+    const saved = try takeSaveSummaryCacheCommand(&presentation, arena.allocator());
+    try testing.expectEqualSlices(u64, &.{7}, snapshotPullRequestIds(saved.snapshot, "api").?);
+}
+
+test "M24 cache a quit flushes the save that waits for a running save" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try browserTestPresentation(&store, .{ .reviews = undefined, .summary_cache = test_summary_cache_account });
+    defer presentation.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try browserKey(&presentation, 'b');
+    const load = try takeLoadSummaryCacheCommand(&presentation);
+    try presentation.dispatch(.{ .summary_cache_loaded = .{ .command_id = load.command_id, .cache = null } });
+    const repositories = try takeBrowserRepositoriesCommand(&presentation);
+    const repo = try takeBrowserPullRequestsCommand(&presentation, "repo");
+    try completeBrowserRepositories(&presentation, repositories, &.{"repo"});
+    const first = try takeSaveSummaryCacheCommand(&presentation, arena.allocator());
+    try completeBrowserPullRequests(&presentation, repo, &.{3});
+    try expectNoCommand(&presentation);
+
+    try presentation.dispatch(.request_shutdown);
+    try presentation.dispatch(.{ .summary_cache_saved = .{ .command_id = first.command_id, .saved = true } });
+    const flushed = try takeSaveSummaryCacheCommand(&presentation, arena.allocator());
+    try testing.expectEqualSlices(u64, &.{3}, snapshotPullRequestIds(flushed.snapshot, "repo").?);
+    try presentation.dispatch(.{ .summary_cache_saved = .{ .command_id = flushed.command_id, .saved = true } });
+    try expectNoCommand(&presentation);
+}
+
+test "M24 cache a quit keeps a queued save" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try browserTestPresentation(&store, .{ .reviews = undefined, .summary_cache = test_summary_cache_account });
+    defer presentation.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try browserKey(&presentation, 'b');
+    const load = try takeLoadSummaryCacheCommand(&presentation);
+    try presentation.dispatch(.{ .summary_cache_loaded = .{ .command_id = load.command_id, .cache = null } });
+    const repositories = try takeBrowserRepositoriesCommand(&presentation);
+    _ = try takeBrowserPullRequestsCommand(&presentation, "repo");
+    try completeBrowserRepositories(&presentation, repositories, &.{"repo"});
+    try testing.expectEqual(@as(usize, 1), queuedSummaryCacheSaves(&presentation));
+    try presentation.dispatch(.request_shutdown);
+    _ = try takeSaveSummaryCacheCommand(&presentation, arena.allocator());
 }

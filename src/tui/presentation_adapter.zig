@@ -453,16 +453,15 @@ pub fn startInput(workspace: []const u8, start: bbr.startup.Start) !presentation
     const name = try browser.Name.init(workspace);
     return switch (start) {
         .open => |target| .{ .choose_pull_request = try presentation.OwnedReviewIdentity.init(workspace, target.repository, target.id) },
-        .detect => |detection| .{ .detect_startup = .{
-            .workspace = name,
-            .repository = browser.Name.init(detection.repository) catch |err| switch (err) {
+        .detect => |detection| {
+            const repository = browser.Name.init(detection.repository) catch |err| switch (err) {
                 error.NameTooLong => return .{ .start_browser = .{ .workspace = name } },
-            },
-            .branch = browser.Name.init(detection.branch) catch |err| switch (err) {
-                error.NameTooLong => return .{ .start_browser = .{ .workspace = name } },
-            },
-            .named = detection.named,
-        } },
+            };
+            const branch = browser.Name.init(detection.branch) catch |err| switch (err) {
+                error.NameTooLong => return .{ .start_browser = .{ .workspace = name, .repository = if (detection.named) repository else null } },
+            };
+            return .{ .detect_startup = .{ .workspace = name, .repository = repository, .branch = branch, .named = detection.named } };
+        },
         .browse => |browse| .{ .start_browser = browserStart(name, browse) catch |err| switch (err) {
             error.NameTooLong => .{ .workspace = name },
         } },
@@ -557,13 +556,22 @@ fn writeSummaryCache(io: std.Io, path: []const u8, bytes: []const u8) !void {
     const cwd = std.Io.Dir.cwd();
     // Rename over the resolved target, so a symlinked Summary Cache file keeps its link.
     var target_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var link_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const target = target: {
-        var link_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-        _ = cwd.readLink(io, path, &link_buffer) catch |err| switch (err) {
+        const link_len = cwd.readLink(io, path, &link_buffer) catch |err| switch (err) {
             error.NotLink, error.FileNotFound => break :target path,
             else => return err,
         };
-        break :target target_buffer[0..try cwd.realPathFile(io, path, &target_buffer)];
+        const len = cwd.realPathFile(io, path, &target_buffer) catch |err| switch (err) {
+            // A dangling link names the file to create.
+            error.FileNotFound => {
+                const link = link_buffer[0..link_len];
+                if (std.fs.path.isAbsolute(link)) break :target link;
+                break :target try std.fmt.bufPrint(&target_buffer, "{s}/{s}", .{ std.fs.path.dirname(path) orelse ".", link });
+            },
+            else => return err,
+        };
+        break :target target_buffer[0..len];
     };
     var dir = try cwd.createDirPathOpen(io, std.fs.path.dirname(target) orelse ".", .{});
     defer dir.close(io);
@@ -1067,4 +1075,32 @@ test "M24 startup the detection worker opens one AdjacentPullRequest and turns a
     try testing.expectEqualStrings("check24", start.workspace.slice());
     try testing.expectEqualStrings("sample", start.repository.?.slice());
     try testing.expect(start.pull_request_id == null);
+}
+
+test "M24 startup a too long branch keeps the named Repository in the Browser Start" {
+    const long = "a/" ++ "x" ** 300;
+    var named = try startInput("check24", .{ .detect = .{ .repository = "sample", .branch = long, .named = true } });
+    defer named.deinit();
+    try testing.expectEqualStrings("sample", named.start_browser.repository.?.slice());
+    var plain = try startInput("check24", .{ .detect = .{ .repository = "sample", .branch = long, .named = false } });
+    defer plain.deinit();
+    try testing.expect(plain.start_browser.repository == null);
+}
+
+test "M24 cache the save worker creates the missing target of a symlinked Summary Cache file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "state/bbr");
+    try tmp.dir.symLink(testing.io, "../../kept.json", "state/bbr/browser-cache.json", .{});
+    const path = try testCachePath(&tmp, "state/bbr/browser-cache.json");
+    defer testing.allocator.free(path);
+    var saved = saveSummaryCache(testing.io, path, try testSaveCommand(test_account, test_cache_snapshot));
+    defer saved.deinit();
+    try testing.expect(saved.summary_cache_saved.saved);
+    var link_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const link_len = try tmp.dir.readLink(testing.io, "state/bbr/browser-cache.json", &link_buffer);
+    try testing.expectEqualStrings("../../kept.json", link_buffer[0..link_len]);
+    const bytes = try tmp.dir.readFileAlloc(testing.io, "kept.json", testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(bytes);
+    try testing.expect(std.mem.indexOf(u8, bytes, "\"check24\"") != null);
 }
