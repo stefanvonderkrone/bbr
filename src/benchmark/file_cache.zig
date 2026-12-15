@@ -776,6 +776,7 @@ pub const Options = struct {
                 },
             }
         }
+        if (options.dwell_ms > std.time.ms_per_hour) return error.InvalidArguments;
         if (options.hourly_request_budget == 0 or options.run_label.len == 0 or options.output_dir.len == 0) return error.InvalidArguments;
         // The run label names the checkpoint file in the output directory.
         if (std.mem.indexOfAny(u8, options.run_label, "/\\") != null) return error.InvalidArguments;
@@ -894,7 +895,7 @@ fn usage() error{InvalidArguments} {
             "       zig build bench-file-cache -- summarize <file>...\n" ++
             "options:\n" ++
             "  --cache-max-bytes N        inactive File cache budget, 0 is unlimited (default 268435456)\n" ++
-            "  --dwell-ms N               wait after each File Jump (default 1000)\n" ++
+            "  --dwell-ms N               wait after each File Jump, at most 3600000 (default 1000)\n" ++
             "  --seed N                   seed of the random File Jumps (default 28)\n" ++
             "  --query TEXT               Review Search query (default return)\n" ++
             "  --second-query TEXT        replacement query in S5 (default const)\n" ++
@@ -3092,6 +3093,12 @@ test "M28 cache a remote run needs a run label and an output directory" {
     try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "", "--output-dir", "out" }));
     try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "a" }));
     try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "a/b", "--output-dir", "out" }));
+}
+
+test "M28 cache a dwell over one hour is an invalid argument" {
+    _ = try Options.parse(&.{ "--run-label", "a", "--output-dir", "out", "--dwell-ms", "3600000" });
+    try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "a", "--output-dir", "out", "--dwell-ms", "3600001" }));
+    try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "a", "--output-dir", "out", "--dwell-ms", "18446744073709551615" }));
 }
 
 test "M28 cache an unsupported command kind fails the run and names the kind" {
