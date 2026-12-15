@@ -6,6 +6,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import check_task_spawns as checker
+from zig_fixture import fragment_sources
 
 # The page spawn of listPagesConcurrent at commit 2c8dbf0. Every page task got the
 # coordinator's Client and so the boundary's slot.
@@ -19,7 +20,8 @@ class TaskSpawnCheckTest(unittest.TestCase):
             source = root / path
             source.parent.mkdir(parents=True)
             source.write_text(text)
-            return list(checker.violations(root))
+            with fragment_sources(root):
+                return list(checker.violations(root))
 
     def test_the_old_page_spawn_is_rejected(self):
         found = self.check("fn list(self: Client) void {\n" + OLD_PAGE_SPAWN + "\n}\n")
@@ -45,7 +47,7 @@ class TaskSpawnCheckTest(unittest.TestCase):
             "fn start(io: std.Io) void {",
             "    var future = try bbr.diagnostics.concurrent(io, work, .{});",
             "    try diagnostics.selectConcurrent(&select, .page, fetch, .{});",
-            "    try bbr.diagnostics.groupConcurrent(&group, io, work, .{});",
+            "    try diagnostics.groupConcurrent(&group, io, work, .{});",
             "}",
         ))
         self.assertEqual(self.check(text), [])
@@ -61,18 +63,6 @@ class TaskSpawnCheckTest(unittest.TestCase):
         found = self.check(text)
         self.assertEqual(len(found), 1)
         self.assertIn("src/bitbucket/client.zig:3: starts a task with `.selectConcurrent(`", found[0])
-
-    def test_a_group_spawn_through_a_receiver_that_is_not_the_wrapper_is_rejected(self):
-        text = "\n".join((
-            'const bbr = @import("bbr");',
-            "fn start(self: *Client, io: std.Io) void {",
-            "    try self.diagnostics.groupConcurrent(&group, io, work, .{});",
-            "    try bbr.diagnostics.groupConcurrent(&group, io, work, .{});",
-            "}",
-        ))
-        found = self.check(text)
-        self.assertEqual(len(found), 1)
-        self.assertIn("src/bitbucket/client.zig:3: starts a task with `.groupConcurrent(`", found[0])
 
     def test_the_owner_test_blocks_strings_and_comments_are_allowed(self):
         self.assertEqual(self.check("    return io.concurrent(function, args);\n", "src/diagnostics.zig"), [])

@@ -6,7 +6,7 @@ Spec: [M28 spec](../SPEC.md)
 
 ## What to build
 
-A human runs scenario S1 of the benchmark from ticket 01 once on PullRequest A in `pr-webapp`.
+A human runs scenario S1 of the benchmark from ticket 01 once on PullRequest A in the private benchmark repository.
 This run is the footprint run.
 It needs the operator's Credential and live network access.
 
@@ -32,13 +32,13 @@ Run every command from the root of a clean checkout.
 The header key `bbr_version` must not end with `.dirty`.
 
 1. Run `bbr auth status`. It must exit with `0`.
-   The Credential must select the `pr-webapp` Workspace.
+   The Credential must select the Workspace of that repository.
 2. Make an output directory outside the repository, such as `mkdir -p ~/m28-runs`.
 3. Build and install the harness with `zig build install-bench-file-cache`.
 4. Run S1 on PullRequest A. Read its id from the local file `pullrequests.txt`, outside the repository.
 
 ```sh
-zig-out/bin/bbr-file-cache-bench remote pr-webapp <pull-request> --scenarios s1 \
+zig-out/bin/bbr-file-cache-bench remote <repository> <pull-request> --scenarios s1 \
   --run-label footprint --network-label <network> --output-dir ~/m28-runs
 ```
 
@@ -64,7 +64,7 @@ The operator's agent ran the footprint run on 2026-11-02, from 17:45 to 18:00 CE
 
 - Network label: `home-office-vpn-wired`.
 - bbr version: `2026.11.2-0+ge5d60b6f8b3d`.
-- Command: `bbr-file-cache-bench remote pr-webapp <PullRequest A> --scenarios s1 --run-label footprint --network-label home-office-vpn-wired`, with an output directory outside the repository.
+- Command: `bbr-file-cache-bench remote <repository> <PullRequest A> --scenarios s1 --run-label footprint --network-label home-office-vpn-wired`, with an output directory outside the repository.
 - Options: the default budget of 256 MiB and the default dwell time of 1,000 ms.
 
 Header, without the PullRequest id and the File count:
@@ -176,7 +176,7 @@ Every commit after `origin/main` got the same scrub. The commits of `main` kept 
 `tools/m28-baseline-run.sh` now reads the ids from the local file and checks the file before the build.
 `tests/m28_baseline_run_test.py` runs a copy of the script with a stub `zig` and no network.
 It checks a missing, empty, and malformed file, and `zig build test` runs it.
-`tools/check_agent_docs.py` now fails on a PullRequest id in `.scratch/` prose outside inline code.
-It also fails on an id after `pr-webapp` or in a `remote` command, also in code.
+`tools/check_agent_docs.py` failed on a PullRequest id in `.scratch/` prose. The merge of `origin/main` on 2026-12-15 removed that check, because the operator bans checks that match lines by regex. The operator's leak check outside the repository covers the rule.
+`tools/m28-baseline-run.sh` takes the repository as an argument, so no repository name is in the tree.
 
 2026-11-02: S4 alone ran on PullRequest A from 19:28 to 21:32 CET. The cold Review Search did not complete, and the operator stopped it. [The Review Search bug](../../review-search-cold-projection/issues/01-a-cold-review-search-on-a-large-review-never-completes.md) records the evidence. ADR-0016 records the effect on the decision.

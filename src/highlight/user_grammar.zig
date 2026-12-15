@@ -294,12 +294,10 @@ pub const Registry = struct {
                 language,
                 findFile(inspection.files, inspection.manifest.highlight_query).?.bytes,
                 if (inspection.manifest.locals_query) |path| findFile(inspection.files, path).?.bytes else "",
+                "",
                 &diagnostic,
             ) catch |err| switch (err) {
-                error.InvalidHighlightQuery, error.InvalidLocalsQuery, error.InvalidPredicate => {
-                    diagnostic.report();
-                    return diagnostic_handle.fail(.query, diagnostic.cause() orelse .{ .zig = err }, @src());
-                },
+                error.InvalidHighlightQuery, error.InvalidLocalsQuery, error.InvalidPredicate => return diagnostic_handle.fail(.query, diagnostic.cause() orelse .{ .zig = err }, @src()),
                 else => return err,
             };
             installation.loaded = .{ .library = library, .language = language, .package = package };
@@ -485,14 +483,14 @@ fn readRegularFile(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, pa
     var file = try dir.openFile(io, path, .{ .follow_symlinks = false, .resolve_beneath = true });
     defer file.close(io);
     var reader = file.reader(io, &.{});
-    return reader.interface.allocRemaining(allocator, .limited(max_file_bytes)) catch |err| switch (err) {
+    return reader.interface.allocRemaining(allocator, .limited(max_file_bytes + 1)) catch |err| switch (err) {
         error.ReadFailed => return reader.err.?,
         else => |other| return other,
     };
 }
 
 fn readArchive(allocator: std.mem.Allocator, io: std.Io, path: []const u8, diagnostic_handle: diagnostics.Handle) ![]File {
-    const compressed = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_file_bytes));
+    const compressed = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_file_bytes + 1));
     var input: std.Io.Reader = .fixed(compressed);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var decompressor = std.compress.flate.Decompress.init(&input, .gzip, &window);
@@ -1083,6 +1081,17 @@ test "trusted native validation checks ABI queries predicates and regexes" {
     try testing.expectError(error.MissingLocalsQuery, validateLanguage(testing.io, testing.allocator, language, manifest, &local_predicate, null, .{}));
 }
 
+test "M27 grammar UserGrammar validation accepts the new predicates and priority" {
+    const language = tree_sitter_javascript().?;
+    const files = [_]File{.{ .path = "highlights.scm", .bytes =
+        \\((identifier) @_x (#not-eq? @_x "a") (#not-match? @_x "^b") (#any-of? @_x "c" "d") (#not-any-of? @_x "e"))
+        \\((identifier) @y (#has-ancestor? @y program) (#not-has-ancestor? @y class_body) (#has-parent? @y expression_statement))
+        \\((identifier) @module (#not-has-parent? @module call_expression) (#set! priority 105) (#set! "priority" 90))
+    }};
+    const manifest: Manifest = .{ .tree_sitter_abi = c.ts_language_abi_version(language), .highlight_query = "highlights.scm" };
+    try validateLanguage(testing.io, testing.allocator, language, manifest, &files, null, .{});
+}
+
 test "canonical digest changes with any declared byte" {
     const first = [_]File{
         .{ .path = "grammar.toml", .bytes = "a" },
@@ -1202,6 +1211,51 @@ test "registry reuses exact receipts and loads a matching UserGrammar on first u
     defer testing.allocator.free(statuses);
     try testing.expect(!statuses[0].valid);
     try testing.expect(!statuses[1].valid);
+}
+
+test "M27 grammar a UserGrammar for .zig takes precedence over the Zig BuiltInGrammar" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try writeRegistryBundle(&tmp, "fixture", ".zig", "not a library");
+    defer testing.allocator.free(path);
+    var inspection = try inspect(testing.allocator, testing.io, path, .{});
+    const digest = inspection.report.digest;
+    inspection.deinit();
+    const entries = [_]RegistryEntry{.{
+        .name = "fixture",
+        .path = path,
+        .enabled = true,
+        .trusted_digest = digest,
+        .receipt = .{ .bundle_digest = digest, .bbr_identity = "test-build", .tree_sitter_identity = c.TREE_SITTER_LANGUAGE_VERSION },
+    }};
+    var registry = try Registry.init(testing.allocator, testing.io, &entries, &.{}, "test-build", .{});
+    defer registry.deinit();
+    // Unit tests have no native UserGrammar library, so a JavaScript package stands in for the loaded one.
+    const installation = &registry.installations[0];
+    var diagnostic: predicate_mod.Diagnostic = undefined;
+    const package = try RuntimePackage.init(testing.allocator, tree_sitter_javascript().?, "(identifier) @constant", "", "", &diagnostic);
+    installation.loaded = .{ .library = undefined, .language = tree_sitter_javascript().?, .package = package };
+    installation.load_error = null;
+    defer {
+        installation.loaded.?.package.deinit();
+        installation.loaded = null;
+    }
+    const TreeSitterHighlighter = @import("tree_sitter_highlighter.zig").TreeSitterHighlighter;
+    const source = "const answer = 1;\n";
+
+    var built_in = TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
+    defer built_in.deinit();
+    const zig_result = try built_in.highlighter().highlight(testing.allocator, "src/a.zig", source);
+    defer testing.allocator.free(zig_result.spans);
+    try testing.expectEqual(.keyword, zig_result.spans[0].capture.role);
+
+    var preferred = TreeSitterHighlighter.init(testing.allocator, testing.io, &registry, null, .{});
+    defer preferred.deinit();
+    const user_result = try preferred.highlighter().highlight(testing.allocator, "src/a.zig", source);
+    defer testing.allocator.free(user_result.spans);
+    try testing.expectEqual(@as(usize, 1), user_result.spans.len);
+    try testing.expectEqual(.constant, user_result.spans[0].capture.role);
+    try testing.expectEqual(@as(u32, 6), user_result.spans[0].start);
 }
 
 test "registry rejects stale active receipts but lists invalid inactive installations" {

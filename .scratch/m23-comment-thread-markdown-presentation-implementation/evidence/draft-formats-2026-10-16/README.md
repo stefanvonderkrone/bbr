@@ -1,7 +1,7 @@
 # Draft format interaction review
 
 The agent created these unpublished fixtures through the Composer on 2026-10-16.
-They belong to the agreed test PullRequest, https://bitbucket.org/check24/pr-webapp/pull-requests/2425.
+They belong to the agreed test PullRequest, https://bitbucket.org/check24/sample/pull-requests/44.
 
 - Review-level Draft TempId 44 has no parent.
 - Draft Reply TempId 45 has Draft TempId 44 as its parent.
@@ -34,7 +34,7 @@ The system Theme check remains pending.
 
 ## System Theme loading blocker
 
-bbr remained on `Loading PR #2425…` during two system-Theme launches.
+bbr remained on `Loading PR #44…` during two system-Theme launches.
 The agent closed the first Session normally and retried once.
 A direct `get-pull-request` read for the same Workspace, Repository, and PullRequest returned `Forbidden`.
 The public Bitbucket API endpoint remained reachable.

@@ -43,7 +43,7 @@ The user made these decisions on 2026-10-30.
    When the baseline shows a delay, M28 compares the LRU, a revised LRU, a full-Review memory cache, and a disk cache.
    The disk evaluation covers source-code retention, file permissions, cleanup, size limits, ReviewIdentity and commit invalidation, atomic writes, corruption recovery, format migration, and the unavailable-cache behavior.
    The baseline includes the process-restart timing, so a restart delay can trigger the disk comparison.
-4. **Benchmark PullRequests: the largest of the user's own PullRequests in `pr-webapp`.**
+4. **Benchmark PullRequests: the largest of the user's own PullRequests in one private repository.**
    The agent selected them on 2026-10-30 from the open and merged PullRequests that the user wrote.
    The ranking used File count, changed lines, and binary File count from each diff.
    The diffs were deleted after the ranking.

@@ -1,6 +1,7 @@
 //! Pure Unicode matching for Buffer Search and Review Search.
 
 const std = @import("std");
+const terminal_text = @import("terminal_text.zig");
 const bbr = @import("bbr");
 const unicode_data = @import("search_unicode_data.zig");
 const review_body = @import("review_body.zig");
@@ -1320,7 +1321,7 @@ pub fn appendReviewBodyCandidates(
                 const start = span.source.start + if (span.definition_source == null) pos else @as(usize, 0);
                 if (end > pos) {
                     while (authored_offset < start) : (authored_offset += 1) {
-                        if (body.source[authored_offset] == '\n') {
+                        if (body.text.visible[authored_offset] == '\n') {
                             authored_line += 1;
                             authored_line_start = authored_offset + 1;
                         }
@@ -1330,9 +1331,9 @@ pub fn appendReviewBodyCandidates(
                     try mappings.append(allocator, .{
                         .semantic = .{ .start = semantic_start, .end = text.items.len },
                         .authored = .{ .start = start, .end = if (span.join or span.emoji.len > 0 or span.mention.len > 0) span.source.end else start + end - pos },
-                        .alternative = if (span.mention.len > 0) body.source[span.source.start..span.source.end] else span.emoji,
+                        .alternative = if (span.mention.len > 0) body.text.visible[span.source.start..span.source.end] else span.emoji,
                         .definition_source = if (span.definition_source) |definition| .{ .start = definition.start + pos, .end = definition.start + end } else null,
-                        .authored_column = 1 + (std.unicode.utf8CountCodepoints(body.source[authored_line_start..start]) catch start - authored_line_start),
+                        .authored_column = 1 + (std.unicode.utf8CountCodepoints(body.text.visible[authored_line_start..start]) catch start - authored_line_start),
                         .authored_line = authored_line,
                     });
                     if (span.definition_source != null) mappings.items[mappings.items.len - 1].authored = .{ .start = span.source.start, .end = span.source.end };
@@ -1373,16 +1374,16 @@ test "both searches map mention labels and filtered emoji to complete authored t
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const names = try review_body.MentionNames.init(&[_]review_body.MentionName{.{ "id", "@Stefan von der Krone" }}, a);
+    const names = try review_body.MentionNames.init(&[_]review_body.MentionName{.{ "id", "@Ada von der Lovelace" }}, a);
     const suffix = ":pray:{: data-emoji-id='1f64f' data-emoji-text='🙏' }";
     const raw = "π **@{id}** thanks " ++ suffix ++ " tail";
-    const body = try review_body.ReviewBody.parseWithMentions(a, raw, &names);
+    const body = try review_body.ReviewBody.parseWithMentions(a, try terminal_text.sanitize(a, raw), &names);
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
     try appendReviewBodyCandidates(a, body, .{ .comment = 7 }, 9, &order, &candidates);
-    try testing.expectEqualStrings("π @Stefan von der Krone thanks 🙏 tail", candidates.items[0].text);
+    try testing.expectEqualStrings("π @Ada von der Lovelace thanks 🙏 tail", candidates.items[0].text);
     for ([_]Mode{ .literal, .fuzzy }) |mode| {
-        for ([_][]const u8{ "Stefan", "von der Krone", "@{id}", "🙏", "pray" }) |query| {
+        for ([_][]const u8{ "Ada", "von der Lovelace", "@{id}", "🙏", "pray" }) |query| {
             const batch = try scan(a, try Query.init(a, query), candidates.items, mode);
             try testing.expectEqual(@as(usize, 1), batch.occurrences.len);
             const ranges = batch.occurrences[0].ranges;
@@ -1400,7 +1401,7 @@ test "M23 emoji both searches accept mixed forms and map partial matches to comp
     defer arena.deinit();
     const a = arena.allocator();
     const raw = "π :mask: :white_check_mark:\n\n:thumbsup::skin-tone-2:";
-    const body = try review_body.ReviewBody.parse(a, raw);
+    const body = try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
     try appendReviewBodyCandidates(a, body, .{ .comment = 7 }, 9, &order, &candidates);
@@ -1433,7 +1434,7 @@ test "M23 emoji fuzzy work counts legal branch nodes rather than representation 
     const a = arena.allocator();
     const raw = ":mask:" ** 32;
     const text = "😷:mask:" ** 16;
-    const body = try review_body.ReviewBody.parse(a, raw);
+    const body = try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
     try appendReviewBodyCandidates(a, body, .{ .comment = 7 }, 1, &order, &candidates);
@@ -1467,7 +1468,7 @@ test "M23 emoji counts authored locations and keeps smart case literal exclusion
     for (examples) |example| {
         var candidates: std.ArrayList(Candidate) = .empty;
         var order: usize = 0;
-        try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, example.raw), .{ .comment = 7 }, 1, &order, &candidates);
+        try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, example.raw)), .{ .comment = 7 }, 1, &order, &candidates);
         for ([_]Mode{ .literal, .fuzzy }) |mode| {
             const batch = try scan(a, try Query.init(a, example.query), candidates.items, mode);
             try testing.expectEqual(if (mode == .literal) example.literal else example.fuzzy, batch.occurrences.len);
@@ -1484,7 +1485,7 @@ test "M23 emoji fuzzy scores match the existing scores on each legal representat
     const raw = "a :mask: b :white_check_mark: c";
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
-    try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, raw), .{ .comment = 7 }, 1, &order, &candidates);
+    try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .comment = 7 }, 1, &order, &candidates);
     for ([_][]const u8{ "abc", "a😷c", "amaskc", "mask", "a:white_check_mark:", "b✅", "😷:mask:" }) |text| {
         const query = try Query.init(a, text);
         const graph_match = try scan(a, query, candidates.items, .fuzzy);
@@ -1513,14 +1514,14 @@ test "M23 emoji both search calculations release every partial allocation" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const body = try review_body.ReviewBody.parse(a, "a :mask: :white_check_mark:\n\n:woman_technologist::skin-tone-2:");
+    const body = try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, "a :mask: :white_check_mark:\n\n:woman_technologist::skin-tone-2:"));
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
     try appendReviewBodyCandidates(a, body, .{ .comment = 7 }, 1, &order, &candidates);
     const query = try Query.init(a, "😷 :white_check_mark:");
     for ([_]Mode{ .literal, .fuzzy }) |mode| try testing.checkAllAllocationFailures(testing.allocator, Check.run, .{ query, candidates.items, mode });
     var large: std.ArrayList(Candidate) = .empty;
-    try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, "x" ** 3000 ++ " :mask: :white_check_mark:"), .{ .comment = 7 }, 1, &order, &large);
+    try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, "x" ** 3000 ++ " :mask: :white_check_mark:")), .{ .comment = 7 }, 1, &order, &large);
     try testing.checkAllAllocationFailures(testing.allocator, Check.run, .{ try Query.init(a, "x" ** 100 ++ " 😷 :white_check_mark:"), large.items, Mode.fuzzy });
 }
 
@@ -1531,7 +1532,7 @@ test "M23 emoji large fuzzy regions use deterministic legal mixed form fallback"
     const raw = "x" ** 3000 ++ " :mask: :white_check_mark:";
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
-    try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, raw), .{ .comment = 7 }, 1, &order, &candidates);
+    try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .comment = 7 }, 1, &order, &candidates);
     const text = "x" ** 100 ++ " 😷 :white_check_mark:";
     const batch = try scan(a, try Query.init(a, text), candidates.items, .fuzzy);
     try testing.expectEqual(@as(usize, 1), batch.occurrences.len);
@@ -1549,7 +1550,7 @@ test "M23 emoji applies exact work limits to each legal representation" {
     const raw = ":white_check_mark:" ** 1000;
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
-    try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, raw), .{ .comment = 7 }, 1, &order, &candidates);
+    try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .comment = 7 }, 1, &order, &candidates);
     const exact = try scan(a, try Query.init(a, "✅" ** 100), candidates.items, .fuzzy);
     try testing.expectEqual(@as(usize, 1), exact.occurrences.len);
     try testing.expectEqual(Calculation.exact, exact.occurrences[0].calculation);
@@ -1566,7 +1567,7 @@ test "M23 emoji fallback keeps the best score across legal greedy representation
     const raw = "x" ** 3000 ++ ":mask: m";
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
-    try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, raw), .{ .comment = 7 }, 1, &order, &candidates);
+    try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, raw)), .{ .comment = 7 }, 1, &order, &candidates);
     const found = try scan(a, try Query.init(a, "x" ** 100 ++ "m"), candidates.items, .fuzzy);
     try testing.expectEqual(@as(usize, 1), found.occurrences.len);
     try testing.expectEqual(Calculation.fallback, found.occurrences[0].calculation);
@@ -1588,7 +1589,7 @@ test "M23 emoji score ties prefer displayed forms and earliest authored alignmen
     for (examples) |example| {
         var candidates: std.ArrayList(Candidate) = .empty;
         var order: usize = 0;
-        try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, example.raw), .{ .comment = 7 }, 1, &order, &candidates);
+        try appendReviewBodyCandidates(a, try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, example.raw)), .{ .comment = 7 }, 1, &order, &candidates);
         const found = try scan(a, try Query.init(a, example.query), candidates.items, .fuzzy);
         const last = found.occurrences[0].ranges[found.occurrences[0].ranges.len - 1];
         try testing.expectEqual(example.offset, last.start);
@@ -1600,7 +1601,7 @@ test "M23 tables both searches keep authored cells as separate matching regions 
     defer arena.deinit();
     const a = arena.allocator();
     const raw = "| Name | State |\r\n| :--- | ---: |\r\n| **Ada** | `a|b` \\| ready |\n| Bo |\n| extra | literal | cells |";
-    const body = try review_body.ReviewBody.parse(a, raw);
+    const body = try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
     try appendReviewBodyCandidates(a, body, .{ .comment = 7 }, 1, &order, &candidates);
@@ -1626,7 +1627,7 @@ test "M23 links both searches find each reference use and retain separate defini
     defer arena.deinit();
     const a = arena.allocator();
     const raw = "[Docs][ID]\n![art][id]\n\n[id]: https://host/path \"Guide\"\n[unused]: /other";
-    const body = try review_body.ReviewBody.parse(a, raw);
+    const body = try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
     try appendReviewBodyCandidates(a, body, .{ .comment = 7 }, 1, &order, &candidates);
@@ -1654,7 +1655,7 @@ test "M23 containers both searches join item and quote prose but exclude markers
     defer arena.deinit();
     const a = arena.allocator();
     const raw = "4. **first**\r\n    second\n1. other\n    - child\n        continuation\n\n> first\n> second\n>\n> separate\n> ~~~zig metadata\n> first\n> second\n> ~~~\n\n1) literal\n\nprose\n- unsupported\n\n- hard  \n    break\n\n> - parent\n>     > quoted\n>     > continuation\n>     > ~~~\n>     > code\n>     > ~~~";
-    const body = try review_body.ReviewBody.parse(a, raw);
+    const body = try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
     try appendReviewBodyCandidates(a, body, .{ .comment = 7 }, 1, &order, &candidates);
@@ -1665,9 +1666,9 @@ test "M23 containers both searches join item and quote prose but exclude markers
         if (mode == .literal) {
             try testing.expectEqual(@as(usize, 6), batch.occurrences[0].column);
             try testing.expectEqual(@as(u32, 1), batch.occurrences[0].location.review_body.logical_line);
-            try testing.expectEqualStrings("first", raw[batch.occurrences[0].ranges[0].start..batch.occurrences[0].ranges[0].end]);
-            try testing.expectEqualStrings("\r\n", raw[batch.occurrences[0].ranges[1].start..batch.occurrences[0].ranges[1].end]);
-            try testing.expectEqualStrings("second", raw[batch.occurrences[0].ranges[2].start..batch.occurrences[0].ranges[2].end]);
+            try testing.expectEqualStrings("first", body.text.visible[batch.occurrences[0].ranges[0].start..batch.occurrences[0].ranges[0].end]);
+            try testing.expectEqualStrings("\n", body.text.visible[batch.occurrences[0].ranges[1].start..batch.occurrences[0].ranges[1].end]);
+            try testing.expectEqualStrings("second", body.text.visible[batch.occurrences[0].ranges[2].start..batch.occurrences[0].ranges[2].end]);
         }
         for ([_][]const u8{ "4.", "5.", "•", "│", ">", "metadata", "other child", "hard break", "second separate" }) |text| {
             const excluded = try Query.init(a, text);
@@ -1687,7 +1688,7 @@ test "M23 literal both searches use authored code lines and exclude fence metada
     defer arena.deinit();
     const a = arena.allocator();
     const raw = "**before**\n\n  ~~~~zig metadata\r\n  a\tb **literal** :mask: <b>\r\n  second\n  ~~~~~\n\n    a\tb **literal** :mask: <b>\n    second\n\n```suggestion\na\tb **literal** :mask: <b>\nsecond\n```\n\n**after**\n```suggestion\n**fallback**";
-    const body = try review_body.ReviewBody.parse(a, raw);
+    const body = try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
     try appendReviewBodyCandidates(a, body, .{ .comment = 7 }, 1, &order, &candidates);
@@ -1728,14 +1729,14 @@ test "M23 inline joined paragraph search maps CRLF joins and first authored posi
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const body = try review_body.ReviewBody.parse(a, "π first\r\n**second**\n\nfirst  \nsecond\n\nTitle\n=====\n");
+    const body = try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, "π first\r\n**second**\n\nfirst  \nsecond\n\nTitle\n=====\n"));
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
     try appendReviewBodyCandidates(a, body, .{ .comment = 7 }, 9, &order, &candidates);
     var query = try Query.init(a, "first second");
     var batch = try scan(a, query, candidates.items, .literal);
     try testing.expectEqual(@as(usize, 1), batch.occurrences.len);
-    try testing.expectEqualSlices(Range, &.{ .{ .start = 3, .end = 10 }, .{ .start = 12, .end = 18 } }, batch.occurrences[0].ranges);
+    try testing.expectEqualSlices(Range, &.{ .{ .start = 3, .end = 9 }, .{ .start = 11, .end = 17 } }, batch.occurrences[0].ranges);
     try testing.expectEqual(@as(usize, 3), batch.occurrences[0].column);
     query = try Query.init(a, "second");
     batch = try scan(a, query, candidates.items, .literal);
@@ -1750,7 +1751,7 @@ test "M23 inline searches keep paragraph boundaries literal order and one best f
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const body = try review_body.ReviewBody.parse(a, "prefix needle\nneedle\n\nfirst  \nsecond\n\nfirst\n\nsecond\n\n```suggestion\nfirst\nsecond\n```\n\n[docs](url) tail");
+    const body = try review_body.ReviewBody.parse(a, try terminal_text.sanitize(a, "prefix needle\nneedle\n\nfirst  \nsecond\n\nfirst\n\nsecond\n\n```suggestion\nfirst\nsecond\n```\n\n[docs](url) tail"));
     var candidates: std.ArrayList(Candidate) = .empty;
     var order: usize = 0;
     try appendReviewBodyCandidates(a, body, .{ .draft = 1 }, 2, &order, &candidates);
@@ -1951,7 +1952,7 @@ test "M21 kernel ReviewBody candidates cross Markdown delimiters but stop at gen
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
-    const body = try review_body.ReviewBody.parse(allocator, "**bold** text [docs](https://x) tail\nnext");
+    const body = try review_body.ReviewBody.parse(allocator, try terminal_text.sanitize(allocator, "**bold** text [docs](https://x) tail\nnext"));
     var candidates: std.ArrayList(Candidate) = .empty;
     var corpus_order: usize = 0;
     try appendReviewBodyCandidates(allocator, body, .{ .comment = 7 }, 3, &corpus_order, &candidates);

@@ -9,9 +9,9 @@ const view = @import("view.zig");
 const Rect = view.Rect;
 const Size = view.Size;
 
-/// The numbers of a scroll bar. A tree always declares its scroll bars, so
-/// the rects do not depend on these numbers, and a solve without them
-/// matches the paint.
+/// The numbers of a scroll bar. A tree always declares
+/// its scroll bars, so the rects do not depend on these, and a solve without
+/// them matches the paint.
 pub const Scroll = struct { total: usize = 0, offset: usize = 0 };
 
 fn bar(scroll: Scroll, ring: view.Ring, stroke: view.Stroke) view.Scrollbar {
@@ -43,10 +43,16 @@ pub const StatusSlot = enum {
     layout,
     scope,
     isolate,
+    filter,
+    open,
+    main_pane,
     message,
     submit,
     comment,
     file,
+    open_entry,
+    refresh,
+    sort,
     switch_review,
     help,
     quit,
@@ -124,8 +130,17 @@ pub fn statusRects(params: Status, area: Rect) view.Rects(StatusSlot) {
 /// The Sidebar and the DiffPane. Each Pane has a rounded border with its
 /// Title in the top border, and its body starts in the next row. The scroll
 /// bars sit in the right border. Inside its border, the DiffPane has a
-/// one-column Selected Version marker column left of its body.
-pub const PaneSlot = enum { sidebar, diff, version_marker, diff_body };
+/// one-cell Selected Version marker column left of its body and a one-cell
+/// Scroll Mark column right of its body.
+pub const PaneSlot = enum {
+    sidebar,
+    /// The Main Pane. It shows the DiffPane or the Comment Overview. The name
+    /// stays `diff` because a rename conflicts with other worktrees.
+    diff,
+    version_marker,
+    diff_body,
+    mark_column,
+};
 
 pub const Panes = struct {
     sidebar_focused: bool = false,
@@ -135,30 +150,92 @@ pub const Panes = struct {
 
 pub const sidebar_width: u16 = 28;
 
+/// The Sidebar beside the Main Pane. Both Pane trees use it with
+/// `sidebarView`, so the Comment Overview takes exactly the DiffPane rects.
+const pane_split: view.Composition = .{ .sidebar = .{ .content_min = 3, .wrap = false } };
+
+fn sidebarView(comptime Slot: type, slot: Slot, focused: bool, scroll: Scroll) view.View(Slot) {
+    const stroke: view.Stroke = .{ .focused = focused };
+    return .{
+        .slot = slot,
+        .width = .cells(sidebar_width),
+        .border = .{ .stroke = stroke },
+        .title = .{ .text = "Files" },
+        .scrollbar = bar(scroll, .border, stroke),
+    };
+}
+
 pub fn panes(params: Panes, area: Rect, visitor: anytype) void {
-    const V = view.View(PaneSlot);
-    const sidebar_stroke: view.Stroke = .{ .focused = params.sidebar_focused };
     const diff_stroke: view.Stroke = .{ .focused = !params.sidebar_focused };
-    const root: V = .{
-        .composition = .{ .sidebar = .{ .content_min = 3, .wrap = false } },
+    const root: view.View(PaneSlot) = .{
+        .composition = pane_split,
         .children = &.{
-            .{
-                .slot = .sidebar,
-                .width = .cells(sidebar_width),
-                .border = .{ .stroke = sidebar_stroke },
-                .title = .{ .text = "Files" },
-                .scrollbar = bar(params.sidebar_scroll, .border, sidebar_stroke),
-            },
+            sidebarView(PaneSlot, .sidebar, params.sidebar_focused, params.sidebar_scroll),
             .{
                 .slot = .diff,
                 .border = .{ .stroke = diff_stroke },
                 .scrollbar = bar(params.diff_scroll, .border, diff_stroke),
                 .composition = .{ .flow = .{ .axis = .horizontal } },
-                .children = &.{ .{ .slot = .version_marker, .width = .cells(1) }, .{ .slot = .diff_body } },
+                .children = &.{ .{ .slot = .version_marker, .width = .cells(1) }, .{ .slot = .diff_body }, .{ .slot = .mark_column, .width = .cells(1) } },
             },
         },
     };
     view.walk(PaneSlot, &root, area, visitor);
+}
+
+/// The Browser: one Pane with a rounded border and the Workspace slug as
+/// its Title. Its scroll bar sits in the right border.
+pub const BrowserSlot = enum { browser_entries };
+
+pub const Browser = struct {
+    title: []const u8 = "",
+    scroll: Scroll = .{},
+};
+
+pub fn browser(params: Browser, area: Rect, visitor: anytype) void {
+    const stroke: view.Stroke = .{ .focused = true };
+    const root: view.View(BrowserSlot) = .{
+        .slot = .browser_entries,
+        .border = .{ .stroke = stroke },
+        .title = .{ .text = params.title },
+        .scrollbar = bar(params.scroll, .border, stroke),
+    };
+    view.walk(BrowserSlot, &root, area, visitor);
+}
+
+/// The Sidebar and the Comment Overview. The Comment Overview is the filter
+/// row above a rule and the entries. The entries scroll bar sits in their
+/// padding ring.
+pub const OverviewPaneSlot = enum { sidebar, overview, filter, entries };
+
+pub const OverviewPanes = struct {
+    sidebar_focused: bool = false,
+    sidebar_scroll: Scroll = .{},
+    title: []const u8 = "",
+    entries_scroll: Scroll = .{},
+};
+
+pub fn commentOverviewPanes(params: OverviewPanes, area: Rect, visitor: anytype) void {
+    const stroke: view.Stroke = .{ .focused = !params.sidebar_focused };
+    const root: view.View(OverviewPaneSlot) = .{
+        .composition = pane_split,
+        .children = &.{
+            sidebarView(OverviewPaneSlot, .sidebar, params.sidebar_focused, params.sidebar_scroll),
+            .{
+                .slot = .overview,
+                .fill = true,
+                .border = .{ .stroke = stroke },
+                .title = .{ .text = params.title },
+                .composition = .{ .flow = .{} },
+                .children = &.{
+                    .{ .slot = .filter, .height = .cells(1) },
+                    .{ .composition = .{ .rule = stroke } },
+                    .{ .slot = .entries, .scrollbar = bar(params.entries_scroll, .padding, stroke) },
+                },
+            },
+        },
+    };
+    view.walk(OverviewPaneSlot, &root, area, visitor);
 }
 
 pub const Box = struct { width: u16, height: u16 };
@@ -378,11 +455,16 @@ pub fn reviewSearch(params: ReviewSearch, area: Rect, visitor: anytype) void {
 const testing = std.testing;
 
 test "every layout places each of its Slots" {
-    const areas = [_]Rect{ .{}, .{ .width = 1, .height = 1 }, .{ .width = 80, .height = 24 }, .{ .width = 40, .height = 100 } };
+    const areas = [_]Rect{ .{}, .{ .width = 1, .height = 1 }, .{ .width = 32, .height = 24 }, .{ .width = 80, .height = 24 }, .{ .width = 40, .height = 100 } };
     for (areas) |area| {
         _ = view.solve(AppSlot, app, @as(u16, 3), area);
         _ = view.solve(StatusSlot, status, Status.initFill(9), area);
-        _ = view.solve(PaneSlot, panes, Panes{ .diff_scroll = .{ .total = 100, .offset = 3 } }, area);
+        const placed = view.solve(PaneSlot, panes, Panes{ .diff_scroll = .{ .total = 100, .offset = 3 } }, area);
+        const inner = placed.get(.diff).content;
+        try testing.expectEqual(@min(inner.width, 1), placed.get(.version_marker).content.width);
+        try testing.expectEqual(@min(inner.width -| 1, 1), placed.get(.mark_column).content.width);
+        try testing.expectEqual(inner.width -| 2, placed.get(.diff_body).content.width);
+        _ = view.solve(BrowserSlot, browser, Browser{ .title = "check24", .scroll = .{ .total = 100, .offset = 3 } }, area);
         _ = view.solve(ListSlot, listOverlay, ListOverlay{ .box = .{ .width = 60, .height = 16 } }, area);
         _ = view.solve(DialogSlot, dialog, composer, area);
         _ = view.solve(LoadingSlot, loading, {}, area);
@@ -390,7 +472,24 @@ test "every layout places each of its Slots" {
         _ = view.solve(HelpSlot, help, Help{ .rows = 20, .query = true, .scroll = .{ .total = 20, .offset = 4 } }, area);
         _ = view.solve(SubmissionSlot, submission, {}, area);
         _ = view.solve(SearchSlot, reviewSearch, ReviewSearch{ .list_scroll = .{ .total = 50, .offset = 0 } }, area);
+        _ = view.solve(OverviewPaneSlot, commentOverviewPanes, OverviewPanes{ .title = "Comment Overview 1/1", .entries_scroll = .{ .total = 40, .offset = 2 } }, area);
     }
+}
+
+test "M29 overview the Comment Overview Panes match the DiffPane Panes at every size" {
+    const sizes = [_][2]u16{ .{ 0, 0 }, .{ 1, 1 }, .{ 5, 2 }, .{ 12, 4 }, .{ 31, 3 }, .{ 40, 24 }, .{ 80, 24 }, .{ 200, 60 } };
+    for (sizes) |size| for ([_]bool{ false, true }) |sidebar_focused| {
+        const area: Rect = .{ .width = size[0], .height = size[1] };
+        const diff = view.solve(PaneSlot, panes, Panes{ .sidebar_focused = sidebar_focused }, area);
+        const overview = view.solve(OverviewPaneSlot, commentOverviewPanes, OverviewPanes{ .sidebar_focused = sidebar_focused, .title = "Comment Overview 0/0" }, area);
+        try testing.expectEqual(diff.get(.sidebar).border, overview.get(.sidebar).border);
+        try testing.expectEqual(diff.get(.sidebar).content, overview.get(.sidebar).content);
+        try testing.expectEqual(diff.get(.diff).border, overview.get(.overview).border);
+    };
+    const wide = view.solve(OverviewPaneSlot, commentOverviewPanes, OverviewPanes{}, .{ .width = 80, .height = 24 });
+    try testing.expectEqual(Rect{ .x = 29, .y = 1, .width = 50, .height = 1 }, wide.get(.filter).content);
+    try testing.expectEqual(Rect{ .x = 29, .y = 3, .width = 49, .height = 20 }, wide.get(.entries).content);
+    try testing.expectEqual(Rect{ .x = 78, .y = 3, .width = 1, .height = 20 }, wide.get(.entries).track);
 }
 
 test "the Panes touch with no gap and a 28-cell Sidebar" {
@@ -399,10 +498,24 @@ test "the Panes touch with no gap and a 28-cell Sidebar" {
     try testing.expectEqual(Rect{ .x = 28, .y = 0, .width = 52, .height = 24 }, wide.get(.diff).border);
     try testing.expectEqual(Rect{ .x = 29, .y = 1, .width = 50, .height = 22 }, wide.get(.diff).content);
     try testing.expectEqual(Rect{ .x = 29, .y = 1, .width = 1, .height = 22 }, wide.get(.version_marker).content);
-    try testing.expectEqual(Rect{ .x = 30, .y = 1, .width = 49, .height = 22 }, wide.get(.diff_body).content);
+    try testing.expectEqual(Rect{ .x = 30, .y = 1, .width = 48, .height = 22 }, wide.get(.diff_body).content);
+    try testing.expectEqual(Rect{ .x = 78, .y = 1, .width = 1, .height = 22 }, wide.get(.mark_column).content);
     try testing.expectEqual(Rect{ .x = 1, .y = 1, .width = 26, .height = 22 }, wide.get(.sidebar).content);
     const narrow = view.solve(PaneSlot, panes, Panes{}, .{ .width = 40, .height = 24 });
     try testing.expectEqual(narrow.get(.sidebar).border.width, narrow.get(.diff).border.x);
+}
+
+test "M30 scrollbar the mark column takes one cell before the DiffPane body" {
+    for ([_]u16{ 1, 4, 32, 40, 80 }) |width| {
+        const placed = view.solve(PaneSlot, panes, Panes{}, .{ .width = width, .height = 24 });
+        const inner = placed.get(.diff).content;
+        try testing.expectEqual(@min(inner.width, 1), placed.get(.version_marker).content.width);
+        try testing.expectEqual(@min(inner.width -| 1, 1), placed.get(.mark_column).content.width);
+        try testing.expectEqual(inner.width -| 2, placed.get(.diff_body).content.width);
+    }
+    const wide = view.solve(PaneSlot, panes, Panes{}, .{ .width = 80, .height = 24 });
+    try testing.expectEqual(@as(u16, 48), wide.get(.diff_body).content.width);
+    try testing.expectEqual(Rect{ .x = 78, .y = 1, .width = 1, .height = 22 }, wide.get(.mark_column).content);
 }
 
 test "the status parts wrap by item and stack the hints under the meta information" {
@@ -450,4 +563,40 @@ test "the Help body starts under the top border and keeps a scroll bar cell" {
     const short = view.solve(HelpSlot, help, Help{ .rows = 100 }, .{ .width = 100, .height = 24 });
     try testing.expectEqual(@as(u16, 24), short.get(.surface).border.height);
     try testing.expectEqual(@as(u16, 21), short.get(.body).content.height);
+}
+
+test "M24 browser the Browser is one Pane whose content sits inside its border" {
+    const rects = view.solve(BrowserSlot, browser, Browser{ .title = "check24" }, .{ .width = 80, .height = 24 });
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .width = 80, .height = 24 }, rects.get(.browser_entries).border);
+    try testing.expectEqual(Rect{ .x = 1, .y = 1, .width = 78, .height = 22 }, rects.get(.browser_entries).content);
+}
+
+test "M30 scrollbar the layout rects do not depend on the scroll numbers" {
+    const scrolls = [_]Scroll{
+        .{},
+        .{ .total = 3 },
+        .{ .total = 500, .offset = 0 },
+        .{ .total = 500, .offset = 250 },
+        .{ .total = 500, .offset = 9000 },
+    };
+    const areas = [_]Rect{ .{}, .{ .width = 1, .height = 1 }, .{ .width = 80, .height = 24 }, .{ .width = 40, .height = 100 }, .{ .width = 320, .height = 3 } };
+    for (areas) |area| {
+        const panes_base = view.solve(PaneSlot, panes, Panes{}, area);
+        const search_base = view.solve(SearchSlot, reviewSearch, ReviewSearch{}, area);
+        for (scrolls) |sidebar_scroll| for (scrolls) |diff_scroll| {
+            const solved = view.solve(PaneSlot, panes, Panes{ .sidebar_scroll = sidebar_scroll, .diff_scroll = diff_scroll }, area);
+            for (std.enums.values(PaneSlot)) |slot| try testing.expectEqual(panes_base.get(slot), solved.get(slot));
+        };
+        for (scrolls) |list_scroll| {
+            const solved = view.solve(SearchSlot, reviewSearch, ReviewSearch{ .list_scroll = list_scroll }, area);
+            for (std.enums.values(SearchSlot)) |slot| try testing.expectEqual(search_base.get(slot), solved.get(slot));
+        }
+        for ([_]bool{ false, true }) |query| {
+            const help_base = view.solve(HelpSlot, help, Help{ .rows = 40, .query = query }, area);
+            for (scrolls) |scroll| {
+                const solved = view.solve(HelpSlot, help, Help{ .rows = 40, .query = query, .scroll = scroll }, area);
+                for (std.enums.values(HelpSlot)) |slot| try testing.expectEqual(help_base.get(slot), solved.get(slot));
+            }
+        }
+    }
 }

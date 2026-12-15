@@ -47,7 +47,7 @@ The test "diagnostics a failed local diff keeps its termination in one worker re
 Both Refs resolve, but an invalid local `diff.algorithm` makes `git diff` exit with code 128.
 The test checks that no earlier record exists and that the boundary's one record holds the Git termination.
 Dropping the handle in `GitSource.read` makes the test fail with `expected .git, found .zig`.
-The red and green logs are `red.log` and `green-worktree.log` under `/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/issue09-local-diff-evidence/`.
+The red and green logs are `red.log` and `green-worktree.log` under `/tmp/opencode/issue09-local-diff-evidence/`.
 The detached worktree is removed.
 The catch baseline stays at 35, and the record baseline lists no file.
 
@@ -56,7 +56,7 @@ The catch baseline stays at 35, and the record baseline lists no file.
 The checker now checks all client error members in a complete return expression.
 The multiline result and conditional return regression tests fail with the old checker and pass with the new checker.
 The multiline `noted` acceptance test passes with both checkers.
-The red logs are `issue09-lint-red-*.log` under `/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/`.
+The red logs are `issue09-lint-red-*.log` under `/tmp/opencode/`.
 The green log is `issue09-lint-green.log` in the same directory.
 No new failure producer lacked a note.
 The broader check also found the pure `classify` and `asApiError` mappings.
@@ -104,7 +104,7 @@ Fix: each structural `MalformedResponse` site notes its own evidence, so every c
 
 ## Completion
 
-Commits on `feat/evidence-gaps`, in order. Each one builds alone, and each passes `zig build`, `check_diagnostics.py`, `check_error_comparisons.py`, and `check_task_spawns.py`. The decision log is `decisions-09.tsv`. The red logs are under `/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/issue09-*.log`.
+Commits on `feat/evidence-gaps`, in order. Each one builds alone, and each passes `zig build`, `check_diagnostics.py`, `check_error_comparisons.py`, and `check_task_spawns.py`. The decision log is `decisions-09.tsv`. The red logs are under `/tmp/opencode/issue09-*.log`.
 
 - `2a8df48`: the blob cancel test does not depend on the retry delay. The retry `Io` waits on an `Event` that nobody sets, so only the cancel ends the wait. The old test fails under a 150 ms delay of the main thread. The new test passes under the same delay. The test also covers the transport-error wait of the blob retry. When that prong returns `null`, the test fails.
 - `dde0b99`: `bbr api set-verdict` with a Bitbucket rejection behind an unresolved change prints the same message at the leaf and records the client error through `fail`. The record holds the HTTP status, and the CLI slot ends empty. `ErrorDetail.reported_error` had no other user, so it is gone. The user-visible text does not change.

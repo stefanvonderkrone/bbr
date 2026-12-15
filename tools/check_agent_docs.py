@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Check local agent documentation and Markdown tracker metadata."""
+"""Check agent links, ADR numbers, and local Markdown tracker metadata.
+
+AGENTS.md stays small because every session loads it. Tracker states and
+blockers keep local work discoverable. Links in .scratch files skip targets
+outside .scratch because historical tickets can name deleted project docs.
+"""
 
 from pathlib import Path
 import re
 import sys
 from urllib.parse import unquote, urlsplit
-
-import count_baseline
-
 
 TRIAGE = {"needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix"}
 RESOLVED = {"resolved", "done", "completed"}
@@ -16,87 +18,7 @@ TYPES = {"research", "prototype", "grilling", "task", "implementation"}
 FIELD = re.compile(r"^(?:\*\*)?([\w ]+):(?:\*\*)?\s*(.*?)\s*$")
 LINK = re.compile(r"\[[^\]\n]*\]\(([^)\n]+)\)")
 REFERENCE = re.compile(r"^\s{0,3}\[(?!\^)[^\]\n]+\]:\s*(<[^>]+>|\S+)")
-PULL_REQUEST = re.compile(r"(?<![\w&/#])#(\d+)\b|pull-?requests/(\d+)", re.I)
-# Commands and file names often sit in code, so these forms count in code too.
-PULL_REQUEST_COMMAND = re.compile(r"pr-webapp`?\s+#?(\d+)\b|\bremote\s+[\w.-]+\s+(\d+)\b")
-# Public PullRequest ids that a .scratch file may name, with the reason.
-PUBLIC_PULL_REQUESTS = {
-    (".scratch/m23-comment-thread-markdown-presentation-implementation", "2425"):
-        "the agreed M23 test PullRequest for published evidence",
-    (".scratch/m26-credential-login-logout/issues/13-docs-and-completion-evidence.md", "12"):
-        "a pull request of the public bbr GitHub repository",
-    (".scratch/error-handling-discipline", "19"):
-        "a pull request of the public bbr GitHub repository",
-    (".scratch/error-handling-discipline", "22"):
-        "a pull request of the public bbr GitHub repository",
-    (".scratch/error-handling-discipline", "2647"):
-        "an issue of the public Zig repository",
-    ("docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md", "2647"):
-        "an issue of the public Zig repository",
-    (".scratch/review-search-scan-retry", "35"):
-        "a pull request of the public bbr GitHub repository",
-    (".scratch/review-search-scan-retry", "36"):
-        "a pull request of the public bbr GitHub repository",
-    (".scratch/focus-check-staging-failure", "36"):
-        "a pull request of the public bbr GitHub repository",
-    (".scratch/focus-check-staging-failure", "45"):
-        "a pull request of the public bbr GitHub repository",
-    (".scratch/focus-check-staging-failure", "52"):
-        "a pull request of the public bbr GitHub repository",
-    (".scratch/focus-check-staging-failure", "46"):
-        "a pull request of the public bbr GitHub repository",
-    (".scratch/query-edit-clear-order", "45"):
-        "a pull request of the public bbr GitHub repository",
-    (".scratch/query-edit-clear-order", "44"):
-        "a pull request of the public bbr GitHub repository",
-}
 AGENTS_MD_CAP = 5000
-COMPILE_CLAIM = re.compile(r"compile error|does not compile|do not compile|fails to compile")
-# A mechanism that fails on the violation, not a type that only lacks a way to write it.
-COMPILE_MECHANISM = re.compile(r"comptime|exhaustive switch|@compileError|tests/\w+_test\.(?:py|sh)")
-COMPILE_CLAIM_BASELINE = "tools/compile_claim_baseline.txt"
-SENTENCE_END = re.compile(r"(?<=[.)])\s+(?=[A-Z`\"])")
-
-
-def unbacked_compile_claims(text):
-    """The line of each Enforcement sentence that claims a compile error and names no mechanism that fails."""
-    lines = []
-    for paragraph in enforcement_paragraphs(text):
-        starts, joined = [], ""
-        for number, line in paragraph:
-            starts.append((len(joined), number))
-            joined += line.strip() + " "
-        sentences = []
-        begin = 0
-        for boundary in [*SENTENCE_END.finditer(joined), None]:
-            end = boundary.start() if boundary else len(joined)
-            sentence = joined[begin:end]
-            # "Its compile error ..." continues the sentence that names the mechanism.
-            if sentences and re.match(r"(?:Its|Their) ", sentence):
-                sentences[-1][1] += " " + sentence
-            else:
-                sentences.append([begin, sentence])
-            begin = boundary.end() if boundary else end
-        for offset, sentence in sentences:
-            if COMPILE_CLAIM.search(sentence) and not COMPILE_MECHANISM.search(sentence):
-                lines.append(max(number for start, number in starts if start <= offset))
-    return lines
-
-
-def enforcement_paragraphs(text):
-    """Each Enforcement paragraph outside fenced examples, as its numbered lines."""
-    paragraph = None
-    for number, line in enumerate(prose(text, inline_code=True), 1):
-        if not line.strip():
-            if paragraph:
-                yield paragraph
-            paragraph = None
-        elif paragraph is not None:
-            paragraph.append((number, line))
-        elif line.startswith("Enforcement:"):
-            paragraph = [(number, line)]
-    if paragraph:
-        yield paragraph
 
 
 def prose(text, inline_code=False):
@@ -145,29 +67,10 @@ def check(root):
 
     agents = root / "AGENTS.md"
     if agents.is_file() and agents.stat().st_size > AGENTS_MD_CAP:
-        areas = ", ".join(str(path.relative_to(root)) for path in sorted(root.glob("docs/rules/*.md")))
         error(agents, f"{agents.stat().st_size:,} bytes, above the cap of {AGENTS_MD_CAP:,}. "
-              "Every session loads AGENTS.md, so it holds only pointer lines. "
-              f"Put the rule in its area doc ({areas or 'docs/rules/'}) or, "
-              "when no check enforces it, in CODING_STANDARDS.md")
-
-    baseline = count_baseline.read(root / COMPILE_CLAIM_BASELINE)
-    for path in sorted(root.glob("docs/rules/*.md")):
-        name = str(path.relative_to(root))
-        claims = unbacked_compile_claims(path.read_text())
-        allowed = baseline.get(name, 0)
-        if len(claims) > allowed:
-            error(path, f"lines {', '.join(map(str, claims))}: {len(claims)} Enforcement sentences claim a compile error "
-                  f"without a mechanism that fails, and {COMPILE_CLAIM_BASELINE} allows {allowed}. "
-                  "A type that lacks a field, an error union, or a mutable pointer stops nothing that a catch, "
-                  "a new field, or a cast adds. Name the `comptime` assertion, the exhaustive switch, the @compileError, "
-                  "or the tests/*_test.py that compiles the violation, or name the behavior test that fails. "
-                  "See docs/agents/rule-areas.md#write-a-rule-section")
-        elif len(claims) < allowed:
-            error(path, f"{len(claims)} Enforcement sentences claim a compile error without a mechanism. "
-                  f"Lower its count in {COMPILE_CLAIM_BASELINE} to {len(claims)}")
-    for name in sorted(set(baseline) - {str(path.relative_to(root)) for path in root.glob("docs/rules/*.md")}):
-        error(root / COMPILE_CLAIM_BASELINE, f"{name} is not a rule area doc. Remove its line")
+              "Every session loads AGENTS.md. Keep only the project summary, verify commands, "
+              "ticket location, and ADR location. Put checked rules in their checks "
+              "and review judgment rules in .opencodereview/build_rules.py")
 
     adrs = {}
     for path in sorted(root.glob("docs/adr/*.md")):
@@ -183,27 +86,14 @@ def check(root):
         else:
             adrs[key] = path
 
-    documents = {root / "AGENTS.md", root / "GLOSSARY-MAP.md", root / "docs/code-navigation.md"}
-    for pattern in ("docs/agents/*.md", "docs/adr/*.md", "docs/rules/*.md", "CODING_STANDARDS.md",
-                    "src/**/GLOSSARY.md", "src/**/IMPLEMENTATION.md",
-                    ".scratch/**/*.md", ".agents/skills/**/*.md"):
+    documents = {root / "AGENTS.md"}
+    for pattern in (".scratch/**/*.md", ".agents/skills/**/*.md"):
         documents.update(root.glob(pattern))
     for path in sorted(documents):
         if not path.is_file():
             error(path, "missing agent document")
             continue
-        text = path.read_text()
-        # An ADR records benchmark evidence, so it gets the same check as the tracker.
-        if path.is_relative_to(root / ".scratch") or path.is_relative_to(root / "docs/adr"):
-            for number, (line, raw) in enumerate(zip(prose(text), text.splitlines()), 1):
-                matches = [*PULL_REQUEST.finditer(line), *PULL_REQUEST_COMMAND.finditer(raw)]
-                for match in matches:
-                    if not any(path.is_relative_to(root / prefix) and (match[1] or match[2]) == public
-                               for prefix, public in PUBLIC_PULL_REQUESTS):
-                        error(path, f"line {number}: names the live PullRequest {match[0]}. "
-                              "Keep live PullRequest ids and their statistics in a local file "
-                              "outside the repository, such as pullrequests.txt next to the repository checkout")
-        for number, line in enumerate(prose(text), 1):
+        for number, line in enumerate(prose(path.read_text()), 1):
             targets = [match[1] for match in LINK.finditer(line)]
             reference = REFERENCE.match(line)
             if reference:
@@ -217,8 +107,10 @@ def check(root):
                 url = urlsplit(target)
                 if not url.scheme and not url.netloc and url.path:
                     destination = path.parent / unquote(url.path)
+                    if path.is_relative_to(root / ".scratch") and not destination.resolve().is_relative_to(root / ".scratch"):
+                        continue
                     if not destination.exists():
-                        error(path, f"line {number}: broken link {target}")
+                        error(path, f"line {number}: broken link {target}. Restore the target or update the link so readers can open it")
 
     tickets = {}
     groups = {}

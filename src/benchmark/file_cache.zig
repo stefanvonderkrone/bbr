@@ -838,7 +838,7 @@ fn runCommand(out: *std.Io.Writer, init: std.process.Init, highlighter: bbr.high
         var text: std.ArrayList(u8) = .empty;
         defer text.deinit(init.gpa);
         for (args[2..]) |path| {
-            const bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, path, init.gpa, .limited(16 * 1024 * 1024));
+            const bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, path, init.gpa, .limited(16 * 1024 * 1024 + 1));
             defer init.gpa.free(bytes);
             try text.appendSlice(init.gpa, bytes);
             try text.append(init.gpa, '\n');
@@ -1160,7 +1160,7 @@ const Checkpoint = struct {
     fn load(gpa: Allocator, io: std.Io, dir: std.Io.Dir, file_name: []const u8) !Checkpoint {
         var result: Checkpoint = .{ .file_name = file_name };
         errdefer result.deinit(gpa);
-        result.text = dir.readFileAlloc(io, file_name, gpa, .limited(16 * 1024 * 1024)) catch |err| switch (err) {
+        result.text = dir.readFileAlloc(io, file_name, gpa, .limited(16 * 1024 * 1024 + 1)) catch |err| switch (err) {
             error.FileNotFound => return result,
             else => return err,
         };
@@ -1490,6 +1490,11 @@ const Driver = struct {
             .check_recovery,
             .find_duplicate,
             .list_pull_requests,
+            .detect_adjacent_pull_requests,
+            .list_browser_repositories,
+            .list_browser_pull_requests,
+            .load_summary_cache,
+            .save_summary_cache,
             .copy_clipboard,
             .persist_theme,
             .external_edit,

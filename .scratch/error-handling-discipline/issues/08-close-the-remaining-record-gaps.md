@@ -59,5 +59,5 @@ A failed stderr write can no longer skip the record of the client cause.
 The Reviewer Verdict test refuses stderr writes and reads exactly one cause record with its client evidence.
 The CLI test also uses a read-only stderr descriptor and checks one original cause record for each failed command.
 Both tests fail on `74a091a` and pass with the fix. Normal CLI text stays unchanged.
-The red logs are `record-once-stderr-red.log` and `record-once-stderr-cli-red.log` under `/private/var/folders/dq/11fgn5lj5l539gh02ty2qjv40000gn/T/opencode/`.
+The red logs are `record-once-stderr-red.log` and `record-once-stderr-cli-red.log` under `/tmp/opencode/`.
 The green logs are `record-once-stderr-isolated-green.log` and `record-once-stderr-full-green.log` in the same directory.

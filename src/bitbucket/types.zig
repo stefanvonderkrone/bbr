@@ -1,5 +1,5 @@
-//! Typed Bitbucket domain values and the API error taxonomy. See
-//! `src/bitbucket/GLOSSARY.md` for the ubiquitous language.
+//! Typed Bitbucket domain values and the API error taxonomy.
+//! The types use the Bitbucket Cloud API names.
 
 /// A pull request, reduced to what M0 renders. All slices are owned by the
 /// allocator passed to the adapter call that produced it.
@@ -21,6 +21,7 @@ pub const PullRequest = struct {
     draft: bool = false,
     description: []const u8 = "",
     close_source_branch: bool = false,
+    /// The `full_name` of the source Repository, or empty when Bitbucket omits it, such as for a deleted Repository.
     source_repository: []const u8 = "",
     destination_repository: []const u8 = "",
     url: []const u8 = "",
@@ -132,8 +133,23 @@ pub const PullRequestSummary = struct {
     source_branch: []const u8,
     destination_branch: []const u8,
     draft: bool = false,
+    /// Unix seconds, or null when Bitbucket omits the field or sends a malformed time.
+    updated_on: ?i64 = null,
+    approval_count: u32 = 0,
+    changes_requested_count: u32 = 0,
+    /// The `full_name` of the source Repository, or empty when Bitbucket omits it, such as for a deleted Repository.
+    source_repository: []const u8 = "",
     /// The `full_name` of the Repository that owns the PullRequest, or empty when Bitbucket omits it.
     destination_repository: []const u8 = "",
+};
+
+/// The Browser facts of one Repository. It holds no PullRequest data.
+/// All slices are owned by the allocator that produced the value.
+pub const RepositorySummary = struct {
+    slug: []const u8,
+    name: []const u8,
+    /// Unix seconds, or null when Bitbucket omits the field or sends a malformed time.
+    updated_on: ?i64,
 };
 
 /// A PullRequest lifecycle state, named as Bitbucket's `state` filter names it.

@@ -18,6 +18,7 @@ const Anchor = review.Anchor;
 const CommentId = review.CommentId;
 const git_path = @import("../diff/path.zig");
 const diagnostics = @import("../diagnostics.zig");
+const terminal_text = @import("../terminal_text.zig");
 
 pub const base_url = "https://api.bitbucket.org/2.0";
 
@@ -112,45 +113,121 @@ pub const Client = struct {
             const api_error = parsed.value.@"error" orelse return;
             var scope_buffer: [1024]u8 = undefined;
             const missing = missingTokenScopes(api_error.detail, &scope_buffer);
-            const original: []const u8 = api_error.message orelse "";
-            const expanded = if (missing.len == 0) null else std.fmt.allocPrint(
-                self.allocator,
-                "{s}{s}Missing token scopes: {s}",
-                .{ original, if (original.len == 0) "" else " ", missing },
-            ) catch |err| switch (err) {
+            var out: std.Io.Writer.Allocating = .init(self.allocator);
+            defer out.deinit();
+            redact(self.allocator, &out.writer, api_error.message orelse "", token, headers) catch |err| switch (err) {
+                error.OutOfMemory, error.WriteFailed => return,
+            };
+            if (missing.len != 0) {
+                // Filter the hint on its own, so an open sequence at the end
+                // of the message cannot take its first bytes.
+                const hint = std.fmt.allocPrint(self.allocator, " Missing token scopes: {s}", .{missing}) catch |err| switch (err) {
+                    error.OutOfMemory => return,
+                };
+                defer self.allocator.free(hint);
+                redact(self.allocator, &out.writer, hint, token, headers) catch |err| switch (err) {
+                    error.OutOfMemory, error.WriteFailed => return,
+                };
+            }
+            const message = std.mem.trim(u8, out.written(), " ");
+            if (message.len == 0) return;
+            self.message = self.allocator.dupe(u8, message) catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
-            defer if (expanded) |text| self.allocator.free(text);
-            const message: []const u8 = if (expanded) |text| text else api_error.message orelse return;
-            if (message.len == 0) return;
-            var redacted: std.ArrayList(u8) = .empty;
-            defer redacted.deinit(self.allocator);
+        }
+
+        /// One private-use code point stands for each raw credential while
+        /// the filter runs. The filter keeps it, or deletes it with the
+        /// sequence around it.
+        const placeholder = "\u{f0000}";
+
+        /// Write `text` filtered, with each credential replaced by
+        /// `[redacted]`. Each raw credential becomes `placeholder` first, so
+        /// the filter sees the whole text and cannot cut a credential or a
+        /// sequence. Then each run between two placeholders has its lines
+        /// joined and is redacted again, for a credential that a deleted
+        /// sequence or a line break joins. No pass reads a marker, so a short
+        /// credential cannot match inside one.
+        fn redact(allocator: Allocator, writer: *std.Io.Writer, text: []const u8, token: []const u8, headers: []const httpc.Header) error{ OutOfMemory, WriteFailed }!void {
+            var protected: std.Io.Writer.Allocating = .init(allocator);
+            defer protected.deinit();
             var position: usize = 0;
-            while (position < message.len) {
-                const remaining = message[position..];
-                var secret_len: usize = if (std.mem.startsWith(u8, remaining, token)) token.len else 0;
-                for (headers) |header| {
-                    if (!std.mem.eql(u8, header.name, "authorization") and !std.mem.eql(u8, header.name, "proxy-authorization")) continue;
-                    const start = if (std.mem.indexOfScalar(u8, header.value, ' ')) |space| space + 1 else 0;
-                    const value = header.value[start..];
-                    if (std.mem.startsWith(u8, remaining, value)) secret_len = @max(secret_len, value.len);
+            while (position < text.len) {
+                if (std.mem.startsWith(u8, text[position..], placeholder)) {
+                    position += placeholder.len;
+                    continue;
                 }
-                if (secret_len != 0) {
-                    redacted.appendSlice(self.allocator, "[redacted]") catch |err| switch (err) {
-                        error.OutOfMemory => return,
-                    };
-                    position += secret_len;
+                const end = secretEnd(text, position, token, headers);
+                if (end != position) {
+                    try protected.writer.writeAll(placeholder);
+                    position = end;
                 } else {
-                    const byte = message[position];
-                    redacted.append(self.allocator, if (byte < 0x20 or byte == 0x7f) ' ' else byte) catch |err| switch (err) {
-                        error.OutOfMemory => return,
-                    };
+                    try protected.writer.writeByte(text[position]);
                     position += 1;
                 }
             }
-            self.message = redacted.toOwnedSlice(self.allocator) catch |err| switch (err) {
-                error.OutOfMemory => return,
-            };
+            var filtered: std.Io.Writer.Allocating = .init(allocator);
+            defer filtered.deinit();
+            try terminal_text.writeBlock(protected.written(), &filtered.writer);
+            const result = filtered.written();
+            var start: usize = 0;
+            while (true) {
+                const end = std.mem.indexOfPos(u8, result, start, placeholder) orelse result.len;
+                try redactRun(writer, joinLines(result[start..end]), token, headers);
+                if (end == result.len) return;
+                try writer.writeAll("[redacted]");
+                start = end + placeholder.len;
+            }
+        }
+
+        fn joinLines(text: []u8) []u8 {
+            var end: usize = 0;
+            var after_line_break = false;
+            for (text) |byte| {
+                if (byte == '\n' and after_line_break) continue;
+                after_line_break = byte == '\n';
+                text[end] = if (after_line_break) ' ' else byte;
+                end += 1;
+            }
+            return text[0..end];
+        }
+
+        fn redactRun(writer: *std.Io.Writer, run: []const u8, token: []const u8, headers: []const httpc.Header) std.Io.Writer.Error!void {
+            var start: usize = 0;
+            var position: usize = 0;
+            while (position < run.len) {
+                const end = secretEnd(run, position, token, headers);
+                if (end == position) {
+                    position += 1;
+                    continue;
+                }
+                try writer.writeAll(run[start..position]);
+                try writer.writeAll("[redacted]");
+                position = end;
+                start = position;
+            }
+            try writer.writeAll(run[start..]);
+        }
+
+        /// Return the end of the credentials that start at `position`, or
+        /// `position` when none starts there. A credential that starts inside
+        /// a match extends it, so an overlapping echo leaves no tail.
+        fn secretEnd(text: []const u8, position: usize, token: []const u8, headers: []const httpc.Header) usize {
+            var end = position + secretLen(text[position..], token, headers);
+            var probe = position + 1;
+            while (probe < end) : (probe += 1) end = @max(end, probe + secretLen(text[probe..], token, headers));
+            return end;
+        }
+
+        fn secretLen(remaining: []const u8, token: []const u8, headers: []const httpc.Header) usize {
+            var len: usize = if (std.mem.startsWith(u8, remaining, token)) token.len else 0;
+            for (headers) |header| {
+                if (!std.mem.eql(u8, header.name, "authorization") and !std.mem.eql(u8, header.name, "proxy-authorization")) continue;
+                const start = if (std.mem.indexOfScalar(u8, header.value, ' ')) |space| space + 1 else 0;
+                const value = header.value[start..];
+                if (std.mem.startsWith(u8, remaining, value)) len = @max(len, value.len);
+            }
+            return len;
         }
     };
 
@@ -187,11 +264,7 @@ pub const Client = struct {
         repo_slug: []const u8,
         id: u64,
     ) !PullRequest {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}",
-            .{ base_url, self.cred.workspace, repo_slug, id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}", .{id});
         defer allocator.free(url);
 
         const auth = try self.cred.basicAuthHeader(allocator);
@@ -213,7 +286,7 @@ pub const Client = struct {
 
     pub fn createPullRequest(self: Client, allocator: Allocator, repo_slug: []const u8, opts: types.PullRequestOptions) !PullRequest {
         opts.validate(true) catch |err| return noted(self.diagnostic, err, .prepare, null);
-        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests");
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests", .{});
         defer allocator.free(url);
         const body = try pullRequestBody(allocator, opts);
         defer allocator.free(body);
@@ -224,9 +297,7 @@ pub const Client = struct {
 
     pub fn updatePullRequest(self: Client, allocator: Allocator, repo_slug: []const u8, id: u64, opts: types.PullRequestOptions) !PullRequest {
         opts.validate(false) catch |err| return noted(self.diagnostic, err, .prepare, null);
-        const suffix = try std.fmt.allocPrint(allocator, "/pullrequests/{d}", .{id});
-        defer allocator.free(suffix);
-        const url = try self.repositoryEndpoint(allocator, repo_slug, suffix);
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}", .{id});
         defer allocator.free(url);
         const body = try pullRequestBody(allocator, opts);
         defer allocator.free(body);
@@ -236,9 +307,7 @@ pub const Client = struct {
     }
 
     pub fn declinePullRequest(self: Client, allocator: Allocator, repo_slug: []const u8, id: u64) !PullRequest {
-        const suffix = try std.fmt.allocPrint(allocator, "/pullrequests/{d}/decline", .{id});
-        defer allocator.free(suffix);
-        const url = try self.repositoryEndpoint(allocator, repo_slug, suffix);
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/decline", .{id});
         defer allocator.free(url);
         const response = try self.requestJson(allocator, .POST, url, null);
         defer allocator.free(response);
@@ -253,14 +322,14 @@ pub const Client = struct {
         try suffix.appendSlice(allocator, "/commit/");
         try percentEncodeInto(allocator, &suffix, commit);
         try suffix.appendSlice(allocator, "/pullrequests?fields=" ++ comptime partialFields(PrListPage));
-        const url = try self.repositoryEndpoint(allocator, repo_slug, suffix.items);
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "{s}", .{suffix.items});
         defer allocator.free(url);
         return self.listPages(allocator, PullRequestSummary, PrListPage, dupeSummary, deinitSummary, .{}, url, largestPage(opts, max_pagelen.commit_pull_requests), null, true);
     }
 
     /// See `followPages` for `io` and `concurrency`.
     pub fn listBranches(self: Client, io: std.Io, allocator: Allocator, repo_slug: []const u8, opts: PageOptions, concurrency: usize) ![]types.Branch {
-        const url = try self.repositoryEndpoint(allocator, repo_slug, "/refs/branches");
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/refs/branches", .{});
         defer allocator.free(url);
         const page = largestPage(opts, max_pagelen.branches);
         return self.followPages(io, allocator, types.Branch, BranchJson, dupeBranch, deinitBranch, url, page, page.pagelen.?, concurrency);
@@ -272,7 +341,7 @@ pub const Client = struct {
         defer suffix.deinit(allocator);
         try suffix.appendSlice(allocator, "/refs/branches/");
         try percentEncodeInto(allocator, &suffix, name);
-        const url = try self.repositoryEndpoint(allocator, repo_slug, suffix.items);
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "{s}", .{suffix.items});
         defer allocator.free(url);
         const response = try self.requestJson(allocator, .GET, url, null);
         defer allocator.free(response);
@@ -282,7 +351,7 @@ pub const Client = struct {
     pub fn createBranch(self: Client, allocator: Allocator, repo_slug: []const u8, name: []const u8, target: []const u8) !types.Branch {
         try validateBranchName(self.diagnostic, name);
         if (target.len == 0) return noted(self.diagnostic, error.BadRequest, .prepare, null);
-        const url = try self.repositoryEndpoint(allocator, repo_slug, "/refs/branches");
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/refs/branches", .{});
         defer allocator.free(url);
         const body = try std.json.Stringify.valueAlloc(allocator, .{ .name = name, .target = .{ .hash = target } }, .{});
         defer allocator.free(body);
@@ -295,7 +364,10 @@ pub const Client = struct {
     /// .../effective-default-reviewers, which adds the Default Reviewers of the Project.
     /// See `followPages` for `io` and `concurrency`. Free the result with `deinitDefaultReviewers`.
     pub fn listDefaultReviewers(self: Client, io: std.Io, allocator: Allocator, repo_slug: []const u8, effective: bool, opts: PageOptions, concurrency: usize) ![]types.DefaultReviewer {
-        const url = try self.repositoryEndpoint(allocator, repo_slug, if (effective) "/effective-default-reviewers" else "/default-reviewers");
+        const url = if (effective)
+            try self.repositoryEndpoint(allocator, repo_slug, "/effective-default-reviewers", .{})
+        else
+            try self.repositoryEndpoint(allocator, repo_slug, "/default-reviewers", .{});
         defer allocator.free(url);
         const page = largestPage(opts, max_pagelen.default_reviewers);
         return if (effective)
@@ -304,16 +376,9 @@ pub const Client = struct {
             self.followPages(io, allocator, types.DefaultReviewer, DefaultReviewerJson, dupeDefaultReviewer, deinitDefaultReviewer, url, page, page.pagelen.?, concurrency);
     }
 
-    fn repositoryEndpoint(self: Client, allocator: Allocator, repo_slug: []const u8, suffix: []const u8) ![]u8 {
+    fn repositoryEndpoint(self: Client, allocator: Allocator, repo_slug: []const u8, comptime suffix: []const u8, args: anytype) ![]u8 {
         if (repo_slug.len == 0) return noted(self.diagnostic, error.BadRequest, .prepare, null);
-        var url: std.ArrayList(u8) = .empty;
-        defer url.deinit(allocator);
-        try url.appendSlice(allocator, base_url ++ "/repositories/");
-        try percentEncodeInto(allocator, &url, self.cred.workspace);
-        try url.append(allocator, '/');
-        try percentEncodeInto(allocator, &url, repo_slug);
-        try url.appendSlice(allocator, suffix);
-        return url.toOwnedSlice(allocator);
+        return pathUrl(self.diagnostic, allocator, "/repositories", &.{ self.cred.workspace, repo_slug }, suffix, args);
     }
 
     /// Return owned JSON bytes. Mutations make one send and never retry.
@@ -370,9 +435,93 @@ pub const Client = struct {
     }
 
     fn repositoryPullRequestList(self: Client, allocator: Allocator, repo_slug: []const u8, filter: ListOptions, opts: PageOptions) !PullRequestListUrl {
-        const endpoint = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests");
+        const endpoint = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests", .{});
         defer allocator.free(endpoint);
         return pullRequestListUrl(allocator, endpoint, .{ .states = .initOne(filter.state), .source_branch = filter.source_branch }, largestPage(opts, max_pagelen.pull_requests));
+    }
+
+    /// Every Repository Summary of the Workspace, newest update first. A failed page fails the whole list.
+    /// Free the result with `deinitRepositorySummaries`.
+    pub fn listRepositorySummaries(self: Client, allocator: Allocator) ![]types.RepositorySummary {
+        const url = try self.repositorySummariesUrl(allocator);
+        defer allocator.free(url);
+        return self.listPages(allocator, types.RepositorySummary, RepositorySummaryPage, dupeRepositorySummary, deinitRepositorySummary, .{}, url, .{}, null, false);
+    }
+
+    fn repositorySummariesUrl(self: Client, allocator: Allocator) ![]u8 {
+        return pathUrl(self.diagnostic, allocator, "/repositories", &.{self.cred.workspace}, "?pagelen={d}&sort=-updated_on&fields=" ++ comptime partialFields(RepositorySummaryPage), .{max_pagelen.repositories});
+    }
+
+    /// The live shape check behind `bbr check-browser`. It reads the raw pages of both Browser lists,
+    /// names the first required field that a value lacks, and then decodes the lists.
+    /// Without `repo_slug`, it checks the first Repository of the list.
+    pub fn checkBrowserShape(self: Client, allocator: Allocator, repo_slug: ?[]const u8) !BrowserShape {
+        var shape: BrowserShape = .{ .repository = try allocator.dupe(u8, repo_slug orelse "") };
+        errdefer shape.deinit(allocator);
+        const repositories_url = try self.repositorySummariesUrl(allocator);
+        defer allocator.free(repositories_url);
+        if (try self.missingShapeField(allocator, repositories_url, &repository_summary_fields, null)) |field| {
+            shape.missing = .{ .list = .repositories, .field = field };
+            return shape;
+        }
+        const repositories = try self.listRepositorySummaries(allocator);
+        defer deinitRepositorySummaries(allocator, repositories);
+        shape.repositories = repositories.len;
+        if (repo_slug == null) {
+            if (repositories.len == 0) return noted(self.diagnostic, error.NoRepositories, .validate, null);
+            allocator.free(shape.repository);
+            shape.repository = try allocator.dupe(u8, repositories[0].slug);
+        }
+        const pull_requests_list = try self.repositoryPullRequestList(allocator, shape.repository, .{}, .{});
+        defer allocator.free(pull_requests_list.url);
+        if (try self.missingShapeField(allocator, pull_requests_list.url, &pull_request_summary_fields, &shape.participants)) |field| {
+            shape.missing = .{ .list = .pull_requests, .field = field };
+            return shape;
+        }
+        const pull_requests = try self.listPullRequests(allocator, shape.repository, .{});
+        defer deinitSummaries(allocator, pull_requests);
+        shape.pull_requests = pull_requests.len;
+        for (pull_requests) |pull_request| {
+            shape.approvals += pull_request.approval_count;
+            shape.changes_requested += pull_request.changes_requested_count;
+        }
+        return shape;
+    }
+
+    /// Walk every raw page and return the first required path that a value lacks.
+    /// A JSON null counts as present. `participants` also checks each participant.
+    fn missingShapeField(self: Client, allocator: Allocator, first_url: []const u8, comptime fields: []const []const u8, participants: ?*usize) !?[]const u8 {
+        var url = try allocator.dupe(u8, first_url);
+        defer allocator.free(url);
+        var followed: FollowedPages = .{};
+        defer followed.deinit(allocator);
+        while (true) {
+            const body = try self.requestJson(allocator, .GET, url, null);
+            defer allocator.free(body);
+            const parsed = try parseResponse(std.json.Value, self.diagnostic, allocator, body);
+            defer parsed.deinit();
+            const values = jsonPath(parsed.value, "values") orelse return "values";
+            if (values != .array) return "values";
+            for (values.array.items) |value| {
+                inline for (fields) |field| if (jsonPath(value, field) == null) return field;
+                const count = participants orelse continue;
+                const list = jsonPath(value, "participants") orelse return "participants";
+                if (list != .array) return "participants";
+                for (list.array.items) |participant| {
+                    count.* += 1;
+                    inline for (participant_fields) |field| {
+                        if (jsonPath(participant, field) == null) return "participants." ++ field;
+                    }
+                }
+            }
+            const next = jsonPath(parsed.value, "next") orelse break;
+            if (next != .string) break;
+            try followed.follow(self.diagnostic, allocator, url, next.string);
+            const next_url = try allocator.dupe(u8, next.string);
+            allocator.free(url);
+            url = next_url;
+        }
+        return null;
     }
 
     /// GET /repositories/{workspace}/{repo}/pullrequests/{id}/diff.
@@ -386,11 +535,7 @@ pub const Client = struct {
         repo_slug: []const u8,
         id: u64,
     ) ![]u8 {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/diff",
-            .{ base_url, self.cred.workspace, repo_slug, id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/diff", .{id});
         defer allocator.free(url);
 
         const auth = try self.cred.basicAuthHeader(allocator);
@@ -476,7 +621,8 @@ pub const Client = struct {
     fn getSourceAttempt(self: Client, allocator: Allocator, repo_slug: []const u8, commit: []const u8, path: []const u8, metadata: bool) !FileBlobAttempt {
         var url_buf: std.ArrayList(u8) = .empty;
         defer url_buf.deinit(allocator);
-        try url_buf.print(allocator, "{s}/repositories/{s}/{s}/src/{s}/", .{ base_url, self.cred.workspace, repo_slug, commit });
+        try appendPath(self.diagnostic, allocator, &url_buf, "/repositories", &.{ self.cred.workspace, repo_slug });
+        try url_buf.print(allocator, "/src/{s}/", .{commit});
         if (!git_path.isRepositoryRelative(path)) return noted(self.diagnostic, error.InvalidPath, .prepare, null);
         try appendEncodedPath(allocator, &url_buf, path);
         if (metadata) try url_buf.appendSlice(allocator, "?format=meta");
@@ -534,11 +680,7 @@ pub const Client = struct {
         id: u64,
         nc: NewComment,
     ) !CreateCommentAttempt {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/comments",
-            .{ base_url, self.cred.workspace, repo_slug, id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/comments", .{id});
         defer allocator.free(url);
 
         const auth = try self.cred.basicAuthHeader(allocator);
@@ -652,7 +794,7 @@ pub const Client = struct {
     /// GET /repositories/{workspace} to prove the workspace exists and the
     /// credential can see it. Used by `bbr auth login` and `bbr auth status`.
     pub fn checkWorkspace(self: Client, allocator: Allocator, workspace: []const u8) !void {
-        const url = try std.fmt.allocPrint(allocator, "{s}/repositories/{s}?pagelen=1", .{ base_url, workspace });
+        const url = try pathUrl(self.diagnostic, allocator, "/repositories", &.{workspace}, "?pagelen=1", .{});
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -704,11 +846,7 @@ pub const Client = struct {
         };
         const method: httpc.Method = if (target == .no_verdict) .DELETE else .POST;
 
-        const mutation_url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/{s}",
-            .{ base_url, self.cred.workspace, repo_slug, pull_request_id, endpoint },
-        );
+        const mutation_url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/{s}", .{ pull_request_id, endpoint });
         defer allocator.free(mutation_url);
         const mutation_auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(mutation_auth);
@@ -772,11 +910,7 @@ pub const Client = struct {
         comment_id: CommentId,
         body_raw: []const u8,
     ) !void {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/comments/{d}",
-            .{ base_url, self.cred.workspace, repo_slug, pull_request_id, comment_id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/comments/{d}", .{ pull_request_id, comment_id });
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -805,11 +939,7 @@ pub const Client = struct {
         pull_request_id: u64,
         comment_id: CommentId,
     ) !void {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/comments/{d}",
-            .{ base_url, self.cred.workspace, repo_slug, pull_request_id, comment_id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/comments/{d}", .{ pull_request_id, comment_id });
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -833,11 +963,7 @@ pub const Client = struct {
         repo_slug: []const u8,
         id: u64,
     ) ![]u8 {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/comments?pagelen={d}",
-            .{ base_url, self.cred.workspace, repo_slug, id, max_pagelen.comments },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/comments?pagelen={d}", .{ id, max_pagelen.comments });
         defer allocator.free(url);
 
         const auth = try self.cred.basicAuthHeader(allocator);
@@ -866,11 +992,7 @@ pub const Client = struct {
         id: u64,
         comment_id: u64,
     ) ![]u8 {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/comments/{d}",
-            .{ base_url, self.cred.workspace, repo_slug, id, comment_id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/comments/{d}", .{ id, comment_id });
         defer allocator.free(url);
 
         const auth = try self.cred.basicAuthHeader(allocator);
@@ -940,11 +1062,7 @@ pub const Client = struct {
     }
 
     fn commentsPage(self: Client, allocator: Allocator, repo_slug: []const u8, pr_id: u64, head: HeadCommits, opts: PageOptions, rejection: ?*?PageRejection) ![]Comment {
-        const first = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/comments",
-            .{ base_url, self.cred.workspace, repo_slug, pr_id },
-        );
+        const first = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/comments", .{pr_id});
         defer allocator.free(first);
         return self.listPages(allocator, Comment, CommentsPage, dupeComment, deinitComment, .{head}, first, largestPage(opts, max_pagelen.comments), rejection, false);
     }
@@ -970,12 +1088,7 @@ pub const Client = struct {
 
     fn workspaceMembersEndpoint(self: Client, allocator: Allocator) ![]u8 {
         if (self.cred.workspace.len == 0) return noted(self.diagnostic, error.BadRequest, .prepare, null);
-        var url: std.ArrayList(u8) = .empty;
-        errdefer url.deinit(allocator);
-        try url.appendSlice(allocator, base_url ++ "/workspaces/");
-        try percentEncodeInto(allocator, &url, self.cred.workspace);
-        try url.appendSlice(allocator, "/members");
-        return url.toOwnedSlice(allocator);
+        return pathUrl(self.diagnostic, allocator, "/workspaces", &.{self.cred.workspace}, "/members", .{});
     }
 
     /// Complete member acquisition with a caller-selected active-request bound.
@@ -1090,16 +1203,12 @@ pub const Client = struct {
         switch (filter.scope) {
             .workspace_author => |scope| {
                 if (scope.author.len == 0 or scope.reviewer != null and scope.reviewer.?.len == 0) return noted(self.diagnostic, error.BadRequest, .prepare, null);
-                var endpoint: std.ArrayList(u8) = .empty;
-                defer endpoint.deinit(allocator);
-                try endpoint.appendSlice(allocator, base_url ++ "/workspaces/");
-                try percentEncodeInto(allocator, &endpoint, self.cred.workspace);
-                try endpoint.appendSlice(allocator, "/pullrequests/");
-                try percentEncodeInto(allocator, &endpoint, scope.author);
+                const endpoint = try pathUrl(self.diagnostic, allocator, "/workspaces", &.{ self.cred.workspace, "pullrequests", scope.author }, "", .{});
+                defer allocator.free(endpoint);
                 // Bitbucket answers a smaller page faster, and a MERGED page of 50 takes seconds.
                 pagelen = @intCast(@max(1, @min(opts.limit orelse max_pagelen.pull_requests, max_pagelen.pull_requests)));
                 try firsts.ensureUnusedCapacity(allocator, 1);
-                firsts.appendAssumeCapacity((try pullRequestListUrl(allocator, endpoint.items, .{ .states = filter.states, .reviewer = scope.reviewer }, .{ .pagelen = pagelen, .query = filter.query })).url);
+                firsts.appendAssumeCapacity((try pullRequestListUrl(allocator, endpoint, .{ .states = filter.states, .reviewer = scope.reviewer }, .{ .pagelen = pagelen, .query = filter.query })).url);
             },
             .repositories => |scope| {
                 const author: ?[]const u8, const reviewer: ?[]const u8 = switch (scope.party) {
@@ -1111,7 +1220,7 @@ pub const Client = struct {
                 for ([_]?[]const u8{ author, reviewer }) |value| if (value) |uuid| if (uuid.len == 0) return noted(self.diagnostic, error.BadRequest, .prepare, null);
                 try firsts.ensureTotalCapacityPrecise(allocator, scope.slugs.len);
                 for (scope.slugs) |slug| {
-                    const endpoint = try self.repositoryEndpoint(allocator, slug, "/pullrequests");
+                    const endpoint = try self.repositoryEndpoint(allocator, slug, "/pullrequests", .{});
                     defer allocator.free(endpoint);
                     firsts.appendAssumeCapacity((try pullRequestListUrl(allocator, endpoint, .{ .states = filter.states, .author = author, .reviewer = reviewer }, .{ .pagelen = pagelen, .query = filter.query })).url);
                 }
@@ -1126,11 +1235,7 @@ pub const Client = struct {
         allocator: Allocator,
         workspace: []const u8,
     ) !types.Workspace {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/workspaces/{s}",
-            .{ base_url, workspace },
-        );
+        const url = try pathUrl(self.diagnostic, allocator, "/workspaces", &.{workspace}, "", .{});
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -1160,13 +1265,10 @@ pub const Client = struct {
         opts: PageOptions,
         concurrency: usize,
     ) ![]types.Repository {
-        var first: std.ArrayList(u8) = .empty;
-        defer first.deinit(allocator);
-        try first.appendSlice(allocator, base_url ++ "/repositories/");
-        try percentEncodeInto(allocator, &first, workspace_override orelse self.cred.workspace);
-        try first.appendSlice(allocator, "?fields=" ++ comptime partialFields(RepositoryPage));
+        const first = try pathUrl(self.diagnostic, allocator, "/repositories", &.{workspace_override orelse self.cred.workspace}, "?fields=" ++ comptime partialFields(RepositoryPage), .{});
+        defer allocator.free(first);
         const page = largestPage(opts, max_pagelen.repositories);
-        return self.followPages(io, allocator, types.Repository, RepositoryJson, dupeRepository, deinitRepository, first.items, page, page.pagelen.?, concurrency);
+        return self.followPages(io, allocator, types.Repository, RepositoryJson, dupeRepository, deinitRepository, first, page, page.pagelen.?, concurrency);
     }
 
     /// One list through `listPagesConcurrent` with at most `concurrency` active requests.
@@ -1199,11 +1301,7 @@ pub const Client = struct {
         workspace_override: ?[]const u8,
     ) !types.Repository {
         const ws = workspace_override orelse self.cred.workspace;
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}",
-            .{ base_url, ws, repo_slug },
-        );
+        const url = try pathUrl(self.diagnostic, allocator, "/repositories", &.{ ws, repo_slug }, "", .{});
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -1231,11 +1329,7 @@ pub const Client = struct {
         id: u64,
         opts: PageOptions,
     ) ![]types.Commit {
-        const first = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/commits",
-            .{ base_url, self.cred.workspace, repo_slug, id },
-        );
+        const first = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/commits", .{id});
         defer allocator.free(first);
         return self.listCommitsFrom(allocator, first, opts);
     }
@@ -1248,11 +1342,7 @@ pub const Client = struct {
         revision: []const u8,
         opts: PageOptions,
     ) ![]types.Commit {
-        const first = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/commits/{s}",
-            .{ base_url, self.cred.workspace, repo_slug, revision },
-        );
+        const first = try self.repositoryEndpoint(allocator, repo_slug, "/commits/{s}", .{revision});
         defer allocator.free(first);
         return self.listCommitsFrom(allocator, first, opts);
     }
@@ -1271,7 +1361,8 @@ pub const Client = struct {
         if (from.len == 0 or to.len == 0) return noted(self.diagnostic, error.BadRequest, .prepare, null);
         var first: std.ArrayList(u8) = .empty;
         defer first.deinit(allocator);
-        try first.print(allocator, "{s}/repositories/{s}/{s}/commits?include=", .{ base_url, self.cred.workspace, repo_slug });
+        try appendPath(self.diagnostic, allocator, &first, "/repositories", &.{ self.cred.workspace, repo_slug });
+        try first.appendSlice(allocator, "/commits?include=");
         try percentEncodeInto(allocator, &first, to);
         try first.appendSlice(allocator, "&exclude=");
         try percentEncodeInto(allocator, &first, from);
@@ -1307,6 +1398,9 @@ pub const Client = struct {
         // Bitbucket numbers the pages that `next` links to one by one.
         var page = self;
         page.diagnostic.context.page = opts.page orelse 1;
+        // A Deleted Comment never counts toward the limit, because the prune
+        // below drops it when no Reply survives.
+        var counted: usize = 0;
         while (true) : (page.diagnostic.context.page.? += 1) {
             const res = try page.send(allocator, .{
                 .method = .GET,
@@ -1326,7 +1420,7 @@ pub const Client = struct {
             defer parsed.deinit();
             for (parsed.value.values) |wire| {
                 if (opts.limit) |limit| {
-                    if (out.items.len >= limit) break;
+                    if (counted >= limit) break;
                 }
                 const item = try decodeItem(decode, page.diagnostic, .{ allocator, wire } ++ decode_args);
                 if (Item == types.Task) {
@@ -1339,10 +1433,11 @@ pub const Client = struct {
                 }
                 errdefer deinit(allocator, item);
                 try out.append(allocator, item);
+                if (!(Item == Comment and item.deleted)) counted += 1;
             }
             if (!opts.follow) break;
             if (opts.limit) |limit| {
-                if (out.items.len >= limit) break;
+                if (counted >= limit) break;
             }
             const next = parsed.value.next orelse break;
             try followed.follow(page.diagnostic, allocator, url, next);
@@ -1376,11 +1471,7 @@ pub const Client = struct {
         patch: bool,
     ) ![]u8 {
         const kind: []const u8 = if (patch) "patch" else "diff";
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/{s}/{s}..{s}",
-            .{ base_url, self.cred.workspace, repo_slug, kind, from, to },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/{s}/{s}..{s}", .{ kind, from, to });
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -1407,11 +1498,7 @@ pub const Client = struct {
         id: u64,
         comment_id: u64,
     ) !Comment {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/comments/{d}",
-            .{ base_url, self.cred.workspace, repo_slug, id, comment_id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/comments/{d}", .{ id, comment_id });
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -1438,11 +1525,7 @@ pub const Client = struct {
         pull_request_id: u64,
         comment_id: CommentId,
     ) !void {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/comments/{d}/resolve",
-            .{ base_url, self.cred.workspace, repo_slug, pull_request_id, comment_id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/comments/{d}/resolve", .{ pull_request_id, comment_id });
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -1466,11 +1549,7 @@ pub const Client = struct {
         pull_request_id: u64,
         comment_id: CommentId,
     ) !void {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/comments/{d}/resolve",
-            .{ base_url, self.cred.workspace, repo_slug, pull_request_id, comment_id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/comments/{d}/resolve", .{ pull_request_id, comment_id });
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -1495,11 +1574,7 @@ pub const Client = struct {
         id: u64,
         opts: PageOptions,
     ) ![]types.Task {
-        const first = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/tasks",
-            .{ base_url, self.cred.workspace, repo_slug, id },
-        );
+        const first = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/tasks", .{id});
         defer allocator.free(first);
         return self.listPages(allocator, types.Task, TaskPage, dupeTask, deinitTask, .{}, first, largestPage(opts, max_pagelen.tasks), null, false);
     }
@@ -1512,11 +1587,7 @@ pub const Client = struct {
         id: u64,
         task_id: u64,
     ) !types.Task {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/tasks/{d}",
-            .{ base_url, self.cred.workspace, repo_slug, id, task_id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/tasks/{d}", .{ id, task_id });
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -1545,11 +1616,7 @@ pub const Client = struct {
         content: []const u8,
         comment_id: ?u64,
     ) !u64 {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/tasks",
-            .{ base_url, self.cred.workspace, repo_slug, id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/tasks", .{id});
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -1592,11 +1659,7 @@ pub const Client = struct {
         state: ?types.TaskState,
     ) !types.Task {
         if (content == null and state == null) return noted(self.diagnostic, error.BadRequest, .prepare, null);
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/tasks/{d}",
-            .{ base_url, self.cred.workspace, repo_slug, id, task_id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/tasks/{d}", .{ id, task_id });
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -1635,11 +1698,7 @@ pub const Client = struct {
         id: u64,
         task_id: u64,
     ) !void {
-        const url = try std.fmt.allocPrint(
-            allocator,
-            "{s}/repositories/{s}/{s}/pullrequests/{d}/tasks/{d}",
-            .{ base_url, self.cred.workspace, repo_slug, id, task_id },
-        );
+        const url = try self.repositoryEndpoint(allocator, repo_slug, "/pullrequests/{d}/tasks/{d}", .{ id, task_id });
         defer allocator.free(url);
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
@@ -2590,7 +2649,7 @@ pub const WorkspacePullRequestOptions = struct {
     concurrency: usize = 1,
 };
 
-/// The largest page of each list endpoint. IMPLEMENTATION.md records the live checks.
+/// The largest page of each list endpoint, verified against the live API.
 pub const max_pagelen = struct {
     pub const repositories: u32 = 100;
     pub const branches: u32 = 100;
@@ -2686,6 +2745,26 @@ pub const NewComment = struct {
     }
 };
 
+/// The URL `base_url ++ root`, one percent-encoded path segment per name, and `suffix` formatted with `args`.
+fn pathUrl(diagnostic: diagnostics.Handle, allocator: Allocator, comptime root: []const u8, segments: []const []const u8, comptime suffix: []const u8, args: anytype) ![]u8 {
+    var url: std.ArrayList(u8) = .empty;
+    defer url.deinit(allocator);
+    try appendPath(diagnostic, allocator, &url, root, segments);
+    try url.print(allocator, suffix, args);
+    return url.toOwnedSlice(allocator);
+}
+
+/// Appends `base_url ++ root` and one percent-encoded path segment per name.
+/// Percent-encoding leaves a dot segment intact, so a dot segment is refused.
+fn appendPath(diagnostic: diagnostics.Handle, allocator: Allocator, url: *std.ArrayList(u8), comptime root: []const u8, segments: []const []const u8) !void {
+    try url.appendSlice(allocator, base_url ++ root);
+    for (segments) |segment| {
+        if (std.mem.eql(u8, segment, ".") or std.mem.eql(u8, segment, "..")) return noted(diagnostic, error.BadRequest, .prepare, null);
+        try url.append(allocator, '/');
+        try percentEncodeInto(allocator, url, segment);
+    }
+}
+
 /// Percent-encode `raw` into `buf`, escaping everything outside the RFC 3986
 /// unreserved set. Keeps the `q` filter (with its `=`, quotes, spaces) safe as
 /// a single query-parameter value.
@@ -2732,36 +2811,169 @@ const PrSummaryJson = struct {
     title: []const u8,
     state: []const u8,
     author: ?struct { display_name: ?[]const u8 = null } = null,
-    source: struct { branch: struct { name: []const u8 } },
+    source: struct {
+        branch: struct { name: []const u8 },
+        repository: ?struct { full_name: []const u8 = "" } = null,
+    },
     destination: struct {
         branch: struct { name: []const u8 },
         repository: ?struct { full_name: []const u8 = "" } = null,
     },
     draft: bool = false,
+    updated_on: ?[]const u8 = null,
+    participants: []const struct { approved: bool = false, state: ?[]const u8 = null } = &.{},
 };
 
 const PrListPage = NumberedPage(PrSummaryJson);
 
+/// The fields that `checkBrowserShape` requires in each list value.
+const repository_summary_fields = [_][]const u8{ "slug", "name", "updated_on" };
+const pull_request_summary_fields = [_][]const u8{
+    "id",                  "title",              "state",                   "draft", "updated_on",
+    "author.display_name", "source.branch.name", "destination.branch.name",
+};
+const participant_fields = [_][]const u8{ "approved", "state" };
+
+/// The result of `Client.checkBrowserShape`. `repository` names the checked Repository.
+pub const BrowserShape = struct {
+    repository: []u8,
+    repositories: usize = 0,
+    pull_requests: usize = 0,
+    participants: usize = 0,
+    approvals: usize = 0,
+    changes_requested: usize = 0,
+    missing: ?MissingField = null,
+
+    pub const MissingField = struct {
+        list: enum { repositories, pull_requests },
+        /// A static dotted path, such as `participants.state`.
+        field: []const u8,
+    };
+
+    pub fn deinit(self: BrowserShape, allocator: Allocator) void {
+        allocator.free(self.repository);
+    }
+};
+
+fn jsonPath(root: std.json.Value, comptime path: []const u8) ?std.json.Value {
+    var value = root;
+    var parts = std.mem.splitScalar(u8, path, '.');
+    while (parts.next()) |part| {
+        if (value != .object) return null;
+        value = value.object.get(part) orelse return null;
+    }
+    return value;
+}
+
+const RepositorySummaryJson = struct {
+    slug: []const u8,
+    name: []const u8,
+    updated_on: ?[]const u8 = null,
+};
+
+const RepositorySummaryPage = struct {
+    values: []RepositorySummaryJson,
+    next: ?[]const u8 = null,
+};
+
+fn dupeRepositorySummary(allocator: Allocator, wire: RepositorySummaryJson) !types.RepositorySummary {
+    const slug = try allocator.dupe(u8, wire.slug);
+    errdefer allocator.free(slug);
+    return .{ .slug = slug, .name = try allocator.dupe(u8, wire.name), .updated_on = parseUpdatedOn(wire.updated_on) };
+}
+
+fn deinitRepositorySummary(allocator: Allocator, summary: types.RepositorySummary) void {
+    allocator.free(summary.slug);
+    allocator.free(summary.name);
+}
+
+/// Free a batch returned by `listRepositorySummaries`.
+pub fn deinitRepositorySummaries(allocator: Allocator, summaries: []types.RepositorySummary) void {
+    for (summaries) |summary| deinitRepositorySummary(allocator, summary);
+    allocator.free(summaries);
+}
+
+fn parseUpdatedOn(text: ?[]const u8) ?i64 {
+    return parseIso8601(text orelse return null);
+}
+
+/// `YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)` to Unix seconds, or null for another shape.
+/// Bitbucket always sends a zone.
+fn parseIso8601(text: []const u8) ?i64 {
+    if (text.len < 20 or text[4] != '-' or text[7] != '-' or text[10] != 'T' or text[13] != ':' or text[16] != ':') return null;
+    const year = decimal(text[0..4]) orelse return null;
+    const month = decimal(text[5..7]) orelse return null;
+    const day = decimal(text[8..10]) orelse return null;
+    const hour = decimal(text[11..13]) orelse return null;
+    const minute = decimal(text[14..16]) orelse return null;
+    const second = decimal(text[17..19]) orelse return null;
+    if (month < 1 or month > 12 or day < 1 or hour > 23 or minute > 59 or second > 59) return null;
+    if (day > std.time.epoch.getDaysInMonth(year, @enumFromInt(month))) return null;
+    var rest = text[19..];
+    if (rest[0] == '.') {
+        var digits: usize = 1;
+        while (digits < rest.len and std.ascii.isDigit(rest[digits])) digits += 1;
+        if (digits == 1) return null;
+        rest = rest[digits..];
+    }
+    const offset: i64 = if (std.mem.eql(u8, rest, "Z")) 0 else offset: {
+        if (rest.len != 6 or (rest[0] != '+' and rest[0] != '-') or rest[3] != ':') return null;
+        const offset_hours = decimal(rest[1..3]) orelse return null;
+        const offset_minutes = decimal(rest[4..6]) orelse return null;
+        if (offset_hours > 23 or offset_minutes > 59) return null;
+        const magnitude = @as(i64, offset_hours) * 3600 + @as(i64, offset_minutes) * 60;
+        break :offset if (rest[0] == '-') -magnitude else magnitude;
+    };
+    // Days from 1970-01-01 in the proleptic Gregorian calendar, after Howard Hinnant's days_from_civil.
+    const y: i64 = @as(i64, year) - @intFromBool(month <= 2);
+    const era = @divFloor(y, 400);
+    const year_of_era = y - era * 400;
+    const day_of_year = @divFloor(153 * (@as(i64, month) + (if (month > 2) @as(i64, -3) else 9)) + 2, 5) + day - 1;
+    const day_of_era = year_of_era * 365 + @divFloor(year_of_era, 4) - @divFloor(year_of_era, 100) + day_of_year;
+    const days = era * 146097 + day_of_era - 719468;
+    return days * 86400 + @as(i64, hour) * 3600 + @as(i64, minute) * 60 + second - offset;
+}
+
+fn decimal(text: []const u8) ?u16 {
+    var value: u16 = 0;
+    for (text) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+        value = value * 10 + (c - '0');
+    }
+    return value;
+}
+
 fn dupeSummary(allocator: Allocator, pj: PrSummaryJson) !PullRequestSummary {
+    var approval_count: u32 = 0;
+    var changes_requested_count: u32 = 0;
+    for (pj.participants) |participant| {
+        approval_count += @intFromBool(participant.approved);
+        changes_requested_count += @intFromBool(std.mem.eql(u8, participant.state orelse "", "changes_requested"));
+    }
     return cloneSummary(allocator, .{
         .id = pj.id,
         .title = pj.title,
         .state = pj.state,
         .author_display_name = if (pj.author) |a| (a.display_name orelse "") else "",
         .source_branch = pj.source.branch.name,
+        .source_repository = if (pj.source.repository) |repository| repository.full_name else "",
         .destination_branch = pj.destination.branch.name,
         .draft = pj.draft,
+        .updated_on = parseUpdatedOn(pj.updated_on),
+        .approval_count = approval_count,
+        .changes_requested_count = changes_requested_count,
         .destination_repository = if (pj.destination.repository) |repository| repository.full_name else "",
     });
 }
 
 fn cloneSummary(allocator: Allocator, s: PullRequestSummary) !PullRequestSummary {
-    var copy: PullRequestSummary = .{ .id = s.id, .title = "", .state = "", .author_display_name = "", .source_branch = "", .destination_branch = "", .draft = s.draft };
+    var copy: PullRequestSummary = .{ .id = s.id, .title = "", .state = "", .author_display_name = "", .source_branch = "", .destination_branch = "", .draft = s.draft, .updated_on = s.updated_on, .approval_count = s.approval_count, .changes_requested_count = s.changes_requested_count };
     errdefer deinitSummary(allocator, copy);
     copy.title = try allocator.dupe(u8, s.title);
     copy.state = try allocator.dupe(u8, s.state);
     copy.author_display_name = try allocator.dupe(u8, s.author_display_name);
     copy.source_branch = try allocator.dupe(u8, s.source_branch);
+    copy.source_repository = try allocator.dupe(u8, s.source_repository);
     copy.destination_branch = try allocator.dupe(u8, s.destination_branch);
     copy.destination_repository = try allocator.dupe(u8, s.destination_repository);
     return copy;
@@ -2772,6 +2984,7 @@ fn deinitSummary(allocator: Allocator, s: PullRequestSummary) void {
     allocator.free(s.state);
     allocator.free(s.author_display_name);
     allocator.free(s.source_branch);
+    allocator.free(s.source_repository);
     allocator.free(s.destination_branch);
     allocator.free(s.destination_repository);
 }
@@ -3401,11 +3614,11 @@ test "API lifecycle PullRequest mutations return optional detail fields without 
 
 test "API lifecycle commit lookup requests summary fields instead of the short default response" {
     const a = testing.allocator;
-    const fields = "values.id,values.title,values.state,values.author.display_name,values.source.branch.name,values.destination.branch.name,values.destination.repository.full_name,values.draft,next,page,pagelen,size";
+    const fields = "values.id,values.title,values.state,values.author.display_name,values.source.branch.name,values.source.repository.full_name,values.destination.branch.name,values.destination.repository.full_name,values.draft,values.updated_on,values.participants.approved,values.participants.state,next,page,pagelen,size";
     const endpoint = base_url ++ "/repositories/check24/myrepo/commit/abc123/pullrequests";
     const next = endpoint ++ "?fields=" ++ fields ++ "&pagelen=1&page=2";
-    const short = "{\"repo_indexed\":true,\"type\":\"paginated_pullrequests\",\"page\":1,\"pagelen\":1,\"values\":[{\"draft\":false,\"id\":2389,\"links\":{\"self\":{\"href\":\"" ++ base_url ++ "/repositories/check24/myrepo/pullrequests/2389\"}},\"queued\":false,\"title\":\"Change\",\"type\":\"pullrequest\"}]}";
-    const summary = "{\"id\":2389,\"title\":\"Change\",\"state\":\"MERGED\",\"author\":{\"display_name\":\"Ada\"},\"source\":{\"branch\":{\"name\":\"feature\"}},\"destination\":{\"branch\":{\"name\":\"main\"},\"repository\":{\"full_name\":\"check24/myrepo\"}},\"draft\":false}";
+    const short = "{\"repo_indexed\":true,\"type\":\"paginated_pullrequests\",\"page\":1,\"pagelen\":1,\"values\":[{\"draft\":false,\"id\":43,\"links\":{\"self\":{\"href\":\"" ++ base_url ++ "/repositories/check24/myrepo/pullrequests/43\"}},\"queued\":false,\"title\":\"Change\",\"type\":\"pullrequest\"}]}";
+    const summary = "{\"id\":43,\"title\":\"Change\",\"state\":\"MERGED\",\"author\":{\"display_name\":\"Ada\"},\"source\":{\"branch\":{\"name\":\"feature\"}},\"destination\":{\"branch\":{\"name\":\"main\"},\"repository\":{\"full_name\":\"check24/myrepo\"}},\"draft\":false}";
     const responses = [_]httpc_fixture.Canned{
         .{ .request_key = "?fields=" ++ fields ++ "&pagelen=1&page=2", .body = "{\"page\":2,\"pagelen\":1,\"values\":[" ++ summary ++ "]}" },
         .{ .request_key = "?fields=" ++ fields, .body = "{\"page\":1,\"pagelen\":1,\"values\":[" ++ summary ++ "],\"next\":\"" ++ next ++ "\"}" },
@@ -3419,7 +3632,7 @@ test "API lifecycle commit lookup requests summary fields instead of the short d
     try testing.expectEqualStrings(endpoint ++ "?fields=" ++ fields ++ "&pagelen=1", fake.urlAt(0).?);
     try testing.expectEqualStrings(next, fake.urlAt(1).?);
     for (result) |pr| {
-        try testing.expectEqual(@as(u64, 2389), pr.id);
+        try testing.expectEqual(@as(u64, 43), pr.id);
         try testing.expectEqualStrings("Change", pr.title);
         try testing.expectEqualStrings("MERGED", pr.state);
         try testing.expectEqualStrings("Ada", pr.author_display_name);
@@ -3557,6 +3770,25 @@ test "API lifecycle HTTP headers and transport errors follow the existing creden
     try testing.expectError(error.ConnectionReset, bb.updatePullRequest(a, "myrepo", 42, .{ .draft = false }));
     try testing.expectError(error.ConnectionReset, bb.declinePullRequest(a, "myrepo", 42));
     try testing.expectEqual(@as(usize, 9), checked.fake.call_count);
+}
+
+test "Repository paths percent-encode the Workspace and the Repository slug and refuse dot segments" {
+    const a = testing.allocator;
+    var fake: FakeHttpClient = .{ .status = 404, .body = "{}" };
+    const bb = Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws/x" });
+    const slug = "a/../b?x%y#z";
+    const repository = base_url ++ "/repositories/ws%2Fx/a%2F..%2Fb%3Fx%25y%23z";
+
+    try testing.expectError(error.NotFound, bb.listPullRequests(a, slug, .{ .source_branch = "main" }));
+    try testing.expect(std.mem.startsWith(u8, fake.lastUrl().?, repository ++ "/pullrequests?pagelen=50&q="));
+    try testing.expectError(error.NotFound, bb.getPullRequest(a, slug, 7));
+    try testing.expectEqualStrings(repository ++ "/pullrequests/7", fake.lastUrl().?);
+    try testing.expectError(error.NotFound, bb.getCommentsRaw(a, slug, 7));
+    try testing.expectEqualStrings(repository ++ "/pullrequests/7/comments?pagelen=100", fake.lastUrl().?);
+
+    const sent = fake.call_count;
+    for ([_][]const u8{ ".", ".." }) |dots| try testing.expectError(error.BadRequest, bb.listPullRequests(a, dots, .{}));
+    try testing.expectEqual(sent, fake.call_count);
 }
 
 test "getPullRequest parses a well-formed fixture" {
@@ -4088,6 +4320,28 @@ test "listPullRequests parses summaries" {
     try testing.expectEqualStrings("feature/diff", prs[0].source_branch);
     try testing.expectEqualStrings("main", prs[0].destination_branch);
     try testing.expectEqualStrings("feature/nav", prs[1].source_branch);
+}
+
+test "listPullRequests decodes the source Repository and defaults an absent Repository to empty" {
+    const a = testing.allocator;
+    var fake: FakeHttpClient = .{ .body =
+        \\{"values":[
+        \\  {"id":1,"title":"Change","state":"OPEN",
+        \\   "source":{"branch":{"name":"feature"},"repository":{"full_name":"test-workspace/fork"}},
+        \\   "destination":{"branch":{"name":"main"},"repository":{"full_name":"demo/sample"}}},
+        \\  {"id":2,"title":"Change","state":"OPEN",
+        \\   "source":{"branch":{"name":"feature"}},
+        \\   "destination":{"branch":{"name":"main"}}}
+        \\]}
+    };
+    const bb = Client.init(fake.httpClient(), .{ .workspace = "test-workspace", .username = "demo", .token = "sample" });
+    const prs = try bb.listPullRequests(a, "sample", .{});
+    defer deinitSummaries(a, prs);
+
+    try testing.expectEqual(@as(usize, 2), prs.len);
+    try testing.expectEqualStrings("test-workspace/fork", prs[0].source_repository);
+    try testing.expectEqualStrings("demo/sample", prs[0].destination_repository);
+    try testing.expectEqualStrings("", prs[1].source_repository);
 }
 
 test "listPullRequests builds a filtered, percent-encoded URL" {
@@ -4768,14 +5022,14 @@ test "getComments normalizes mixed-side inline ranges to the new side" {
     try testing.expectEqual(@as(?u32, 9), anchor.start_to);
 }
 
-// A real single-comment shape captured from PR 1726 (comment 811927613): an
+// A single-comment shape based on a live capture: an
 // inline suggestion Bitbucket flags outdated. `from` is JSON null, `to` set.
 const outdated_comment_page =
     \\{ "values": [
-    \\  { "id": 811927613, "deleted": false, "pending": false,
-    \\    "content": { "raw": "```suggestion\n        : phpOrigin;\n```\n\nyou already fall back" },
-    \\    "user": { "display_name": "Stefan von der Krone" },
-    \\    "inline": { "from": null, "to": 38, "path": "app/routes/rpc/$.ts",
+    \\  { "id": 11, "deleted": false, "pending": false,
+    \\    "content": { "raw": "```suggestion\n        : fallbackOrigin;\n```\n\nthis already has a fallback" },
+    \\    "user": { "display_name": "Ada" },
+    \\    "inline": { "from": null, "to": 38, "path": "src/rpc/$.ts",
     \\                "start_from": null, "start_to": null, "outdated": true, "base_rev": null } }
     \\] }
 ;
@@ -4785,7 +5039,7 @@ test "an inline.outdated comment parses to AnchorState.outdated" {
     var fake: FakeHttpClient = .{ .status = 200, .body = outdated_comment_page };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{});
+    const comments = try bb.getComments(a, "sample", 42, .{});
     defer @import("client.zig").deinitComments(a, comments);
 
     try testing.expectEqual(@as(usize, 1), comments.len);
@@ -4795,11 +5049,11 @@ test "an inline.outdated comment parses to AnchorState.outdated" {
     try testing.expect(comments[0].suggestion() != null);
 }
 
-// A multi-line-anchored comment as Bitbucket returns it (captured from a probe
-// on PR 1856): a new-side range spans start_to..to, old side null.
+// A multi-line-anchored comment as Bitbucket returns it (based on a live
+// probe): a new-side range spans start_to..to, old side null.
 const range_comment_page =
     \\{ "values": [
-    \\  { "id": 822941278, "deleted": false,
+    \\  { "id": 12, "deleted": false,
     \\    "content": { "raw": "spans three lines" }, "user": { "display_name": "Ada" },
     \\    "inline": { "from": null, "to": 69, "path": ".storybook/main.ts",
     \\                "start_from": null, "start_to": 67, "outdated": false } }
@@ -4811,7 +5065,7 @@ test "a multi-line-anchored comment parses start_to and to into a range" {
     var fake: FakeHttpClient = .{ .status = 200, .body = range_comment_page };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    const comments = try bb.getComments(a, "pr-webapp", 1856, .{});
+    const comments = try bb.getComments(a, "sample", 7, .{});
     defer @import("client.zig").deinitComments(a, comments);
 
     try testing.expectEqual(@as(usize, 1), comments.len);
@@ -4825,19 +5079,19 @@ test "a multi-line-anchored comment parses start_to and to into a range" {
 
 // A list page as the *list* endpoint actually shapes it (no inline.outdated),
 // with two comments: one anchored to the PR's current revision, one to an older
-// one. Mirrors PR 1726: outdated is derived from links.code, not a flag.
+// one. Mirrors a live capture: outdated is derived from links.code, not a flag.
 const list_with_revisions =
     \\{ "values": [
     \\  { "id": 1, "deleted": false,
     \\    "content": { "raw": "current one" }, "user": { "display_name": "Ada" },
-    \\    "inline": { "from": null, "to": 30, "path": "app/utility/env.ts" },
+    \\    "inline": { "from": null, "to": 30, "path": "src/env.ts" },
     \\    "links": { "code": { "href":
-    \\      "https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/diff/check24/pr-webapp:f6180208c871..41739df6fc7f?path=app%2Futility%2Fenv.ts" } } },
+    \\      "https://api.bitbucket.org/2.0/repositories/check24/sample/diff/check24/sample:abc123abc123..def456def456?path=src%2Fenv.ts" } } },
     \\  { "id": 2, "deleted": false,
     \\    "content": { "raw": "stale one" }, "user": { "display_name": "Ada" },
-    \\    "inline": { "from": null, "to": 38, "path": "app/routes/rpc/$.ts" },
+    \\    "inline": { "from": null, "to": 38, "path": "src/rpc/$.ts" },
     \\    "links": { "code": { "href":
-    \\      "https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/diff/check24/pr-webapp:c034a30e082c..826e08904076?path=app%2Froutes%2Frpc%2F%24.ts" } } }
+    \\      "https://api.bitbucket.org/2.0/repositories/check24/sample/diff/check24/sample:0123abcd0123..4567cdef4567?path=src%2Frpc%2F%24.ts" } } }
     \\] }
 ;
 
@@ -4846,10 +5100,10 @@ test "outdated is derived from links.code revision vs PR head" {
     var fake: FakeHttpClient = .{ .status = 200, .body = list_with_revisions };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    // PR head as captured for 1726.
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{
-        .source = "f6180208c871",
-        .destination = "41739df6fc7f",
+    // PR head of the fixture.
+    const comments = try bb.getComments(a, "sample", 42, .{
+        .source = "abc123abc123",
+        .destination = "def456def456",
     });
     defer @import("client.zig").deinitComments(a, comments);
 
@@ -4865,7 +5119,7 @@ test "without PR head, list comments default to current (no false outdated)" {
     var fake: FakeHttpClient = .{ .status = 200, .body = list_with_revisions };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{}); // no head
+    const comments = try bb.getComments(a, "sample", 42, .{}); // no head
     defer @import("client.zig").deinitComments(a, comments);
 
     try testing.expectEqual(review.AnchorState.current, comments[0].state);
@@ -4874,28 +5128,29 @@ test "without PR head, list comments default to current (no false outdated)" {
 
 test "parseCodeRevision extracts the src..dst pair" {
     const rev = parseCodeRevision(
-        "https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/diff/check24/pr-webapp:aaaa..bbbb?path=x",
+        "https://api.bitbucket.org/2.0/repositories/check24/sample/diff/check24/sample:aaaa..bbbb?path=x",
     ).?;
     try testing.expectEqualStrings("aaaa", rev.src);
     try testing.expectEqualStrings("bbbb", rev.dst);
     try testing.expect(parseCodeRevision("no colon or range here") == null);
 }
 
-// A full comments-list page captured live from PR 1726, then sanitized (author
-// names, prose, suggestion code, file paths, and workspace scrubbed; comment
-// ids and the links.code commit ranges kept, since outdated detection rides on
-// them). Guards the real wire shape against schema drift.
-const fixture_comments_1726 = @embedFile("testdata/comments_pr1726.json");
+// A full comments-list page captured live, then sanitized (author names,
+// prose, suggestion code, file paths, workspace, comment ids, and commit
+// hashes replaced with fake values; the links.code commit-range relations are
+// kept, since outdated detection rides on them). Guards the real wire shape
+// against schema drift.
+const fixture_comments_42 = @embedFile("testdata/comments_pr42.json");
 
-test "sanitized PR 1726 fixture: shape, deleted-skip, and outdated detection" {
+test "sanitized PR 42 fixture: shape, deleted-skip, and outdated detection" {
     const a = testing.allocator;
-    var fake: FakeHttpClient = .{ .status = 200, .body = fixture_comments_1726 };
+    var fake: FakeHttpClient = .{ .status = 200, .body = fixture_comments_42 };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    // PR 1726's real head (the "current" comment anchors exactly this range).
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{
-        .source = "f6180208c871",
-        .destination = "41739df6fc7f",
+    // The fixture PR head (the "current" comment anchors exactly this range).
+    const comments = try bb.getComments(a, "sample", 42, .{
+        .source = "abc123abc123",
+        .destination = "def456def456",
     });
     defer @import("client.zig").deinitComments(a, comments);
 
@@ -4927,9 +5182,9 @@ test "sanitized PR 1726 fixture: shape, deleted-skip, and outdated detection" {
 }
 
 test "hashMatches tolerates abbreviation" {
-    try testing.expect(hashMatches("f6180208c871", "f6180208c871abcd1234"));
-    try testing.expect(hashMatches("f6180208c871abcd1234", "f6180208c871"));
-    try testing.expect(!hashMatches("f6180208c871", "c034a30e082c"));
+    try testing.expect(hashMatches("abc123abc123", "abc123abc123abcd1234"));
+    try testing.expect(hashMatches("abc123abc123abcd1234", "abc123abc123"));
+    try testing.expect(!hashMatches("abc123abc123", "0123abcd0123"));
     try testing.expect(!hashMatches("", "abc"));
 }
 
@@ -6658,10 +6913,254 @@ test "review followups commits prefer linked display name and retain raw-only au
     try testing.expectEqualStrings("Display Author", items[2].author);
 }
 
+const m24_repositories_url = "https://api.bitbucket.org/2.0/repositories/check24?pagelen=100&sort=-updated_on&fields=values.slug,values.name,values.updated_on,next";
+const m24_pull_requests_url = "https://api.bitbucket.org/2.0/repositories/check24/sample/pullrequests?pagelen=50&state=OPEN" ++ pull_request_fields;
+const m24_repository_pages = [_]@import("../http/fake_client.zig").Canned{
+    .{ .body =
+    \\{"values":[{"slug":"sample","name":"Sample","updated_on":"2026-10-29T09:26:40+00:00"},{"slug":"api","name":"API","updated_on":"2024-02-29T23:59:59Z"}],"next":"https://api.bitbucket.org/2.0/repositories/check24?page=2"}
+    },
+    .{ .body =
+    \\{"values":[{"slug":"docs","name":"Docs","updated_on":"1969-12-31T23:00:00-01:30"}],"next":"https://api.bitbucket.org/2.0/repositories/check24?page=3"}
+    },
+    .{ .body =
+    \\{"values":[{"slug":"infra","name":"Infra","updated_on":"2026-10-29T11:26:40.123456+02:00"},{"slug":"old","name":"Old"}]}
+    },
+};
+const m24_pull_request_page =
+    \\{"id":7,"title":"Fix the cart","state":"OPEN","draft":false,"updated_on":"2026-10-29T09:26:40+00:00","author":{"display_name":"Ada"},"source":{"branch":{"name":"feature/cart"}},"destination":{"branch":{"name":"main"}},"participants":[{"approved":true,"state":"approved"},{"approved":false,"state":"changes_requested"},{"approved":false,"state":null},{"approved":true,"state":"approved"},{"approved":false,"state":"changes_requested"},{"approved":false,"state":"changes_requested"}]}
+;
+const m24_pull_request_pages = [_]@import("../http/fake_client.zig").Canned{
+    .{ .body = "{\"values\":[" ++ m24_pull_request_page ++ "],\"next\":\"https://api.bitbucket.org/2.0/repositories/check24/sample/pullrequests?page=2\"}" },
+    .{ .body =
+    \\{"values":[{"id":3,"title":"Docs","state":"OPEN","draft":true,"updated_on":null,"author":{"display_name":"Grace"},"source":{"branch":{"name":"docs"}},"destination":{"branch":{"name":"main"}},"participants":[]}]}
+    },
+};
+
+test "M24 acquisition Repository Summaries follow every page in order with the Browser filter" {
+    var fake: FakeHttpClient = .{ .responses = &m24_repository_pages };
+    const items = try Client.init(fake.httpClient(), testCredential()).listRepositorySummaries(testing.allocator);
+    defer deinitRepositorySummaries(testing.allocator, items);
+    try testing.expectEqual(@as(usize, 3), fake.call_count);
+    try testing.expectEqualStrings(m24_repositories_url, fake.urlAt(0).?);
+    try testing.expectEqualStrings("https://api.bitbucket.org/2.0/repositories/check24?page=3", fake.urlAt(2).?);
+    const expected = [_]types.RepositorySummary{
+        .{ .slug = "sample", .name = "Sample", .updated_on = 1793266000 },
+        .{ .slug = "api", .name = "API", .updated_on = 1709251199 },
+        .{ .slug = "docs", .name = "Docs", .updated_on = 1800 },
+        .{ .slug = "infra", .name = "Infra", .updated_on = 1793266000 },
+        .{ .slug = "old", .name = "Old", .updated_on = null },
+    };
+    try testing.expectEqual(expected.len, items.len);
+    for (expected, items) |want, got| {
+        try testing.expectEqualStrings(want.slug, got.slug);
+        try testing.expectEqualStrings(want.name, got.name);
+        try testing.expectEqual(want.updated_on, got.updated_on);
+    }
+}
+
+test "M24 acquisition open PullRequest Summaries count approvals and changes-requested participants" {
+    var fake: FakeHttpClient = .{ .responses = &m24_pull_request_pages };
+    const items = try Client.init(fake.httpClient(), testCredential()).listPullRequests(testing.allocator, "sample", .{});
+    defer deinitSummaries(testing.allocator, items);
+    try testing.expectEqual(@as(usize, 2), fake.call_count);
+    try testing.expectEqualStrings(m24_pull_requests_url, fake.urlAt(0).?);
+    try testing.expectEqual(@as(usize, 2), items.len);
+    try testing.expectEqual(@as(u64, 7), items[0].id);
+    try testing.expectEqualStrings("Fix the cart", items[0].title);
+    try testing.expectEqualStrings("Ada", items[0].author_display_name);
+    try testing.expectEqualStrings("feature/cart", items[0].source_branch);
+    try testing.expectEqualStrings("main", items[0].destination_branch);
+    try testing.expectEqual(@as(?i64, 1793266000), items[0].updated_on);
+    try testing.expectEqual(@as(u32, 2), items[0].approval_count);
+    try testing.expectEqual(@as(u32, 3), items[0].changes_requested_count);
+    try testing.expectEqual(@as(u64, 3), items[1].id);
+    try testing.expect(items[1].draft);
+    try testing.expectEqual(@as(?i64, null), items[1].updated_on);
+    try testing.expectEqual(@as(u32, 0), items[1].approval_count);
+    try testing.expectEqual(@as(u32, 0), items[1].changes_requested_count);
+}
+
+test "M24 acquisition a missing or malformed update time gives null" {
+    const cases = [_]struct { field: []const u8, expected: ?i64 }{
+        .{ .field = "", .expected = null },
+        .{ .field = ",\"updated_on\":null", .expected = null },
+        .{ .field = ",\"updated_on\":\"yesterday\"", .expected = null },
+        .{ .field = ",\"updated_on\":\"2026-13-01T00:00:00+00:00\"", .expected = null },
+        .{ .field = ",\"updated_on\":\"2025-02-29T00:00:00+00:00\"", .expected = null },
+        .{ .field = ",\"updated_on\":\"2026-10-29T24:00:00+00:00\"", .expected = null },
+        .{ .field = ",\"updated_on\":\"2026-10-29T09:26:40\"", .expected = null },
+        .{ .field = ",\"updated_on\":\"2026-10-29T09:26:40.+00:00\"", .expected = null },
+        .{ .field = ",\"updated_on\":\"2_26-10-29T09:26:40+00:00\"", .expected = null },
+        .{ .field = ",\"updated_on\":\"2026-10-29T09:26:40+0000\"", .expected = null },
+        .{ .field = ",\"updated_on\":\"2026-10-29T09:26:40.5Z\"", .expected = 1793266000 },
+        .{ .field = ",\"updated_on\":\"2026-10-29T05:56:40-03:30\"", .expected = 1793266000 },
+    };
+    for (cases) |case| {
+        const repository = try std.fmt.allocPrint(testing.allocator, "{{\"values\":[{{\"slug\":\"r\",\"name\":\"R\"{s}}}]}}", .{case.field});
+        defer testing.allocator.free(repository);
+        const pull_request = try std.fmt.allocPrint(testing.allocator, "{{\"values\":[{{\"id\":1,\"title\":\"T\",\"state\":\"OPEN\",\"source\":{{\"branch\":{{\"name\":\"a\"}}}},\"destination\":{{\"branch\":{{\"name\":\"b\"}}}}{s}}}]}}", .{case.field});
+        defer testing.allocator.free(pull_request);
+        const responses = [_]@import("../http/fake_client.zig").Canned{ .{ .body = repository }, .{ .body = pull_request } };
+        var fake: FakeHttpClient = .{ .responses = &responses };
+        const bb = Client.init(fake.httpClient(), testCredential());
+        const repositories = try bb.listRepositorySummaries(testing.allocator);
+        defer deinitRepositorySummaries(testing.allocator, repositories);
+        const pull_requests = try bb.listPullRequests(testing.allocator, "r", .{});
+        defer deinitSummaries(testing.allocator, pull_requests);
+        try testing.expectEqual(case.expected, repositories[0].updated_on);
+        try testing.expectEqual(case.expected, pull_requests[0].updated_on);
+    }
+}
+
+const M24List = enum { repositories, pull_requests };
+
+fn m24ListCount(allocator: Allocator, bb: Client, list: M24List) !usize {
+    switch (list) {
+        .repositories => {
+            const items = try bb.listRepositorySummaries(allocator);
+            defer deinitRepositorySummaries(allocator, items);
+            return items.len;
+        },
+        .pull_requests => {
+            const items = try bb.listPullRequests(allocator, "sample", .{});
+            defer deinitSummaries(allocator, items);
+            return items.len;
+        },
+    }
+}
+
+test "M24 acquisition a failed page returns the classified ApiError and no partial list" {
+    const cases = [_]struct { status: u16, expected: ApiError }{
+        .{ .status = 401, .expected = error.Unauthorized },
+        .{ .status = 403, .expected = error.Forbidden },
+        .{ .status = 404, .expected = error.NotFound },
+        .{ .status = 429, .expected = error.RateLimited },
+        .{ .status = 500, .expected = error.ServerError },
+    };
+    for (std.enums.values(M24List)) |list| {
+        const first = switch (list) {
+            .repositories => m24_repository_pages[0],
+            .pull_requests => m24_pull_request_pages[0],
+        };
+        for (cases) |case| {
+            for ([_]bool{ false, true }) |on_page_two| {
+                const failure: @import("../http/fake_client.zig").Canned = .{ .status = case.status, .body = "{\"error\":{\"message\":\"no\"}}" };
+                const responses = [_]@import("../http/fake_client.zig").Canned{ if (on_page_two) first else failure, failure };
+                var fake: FakeHttpClient = .{ .responses = &responses };
+                try testing.expectError(case.expected, m24ListCount(testing.allocator, Client.init(fake.httpClient(), testCredential()), list));
+                try testing.expectEqual(@as(usize, if (on_page_two) 2 else 1), fake.call_count);
+            }
+        }
+    }
+}
+
+fn m24ListAllocations(allocator: Allocator, list: M24List) !void {
+    var fake: FakeHttpClient = .{ .responses = switch (list) {
+        .repositories => &m24_repository_pages,
+        .pull_requests => &m24_pull_request_pages,
+    } };
+    const count = try m24ListCount(allocator, Client.init(fake.httpClient(), testCredential()), list);
+    try testing.expectEqual(@as(usize, if (list == .repositories) 5 else 2), count);
+}
+
+test "M24 acquisition allocation failures release every page" {
+    for (std.enums.values(M24List)) |list| {
+        try testing.checkAllAllocationFailures(testing.allocator, m24ListAllocations, .{list});
+    }
+}
+
+test "M24 acquisition the Browser shape check passes a complete response and counts participants" {
+    const repository: @import("../http/fake_client.zig").Canned = .{ .body =
+        \\{"values":[{"slug":"sample","name":"Sample","updated_on":"2026-10-29T09:26:40+00:00"},{"slug":"api","name":"API","updated_on":null}]}
+    };
+    const responses = [_]@import("../http/fake_client.zig").Canned{ repository, repository } ++ m24_pull_request_pages ++ m24_pull_request_pages;
+    var fake: FakeHttpClient = .{ .responses = &responses };
+    const shape = try Client.init(fake.httpClient(), testCredential()).checkBrowserShape(testing.allocator, null);
+    defer shape.deinit(testing.allocator);
+    try testing.expectEqual(@as(?BrowserShape.MissingField, null), shape.missing);
+    try testing.expectEqualStrings("sample", shape.repository);
+    try testing.expectEqual(@as(usize, 2), shape.repositories);
+    try testing.expectEqual(@as(usize, 2), shape.pull_requests);
+    try testing.expectEqual(@as(usize, 6), shape.participants);
+    try testing.expectEqual(@as(usize, 2), shape.approvals);
+    try testing.expectEqual(@as(usize, 3), shape.changes_requested);
+    try testing.expectEqualStrings(m24_pull_requests_url, fake.urlAt(2).?);
+}
+
+test "M24 acquisition the Browser shape check names the first missing required field" {
+    const complete_repository = "{\"values\":[{\"slug\":\"sample\",\"name\":\"Sample\",\"updated_on\":\"2026-10-29T09:26:40+00:00\"}]}";
+    const cases = [_]struct { repository: []const u8, pull_request: []const u8, list: @FieldType(BrowserShape.MissingField, "list"), field: []const u8 }{
+        .{ .repository = "{\"values\":[{\"slug\":\"r\",\"name\":\"R\"}]}", .pull_request = "", .list = .repositories, .field = "updated_on" },
+        .{ .repository = "{\"values\":[{\"name\":\"R\",\"updated_on\":null}]}", .pull_request = "", .list = .repositories, .field = "slug" },
+        .{ .repository = "{\"next\":null}", .pull_request = "", .list = .repositories, .field = "values" },
+        .{
+            .repository = complete_repository,
+            .pull_request = "{\"values\":[{\"id\":1,\"title\":\"T\",\"state\":\"OPEN\",\"draft\":false,\"updated_on\":null,\"author\":{\"display_name\":\"Ada\"},\"source\":{\"branch\":{\"name\":\"a\"}},\"destination\":{\"branch\":{\"name\":\"b\"}},\"participants\":[{\"approved\":true}]}]}",
+            .list = .pull_requests,
+            .field = "participants.state",
+        },
+        .{
+            .repository = complete_repository,
+            .pull_request = "{\"values\":[{\"id\":1,\"title\":\"T\",\"state\":\"OPEN\",\"draft\":false,\"updated_on\":null,\"author\":{\"display_name\":\"Ada\"},\"source\":{\"branch\":{\"name\":\"a\"}},\"destination\":{\"branch\":{\"name\":\"b\"}},\"participants\":[{\"state\":null}]}]}",
+            .list = .pull_requests,
+            .field = "participants.approved",
+        },
+        .{
+            .repository = complete_repository,
+            .pull_request = "{\"values\":[{\"id\":1,\"title\":\"T\",\"state\":\"OPEN\",\"draft\":false,\"updated_on\":null,\"author\":{\"display_name\":\"Ada\"},\"source\":{\"branch\":{\"name\":\"a\"}},\"destination\":{\"branch\":{\"name\":\"b\"}}}]}",
+            .list = .pull_requests,
+            .field = "participants",
+        },
+        .{
+            .repository = complete_repository,
+            .pull_request = "{\"values\":[{\"id\":1,\"title\":\"T\",\"state\":\"OPEN\",\"draft\":false,\"updated_on\":null,\"author\":null,\"source\":{\"branch\":{\"name\":\"a\"}},\"destination\":{\"branch\":{\"name\":\"b\"}},\"participants\":[]}]}",
+            .list = .pull_requests,
+            .field = "author.display_name",
+        },
+    };
+    for (cases) |case| {
+        const responses = [_]@import("../http/fake_client.zig").Canned{ .{ .body = case.repository }, .{ .body = case.repository }, .{ .body = case.pull_request } };
+        var fake: FakeHttpClient = .{ .responses = &responses };
+        const shape = try Client.init(fake.httpClient(), testCredential()).checkBrowserShape(testing.allocator, null);
+        defer shape.deinit(testing.allocator);
+        const missing = shape.missing orelse return error.TestExpectedMissingField;
+        try testing.expectEqual(case.list, missing.list);
+        try testing.expectEqualStrings(case.field, missing.field);
+    }
+}
+
+test "M24 acquisition the Browser shape check rejects a next link that repeats a page" {
+    const page2 = "https://api.bitbucket.org/2.0/repositories/check24?page=2";
+    const value = "{\"slug\":\"sample\",\"name\":\"Sample\",\"updated_on\":null}";
+    const responses = [_]@import("../http/fake_client.zig").Canned{
+        .{ .body = "{\"values\":[" ++ value ++ "],\"next\":\"" ++ page2 ++ "\"}" },
+        .{ .body = "{\"values\":[" ++ value ++ "],\"next\":\"" ++ page2 ++ "\"}" },
+    };
+    var fake: FakeHttpClient = .{ .responses = &responses, .status = 500 };
+    try testing.expectError(error.MalformedResponse, Client.init(fake.httpClient(), testCredential()).checkBrowserShape(testing.allocator, null));
+    try testing.expectEqual(@as(usize, 2), fake.call_count);
+}
+
+test "M24 acquisition the Browser shape check uses the named Repository" {
+    const responses = [_]@import("../http/fake_client.zig").Canned{
+        .{ .body = "{\"values\":[]}" }, .{ .body = "{\"values\":[]}" }, .{ .body = "{\"values\":[]}" }, .{ .body = "{\"values\":[]}" },
+    };
+    var fake: FakeHttpClient = .{ .responses = &responses };
+    const bb = Client.init(fake.httpClient(), testCredential());
+    const shape = try bb.checkBrowserShape(testing.allocator, "sample");
+    defer shape.deinit(testing.allocator);
+    try testing.expectEqualStrings("sample", shape.repository);
+    try testing.expectEqual(@as(?BrowserShape.MissingField, null), shape.missing);
+    try testing.expectEqualStrings(m24_pull_requests_url, fake.urlAt(2).?);
+    var empty: FakeHttpClient = .{ .body = "{\"values\":[]}" };
+    try testing.expectError(error.NoRepositories, Client.init(empty.httpClient(), testCredential()).checkBrowserShape(testing.allocator, null));
+}
+
 test "partial responses request exactly the decoded PullRequest and Repository fields" {
     try testing.expectEqualStrings(
         "values.id,values.title,values.state,values.author.display_name,values.source.branch.name," ++
-            "values.destination.branch.name,values.destination.repository.full_name,values.draft,next,page,pagelen,size",
+            "values.source.repository.full_name,values.destination.branch.name,values.destination.repository.full_name,values.draft,values.updated_on," ++
+            "values.participants.approved,values.participants.state,next,page,pagelen,size",
         partialFields(PrListPage),
     );
     try testing.expectEqualStrings("values.slug,values.full_name,values.name,values.uuid,values.is_private,next,page,pagelen,size", partialFields(RepositoryPage));
@@ -6724,5 +7223,65 @@ test "diagnostics coordinator allocation failures keep every joined page failure
             return error.TestUnexpectedResult;
         }
         if (concurrency > 1) try testing.expect(failed_with_requests);
+    }
+}
+
+test "terminal text: a rejection message never shows a credential next to, inside, or around a control sequence" {
+    const token = "WQZKWQ";
+    const basic = "ZKQWZQ";
+    const bearer = "KWZQKW";
+    const headers = [_]httpc.Header{
+        .{ .name = "authorization", .value = "Basic " ++ basic },
+        .{ .name = "proxy-authorization", .value = "Bearer " ++ bearer },
+    };
+    const credentials = [_][]const u8{ token, basic, bearer };
+    const pieces = [_][]const u8{
+        "\x1b",         "[",      "]",            "P",        "X",             "^",      "_",        "\\",   "\x07",    "\u{9c}",
+        "\u{90}",       "\u{98}", "\u{9d}",       "\u{9e}",   "\u{9f}",        "\u{9b}", "0",        ";",    "?",       " ",
+        "/",            "a",      "m",            "\n",       "\r",            "\t",     "\u{202e}", "\x7f", "\x1b[2J", "\x1b]x\x07",
+        "\x1b]x\x1b\\", "\x1bPx", "\x1bPx\x1b\\", "\u{9b}2J", "\u{9d}x\u{9c}",
+    };
+    const splitters = [_][]const u8{ "\x1b[2J", "\x1b]x\x07", "\x1b]x\x1b\\", "\x1b]x\u{9c}", "\x1bPx\x1b\\", "\x1b_x\u{9c}", "\u{9b}2J", "\u{90}x\u{9c}", "\u{9d}x\x07" };
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const random = prng.random();
+    var message: std.ArrayList(u8) = .empty;
+    defer message.deinit(testing.allocator);
+    for (0..20000) |_| {
+        message.clearRetainingCapacity();
+        // A credential split by a sequence can lose a part to an earlier
+        // unterminated string, so only the whole credential must stay hidden.
+        var split: ?[]const u8 = null;
+        const want_split = random.boolean();
+        for (0..random.uintLessThan(usize, 24)) |_| {
+            if (random.uintLessThan(u8, 4) != 0) {
+                try message.appendSlice(testing.allocator, pieces[random.uintLessThan(usize, pieces.len)]);
+                continue;
+            }
+            const credential = credentials[random.uintLessThan(usize, credentials.len)];
+            if (want_split and split == null) {
+                const cut = 1 + random.uintLessThan(usize, credential.len - 1);
+                try message.appendSlice(testing.allocator, credential[0..cut]);
+                try message.appendSlice(testing.allocator, splitters[random.uintLessThan(usize, splitters.len)]);
+                try message.appendSlice(testing.allocator, credential[cut..]);
+                split = credential;
+            } else try message.appendSlice(testing.allocator, credential);
+        }
+        const body = try std.json.Stringify.valueAlloc(testing.allocator, .{ .@"error" = .{ .message = message.items } }, .{});
+        defer testing.allocator.free(body);
+        var detail: Client.ErrorDetail = .{ .allocator = testing.allocator, .io = testing.io };
+        defer detail.deinit();
+        detail.record(error.BadRequest, body, token, &headers);
+        var buffer: [1024]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buffer);
+        if (detail.message) |stored| try terminal_text.writeJoinedLines(stored, &writer);
+        const shown = writer.buffered();
+        const leaked = if (split) |credential|
+            std.mem.indexOf(u8, shown, credential) != null
+        else
+            std.mem.indexOfAny(u8, shown, "WQZK") != null;
+        if (leaked) {
+            std.debug.print("message {any}\nshown {s}\n", .{ message.items, shown });
+            return error.TestUnexpectedResult;
+        }
     }
 }

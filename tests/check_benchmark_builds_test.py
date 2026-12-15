@@ -36,12 +36,14 @@ class BenchmarkBuildsTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("build.zig:", result.stderr)
-                self.assertIn("Use addBenchmark(b, test_step, name, root_module)", result.stderr)
+                self.assertIn("Use addBenchmark(b, test_step, benchmarks_step, name, root_module)", result.stderr)
 
     def test_helper_app_fixture_comments_and_strings_pass(self):
         self.source.write_text(
             'const exe = b.addExecutable(.{ .name = "bbr", .root_module = exe_mod });\n'
             'const fixture = b.addExecutable(.{ .name = "grammar-cli-integration", .root_module = lifecycle_mod });\n'
+            'const xz_pack = b.addExecutable(.{ .name = "xz_pack", .root_module = tool_mod });\n'
+            'const pack = b.addExecutable(.{ .name = "pack_grammar_libraries", .root_module = pack_mod });\n'
             'const bench = addBenchmark(b, test_step, "new-bench", bench_mod);\n'
             '// b.addExecutable(.{});\n'
             'const label = "b.addExecutable(.{})";\n'
@@ -142,7 +144,7 @@ class BenchmarkBuildsTest(unittest.TestCase):
 
     def test_app_name_does_not_hide_another_call_on_the_same_line(self):
         self.source.write_text(
-            'const exe = b.addExecutable(.{ .name = "bbr", .root_module = exe_mod }); b.addExecutable(options);\n',
+            'const exe = b.addExecutable(.{ .name = "bbr", .root_module = exe_mod }); fn other() void { b.addExecutable(options); }\n',
             encoding="utf-8",
         )
         self.assertEqual(sum("executable bypasses" in message for message in checker.violations(self.root)), 1)

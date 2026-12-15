@@ -88,7 +88,7 @@ The helper records actions in `actions.jsonl`. Add assertions and record failure
 This LocalReview uses real Git and SQLite. It uses no mocks or dry-run flag.
 It does not simulate remote PullRequests, published Comments, Submission, Credential validation, or Reviewer Verdicts.
 For those features, use a dedicated remote fixture and the existing opt-in `check`, `check-mutation`, or `check-verdict` commands.
-Read `docs/m16-operations.md` and `docs/m19-operations.md` before those checks.
+Read the commands and the `BBR_ALLOW_LIVE_MUTATION` guard in the "Building" section of `README.md` before those checks.
 Never count a local refusal message as proof of a remote operation.
 Mock an external system only at an existing production boundary.
 If you use a dry-run elsewhere, inspect file changes, network activity, and Git Refs to prove what it skips.
@@ -122,6 +122,15 @@ Use these commands for Draft evidence and a fresh TUI process with the same priv
 ```
 
 `db` reads Draft rows without changes and writes `drafts.json` in the evidence directory.
+`watch <label> <seconds>` saves each distinct screen as `<label>-NNN.txt` and `<label>-NNN.ansi`.
+
+`launch` reads three optional environment variables:
+
+- `BBR_VERIFY_BUILD_ARGS=<options>` adds `zig build` options, such as `-Dgrammar-delivery=linked`.
+  The default GrammarDelivery is `embedded` on macOS and on Linux with a dynamic glibc.
+  Build the same options once before `launch`, because its build has a 60-second limit.
+- `BBR_VERIFY_CPP=1` adds `main.cpp` to the review commit.
+- `BBR_VERIFY_WATCH=<seconds>` runs `watch start <seconds>` from the first frame, before the readiness wait.
 `restart` stops the private tmux server and starts a new process with the same Refs and `HOME`.
 Capture before restart because it replaces `launch.txt` and `launch.ansi`.
 `BBR_VERIFY_RUN` must stay set for every command after `launch`.

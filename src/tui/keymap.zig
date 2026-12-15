@@ -59,6 +59,7 @@ pub const special = struct {
     pub const right = vaxis.Key.right;
     pub const page_up = vaxis.Key.page_up;
     pub const page_down = vaxis.Key.page_down;
+    pub const tab = vaxis.Key.tab;
 };
 
 /// Is this Action a Motion (movement within a Pane) rather than a command? The
@@ -98,6 +99,7 @@ pub const HelpSection = enum {
     selection,
     comments_and_drafts,
     review_and_submission,
+    browser,
     general,
 
     pub fn title(self: HelpSection) []const u8 {
@@ -108,6 +110,7 @@ pub const HelpSection = enum {
             .selection => "Selection",
             .comments_and_drafts => "Comments and Drafts",
             .review_and_submission => "Review and Submission",
+            .browser => "Browser",
             .general => "General",
         };
     }
@@ -143,14 +146,19 @@ pub fn helpSection(a: Action) HelpSection {
         .open_file_finder,
         .toggle_directory,
         .focus_file,
+        .toggle_file_read,
         .toggle_layout,
         .cycle_scope,
         .select_old_version,
         .select_new_version,
         .toggle_disclosure,
         .toggle_review_card,
+        .show_comment_overview,
+        .show_diff_pane,
+        .open_overview_entry,
         => .panes_and_files,
         .open_buffer_search,
+        .clear_buffer_search,
         .open_review_search,
         .next_review_search_occurrence,
         .previous_review_search_occurrence,
@@ -168,6 +176,11 @@ pub fn helpSection(a: Action) HelpSection {
         .external_edit,
         .reanchor_review_item,
         .delete_review_item,
+        .edit_overview_query,
+        .toggle_overview_unresolved,
+        .toggle_overview_drafts,
+        .toggle_overview_mine,
+        .toggle_overview_order,
         => .comments_and_drafts,
         .refresh,
         .set_verdict_approved,
@@ -178,6 +191,11 @@ pub fn helpSection(a: Action) HelpSection {
         .resolve_unpublished,
         .link_existing_comment,
         => .review_and_submission,
+        .open_browser,
+        .close_browser,
+        .open_browser_entry,
+        .cycle_browser_sort,
+        => .browser,
         .quit,
         .help,
         .open_pull_request_picker,
@@ -272,6 +290,7 @@ pub const default_bindings = [_]Binding{
     .{ .chord = Chord.modified('c', .{ .ctrl = true }), .action = .quit, .help = "quit" },
     .{ .chord = Chord.one('F'), .action = .open_file_finder, .help = "open File finder" },
     .{ .chord = Chord.one('/'), .action = .open_buffer_search, .help = "search Buffer" },
+    .{ .chord = Chord.two('g', '/'), .action = .clear_buffer_search, .help = "clear Buffer Search" },
     .{ .chord = Chord.two('g', 'f'), .action = .open_review_search, .help = "search Review" },
     .{ .chord = Chord.one(vaxis.Key.down), .action = .next_review_search_occurrence, .help = "next Review Search Occurrence" },
     .{ .chord = Chord.modified('n', .{ .ctrl = true }), .action = .next_review_search_occurrence, .help = "next Review Search Occurrence" },
@@ -297,6 +316,7 @@ pub const default_bindings = [_]Binding{
     .{ .chord = Chord.one('S'), .action = .suggest, .help = "suggestion" },
     .{ .chord = Chord.one('o'), .action = .isolate, .help = "isolate / exit file" },
     .{ .chord = Chord.one(']'), .action = .next_file, .help = "next file" },
+    .{ .chord = Chord.one('m'), .action = .toggle_file_read, .help = "toggle File read" },
     .{ .chord = Chord.one('['), .action = .prev_file, .help = "previous file" },
     .{ .chord = Chord.one('r'), .action = .reply, .help = "reply" },
     .{ .chord = Chord.one('e'), .action = .edit_review_item, .help = "edit local Draft" },
@@ -318,6 +338,19 @@ pub const default_bindings = [_]Binding{
     .{ .chord = Chord.one('y'), .action = .yank, .help = "yank text" },
     .{ .chord = Chord.one('?'), .action = .help, .help = "toggle this help" },
     .{ .chord = Chord.one(vaxis.Key.tab), .action = .focus_next_pane, .help = "switch Pane" },
+    .{ .chord = Chord.one('b'), .action = .open_browser, .help = "open Browser" },
+    .{ .chord = Chord.one('b'), .action = .close_browser, .help = "back to the review" },
+    .{ .chord = Chord.one(vaxis.Key.escape), .action = .close_browser, .help = "back to the review" },
+    .{ .chord = Chord.one(vaxis.Key.enter), .action = .open_browser_entry, .help = "toggle Repository / open PullRequest" },
+    .{ .chord = Chord.one('s'), .action = .cycle_browser_sort, .help = "sort by update time / name" },
+    .{ .chord = Chord.two('g', 'o'), .action = .show_comment_overview, .help = "show Comment Overview" },
+    .{ .chord = Chord.two('g', 'd'), .action = .show_diff_pane, .help = "show DiffPane" },
+    .{ .chord = Chord.one(vaxis.Key.enter), .action = .open_overview_entry, .help = "open entry in DiffPane" },
+    .{ .chord = Chord.one('/'), .action = .edit_overview_query, .help = "filter Comment Overview" },
+    .{ .chord = Chord.one('u'), .action = .toggle_overview_unresolved, .help = "unresolved only" },
+    .{ .chord = Chord.one('d'), .action = .toggle_overview_drafts, .help = "Drafts only" },
+    .{ .chord = Chord.one('a'), .action = .toggle_overview_mine, .help = "mine only" },
+    .{ .chord = Chord.one('o'), .action = .toggle_overview_order, .help = "toggle Comment order" },
 };
 
 pub const Keymap = struct {
@@ -489,7 +522,48 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
     };
     return switch (context) {
         .composer => action == .external_edit,
-        .help, .unknown_resolution, .delete_confirmation, .buffer_search_input => false,
+        .help, .unknown_resolution, .delete_confirmation, .buffer_search_input, .comment_overview_query => false,
+        .comment_overview => switch (action) {
+            .down,
+            .up,
+            .half_page_down,
+            .half_page_up,
+            .page_down,
+            .page_up,
+            .to_top,
+            .to_bottom,
+            .center,
+            .cursor_view_top,
+            .cursor_view_middle,
+            .cursor_view_bottom,
+            .scroll_row_up,
+            .scroll_row_down,
+            .quit,
+            .help,
+            .open_command_palette,
+            .open_theme_overlay,
+            .open_pull_request_picker,
+            .open_file_finder,
+            .open_review_search,
+            .refresh,
+            .review_comment,
+            .set_verdict_approved,
+            .set_verdict_changes_requested,
+            .set_verdict_none,
+            .submit,
+            .recover_submission,
+            .focus_next_pane,
+            .show_comment_overview,
+            .show_diff_pane,
+            .open_overview_entry,
+            .edit_overview_query,
+            .toggle_overview_unresolved,
+            .toggle_overview_drafts,
+            .toggle_overview_mine,
+            .toggle_overview_order,
+            => true,
+            else => false,
+        },
         .review_search => switch (action) {
             .next_review_search_occurrence,
             .previous_review_search_occurrence,
@@ -513,6 +587,7 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .scroll_row_up,
             .scroll_row_down,
             .quit,
+            .open_browser,
             .open_file_finder,
             .open_pull_request_picker,
             .open_command_palette,
@@ -531,6 +606,8 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .cycle_scope,
             .toggle_directory,
             .focus_next_pane,
+            .show_comment_overview,
+            .show_diff_pane,
             => true,
             else => false,
         },
@@ -544,6 +621,7 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .scroll_row_up,
             .scroll_row_down,
             .quit,
+            .open_browser,
             .open_file_finder,
             .open_pull_request_picker,
             .open_command_palette,
@@ -562,7 +640,10 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .toggle_layout,
             .cycle_scope,
             .focus_file,
+            .toggle_file_read,
             .focus_next_pane,
+            .show_comment_overview,
+            .show_diff_pane,
             => true,
             else => false,
         },
@@ -571,7 +652,12 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .up,
             .left,
             .right,
+            .to_top,
+            .to_bottom,
+            .scroll_row_up,
+            .scroll_row_down,
             .quit,
+            .open_browser,
             .open_file_finder,
             .open_pull_request_picker,
             .open_command_palette,
@@ -581,10 +667,32 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .set_verdict_approved,
             .set_verdict_changes_requested,
             .set_verdict_none,
+            .submit,
+            .recover_submission,
             .help,
             .focus_next_pane,
+            .show_comment_overview,
+            .show_diff_pane,
             => true,
             else => false,
+        },
+        .detecting => action == .quit,
+        .browser => switch (action) {
+            .quit, .help, .refresh, .close_browser, .cycle_browser_sort => true,
+            else => false,
+        },
+        .browser_repository, .browser_pull_request => switch (action) {
+            .down,
+            .up,
+            .left,
+            .right,
+            .to_top,
+            .to_bottom,
+            .half_page_down,
+            .half_page_up,
+            .open_browser_entry,
+            => true,
+            else => supportsContext(action, .browser),
         },
         .diff_disclosure => switch (action) {
             .toggle_disclosure => true,
@@ -618,8 +726,10 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .select_down,
             .select_up,
             .quit,
+            .open_browser,
             .open_file_finder,
             .open_buffer_search,
+            .clear_buffer_search,
             .open_review_search,
             .next_search_occurrence,
             .previous_search_occurrence,
@@ -649,7 +759,10 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .isolate,
             .next_file,
             .prev_file,
+            .toggle_file_read,
             .focus_next_pane,
+            .show_comment_overview,
+            .show_diff_pane,
             => true,
             else => false,
         },
@@ -933,6 +1046,8 @@ test "M21 Buffer Search Actions resolve in every DiffPane context and remain con
         try testing.expectEqual(Action.open_buffer_search, resolver.feed(.default, context, plain('/')).action);
         try testing.expectEqual(Action.next_search_occurrence, resolver.feed(.default, context, plain('n')).action);
         try testing.expectEqual(Action.previous_search_occurrence, resolver.feed(.default, context, plain('N')).action);
+        try testing.expect(resolver.feed(.default, context, plain('g')) == .none);
+        try testing.expectEqual(Action.clear_buffer_search, resolver.feed(.default, context, plain('/')).action);
     }
 
     const overrides = [_]Override{.{ .action = "open_buffer_search", .sequences = &.{"space s"} }};
@@ -942,4 +1057,193 @@ test "M21 Buffer Search Actions resolve in every DiffPane context and remain con
     try testing.expect(resolver.feed(configured.keymap(), .diff, plain('/')) == .none);
     try testing.expect(resolver.feed(configured.keymap(), .diff, plain(' ')) == .none);
     try testing.expectEqual(Action.open_buffer_search, resolver.feed(configured.keymap(), .diff, plain('s')).action);
+}
+
+test "M24 browser Actions resolve only in their contexts and remain configurable" {
+    var resolver: Resolver = .{};
+    inline for (.{ InteractionContext.sidebar, .sidebar_directory, .sidebar_file, .diff, .diff_source, .diff_disclosure, .diff_review_card }) |context| {
+        try testing.expectEqual(Action.open_browser, resolver.feed(.default, context, plain('b')).action);
+    }
+    inline for (.{ InteractionContext.browser, .browser_repository, .browser_pull_request }) |context| {
+        try testing.expectEqual(Action.close_browser, resolver.feed(.default, context, plain('b')).action);
+        try testing.expectEqual(Action.close_browser, resolver.feed(.default, context, plain(special.escape)).action);
+        try testing.expectEqual(Action.refresh, resolver.feed(.default, context, plain('R')).action);
+        try testing.expect(resolver.feed(.default, context, plain('p')) == .none);
+        try testing.expect(resolver.feed(.default, context, .{ .codepoint = 'p', .mods = .{ .ctrl = true } }) == .none);
+    }
+    try testing.expect(resolver.feed(.default, .browser, plain(special.enter)) == .none);
+    try testing.expect(resolver.feed(.default, .browser, plain('j')) == .none);
+    inline for (.{ InteractionContext.browser_repository, .browser_pull_request }) |context| {
+        try testing.expectEqual(Action.open_browser_entry, resolver.feed(.default, context, plain(special.enter)).action);
+        try testing.expectEqual(Action.down, resolver.feed(.default, context, plain('j')).action);
+        try testing.expectEqual(Action.left, resolver.feed(.default, context, plain('h')).action);
+        try testing.expectEqual(Action.right, resolver.feed(.default, context, plain('l')).action);
+    }
+    for (std.enums.values(InteractionContext)) |context| {
+        const pane = switch (context) {
+            .sidebar, .sidebar_directory, .sidebar_file, .diff, .diff_source, .diff_disclosure, .diff_review_card => true,
+            else => false,
+        };
+        const browser = context == .browser or context == .browser_repository or context == .browser_pull_request;
+        try testing.expectEqual(pane, supportsContext(.open_browser, context));
+        try testing.expectEqual(browser, supportsContext(.close_browser, context));
+        try testing.expectEqual(browser and context != .browser, supportsContext(.open_browser_entry, context));
+    }
+
+    const overrides = [_]Override{
+        .{ .action = "open_browser", .sequences = &.{"space b"} },
+        .{ .action = "close_browser", .sequences = &.{} },
+        .{ .action = "open_browser_entry", .sequences = &.{"o"} },
+    };
+    var configured = try Keymap.fromOverrides(testing.allocator, &overrides);
+    defer configured.deinit(testing.allocator);
+    resolver = .{};
+    try testing.expect(resolver.feed(configured.keymap(), .diff, plain('b')) == .none);
+    try testing.expect(resolver.feed(configured.keymap(), .diff, plain(' ')) == .none);
+    try testing.expectEqual(Action.open_browser, resolver.feed(configured.keymap(), .diff, plain('b')).action);
+    try testing.expect(resolver.feed(configured.keymap(), .browser, plain('b')) == .none);
+    try testing.expect(resolver.feed(configured.keymap(), .browser, plain(special.escape)) == .none);
+    try testing.expect(resolver.feed(configured.keymap(), .browser_repository, plain(special.enter)) == .none);
+    try testing.expectEqual(Action.open_browser_entry, resolver.feed(configured.keymap(), .browser_pull_request, plain('o')).action);
+}
+
+test "M24 startup only quit resolves in the Detecting Frame" {
+    for (std.enums.values(Action)) |action| try testing.expectEqual(action == .quit, supportsContext(action, .detecting));
+    var resolver: Resolver = .{};
+    try testing.expectEqual(Action.quit, resolver.feed(.default, .detecting, plain('q')).action);
+    for ("bjkpR?") |key| try testing.expect(resolver.feed(.default, .detecting, plain(key)) == .none);
+}
+
+test "M24 browser s cycles the Browser Sort only in the Browser contexts" {
+    var resolver: Resolver = .{};
+    for (std.enums.values(InteractionContext)) |context| {
+        const browser = context == .browser or context == .browser_repository or context == .browser_pull_request;
+        try testing.expectEqual(browser, supportsContext(.cycle_browser_sort, context));
+    }
+    inline for (.{ InteractionContext.browser, .browser_repository, .browser_pull_request }) |context| {
+        try testing.expectEqual(Action.cycle_browser_sort, resolver.feed(.default, context, plain('s')).action);
+    }
+    inline for (.{ InteractionContext.diff, .diff_source, .diff_disclosure, .diff_review_card, .sidebar_directory, .sidebar_file }) |context| {
+        try testing.expectEqual(Action.toggle_layout, resolver.feed(.default, context, plain('s')).action);
+    }
+}
+test "M29 overview g o and g d resolve in every Pane context and remain configurable" {
+    try validateBindings(&default_bindings);
+    inline for (.{ InteractionContext.diff, .diff_source, .diff_disclosure, .diff_review_card, .sidebar, .sidebar_directory, .sidebar_file, .comment_overview }) |context| {
+        var resolver: Resolver = .{};
+        try testing.expect(resolver.feed(.default, context, plain('g')) == .none);
+        try testing.expectEqual(Action.show_comment_overview, resolver.feed(.default, context, plain('o')).action);
+        try testing.expect(resolver.feed(.default, context, plain('g')) == .none);
+        try testing.expectEqual(Action.show_diff_pane, resolver.feed(.default, context, plain('d')).action);
+    }
+    var overview: Resolver = .{};
+    try testing.expectEqual(Action.down, overview.feed(.default, .comment_overview, plain('j')).action);
+    try testing.expectEqual(Action.open_file_finder, overview.feed(.default, .comment_overview, plain('F')).action);
+    try testing.expectEqualStrings("show Comment Overview", helpFor(.show_comment_overview));
+    try testing.expectEqualStrings("show DiffPane", helpFor(.show_diff_pane));
+
+    const overrides = [_]Override{
+        .{ .action = "show_comment_overview", .sequences = &.{"space o"} },
+        .{ .action = "show_diff_pane", .sequences = &.{} },
+    };
+    var configured = try Keymap.fromOverrides(testing.allocator, &overrides);
+    defer configured.deinit(testing.allocator);
+    var resolver: Resolver = .{};
+    try testing.expect(resolver.feed(configured.keymap(), .diff, plain('g')) == .none);
+    try testing.expect(resolver.feed(configured.keymap(), .diff, plain('o')) == .none);
+    try testing.expect(resolver.feed(configured.keymap(), .diff, plain(' ')) == .none);
+    try testing.expectEqual(Action.show_comment_overview, resolver.feed(configured.keymap(), .diff, plain('o')).action);
+    try testing.expect(resolver.feed(configured.keymap(), .comment_overview, plain('g')) == .none);
+    try testing.expect(resolver.feed(configured.keymap(), .comment_overview, plain('d')) == .none);
+}
+
+test "M29 overview g f opens Review Search from the Comment Overview and remains configurable" {
+    try validateBindings(&default_bindings);
+    var resolver: Resolver = .{};
+    try testing.expect(resolver.feed(.default, .comment_overview, plain('g')) == .none);
+    try testing.expectEqual(Action.open_review_search, resolver.feed(.default, .comment_overview, plain('f')).action);
+    try testing.expect(!supportsContext(.open_review_search, .comment_overview_query));
+
+    const overrides = [_]Override{.{ .action = "open_review_search", .sequences = &.{"space f"} }};
+    var configured = try Keymap.fromOverrides(testing.allocator, &overrides);
+    defer configured.deinit(testing.allocator);
+    try testing.expect(resolver.feed(configured.keymap(), .comment_overview, plain('g')) == .none);
+    try testing.expect(resolver.feed(configured.keymap(), .comment_overview, plain('f')) == .none);
+    try testing.expect(resolver.feed(configured.keymap(), .comment_overview, plain(' ')) == .none);
+    try testing.expectEqual(Action.open_review_search, resolver.feed(configured.keymap(), .comment_overview, plain('f')).action);
+}
+
+test "M29 overview Enter opens the selected entry only in the Comment Overview and remains configurable" {
+    try validateBindings(&default_bindings);
+    var resolver: Resolver = .{};
+    try testing.expectEqual(Action.open_overview_entry, resolver.feed(.default, .comment_overview, plain(vaxis.Key.enter)).action);
+    try testing.expectEqual(Action.toggle_disclosure, resolver.feed(.default, .diff_disclosure, plain(vaxis.Key.enter)).action);
+    try testing.expectEqual(Action.focus_file, resolver.feed(.default, .sidebar_file, plain(vaxis.Key.enter)).action);
+    try testing.expectEqualStrings("open entry in DiffPane", helpFor(.open_overview_entry));
+    inline for (.{ InteractionContext.diff, .diff_review_card, .sidebar, .review_search }) |context| try testing.expect(!supportsContext(.open_overview_entry, context));
+
+    const overrides = [_]Override{.{ .action = "open_overview_entry", .sequences = &.{"space enter"} }};
+    var configured = try Keymap.fromOverrides(testing.allocator, &overrides);
+    defer configured.deinit(testing.allocator);
+    try testing.expect(resolver.feed(configured.keymap(), .comment_overview, plain(vaxis.Key.enter)) == .none);
+    try testing.expect(resolver.feed(configured.keymap(), .comment_overview, plain(' ')) == .none);
+    try testing.expectEqual(Action.open_overview_entry, resolver.feed(configured.keymap(), .comment_overview, plain(vaxis.Key.enter)).action);
+}
+
+test "M29 overview /, u, d, a, and o filter and order only in the Comment Overview and remain configurable" {
+    try validateBindings(&default_bindings);
+    const cases = [_]struct { key: u21, action: Action, other: ?Action, help: []const u8, name: []const u8 }{
+        .{ .key = '/', .action = .edit_overview_query, .other = .open_buffer_search, .help = "filter Comment Overview", .name = "edit_overview_query" },
+        .{ .key = 'u', .action = .toggle_overview_unresolved, .other = null, .help = "unresolved only", .name = "toggle_overview_unresolved" },
+        .{ .key = 'd', .action = .toggle_overview_drafts, .other = null, .help = "Drafts only", .name = "toggle_overview_drafts" },
+        .{ .key = 'a', .action = .toggle_overview_mine, .other = null, .help = "mine only", .name = "toggle_overview_mine" },
+        .{ .key = 'o', .action = .toggle_overview_order, .other = .isolate, .help = "toggle Comment order", .name = "toggle_overview_order" },
+    };
+    for (cases) |case| {
+        var resolver: Resolver = .{};
+        try testing.expectEqual(case.action, resolver.feed(.default, .comment_overview, plain(case.key)).action);
+        try testing.expect(resolver.feed(.default, .comment_overview_query, plain(case.key)) == .none);
+        try testing.expectEqualStrings(case.help, helpFor(case.action));
+        for (std.enums.values(InteractionContext)) |context| try testing.expectEqual(context == .comment_overview, supportsContext(case.action, context));
+        if (case.other) |other| try testing.expectEqual(other, resolver.feed(.default, .diff, plain(case.key)).action);
+        try testing.expectEqual(Action.reanchor_review_item, resolver.feed(.default, .diff_review_card, plain('a')).action);
+
+        const rebound = [_]Override{.{ .action = case.name, .sequences = &.{"space x"} }};
+        var configured = try Keymap.fromOverrides(testing.allocator, &rebound);
+        defer configured.deinit(testing.allocator);
+        try testing.expect(resolver.feed(configured.keymap(), .comment_overview, plain(case.key)) == .none);
+        try testing.expect(resolver.feed(configured.keymap(), .comment_overview, plain(' ')) == .none);
+        try testing.expectEqual(case.action, resolver.feed(configured.keymap(), .comment_overview, plain('x')).action);
+
+        const unbound = [_]Override{.{ .action = case.name, .sequences = &.{} }};
+        var removed = try Keymap.fromOverrides(testing.allocator, &unbound);
+        defer removed.deinit(testing.allocator);
+        try testing.expect(resolver.feed(removed.keymap(), .comment_overview, plain(case.key)) == .none);
+    }
+}
+
+test "M22 read m toggles File read in File contexts and stays configurable" {
+    var resolver: Resolver = .{};
+    for ([_]InteractionContext{ .sidebar_file, .diff, .diff_source, .diff_disclosure, .diff_review_card }) |context| {
+        try testing.expectEqual(Action.toggle_file_read, resolver.feed(.default, context, plain('m')).action);
+    }
+    try testing.expect(resolver.feed(.default, .sidebar_directory, plain('m')) == .none);
+    try testing.expect(resolver.feed(.default, .sidebar, plain('m')) == .none);
+    try testing.expect(resolver.feed(.default, .comment_overview, plain('m')) == .none);
+    try testing.expect(!supportsContext(.toggle_file_read, .comment_overview));
+
+    const rebound = [_]Override{.{ .action = "toggle_file_read", .sequences = &.{"space m"} }};
+    var configured = try Keymap.fromOverrides(testing.allocator, &rebound);
+    defer configured.deinit(testing.allocator);
+    resolver = .{};
+    try testing.expect(resolver.feed(configured.keymap(), .diff, plain('m')) == .none);
+    try testing.expect(resolver.feed(configured.keymap(), .diff, plain(' ')) == .none);
+    try testing.expectEqual(Action.toggle_file_read, resolver.feed(configured.keymap(), .diff, plain('m')).action);
+    try testing.expectEqualStrings("toggle File read", helpFor(.toggle_file_read));
+
+    const unbound = [_]Override{.{ .action = "toggle_file_read", .sequences = &.{} }};
+    var without = try Keymap.fromOverrides(testing.allocator, &unbound);
+    defer without.deinit(testing.allocator);
+    resolver = .{};
+    try testing.expect(resolver.feed(without.keymap(), .sidebar_file, plain('m')) == .none);
 }

@@ -22,7 +22,7 @@ pub fn main(init: std.process.Init) u8 {
 }
 
 fn run(init: std.process.Init) !void {
-    var highlighter = try TreeSitterHighlighter.init(init.gpa, null, .{});
+    var highlighter = TreeSitterHighlighter.init(init.gpa, init.io, null, null, .{});
     defer highlighter.deinit();
     return file_cache.main(init, highlighter.highlighter(), build_options.version);
 }

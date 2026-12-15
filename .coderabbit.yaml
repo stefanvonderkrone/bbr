@@ -1,0 +1,11 @@
+# Keep the review scope the same as the OCR rules in .opencodereview/build_rules.py.
+# .scratch holds tracker records and .agents holds agent skills, not product code.
+reviews:
+  path_filters:
+    - "!vendors/**"
+    - "!zig-pkg/**"
+    - "!.zig-cache/**"
+    - "!zig-out/**"
+    - "!.scratch/**"
+    - "!.agents/**"
+    - "!.opencode/**"

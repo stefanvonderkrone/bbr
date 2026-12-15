@@ -1,4 +1,14 @@
 #!/usr/bin/env python3
+"""Keep a failure's cause and record it once at its boundary.
+
+Dropped causes hide failures. A plain error after a record makes callers
+record twice. Native results and client evidence must pass through their
+owners so records keep the right cause. An out_of_memory message needs its
+record before the message, including a literal passed to a helper in a catch.
+A completion handler shows a failure that a worker boundary recorded through
+showWorkerFailure, whose RecordedFailure argument proves the record by its type.
+A catch on a direct sleep or await names error.Canceled.
+"""
 
 from pathlib import Path
 import re
@@ -7,6 +17,8 @@ from typing import Callable, NamedTuple
 
 import count_baseline
 from source_lines import zig_files
+from source_lines import production, function_bodies, register_joined, group_end
+from zig_facts import Source, for_source, remap, slice_source
 
 
 SQLITE_RESULT = re.compile(r"\bc\.sqlite3_(?:exec|prepare_v2|step|reset|finalize|bind_\w+)\s*\(")
@@ -33,42 +45,21 @@ OPENS = "([{"
 CLOSES = ")]}"
 
 
-def production(lines):
-    depth = 0
-    test_depth = None
-    for number, line in enumerate(lines, 1):
-        if test_depth is None and re.match(r"\s*test\b", line):
-            test_depth = depth
-        if test_depth is None:
-            yield number, line
-        depth += line.count("{") - line.count("}")
-        if test_depth is not None and depth <= test_depth:
-            test_depth = None
-
-
 def unnoted_client_returns(lines):
     """The line of each returned error outside the error argument of `noted`."""
     text, line_of = joined(lines)
     for returned in RETURN.finditer(text):
         start = returned.end()
         end = handler_end(text, start)
-        expression = text[start:end]
+        expression = slice_source(text, start, end)
         noted_arguments = set()
-        for call in re.finditer(r"\bnoted\s*\(", expression):
-            depth = 0
-            for index in range(call.end(), len(expression)):
-                char = expression[index]
-                if char in OPENS:
-                    depth += 1
-                elif char in CLOSES:
-                    if depth == 0:
-                        break
-                    depth -= 1
-                elif char == "," and depth == 0:
-                    argument = re.match(r"\s*(error\s*\.\s*\w+)\s*(?=,)", expression[index + 1:])
-                    if argument:
-                        noted_arguments.add(index + 1 + argument.start(1))
-                    break
+        facts = for_source(expression)
+        for node in facts.select("call"):
+            call = node["call"]
+            if call["chain"][-1] == "noted" and len(call["args"]) >= 2:
+                argument = facts.ref(call["args"][1])
+                if CLIENT_ERROR.fullmatch(facts.text(argument)):
+                    noted_arguments.add(argument["span"]["start"])
         for found in CLIENT_ERROR.finditer(expression):
             if re.match(r"(?:\s*,\s*error\s*\.\s*\w+)*\s*,?\s*=>", expression[found.end():]):
                 continue
@@ -91,30 +82,32 @@ def unwrapped_sqlite_results(lines):
 
 def joined(lines):
     """The `(number, line)` pairs as one text, and a function from an offset in it to its line number."""
+    lines = list(lines)
     numbers = []
     text = ""
     for number, line in lines:
         numbers.append((len(text), number))
         text += line + "\n"
+    text = register_joined(lines, text)
     return text, lambda offset: max(number for start, number in numbers if start <= offset)
 
 
 def handler_end(text, start):
     """The index after the handler that begins at `start`."""
-    depth = 0
     index = start
-    block = text[start:].lstrip().startswith("{")
+    first = start + len(text[start:]) - len(text[start:].lstrip())
+    groups = for_source(text).groups
     while index < len(text):
         char = text[index]
         if char in OPENS:
-            depth += 1
+            end = groups.get(index, len(text))
+            if index == first and char == "{":
+                return end
+            index = end
+            continue
         elif char in CLOSES:
-            if depth == 0:
-                return index
-            depth -= 1
-            if depth == 0 and block:
-                return index + 1
-        elif char in ";," and depth == 0:
+            return index
+        elif char in ";,":
             return index
         index += 1
     return index
@@ -122,30 +115,21 @@ def handler_end(text, start):
 
 def switch_spans(handler, name):
     """The `(start, end)` of the body of each `switch (name) { ... }` in `handler`."""
-    pattern = re.compile(r"\bswitch\s*\(\s*" + re.escape(name) + r"\s*\)\s*\{")
-    for match in pattern.finditer(handler):
-        depth = 1
-        index = match.end()
-        while index < len(handler) and depth:
-            depth += handler[index] in OPENS
-            depth -= handler[index] in CLOSES
-            index += 1
-        if depth == 0:
-            yield match.end(), index - 1
+    facts = for_source(handler)
+    for node in sorted(facts.select("switch_expr"), key=lambda node: node["span"]["start"]):
+        switch = node["switch_expr"]
+        if facts.text(facts.ref(switch["operand"])).strip() == name:
+            yield switch["body"]["start"] + 1, switch["body"]["end"] - 1
 
 
 def prongs(body):
-    depth = 0
-    start = 0
-    for index, char in enumerate(body):
-        if char in OPENS:
-            depth += 1
-        elif char in CLOSES:
-            depth -= 1
-        elif char == "," and depth == 0:
-            yield body[start:index]
-            start = index + 1
-    yield body[start:]
+    facts = for_source(body)
+    outer = []
+    for node in sorted(facts.select("prong"), key=lambda node: node["span"]["start"]):
+        span = node["span"]
+        if not any(start <= span["start"] < end for start, end in outer):
+            outer.append((span["start"], span["end"]))
+            yield slice_source(body, span["start"], span["end"])
 
 
 def cause_drops(lines):
@@ -177,7 +161,7 @@ def cause_drops(lines):
         yield line_of(match.start()), "uncaptured"
     for match in CATCH_CAPTURE.finditer(text):
         name = match[1]
-        handler = text[match.end() : handler_end(text, match.end())]
+        handler = slice_source(text, match.end(), handler_end(text, match.end()))
         if re.search(r"\b_\s*=\s*" + re.escape(name) + r"\s*;", handler):
             yield line_of(match.start()), "discarded"
         else:
@@ -222,14 +206,17 @@ def recorded_returns(lines):
                 RECORD.pattern + r"|\b(?:" + "|".join(map(re.escape, helpers))
                 + r")\s*\([^;{}]*\b" + re.escape(match[1]) + r"\b[^;{}]*\)"
             )
-        handler = text[match.end() : handler_end(text, match.end())]
+        handler = slice_source(text, match.end(), handler_end(text, match.end()))
         own = ""
         index = 0
+        edits = []
         for nested in NESTED_CATCH.finditer(handler):
             if nested.start() >= index:
                 own += handler[index : nested.start()]
                 index = handler_end(handler, nested.end())
+                edits.append((nested.start(), index, ""))
         own += handler[index:]
+        own = Source(remap(for_source(handler), own, edits))
         if match[0].startswith("errdefer"):
             if record.search(own):
                 yield line_of(match.start())
@@ -241,24 +228,25 @@ def recorded_returns(lines):
         shared = own
         for start, end in reversed(spans):
             shared = shared[:start] + " " * (end - start) + shared[end:]
-        units = [shared[:start] + prong + shared[end:] for start, end in spans for prong in prongs(own[start:end])] or [shared]
-        if any(returns_error(unit[found.end():]) for unit in units for found in record.finditer(unit)):
+        shared = Source(remap(for_source(own), shared, [(start, end, " " * (end - start)) for start, end in spans]))
+        units = []
+        for start, end in spans:
+            body = slice_source(own, start, end)
+            for prong in prongs(body):
+                unit = shared[:start] + prong + shared[end:]
+                at = own.find(prong, start, end)
+                unit_edits = [(a, b, " " * (b - a)) for a, b in spans if (a, b) != (start, end)]
+                unit_edits.extend(((start, at, ""), (at + len(prong), end, "")))
+                units.append(Source(remap(for_source(own), unit, sorted(unit_edits))))
+        if not units:
+            units = [shared]
+        if any(returns_error(slice_source(unit, found.end())) for unit in units for found in record.finditer(unit)):
             yield line_of(match.start())
 
 
 def recording_helpers(text):
-    helpers = {}
-    for declaration in re.finditer(r"\bfn\s+(\w+)\s*\(", text):
-        end = declaration.end()
-        depth = 1
-        while end < len(text) and depth:
-            depth += text[end] in OPENS
-            depth -= text[end] in CLOSES
-            end += 1
-        signature = re.match(r"\s*void\s*\{", text[end:])
-        if signature:
-            start = end + signature.end() - 1
-            helpers[declaration[1]] = text[start:handler_end(text, start)]
+    helpers = {name: text[start:end] for name, start, end, returned, _ in function_bodies(text)
+               if returned.strip() == "void"}
     record = RECORD
     pending = dict(helpers)
     while pending:
@@ -272,7 +260,9 @@ def recording_helpers(text):
 
 
 OOM_SOURCES = "src/tui/"
-OOM_BASELINE = "tools/oom_message_baseline.txt"
+# A call of the worker-boundary marker. Its declaration has no `.` before the
+# name. Its RecordedFailure argument proves the record by its type.
+WORKER_MARKER = re.compile(r"\.\s*showWorkerFailure\s*\(")
 OOM_SITE = re.compile(r"(?:\b(?:\w+\s*\.\s*)*[A-Z]\w*\s*|(?<![\w.]))\.\s*out_of_memory\b")
 # The rest of a prong pattern list after one of its names, up to its `=>`.
 PRONG_PATTERN_REST = re.compile(r"(?:\s*,\s*(?:\w+\s*)?(?:\.\s*\w+)+)*\s*,?\s*=>")
@@ -286,44 +276,11 @@ PLAIN_PREFIX = re.compile(
 )
 BRACKET_GROUP = re.compile(r"\([^()\[\]]*\)|\[[^()\[\]]*\]")
 OOM_FIX = (
-    "Call failDroppedInput(err, @src()) for a dropped user input, failMaintenance(step, operation, err, @src()) "
-    "for maintenance work, or reportFailure(operation, phase, err, @src()) before the message."
+    "Call failAction(operation, phase, err, @src()) for an Action that fails at once, failDroppedInput(err, @src()) "
+    "for a dropped user input, failMaintenance(step, operation, err, @src()) for maintenance work, "
+    "or reportFailure(operation, phase, err, @src()) before another message. "
+    "A completion handler shows a failure that a worker boundary recorded through showWorkerFailure and its RecordedFailure."
 )
-OOM_HEADER = (
-    "Sites that show out_of_memory without a record, per `path function`. "
-    "tools/check_diagnostics.py fails when a count changes. Lower only."
-)
-
-
-def group_end(text, start):
-    """The index after the bracket group that opens at `start`."""
-    depth = 0
-    for index in range(start, len(text)):
-        depth += text[index] in OPENS
-        depth -= text[index] in CLOSES
-        if depth == 0:
-            return index + 1
-    return len(text)
-
-
-def function_bodies(text):
-    """`(name, body_start, body_end, return_type, parameters)` of each function, with `body_start` at its `{`.
-
-    A `struct`, `enum`, `union`, `opaque`, or `error` set in the return type is
-    not the body.
-    """
-    for declaration in re.finditer(r"\bfn\s+(\w+)\s*\(", text):
-        end = group_end(text, declaration.end() - 1)
-        start = end
-        while True:
-            brace = re.compile(r"[;{]").search(text, start)
-            if brace is None or brace[0] == ";":
-                break
-            if re.search(r"\b(?:struct|enum|union|opaque|error)\s*(?:\([^()]*\))?\s*$", text[end : brace.start()]):
-                start = group_end(text, brace.start())
-                continue
-            yield declaration[1], brace.start(), group_end(text, brace.start()), text[end : brace.start()], text[declaration.end() : end - 1]
-            break
 
 
 def covers(text, record, site, statement_only):
@@ -356,30 +313,6 @@ def statement_start(text, position, floor):
     return max(index + 1, arrow + 2 if arrow >= 0 else floor)
 
 
-def prong_head(body):
-    """The pattern list of the last prong in `body`, a `switch` body up to a point in that prong.
-
-    The list starts after the value of the prong before it. A block value can
-    end without a `,`.
-    """
-    depth = 0
-    arrows = []
-    for index, char in enumerate(body):
-        depth += char in OPENS
-        depth -= char in CLOSES
-        if depth == 0 and body.startswith("=>", index):
-            arrows.append(index)
-    if not arrows:
-        return ""
-    if len(arrows) == 1:
-        return body[: arrows[0]]
-    value = body[arrows[-2] + 2 : arrows[-1]]
-    stripped = value.lstrip()
-    if stripped.startswith("{"):
-        return stripped[group_end(stripped, 0) :]
-    return ",".join(list(prongs(value))[1:])
-
-
 def prong_pattern(text, match):
     """Whether the `.out_of_memory` of `match` is a name in a prong pattern list, such as `.out_of_memory => {`.
 
@@ -397,23 +330,20 @@ def out_of_memory_prong_switch(text, position, floor):
 
     The prong is the expression after its `=>`, or the block there.
     """
-    depth = 0
-    for index in range(position - 1, floor, -1):
-        char = text[index]
-        if char in CLOSES:
-            depth += 1
-        elif char in OPENS:
-            if depth:
-                depth -= 1
-                continue
-            if char == "{" and re.search(r"=>\s*$", text[floor:index]):
-                continue
-            head = re.search(r"\bswitch\s*\([^{};]*\)\s*$", text[floor:index])
-            if char != "{" or head is None:
+    facts = for_source(text)
+    switches = [node for node in facts.select("switch_expr")
+                if floor < node["span"]["start"] < position < node["span"]["end"]]
+    for node in sorted(switches, key=lambda node: node["span"]["start"], reverse=True):
+        switch = node["switch_expr"]
+        for index in switch["prongs"]:
+            prong = facts.ref(index)["prong"]
+            body = facts.ref(prong["body"])["span"]
+            if body["start"] <= position < body["end"]:
+                if (not on_branch(text, position, body["start"])
+                        and covers(text, position, body["end"] - 1, False)
+                        and any("".join(facts.text(facts.ref(item)).split()) == "error.OutOfMemory" for item in prong["items"])):
+                    return node["span"]["start"], node["span"]["end"]
                 return None
-            if not re.search(r"\berror\s*\.\s*OutOfMemory\b", prong_head(text[index + 1 : position])):
-                return None
-            return floor + head.start(), group_end(text, index)
     return None
 
 
@@ -480,6 +410,7 @@ def bare_out_of_memory(text):
         return re.search(r"\bfn\s+$", text[max(0, position - 8) : position]) is not None
 
     record = oom_recording_helpers(text, functions, OOM_RECORD)
+    worker_failures = [(match.end() - 1, group_end(text, match.end() - 1)) for match in WORKER_MARKER.finditer(text)]
     starts = []
     for match in record.finditer(text):
         function = owner(match.start())
@@ -503,6 +434,8 @@ def bare_out_of_memory(text):
                 continue
             function = owner(match.start())
             statement = text[max(text.rfind(mark, 0, match.start()) for mark in ";{}") : match.start()]
+            if any(start < match.start() < end for start, end in worker_failures):
+                continue
             if function and not declared(match.start()) and not re.search(r"\btesting\s*\.", statement) and not recorded(match.start(), function):
                 yield match.start(), function
 
@@ -523,36 +456,14 @@ def bare_out_of_memory(text):
         wrappers |= found
 
 
-def bare_out_of_memory_counts(root):
-    """The lines of the bare `out_of_memory` sites of each function, keyed `path function`."""
-    found = {}
+def bare_out_of_memory_sites(root):
+    """Each site that shows `out_of_memory` without a record."""
     for path, lines in zig_files(root, ("src",), literals=False):
         if not path.as_posix().startswith(OOM_SOURCES):
             continue
         text, line_of = joined(production(lines))
         for position, function in bare_out_of_memory(text):
-            found.setdefault(f"{path} {function}", []).append(line_of(position))
-    return found
-
-
-def bare_out_of_memory_changes(root):
-    """A function may not gain a bare site, and a fixed site leaves the baseline."""
-    baseline = count_baseline.read(root / OOM_BASELINE)
-    found = bare_out_of_memory_counts(root)
-    for key in sorted(set(baseline) | set(found)):
-        allowed = baseline.get(key, 0)
-        lines = found.get(key, [])
-        path, function = key.split()
-        if len(lines) > allowed:
-            yield (
-                f"{path}:{lines[-1]}: {function} shows out_of_memory without a record. Found {len(lines)}, allowed {allowed}, "
-                f"at lines {', '.join(map(str, lines))}. {OOM_FIX}"
-            )
-        elif len(lines) < allowed:
-            yield (
-                f"{path}: {function} shows out_of_memory without a record. Found {len(lines)}, allowed {allowed}. "
-                f"Lower its count in {OOM_BASELINE} to {len(lines)}."
-            )
+            yield f"{path}:{line_of(position)}: {function} shows out_of_memory without a record. {OOM_FIX}"
 
 
 class Ratchet(NamedTuple):
@@ -609,10 +520,39 @@ def ratchet_changes(root, ratchet):
             yield f"{name}: {found} {ratchet.finding}, {allowed} allowed. Lower the count in {ratchet.baseline} to {found}."
 
 
+def unnamed_cancellation_catches(lines):
+    """Direct sleep/await catches must switch on their cause and name Canceled."""
+    text, line_of = joined(lines)
+    facts = for_source(text)
+    for node in facts.select(tag="catch"):
+        if node["in_test"]:
+            continue
+        lhs = facts.unwrap(facts.ref(node["lhs"]))
+        call = lhs.get("call")
+        if not call or call["chain"][-1] not in ("sleep", "await"):
+            continue
+        if len(call["chain"]) < 2 and not facts.text(call["callee"]).startswith("."):
+            continue
+        switch = facts.unwrap(facts.ref(node["rhs"])).get("switch_expr")
+        if switch and node.get("payload") == facts.text(facts.ref(switch["operand"])).strip():
+            items = (facts.ref(item) for prong in switch["prongs"] for item in facts.ref(prong)["prong"]["items"])
+            if any("".join(facts.text(item).split()) == "error.Canceled" for item in items):
+                continue
+        position = call["accesses"][-1]["start"]
+        yield line_of(position)
+
+
 def violations(root):
     for path, lines in zig_files(root, ("src",), literals=False):
         owner = None
         production_lines = list(production(lines))
+        for number in unnamed_cancellation_catches(production_lines):
+            yield (
+                f"{path}:{number}: a direct sleep/await catch does not name error.Canceled. "
+                "Use catch |err| switch (err) with an error.Canceled prong. "
+                "Propagate cancellation, call io.recancel(), or use unreachable only under blocked cancel protection. "
+                "Do not hide cancellation in else."
+            )
         for number, line in production_lines:
             declaration = re.search(r"\bfn\s+(\w+)\s*\(", line)
             if declaration:
@@ -650,7 +590,7 @@ def violations(root):
                 yield f"{path}:{number}: pass the SQLite result through SqliteStore.native before conversion or disposal."
     for ratchet in RATCHETS:
         yield from ratchet_changes(root, ratchet)
-    yield from bare_out_of_memory_changes(root)
+    yield from bare_out_of_memory_sites(root)
     for path, lines in zig_files(root, ("src",), literals=True):
         for number, line in enumerate(lines, 1):
             if "bbr-submit-response.log" in line:
@@ -663,23 +603,6 @@ def main():
             root = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[1]
             count_baseline.write(root / ratchet.baseline, ratchet.header, counts(root, ratchet.scan))
             return 0
-    if len(sys.argv) > 1 and sys.argv[1] == "--write-oom-baseline":
-        root = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[1]
-        found = {key: len(lines) for key, lines in bare_out_of_memory_counts(root).items()}
-        if (root / OOM_BASELINE).exists():
-            stored = count_baseline.read(root / OOM_BASELINE)
-            raised = [key for key in sorted(found) if found[key] > stored.get(key, 0)]
-            for key in raised:
-                print(
-                    f"{key} shows out_of_memory without a record. Found {found[key]}, allowed {stored.get(key, 0)}. {OOM_FIX}",
-                    file=sys.stderr,
-                )
-            if raised:
-                print(f"{OOM_BASELINE} is unchanged. The writer only lowers counts.", file=sys.stderr)
-                return 1
-        count_baseline.write(root / OOM_BASELINE, OOM_HEADER, found)
-        print(f"{sum(found.values())} sites in {len(found)} functions.")
-        return 0
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
     found = list(violations(root))
     for message in found:

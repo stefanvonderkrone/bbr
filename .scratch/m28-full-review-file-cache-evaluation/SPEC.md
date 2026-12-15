@@ -112,7 +112,7 @@ They are measurement words, not domain terms, so no glossary gets them.
 
 ### Benchmark PullRequests
 
-The benchmark uses the five PullRequests in `pr-webapp` from the brief.
+The benchmark uses the five PullRequests in the private repository from the brief.
 Their ids are in the local file `pullrequests.txt` in the folder that holds the repository checkout, outside the repository.
 `tools/m28-baseline-run.sh` reads that file. The letters A to E follow its order.
 Since 2026-11-02, the footprint run uses only PullRequest A.

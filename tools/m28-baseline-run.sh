@@ -7,7 +7,7 @@
 set -u
 
 usage() {
-	echo "usage: $0 [--pullrequests <file>] <run-label> <network-label> [output-dir]" >&2
+	echo "usage: $0 [--pullrequests <file>] <repository> <run-label> <network-label> [output-dir]" >&2
 	exit 2
 }
 
@@ -17,12 +17,13 @@ if [ "${1:-}" = "--pullrequests" ]; then
 	list=$2
 	shift 2
 fi
-if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
 	usage
 fi
-run=$1
-network=$2
-dir=${3:-$HOME/m28-runs}
+repository=$1
+run=$2
+network=$3
+dir=${4:-$HOME/m28-runs}
 
 if [ ! -f "$list" ] || [ ! -r "$list" ]; then
 	echo "m28: PullRequest file $list is missing or unreadable, stop" >&2
@@ -48,7 +49,7 @@ bench=$PWD/zig-out/bin/bbr-file-cache-bench
 for pr in $pullrequests; do
 	attempt=1
 	while :; do
-		"$bench" remote pr-webapp "$pr" \
+		"$bench" remote "$repository" "$pr" \
 			--run-label "$run" --network-label "$network" --output-dir "$dir"
 		code=$?
 		[ "$code" -eq 0 ] && break

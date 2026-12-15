@@ -19,7 +19,7 @@ This ticket is about CPU work in Review Search, not about the File cache.
 The operator's agent ran M28 scenario S4 on 2026-11-02 from 19:28 to 21:32 CET.
 S4 restarts the Presentation and the HTTP client, loads the Session, and opens Review Search with the query `return`.
 
-- Command: `bbr-file-cache-bench remote pr-webapp <PullRequest A> --scenarios s4 --run-label coldsearch --network-label home-office-vpn-wired`.
+- Command: `bbr-file-cache-bench remote <repository> <PullRequest A> --scenarios s4 --run-label coldsearch --network-label home-office-vpn-wired`.
 - bbr version: `2026.11.2-0+ge5d60b6f8b3d`.
 - Options: the default budget of 256 MiB and the default dwell time of 1,000 ms.
 - The S1 footprint run of the same PullRequest needs 663 File requests for a cold full fetch.

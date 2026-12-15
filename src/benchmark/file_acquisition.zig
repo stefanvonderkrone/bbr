@@ -100,7 +100,7 @@ pub fn main(init: std.process.Init) !void {
         const base_ref = arguments.next() orelse return usage();
         const source_ref = arguments.next() orelse return usage();
         if (arguments.next() != null) return usage();
-        var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, init.io);
+        var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, init.io, init.environ_map);
         const base = try git.gitClient().resolveRef(allocator, base_ref);
         const source = try git.gitClient().resolveRef(allocator, source_ref);
         const raw_diff = try git.gitClient().diff(allocator, base.commit, source.commit, .{});
@@ -161,7 +161,7 @@ fn runFixture(io: std.Io, allocator: std.mem.Allocator, fixture: Fixture) !void 
 }
 
 fn runSample(io: std.Io, allocator: std.mem.Allocator, fixture: Fixture, order: []const usize, limit: usize) !Sample {
-    var storage = try file_enrichment.Storage.init(allocator, fixture.diff.files);
+    var storage = try file_enrichment.Storage.init(allocator, fixture.diff.files, .initFull());
     defer storage.deinit();
     var plain: bbr.highlight.PlainHighlighter = .{};
     var counting_source: CountingSource = .{ .inner = fixture.source };

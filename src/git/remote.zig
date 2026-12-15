@@ -2,7 +2,6 @@
 //! allocation-free: every field borrows the input URL. Handles both remote
 //! forms Bitbucket serves and this machine's `url.insteadof` rewrites.
 //!
-//! See `src/git/GLOSSARY.md` (Remote) for the ubiquitous language.
 
 const std = @import("std");
 
@@ -88,7 +87,8 @@ fn normalizeFileRemote(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
     return std.fmt.allocPrint(allocator, "file:{s}", .{path});
 }
 
-const host = "bitbucket.org";
+/// Bitbucket Cloud serves Git over HTTPS and SSH on `bitbucket.org`, and over SSH on `ssh.bitbucket.org`.
+const hosts = [_][]const u8{ "bitbucket.org", "ssh.bitbucket.org" };
 
 /// Parse `url` into a `Remote`. `rewrites` are applied longest-alias-first (as
 /// git does) purely to recover the real host for validation; the `workspace`
@@ -127,7 +127,10 @@ fn hostIsBitbucket(s: []const u8) bool {
 }
 
 fn hostMatches(h: []const u8) bool {
-    return std.mem.eql(u8, h, host);
+    for (hosts) |known| {
+        if (std.mem.eql(u8, h, known)) return true;
+    }
+    return false;
 }
 
 /// Pull the trailing `workspace/repo` out of a remote URL. The tail is the same
@@ -176,21 +179,29 @@ fn expectRemote(url: []const u8, ws: []const u8, repo: []const u8) !void {
 }
 
 test "ssh scp-like form" {
-    try expectRemote("git@bitbucket.org:check24/pr-webapp.git", "check24", "pr-webapp");
-    try expectRemote("git@bitbucket.org:check24/pr-webapp", "check24", "pr-webapp");
+    try expectRemote("git@bitbucket.org:check24/sample.git", "check24", "sample");
+    try expectRemote("git@bitbucket.org:check24/sample", "check24", "sample");
 }
 
 test "ssh:// url form" {
-    try expectRemote("ssh://git@bitbucket.org/check24/pr-webapp.git", "check24", "pr-webapp");
+    try expectRemote("ssh://git@bitbucket.org/check24/sample.git", "check24", "sample");
 }
 
 test "https url form, with and without user and .git" {
-    try expectRemote("https://user@bitbucket.org/check24/pr-webapp.git", "check24", "pr-webapp");
-    try expectRemote("https://bitbucket.org/check24/pr-webapp", "check24", "pr-webapp");
-    try expectRemote("https://bitbucket.org/check24/pr-webapp/", "check24", "pr-webapp");
+    try expectRemote("https://user@bitbucket.org/check24/sample.git", "check24", "sample");
+    try expectRemote("https://bitbucket.org/check24/sample", "check24", "sample");
+    try expectRemote("https://bitbucket.org/check24/sample/", "check24", "sample");
+}
+
+test "ssh.bitbucket.org is a Bitbucket Cloud remote host" {
+    try expectRemote("git@ssh.bitbucket.org:check24/sample.git", "check24", "sample");
+    try expectRemote("ssh://git@ssh.bitbucket.org/check24/sample.git", "check24", "sample");
+    try expectRemote("ssh://git@ssh.bitbucket.org:22/check24/sample.git", "check24", "sample");
 }
 
 test "non-bitbucket host is rejected" {
+    try testing.expectError(error.NotBitbucket, parse("git@notbitbucket.org:foo/bar.git", &.{}));
+    try testing.expectError(error.NotBitbucket, parse("git@ssh.bitbucket.org.example.com:foo/bar.git", &.{}));
     try testing.expectError(error.NotBitbucket, parse("git@github.com:foo/bar.git", &.{}));
     try testing.expectError(error.NotBitbucket, parse("https://gitlab.com/foo/bar.git", &.{}));
 }
@@ -199,9 +210,9 @@ test "insteadof rewrite recovers the real host" {
     const rewrites = [_]Rewrite{
         .{ .alias = "bb:", .base = "git@bitbucket.org:" },
     };
-    const r = try parse("bb:check24/pr-webapp.git", &rewrites);
+    const r = try parse("bb:check24/sample.git", &rewrites);
     try testing.expectEqualStrings("check24", r.workspace);
-    try testing.expectEqualStrings("pr-webapp", r.repo_slug);
+    try testing.expectEqualStrings("sample", r.repo_slug);
 }
 
 test "insteadof picks the longest matching alias" {
@@ -209,16 +220,16 @@ test "insteadof picks the longest matching alias" {
         .{ .alias = "bb:", .base = "git@example.com:" }, // shorter, wrong host
         .{ .alias = "bb:c24/", .base = "git@bitbucket.org:check24/" }, // longer, right host
     };
-    const r = try parse("bb:c24/pr-webapp.git", &rewrites);
+    const r = try parse("bb:c24/sample.git", &rewrites);
     // Host validated via the longer alias's base (bitbucket.org). Tail is the
-    // literal suffix of the *original* url: segments `c24` and `pr-webapp`.
+    // literal suffix of the *original* url: segments `c24` and `sample`.
     try testing.expectEqualStrings("c24", r.workspace);
-    try testing.expectEqualStrings("pr-webapp", r.repo_slug);
+    try testing.expectEqualStrings("sample", r.repo_slug);
 }
 
 test "unmatched alias falls through to the url's own host" {
     const rewrites = [_]Rewrite{.{ .alias = "gh:", .base = "git@github.com:" }};
-    try expectRemote2("https://bitbucket.org/check24/pr-webapp.git", &rewrites, "check24", "pr-webapp");
+    try expectRemote2("https://bitbucket.org/check24/sample.git", &rewrites, "check24", "sample");
 }
 
 fn expectRemote2(url: []const u8, rewrites: []const Rewrite, ws: []const u8, repo: []const u8) !void {
