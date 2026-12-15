@@ -1534,6 +1534,9 @@ const Driver = struct {
 
     fn send(self: *Driver, input: OwnedInput) !void {
         try self.ui().dispatch(input);
+        // A refresh can publish a Session with another File count. The per-File arrays hold `file_count`
+        // entries, so the check runs before `pump` executes a command for the new Session.
+        if (self.ui().published) |published| if (published.session.diff.files.len != self.file_count) return error.FileCountChanged;
         try self.pump();
     }
 
@@ -2741,6 +2744,25 @@ test "M28 cache a 429 response counts in rate_limited, also after the retry" {
     try testing.expectEqual(@as(usize, 1), try intField(output, "scenario=s1 ", "retries"));
     try testing.expectEqual(@as(usize, 0), try intField(output, "scenario=s1 ", "failures"));
     try testing.expect(std.mem.indexOf(u8, notes.written(), "wait reason=retry status=429 attempt=1 seconds=") != null);
+}
+
+test "M28 cache a refresh that changes the File count fails the run" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmpPath(&tmp);
+    defer testing.allocator.free(path);
+    const responses = fixtureResponses(matching_b);
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    const grown_diff = fixture_diff ++ short_diff;
+    var flaky: FlakyHttpClient = .{ .fake = &fake, .key = "/pullrequests/7/diff", .script = &.{ .{ .body = fixture_diff }, .{ .body = grown_diff } } };
+    var transport: FakeTransport = .{ .client = flaky.httpClient() };
+    var clock: FakeClock = .{};
+    var notes: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer notes.deinit();
+    var options = fixture_options;
+    options.scenarios = .initMany(&.{ .s1, .s7 });
+    try testing.expectError(error.FileCountChanged, runIn(&transport, path, options, &clock, &notes.writer));
+    try testing.expectEqual(@as(usize, 2), flaky.scripted);
 }
 
 /// One GET through a MeasuringHttpClient on a fresh request window.
