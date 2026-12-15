@@ -46,3 +46,7 @@ Recommendation: follow-up, not a fix in the M24 PR.
 The fix must cancel the future of each read-only worker on shutdown and must still free the completion payload that a late worker posts.
 That changes the worker completion contract, so it is not a small change.
 The delay is bounded by the HTTP request and loses no data.
+
+### Operator decision on 2026-12-15
+
+The operator chose a follow-up. This ticket does not block the M24 PullRequest.
