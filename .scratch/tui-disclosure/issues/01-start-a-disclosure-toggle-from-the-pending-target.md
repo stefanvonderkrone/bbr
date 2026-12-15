@@ -37,8 +37,11 @@ That fix added a record for the `.restore` kind only, `BufferSearchState.restore
 
 ## Fix
 
-`Published.pending_disclosure` keeps the target of the latest accepted disclosure build until the build lands.
-`queueAcceptedDisclosure` writes the record, because each accepted build passes through that function.
+`Published.pending_disclosure` keeps the target of the latest toggle build until the build lands.
+`queueAcceptedDisclosure` writes the record for a `.general` build. Each toggle build passes through that function.
+The record does not cover `.accepted`, `.restore`, or `.clear_input` builds.
+These builds own a Buffer Search baseline, and `acceptAcceptedDisclosure` saves that baseline only for their kinds.
+A toggle that started from such a target kept the search reveal after the search cleared.
 `retryAcceptedDisclosure` and `toggleDisclosure` write it again after they set `review_saved_disclosures` on the job.
 `acceptAcceptedDisclosure` drops the record when the build with that `request_id` lands, fails, or is stale.
 `discardQueuedBufferSearchScans` drops the record when it discards the queued build.
@@ -83,7 +86,8 @@ So the case needs its own ticket.
 - [x] A test fails the first toggle build. A later toggle must not expand the first ReviewCard.
 - [x] A test lets Buffer Search discard the queued toggle build. A later toggle must not expand the first ReviewCard.
 - [x] `zig build test-disclosure-toggle` runs these tests.
-- [x] `tools/check_guard_mutations.py` has the entries `disclosure-toggle-pending-target`, `disclosure-toggle-pending-landed`, and `disclosure-toggle-pending-discarded`. Each one reports `caught`.
+- [x] A test toggles a fold while a Buffer Search reveal build is pending. After the search clears, the fold stays expanded and the revealed Thread collapses.
+- [x] `tools/check_guard_mutations.py` has the entries `disclosure-toggle-pending-target`, `disclosure-toggle-pending-general-only`, `disclosure-toggle-pending-landed`, and `disclosure-toggle-pending-discarded`. Each one reports `caught`.
 - [x] `zig build test` exits with 0.
 
 ## Completion
@@ -95,4 +99,16 @@ The output was "2371/2378 tests passed (5 skipped, 2 failed)".
 The fix commit makes all tests pass.
 Without the read of the saved Review Search disclosures from the record, the Review Search test failed.
 Without the drop in `discardQueuedBufferSearchScans`, the discard test failed.
-`check_guard_mutations.py --only <id> --jobs 1` reported `caught` for each of the three entries.
+`check_guard_mutations.py --only <id> --jobs 1` reported `caught` for each of the four entries.
+
+OCR round 1 found that the first version recorded every accepted build.
+A toggle before a pending `.accepted` reveal landed then kept the reveal for good, because no Buffer Search baseline was saved.
+The record now covers `.general` builds only. The Buffer Search reveal test failed without that limit.
+OCR round 1 also found a leftover Review Search baseline after an Escape key in Buffer Search before the opening build lands.
+That fault is also on `main`, so it is out of the scope of this ticket.
+
+The verify-bbr drive reproduced the fault on the real TUI at `ae1e632e` in 2 of 2 tries.
+One tmux send-keys call sent `Enter`, 12 `j`, and `Enter` from the hidden indicator of the first of two collapsed Drafts.
+The first Draft stayed collapsed and the second expanded.
+Two Enter keys on one hidden indicator expanded the Draft.
+On the fix branch, both Drafts expanded in 2 of 2 tries, and two Enter keys on one hidden indicator left the Draft collapsed.
