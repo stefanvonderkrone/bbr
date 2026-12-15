@@ -9,7 +9,10 @@ C and C++ objects by source path, so a fixed path lets each mutation reuse them.
 keeps a second run of the tool out of the slots that this run uses.
 All scratch builds share the `.zig-cache` of the checkout. CI splits the entries over several jobs
 with `--shard`, and each job runs the baselines of the steps in its shard.
-Usage: check_guard_mutations.py [--only ID | --shard I/N] [--jobs N]
+An entry may take ENTRY_FACTOR times the baseline of its step, but at least ENTRY_TIMEOUT, so a
+slow runner gives it more time. `--budget` ends every build before the CI job limit, so a hang is
+still named.
+Usage: check_guard_mutations.py [--only ID | --shard I/N] [--jobs N] [--budget SECONDS]
 """
 
 import argparse
@@ -347,9 +350,10 @@ MUTATIONS = [
 # A fixed version keeps the build independent of Git, which the scratch copy lacks.
 VERSION = {"SOURCE_DATE_EPOCH": "0", "BBR_VERSION_COMMIT": "0" * 40, "BBR_VERSION_SEQUENCE": "0", "BBR_VERSION_DIRTY": "1"}
 SKIP = {".git", ".zig-cache", "zig-out"}
-# On CI an entry takes at most about 290 s and a cold baseline about 335 s. With these limits a
-# shard with a hung entry still ends well below the job limit of 30 minutes, and names the entry.
+# On CI m27-lazy-init takes up to 2.14 times the baseline of its step. Every other entry takes at
+# most 1.2 times its baseline. The baselines run first, so each entry knows its baseline.
 ENTRY_TIMEOUT = 600
+ENTRY_FACTOR = 3
 BASELINE_TIMEOUT = 900
 TIMED_OUT = "timed out"
 
@@ -394,7 +398,7 @@ class Builds:
         except subprocess.TimeoutExpired:
             kill_group(process)
             output, _ = process.communicate()
-            return TIMED_OUT, output + f"\ntimed out after {timeout} s"
+            return TIMED_OUT, output + f"\ntimed out after {timeout:.0f} s"
         finally:
             with self.lock:
                 self.live.discard(process)
@@ -425,8 +429,11 @@ def run_step(builds, scratch, cache, step, timeout):
     return code, output, time.monotonic() - started
 
 
-def time_limit(mutation):
-    return BASELINE_TIMEOUT if mutation is None else ENTRY_TIMEOUT
+def time_limit(mutation, baselines):
+    """`baselines` holds the seconds of each step whose baseline passed."""
+    if mutation is None:
+        return BASELINE_TIMEOUT
+    return max(ENTRY_TIMEOUT, ENTRY_FACTOR * baselines.get(mutation.step, 0))
 
 
 def verdict(mutation, code, output):
@@ -473,6 +480,8 @@ def main():
     chosen.add_argument("--shard", metavar="I/N", type=shard_argument,
                         help="run shard I of N and the baselines of its steps")
     parser.add_argument("--jobs", type=int, default=2, help="concurrent zig builds (default 2). Each build uses all cores.")
+    parser.add_argument("--budget", type=float, metavar="SECONDS",
+                        help="stop every build this long after the start, and report what did not end as TIMEOUT")
     arguments = parser.parse_args()
     selected = MUTATIONS
     if arguments.only:
@@ -494,7 +503,7 @@ def main():
         slots = queue.Queue()
         for slot in claim_slots(cache / "guard-mutations", max(1, arguments.jobs), locks):
             slots.put(slot)
-        report(runs, slots, root, cache, problems)
+        report(runs, slots, root, cache, problems, arguments.budget)
     print(f"total {time.monotonic() - started:.1f}s")
     sys.exit(1 if problems else 0)
 
@@ -515,32 +524,45 @@ def claim_slots(directory, count, locks):
         index += 1
 
 
-def report(runs, slots, root, cache, problems):
+def report(runs, slots, root, cache, problems, budget=None):
     builds = Builds()
+    baselines = {}
+    deadline = time.monotonic() + (budget if budget is not None else float("inf"))
 
     def run(index):
         mutation, step = runs[index]
+        limit = time_limit(mutation, baselines)
         scratch = slots.get()
         try:
             scratch_copy(root, scratch, mutation)
-            return run_step(builds, scratch, cache, step, time_limit(mutation))
+            timeout = min(limit, deadline - time.monotonic())
+            if timeout <= 0:
+                return TIMED_OUT, "the build did not start", 0.0, timeout, limit
+            return *run_step(builds, scratch, cache, step, timeout), timeout, limit
         finally:
             slots.put(scratch)
 
     pool = ThreadPoolExecutor(max_workers=slots.qsize())
     try:
-        for (mutation, step), (code, output, seconds) in zip(runs, pool.map(run, range(len(runs)))):
-            name = mutation.id if mutation else f"baseline {step}"
-            result = verdict(mutation, code, output)
-            print(f"{result:<9} {name} ({seconds:.1f}s)", flush=True)
-            if result == "SURVIVED":
-                print(f"  `zig build {step}` passes without the guard in {mutation.file}. Add a test that fails without it.")
-            elif result == "BROKEN":
-                print(f"  `zig build {step}` does not reach the tests. Fix the entry or the tree:\n{output[-3000:]}")
-            elif result == "TIMEOUT":
-                print(f"  `zig build {step}` did not end within {time_limit(mutation)} s. A test waits without a deadline:\n{output[-3000:]}")
-            if result in ("SURVIVED", "BROKEN", "TIMEOUT"):
-                problems.append(name)
+        # The entries wait for all baselines, because each entry's time limit follows its baseline.
+        for phase in ([i for i, (m, _) in enumerate(runs) if m is None], [i for i, (m, _) in enumerate(runs) if m]):
+            for index, (code, output, seconds, timeout, limit) in zip(phase, pool.map(run, phase)):
+                mutation, step = runs[index]
+                name = mutation.id if mutation else f"baseline {step}"
+                result = verdict(mutation, code, output)
+                print(f"{result:<9} {name} ({seconds:.1f}s)", flush=True)
+                if result == "passes":
+                    baselines[step] = seconds
+                elif result == "SURVIVED":
+                    print(f"  `zig build {step}` passes without the guard in {mutation.file}. Add a test that fails without it.")
+                elif result == "BROKEN":
+                    print(f"  `zig build {step}` does not reach the tests. Fix the entry or the tree:\n{output[-3000:]}")
+                elif result == "TIMEOUT" and timeout < limit:
+                    print(f"  `zig build {step}` did not end, because the run budget of {budget:g} s ran out:\n{output[-3000:]}")
+                elif result == "TIMEOUT":
+                    print(f"  `zig build {step}` did not end within {limit:.0f} s. A test waits without a deadline:\n{output[-3000:]}")
+                if result in ("SURVIVED", "BROKEN", "TIMEOUT"):
+                    problems.append(name)
     except BaseException:
         pool.shutdown(wait=False, cancel_futures=True)
         builds.stop_all()
