@@ -36,6 +36,8 @@ const layouts = @import("layouts.zig");
 const view_paint = @import("view_paint.zig");
 const view_mod = @import("view.zig");
 const help_mod = @import("help.zig");
+const scroll_marks = @import("scroll_marks.zig");
+const frame_mod = @import("frame.zig");
 
 pub const sidebar_width: u16 = 28;
 
@@ -60,6 +62,8 @@ pub fn draw(
         .diff = .{ .x = pane_x, .y = 0, .width = win.width - pane_x, .height = win.height },
         .sidebar_content = .{ .x = 0, .y = 0, .width = sb_w, .height = win.height },
         .diff_content = .{ .x = pane_x, .y = 0, .width = win.width - pane_x, .height = win.height },
+        .sidebar_track = .{},
+        .diff_track = .{},
     });
 }
 
@@ -96,8 +100,8 @@ pub fn drawReview(
     const frame = review.frame;
     const panes = view_paint.paint(layouts.PaneSlot, layouts.panes, layouts.Panes{
         .sidebar_focused = frame.focus == .sidebar,
-        .sidebar_scroll = .{ .total = frame.file_tree.entries.len, .offset = frame.file_tree.scroll },
-        .diff_scroll = .{ .total = frame.visual_rows.len, .offset = frame.navigation.scroll },
+        .sidebar_scroll = paneScroll(frame, .sidebar),
+        .diff_scroll = paneScroll(frame, .diff_pane),
     }, win, theme);
     const cursor = frame.navigation.cursor;
     const buffer_index = if (cursor < frame.visual_rows.len) frame.visual_rows[cursor].buffer_index else 0;
@@ -115,7 +119,22 @@ pub fn drawReview(
     drawCodeHighlights(diff_pane, review.frame, theme);
     drawSearchRanges(diff_pane, review.frame, theme);
     drawVersionMarkerColumn(childRect(win, panes.get(.version_marker).content), diff_pane, review.frame.buffer, review.frame.visual_rows, review.frame.navigation, diff_theme);
+    const column = panes.get(.mark_column).content;
+    drawColumnBase(childRect(win, column), diff_pane, diff_pane.width -| 1, frame.visual_rows, frame.navigation);
+    const scroll = frame_mod.scrollState(frame, .diff_pane).?;
+    if (scroll.thumb() != null) {
+        const hits = if (frame.buffer_search_ranges) frame.search_ranges else &.{};
+        const marks = scroll_marks.project(scratch, column.height, scroll.total, frame.row_marks, hits) catch |err| switch (err) {
+            error.OutOfMemory => &.{},
+        };
+        view_paint.drawMarkColumn(win, column, marks, theme);
+    }
     joinSectionRules(win, panes.get(.diff).border, panes.get(.diff).content, review.frame.visual_rows, review.frame.navigation);
+}
+
+fn paneScroll(frame: frame_mod.Projection, bar: frame_mod.ScrollBar) layouts.Scroll {
+    const state = frame_mod.scrollState(frame, bar).?;
+    return .{ .total = state.total, .offset = state.offset };
 }
 
 fn drawCodeHighlights(win: Canvas, frame: @import("frame.zig").Projection, theme: Theme) void {
@@ -165,18 +184,16 @@ fn drawReviewCardSyntaxAt(win: Canvas, row: u16, card: buffer_mod.ReviewCardRow,
 
 fn drawSearchRanges(win: Canvas, frame: @import("frame.zig").Projection, theme: Theme) void {
     var ranges = frame.search_ranges;
-    if (frame.search_ranges_sorted) {
-        var low: usize = 0;
-        var high = ranges.len;
-        while (low < high) {
-            const middle = low + (high - low) / 2;
-            if (ranges[middle].visual_row < frame.navigation.scroll) low = middle + 1 else high = middle;
-        }
-        ranges = ranges[low..];
+    var low: usize = 0;
+    var high = ranges.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (ranges[middle].visual_row < frame.navigation.scroll) low = middle + 1 else high = middle;
     }
+    ranges = ranges[low..];
     for (ranges) |range| {
         const active = if (frame.buffer_search_ranges and range.occurrence_index != null) frame.buffer_search_active == range.occurrence_index else range.active;
-        if (frame.search_ranges_sorted and range.visual_row >= frame.navigation.scroll +| win.height) break;
+        if (range.visual_row >= frame.navigation.scroll +| win.height) break;
         if (range.visual_row < frame.navigation.scroll) continue;
         const screen_row = range.visual_row - frame.navigation.scroll;
         if (screen_row >= win.height or range.visual_row >= frame.visual_rows.len) continue;
@@ -644,6 +661,7 @@ fn drawSelectedColumnEdge(win: Canvas, row: u16, selected: ?buffer_mod.SelectedC
 /// version marker on each row outside a ReviewCard.
 fn drawVersionMarkerColumn(marker: Canvas, body: Canvas, buf: Buffer, visual_rows: []const @import("frame.zig").VisualRow, nav: Nav, theme: Theme) void {
     if (marker.width == 0) return;
+    drawColumnBase(marker, body, 0, visual_rows, nav);
     const old_column: ?buffer_mod.SelectedColumn = blk: {
         const column = buf.selected_column orelse break :blk null;
         break :blk if (buf.layout == .side_by_side and column.version == .old) column else null;
@@ -652,15 +670,25 @@ fn drawVersionMarkerColumn(marker: Canvas, body: Canvas, buf: Buffer, visual_row
     while (screen_row < marker.height) : (screen_row += 1) {
         const index = nav.scroll + screen_row;
         if (index >= visual_rows.len) break;
-        const beside = body.readCell(0, screen_row) orelse continue;
         const visual_row = visual_rows[index];
-        switch (visual_row.kind) {
-            .file_header, .section => marker.writeCell(0, screen_row, beside),
-            else => marker.writeCell(0, screen_row, .{ .style = .{ .bg = beside.style.bg } }),
-        }
         const row = buf.rows[visual_row.buffer_index];
         if (row == .comment or row == .draft) continue;
         if (old_column) |column| drawSelectedVersionMarker(marker, 0, screen_row, column, theme);
+    }
+}
+
+fn drawColumnBase(column: Canvas, body: Canvas, body_col: u16, visual_rows: []const frame_mod.VisualRow, nav: Nav) void {
+    if (column.width == 0) return;
+    var screen_row: u16 = 0;
+    while (screen_row < column.height) : (screen_row += 1) {
+        const index = nav.scroll + screen_row;
+        if (index >= visual_rows.len) break;
+        const beside = body.readCell(body_col, screen_row) orelse continue;
+        const rule = switch (visual_rows[index].kind) {
+            .file_header, .section => std.mem.eql(u8, beside.char.grapheme, "─"),
+            else => false,
+        };
+        column.writeCell(0, screen_row, if (rule) beside else .{ .style = .{ .bg = beside.style.bg } });
     }
 }
 
@@ -1173,11 +1201,10 @@ pub fn drawReviewSearch(scratch: std.mem.Allocator, win: Canvas, projection: pre
     const box_width = geometry.rect.width;
     const status_label = if (searchCellWidth(full_status) + 6 <= box_width) full_status else if (searchCellWidth(short_status) + 6 <= box_width) short_status else if (searchCellWidth(tiny_status) + 6 <= box_width) tiny_status else "";
     const results_span = if (geometry.landscape) geometry.divider - geometry.body.x else geometry.body.width;
-    const list_total = if (projection.results.len > 0) projection.results.len else projection.files.len;
     const rects = view_paint.paint(layouts.SearchSlot, layouts.reviewSearch, layouts.ReviewSearch{
         .status = status_label,
         .results_title = if (results_span > searchCellWidth("Results · Position") + 4) "Results · Position" else "Position",
-        .list_scroll = .{ .total = list_total, .offset = projection.list_scroll },
+        .list_scroll = .{ .total = projection.list_total, .offset = projection.list_scroll },
     }, win, theme);
     const input = childRect(win, rects.get(.query).content);
     const query = formatLabel(scratch, "> {s}", .{projection.query}, "> ");
@@ -2374,8 +2401,7 @@ fn fitHelpKeys(scratch: std.mem.Allocator, keys: []const u8, width: u16) []const
 pub fn drawHelp(scratch: std.mem.Allocator, win: Canvas, theme: Theme, help: help_mod.View, availability: presentation.ActionAvailability) void {
     const rows = help.lines;
     var params = help.layout();
-    const body_rows = view_mod.solve(layouts.HelpSlot, layouts.help, params, .{ .width = win.width, .height = win.height }).get(.body).content.height;
-    const offset = @min(help.scroll, rows.len -| body_rows);
+    const offset = (frame_mod.helpOverlayTarget(.{ .cols = win.width, .rows = win.height }, params) orelse return).help.?.offset;
     params.scroll.offset = offset;
     const rects = view_paint.paint(layouts.HelpSlot, layouts.help, params, win, theme);
     if (rects.get(.surface).border.isEmpty()) return;
@@ -2556,6 +2582,7 @@ test "M21 authored Overlay renders ranked rows and matched Preview in landscape 
             .candidate_count = 3,
             .selected = 0,
             .list_scroll = 0,
+            .list_total = 1,
             .preview_scroll = 0,
             .pending = false,
             .geometry = geometry,
@@ -2609,6 +2636,7 @@ test "M23 acceptance Review Search waits for geometry that fits after a terminal
         .candidate_count = 1,
         .selected = 0,
         .list_scroll = 0,
+        .list_total = 1,
         .preview_scroll = 0,
         .pending = false,
         .geometry = @import("frame.zig").reviewSearchGeometry(.{ .cols = 150, .rows = 54 }).?,
@@ -2655,6 +2683,7 @@ test "M21 authored source Preview shows exact ranges, version states, horizontal
         .candidate_count = 2,
         .selected = 0,
         .list_scroll = 0,
+        .list_total = 1,
         .preview_scroll = 0,
         .pending = false,
         .geometry = geometry,
@@ -2781,6 +2810,7 @@ test "M21 authored Overlay exposes both File version states without a Query" {
         .candidate_count = 0,
         .selected = null,
         .list_scroll = 0,
+        .list_total = 1,
         .preview_scroll = 0,
         .pending = false,
         .geometry = geometry,
@@ -2822,29 +2852,23 @@ test "M21 authored Review Search list shows a scroll bar for long results" {
         .candidate_count = 60,
         .selected = 0,
         .list_scroll = 0,
+        .list_total = results.len,
         .preview_scroll = 0,
         .pending = false,
         .geometry = geometry,
     };
-    drawReviewSearch(a, win, projection, theme_dark);
     const list = childRect(win, .{ .x = geometry.list.x, .y = geometry.list.y, .width = geometry.list.width + 1, .height = geometry.list.height });
     const bar_col = list.width - 1;
-    const thumb = @max(@as(usize, 1), (@as(usize, list.height) * list.height + results.len - 1) / results.len);
-    try testing.expect(thumb < list.height);
-    try testing.expectEqualStrings("│", list.readCell(bar_col, 0).?.char.grapheme);
-    try testing.expectEqualStrings("│", list.readCell(bar_col, @intCast(thumb - 1)).?.char.grapheme);
-    try testing.expectEqualStrings(" ", list.readCell(bar_col, @intCast(thumb)).?.char.grapheme);
-    try testing.expectEqualStrings(" ", list.readCell(bar_col, list.height - 1).?.char.grapheme);
-    projection.list_scroll = (60 - list.height) / 2;
-    drawReviewSearch(a, win, projection, theme_dark);
-    try testing.expectEqualStrings(" ", list.readCell(bar_col, 0).?.char.grapheme);
-    try testing.expectEqualStrings("│", list.readCell(bar_col, list.height / 2).?.char.grapheme);
-    try testing.expectEqualStrings(" ", list.readCell(bar_col, list.height - 1).?.char.grapheme);
-    projection.list_scroll = 60 - list.height;
-    drawReviewSearch(a, win, projection, theme_dark);
-    try testing.expectEqualStrings(" ", list.readCell(bar_col, 0).?.char.grapheme);
-    try testing.expectEqualStrings(" ", list.readCell(bar_col, list.height - @as(u16, @intCast(thumb)) - 1).?.char.grapheme);
-    try testing.expectEqualStrings("│", list.readCell(bar_col, list.height - 1).?.char.grapheme);
+    for ([_]usize{ 0, (60 - list.height) / 2, 60 - list.height }) |scroll| {
+        projection.list_scroll = scroll;
+        drawReviewSearch(a, win, projection, theme_dark);
+        const range = @import("view.zig").thumb(list.height, results.len, scroll).?;
+        try testing.expect(range.len < list.height);
+        for (0..list.height) |cell| {
+            const on_thumb = cell >= range.first and cell < range.first + range.len;
+            try testing.expectEqualStrings(if (on_thumb) "│" else " ", list.readCell(bar_col, @intCast(cell)).?.char.grapheme);
+        }
+    }
 }
 
 test "M21 authored Preview paints every disjoint Markdown match range" {
@@ -2871,6 +2895,7 @@ test "M21 authored Preview paints every disjoint Markdown match range" {
         .candidate_count = 1,
         .selected = 0,
         .list_scroll = 0,
+        .list_total = 1,
         .preview_scroll = 0,
         .pending = false,
         .geometry = geometry,
@@ -2920,6 +2945,7 @@ test "Review Search draws titled borders, top query, Position, and separated Pre
         .candidate_count = 2,
         .selected = 0,
         .list_scroll = 0,
+        .list_total = 1,
         .preview_scroll = 0,
         .pending = false,
         .geometry = geometry,
@@ -3609,7 +3635,6 @@ test "sorted Buffer Search ranges paint only the visible row" {
         .buffer = buf,
         .navigation = nav,
         .search_ranges = &ranges,
-        .search_ranges_sorted = true,
     };
     var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 30, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(testing.allocator);
@@ -4501,7 +4526,7 @@ test "every Overlay paints the Theme base background" {
         try Check.surface(win, target.rect, base, selected);
 
         win.fill(.{ .style = .{ .bg = backdrop } });
-        drawReviewSearch(a, win, .{ .query = "needle", .occurrences = &.{}, .results = &.{}, .candidate_count = 0, .selected = null, .list_scroll = 0, .preview_scroll = 0, .pending = false, .geometry = search }, theme);
+        drawReviewSearch(a, win, .{ .query = "needle", .occurrences = &.{}, .results = &.{}, .candidate_count = 0, .selected = null, .list_scroll = 0, .list_total = 0, .preview_scroll = 0, .pending = false, .geometry = search }, theme);
         try Check.surface(win, search.rect, base, .{});
 
         win.fill(.{ .style = .{ .bg = backdrop } });
@@ -4868,7 +4893,7 @@ test "ReviewCard wide grapheme keeps the DiffPane right border" {
         .cell_metrics = terminal_cell_metrics,
     }, .{
         .initial = .{ .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
-        .geometry = .{ .cols = 59, .rows = 16 },
+        .geometry = .{ .cols = 60, .rows = 16 },
     });
     defer state.deinit();
     const review = state.projection().review.?;
@@ -4879,7 +4904,7 @@ test "ReviewCard wide grapheme keeps the DiffPane right border" {
     };
     try testing.expectEqual(@as(usize, 2), projected_body_rows);
 
-    var screen = try vaxis.Screen.init(a, .{ .rows = 16, .cols = 59, .x_pixel = 0, .y_pixel = 0 });
+    var screen = try vaxis.Screen.init(a, .{ .rows = 16, .cols = 60, .x_pixel = 0, .y_pixel = 0 });
     defer screen.deinit(a);
     const win = headlessWindow(&screen);
     drawReview(a, win, review, theme_dark, 0);
@@ -4895,7 +4920,7 @@ test "ReviewCard wide grapheme keeps the DiffPane right border" {
     const screen_row: u16 = review.frame.panes.diff_content.y + @as(u16, @intCast(body_row.? - review.navigation.scroll));
     const right = review.frame.panes.diff.x + review.frame.panes.diff.width - 1;
     try testing.expectEqualStrings("│", win.readCell(right, screen_row).?.char.grapheme);
-    try testing.expectEqualStrings("│", win.readCell(right - 1, screen_row).?.char.grapheme);
+    try testing.expectEqualStrings("│", win.readCell(right - 2, screen_row).?.char.grapheme);
 }
 
 test "M23 highlighting syntax foreground preserves tab cells and interaction backgrounds in every Theme" {
@@ -6243,6 +6268,22 @@ test "edit stays discoverable in the help Overlay when it is refused" {
     try testing.expect(try helpRowAvailable(arena.allocator(), .{ .remote = true, .edit_refusal = null }, "edit local Draft"));
 }
 
+test "M30 scrollbar the help Overlay Mouse section names the scroll bar drag" {
+    var help = try help_mod.State.init(testing.allocator, .default);
+    defer help.deinit();
+    var section: []const u8 = "";
+    var found = false;
+    for (help.view().lines) |line| switch (line) {
+        .heading => |title| section = title,
+        .entry => |entry| if (std.mem.eql(u8, section, "Mouse") and std.mem.eql(u8, entry.keys, "track drag")) {
+            try testing.expectEqualStrings("jump and drag scroll bar", entry.description);
+            found = true;
+        },
+        else => {},
+    };
+    try testing.expect(found);
+}
+
 fn helpRowAvailable(allocator: std.mem.Allocator, availability: presentation.ActionAvailability, description: []const u8) !bool {
     var help = try help_mod.State.init(allocator, .default);
     defer help.deinit();
@@ -6328,4 +6369,658 @@ test "help filtering keeps unavailable entries and paints their refusal after ma
     _ = try help.applyKey(.default, .{ .codepoint = 'u', .mods = .{ .ctrl = true } }, 3);
     _ = try help.applyKey(.default, .{ .codepoint = 0, .text = "absent" }, 3);
     try testing.expect(help.view().lines[0] == .no_matches);
+}
+
+/// A Session of `files` Files with `lines` added Lines each.
+fn testScrollSession(files: usize, lines: usize) !*@import("session.zig").Session {
+    var raw: std.ArrayList(u8) = .empty;
+    defer raw.deinit(testing.allocator);
+    for (0..files) |file| {
+        try raw.print(testing.allocator, "diff --git a/f{d}.zig b/f{d}.zig\n--- a/f{d}.zig\n+++ b/f{d}.zig\n@@ -0,0 +1,{d} @@\n", .{ file, file, file, file, lines });
+        for (0..lines) |index| try raw.print(testing.allocator, "+line {d}\n", .{index});
+    }
+    return testRawSession(raw.items, &.{});
+}
+
+/// A Session of Pull Request 1 over the diff `raw` with `comments`.
+fn testRawSession(raw: []const u8, comments: []const bbr.review.Comment) !*@import("session.zig").Session {
+    const session = try @import("session.zig").create(testing.allocator);
+    errdefer session.destroy();
+    const a = session.arena.allocator();
+    session.source = .{ .remote = .{ .id = 1, .title = "Scroll", .state = "OPEN", .author_display_name = "Ada", .source_branch = "feature", .destination_branch = "main", .source_commit = "source", .destination_commit = "base" } };
+    session.header = .{ .title = "Scroll", .source_ref = "feature", .base_ref = "main", .source_commit = "source", .base_commit = "base", .locator = "repo", .source_label = "Bitbucket" };
+    session.diff = try bbr.diff.parse(a, try a.dupe(u8, raw));
+    if (comments.len > 0) session.threads = try bbr.review.buildThreads(a, try a.dupe(bbr.review.Comment, comments));
+    try session.initializeEnrichment();
+    return session;
+}
+
+fn testScrollPresentation(store: *bbr.review.InMemoryStore, files: usize, lines: usize, geometry: frame_mod.Geometry) !presentation.Presentation {
+    return presentation.Presentation.init(testing.allocator, .{ .reviews = store.store(), .cell_metrics = terminal_cell_metrics }, .{
+        .initial = .{ .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testScrollSession(files, lines) },
+        .geometry = geometry,
+    });
+}
+
+/// Each Pane track paints the thumb of its `frame.scrollState` and no thumb
+/// glyph outside it.
+fn expectPaneThumbs(win: Canvas, frame: frame_mod.Projection) !void {
+    for ([_]frame_mod.ScrollBar{ .sidebar, .diff_pane }) |bar| {
+        const state = frame_mod.scrollState(frame, bar).?;
+        const range = state.thumb();
+        for (0..state.track.height) |cell| {
+            const on_thumb = if (range) |thumb| cell >= thumb.first and cell < thumb.first + thumb.len else false;
+            try testing.expectEqual(on_thumb, paintedThumb(win, state.track.x, @intCast(state.track.y + cell)));
+        }
+    }
+}
+
+fn paintedThumb(win: Canvas, col: u16, row: u16) bool {
+    const cell = win.readCell(col, row).?;
+    return std.mem.eql(u8, cell.char.grapheme, view_paint.vertical_thumbs[0]);
+}
+
+test "M30 scrollbar every scroll bar hit target matches the painted thumb" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_]frame_mod.Geometry{ .{ .cols = 80, .rows = 12 }, .{ .cols = 60, .rows = 7 }, .{ .cols = 100, .rows = 30 }, .{ .cols = 140, .rows = 45 } }) |geometry| {
+        var state = try testScrollPresentation(&store, 60, 2, geometry);
+        defer state.deinit();
+        var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = geometry.rows, .cols = geometry.cols, .x_pixel = 0, .y_pixel = 0 });
+        const win = headlessWindow(&screen);
+        const review = state.projection().review.?;
+        const panes = review.frame.panes;
+        const diff_bottom = review.frame.visual_rows.len - panes.diff_track.height;
+        const tree_bottom = review.frame.file_tree.entries.len - panes.sidebar_track.height;
+        for ([_][2]usize{ .{ 0, 1 }, .{ 1, 3 }, .{ 1, 2 }, .{ 2, 3 }, .{ 1, 1 } }) |fraction| {
+            var shifted = review;
+            shifted.frame.navigation.scroll = diff_bottom * fraction[0] / fraction[1];
+            shifted.frame.navigation.cursor = shifted.frame.navigation.scroll;
+            shifted.frame.file_tree.scroll = tree_bottom * fraction[0] / fraction[1];
+            shifted.frame.file_tree.cursor = shifted.frame.file_tree.scroll;
+            drawReview(arena.allocator(), win, shifted, theme_dark, 0);
+            for ([_]frame_mod.ScrollBar{ .sidebar, .diff_pane }) |bar| {
+                const target = frame_mod.scrollTarget(shifted.frame, bar).?;
+                const thumb = target.thumb().?;
+                if (fraction[0] == 0) try testing.expectEqual(@as(u16, 0), thumb.first);
+                if (fraction[0] == fraction[1]) try testing.expectEqual(target.track.height, thumb.first + thumb.len);
+                for (0..target.track.height) |index| {
+                    const cell: u16 = @intCast(index);
+                    const row = target.track.y + cell;
+                    try testing.expectEqual(frame_mod.HitTarget{ .scroll_bar = .{ .bar = bar, .cell = cell } }, frame_mod.hitTest(shifted.frame, target.track.x, row).?);
+                    try testing.expectEqual(cell >= thumb.first and cell < thumb.first + thumb.len, paintedThumb(win, target.track.x, row));
+                }
+            }
+        }
+    }
+
+    for ([_]frame_mod.Geometry{ .{ .cols = 100, .rows = 24 }, .{ .cols = 60, .rows = 70 } }) |geometry| {
+        var state = try testScrollSearchPresentation(&store, geometry);
+        defer state.deinit();
+        var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = geometry.rows, .cols = geometry.cols, .x_pixel = 0, .y_pixel = 0 });
+        const win = headlessWindow(&screen);
+        const projection = state.projection();
+        const search = projection.review_search.?;
+        try testing.expectEqual(geometry.cols >= geometry.rows, search.geometry.landscape);
+        const bottom = search.list_total - search.geometry.list_track.height;
+        for ([_][2]usize{ .{ 0, 1 }, .{ 1, 3 }, .{ 1, 2 }, .{ 2, 3 }, .{ 1, 1 } }) |fraction| {
+            var shifted_search = search;
+            shifted_search.list_scroll = bottom * fraction[0] / fraction[1];
+            var frame = projection.review.?.frame;
+            frame.overlay.?.scroll = shifted_search.list_scroll;
+            drawReviewSearch(arena.allocator(), win, shifted_search, theme_dark);
+            const target = frame_mod.scrollTarget(frame, .review_search_list).?;
+            const thumb = target.thumb().?;
+            if (fraction[0] == 0) try testing.expectEqual(@as(u16, 0), thumb.first);
+            if (fraction[0] == fraction[1]) try testing.expectEqual(target.track.height, thumb.first + thumb.len);
+            for (0..target.track.height) |index| {
+                const cell: u16 = @intCast(index);
+                const row = target.track.y + cell;
+                try testing.expectEqual(frame_mod.HitTarget{ .scroll_bar = .{ .bar = .review_search_list, .cell = cell } }, frame_mod.hitTest(frame, target.track.x, row).?);
+                const painted = std.mem.eql(u8, win.readCell(target.track.x, row).?.char.grapheme, "│");
+                try testing.expectEqual(cell >= thumb.first and cell < thumb.first + thumb.len, painted);
+            }
+        }
+    }
+
+    for ([_]frame_mod.Geometry{ .{ .cols = 100, .rows = 12 }, .{ .cols = 90, .rows = 40 } }) |geometry| {
+        var state = try testScrollPresentation(&store, 60, 2, geometry);
+        defer state.deinit();
+        try state.dispatch(.{ .action = .help });
+        var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = geometry.rows, .cols = geometry.cols, .x_pixel = 0, .y_pixel = 0 });
+        const win = headlessWindow(&screen);
+        const lines = state.projection().help.?.lines.len;
+        for ([_]usize{ 0, lines / 3, lines / 2, lines }) |scroll| {
+            state.help.?.setScroll(scroll);
+            const projection = state.projection();
+            drawHelp(arena.allocator(), win, theme_dark, projection.help.?, .{ .remote = true });
+            const frame = projection.review.?.frame;
+            const target = frame_mod.scrollTarget(frame, .help).?;
+            const thumb = target.thumb().?;
+            if (scroll == 0) try testing.expectEqual(@as(u16, 0), thumb.first);
+            if (scroll == lines) try testing.expectEqual(target.track.height, thumb.first + thumb.len);
+            for (0..target.track.height) |index| {
+                const cell: u16 = @intCast(index);
+                const row = target.track.y + cell;
+                try testing.expectEqual(frame_mod.HitTarget{ .scroll_bar = .{ .bar = .help, .cell = cell } }, frame_mod.hitTest(frame, target.track.x, row).?);
+                const painted = std.mem.eql(u8, win.readCell(target.track.x, row).?.char.grapheme, "│");
+                try testing.expectEqual(cell >= thumb.first and cell < thumb.first + thumb.len, painted);
+            }
+        }
+    }
+}
+
+/// Review Search with 60 results over the Session of `testScrollSession`.
+fn testScrollSearchPresentation(store: *bbr.review.InMemoryStore, geometry: frame_mod.Geometry) !presentation.Presentation {
+    const session = blk: {
+        const s = try testScrollSession(30, 2);
+        errdefer s.destroy();
+        const comments = try s.arena.allocator().alloc(bbr.review.Comment, 60);
+        for (comments, 0..) |*comment, index| comment.* = .{ .id = index + 1, .author = "Ada", .body = "note" };
+        s.threads = try bbr.review.buildThreads(s.arena.allocator(), comments);
+        break :blk s;
+    };
+    var state = try presentation.Presentation.init(testing.allocator, .{ .reviews = store.store(), .cell_metrics = terminal_cell_metrics }, .{
+        .initial = .{ .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
+        .geometry = geometry,
+    });
+    errdefer state.deinit();
+    try state.dispatch(.{ .action = .open_review_search });
+    try state.dispatch(.{ .key = .{ .codepoint = 't', .text = "t" } });
+    var scan = state.takeCommand().?;
+    while (scan == .build_buffer_disclosure) {
+        scan.build_buffer_disclosure.build();
+        try state.dispatch(.{ .buffer_disclosure_built = scan.build_buffer_disclosure });
+        scan = state.takeCommand().?;
+    }
+    const completed = presentation.executeBufferSearchScan(testing.allocator, &scan.scan_buffer_search);
+    scan.deinit();
+    try state.dispatch(.{ .buffer_search_scanned = completed });
+    try testing.expectEqual(@as(usize, 60), state.projection().review_search.?.list_total);
+    return state;
+}
+
+test "M30 scrollbar a Pane whose rows fit paints no thumb and keeps its border" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try testScrollPresentation(&store, 1, 3, .{ .cols = 100, .rows = 30 });
+    defer state.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = 30, .cols = 100, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    const review = state.projection().review.?;
+    drawReview(arena.allocator(), win, review, theme_dark, 0);
+    try testing.expect(frame_mod.scrollState(review.frame, .diff_pane).?.thumb() == null);
+    try testing.expect(frame_mod.scrollState(review.frame, .sidebar).?.thumb() == null);
+    try expectPaneThumbs(win, review.frame);
+    const track = review.frame.panes.diff_track;
+    try testing.expectEqualStrings("│", win.readCell(track.x, track.y + track.height - 1).?.char.grapheme);
+}
+
+test "M30 scrollbar the DiffPane thumb paints at the top, the middle, the bottom, and past the bottom" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try testScrollPresentation(&store, 1, 80, .{ .cols = 80, .rows = 12 });
+    defer state.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    const review = state.projection().review.?;
+    const track = review.frame.panes.diff_track;
+    const total = review.frame.visual_rows.len;
+    const bottom = total - track.height;
+    var painted: [4]@import("view.zig").Thumb = undefined;
+    for ([_]usize{ 0, bottom / 2, bottom, total + 40 }, &painted) |offset, *thumb| {
+        var shifted = review;
+        shifted.frame.navigation.scroll = offset;
+        shifted.frame.navigation.cursor = @min(offset, total - 1);
+        drawReview(arena.allocator(), win, shifted, theme_dark, 0);
+        try expectPaneThumbs(win, shifted.frame);
+        thumb.* = frame_mod.scrollState(shifted.frame, .diff_pane).?.thumb().?;
+    }
+    try testing.expectEqual(@as(u16, 0), painted[0].first);
+    try testing.expect(painted[1].first > 0 and painted[1].first + painted[1].len < track.height);
+    try testing.expectEqual(track.height, painted[2].first + painted[2].len);
+    try testing.expectEqual(painted[2], painted[3]);
+}
+
+test "M30 scrollbar a track of no cells paints nothing and a track of one cell paints one thumb cell" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_]u16{ 2, 3 }) |rows| {
+        var state = try testScrollPresentation(&store, 1, 40, .{ .cols = 80, .rows = rows });
+        defer state.deinit();
+        var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = rows, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+        const win = headlessWindow(&screen);
+        const review = state.projection().review.?;
+        drawReview(arena.allocator(), win, review, theme_dark, 0);
+        try testing.expectEqual(rows - 2, review.frame.panes.diff_track.height);
+        var thumbs: usize = 0;
+        for (0..rows) |row| {
+            if (paintedThumb(win, review.frame.panes.diff_track.x, @intCast(row))) thumbs += 1;
+        }
+        try testing.expectEqual(@as(usize, rows - 2), thumbs);
+    }
+}
+
+fn markOf(grapheme: []const u8) ?view_mod.ScrollMark {
+    for (std.meta.tags(view_mod.ScrollMark)) |mark| if (std.mem.eql(u8, grapheme, view_paint.scrollMarkGlyph(mark))) return mark;
+    return null;
+}
+
+test "M30 scrollbar a rule row without a mark runs through the mark column into the border" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try testScrollPresentation(&store, 3, 12, .{ .cols = 80, .rows = 12 });
+    defer state.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    const review = state.projection().review.?;
+    const track = review.frame.panes.diff_track;
+    const total = review.frame.visual_rows.len;
+    var marked_rules: usize = 0;
+    var plain_rules: usize = 0;
+    const column = review.frame.panes.mark_column;
+    for (0..total - track.height + 1) |offset| {
+        var shifted = review;
+        shifted.frame.navigation.scroll = offset;
+        shifted.frame.navigation.cursor = offset;
+        win.clear();
+        drawReview(arena.allocator(), win, shifted, theme_dark, 0);
+        const marks = try scroll_marks.project(arena.allocator(), track.height, total, review.frame.row_marks, &.{});
+        try testing.expectEqual(@as(usize, track.height), marks.len);
+        for (marks, 0..) |mark, cell| {
+            const row: u16 = @intCast(column.y + cell);
+            const grapheme = win.readCell(column.x, row).?.char.grapheme;
+            try testing.expectEqual(mark, markOf(grapheme));
+            const visual = shifted.frame.visual_rows[offset + cell];
+            if (mark == null) {
+                const beside = win.readCell(column.x - 1, row).?;
+                const painted = win.readCell(column.x, row).?;
+                try testing.expectEqual(beside.style.bg, painted.style.bg);
+            }
+            if (visual.kind != .file_header and visual.kind != .section) continue;
+            if (mark) |kind| {
+                try testing.expectEqualStrings(view_paint.scrollMarkGlyph(kind), grapheme);
+                marked_rules += 1;
+            } else {
+                try testing.expectEqualStrings(win.readCell(column.x - 1, row).?.char.grapheme, grapheme);
+                try testing.expectEqual(win.readCell(column.x - 1, row).?.style, win.readCell(column.x, row).?.style);
+                const thumb = frame_mod.scrollState(shifted.frame, .diff_pane).?.thumb().?;
+                if (cell < thumb.first or cell >= thumb.first + thumb.len) {
+                    try testing.expectEqualStrings("┤", win.readCell(track.x, row).?.char.grapheme);
+                    plain_rules += 1;
+                }
+            }
+        }
+        try expectPaneThumbs(win, shifted.frame);
+    }
+    try testing.expect(marked_rules > 0);
+    try testing.expect(plain_rules > 0);
+
+    var raw: std.ArrayList(u8) = .empty;
+    defer raw.deinit(testing.allocator);
+    const long = "src/a/very/long/directory/path/that/fills/the/file/header/row/to/its/end";
+    for (0..3) |file| {
+        try raw.print(testing.allocator, "diff --git a/{s}{d}.zig b/{s}{d}.zig\n--- a/{s}{d}.zig\n+++ b/{s}{d}.zig\n@@ -0,0 +1,12 @@\n", .{ long, file, long, file, long, file, long, file });
+        for (0..12) |index| try raw.print(testing.allocator, "+line {d}\n", .{index});
+    }
+    var long_state = try presentation.Presentation.init(testing.allocator, .{ .reviews = store.store(), .cell_metrics = terminal_cell_metrics }, .{
+        .initial = .{ .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testRawSession(raw.items, &.{}) },
+        .geometry = .{ .cols = 80, .rows = 12 },
+    });
+    defer long_state.deinit();
+    const long_review = long_state.projection().review.?;
+    const long_total = long_review.frame.visual_rows.len;
+    const long_marks = try scroll_marks.project(arena.allocator(), track.height, long_total, long_review.frame.row_marks, &.{});
+    var text_beside: usize = 0;
+    for (0..long_total - track.height + 1) |offset| {
+        var shifted = long_review;
+        shifted.frame.navigation.scroll = offset;
+        shifted.frame.navigation.cursor = offset;
+        win.clear();
+        drawReview(arena.allocator(), win, shifted, theme_dark, 0);
+        for (long_marks, 0..) |mark, cell| {
+            if (mark != null) continue;
+            const visual = shifted.frame.visual_rows[offset + cell];
+            if (visual.kind != .file_header and visual.kind != .section) continue;
+            const row: u16 = @intCast(column.y + cell);
+            const beside = win.readCell(column.x - 1, row).?;
+            const painted = win.readCell(column.x, row).?;
+            try testing.expectEqual(beside.style.bg, painted.style.bg);
+            if (std.mem.eql(u8, beside.char.grapheme, "─")) {
+                try testing.expectEqualStrings("─", painted.char.grapheme);
+            } else {
+                try testing.expectEqualStrings(" ", painted.char.grapheme);
+                text_beside += 1;
+            }
+        }
+    }
+    try testing.expect(text_beside > 0);
+}
+
+test "M30 scrollbar a mark beside a thumb cell keeps its style and the track keeps the whole thumb" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try testScrollPresentation(&store, 60, 2, .{ .cols = 80, .rows = 12 });
+    defer state.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    const review = state.projection().review.?;
+    drawReview(arena.allocator(), win, review, theme_dark, 0);
+    const scroll = frame_mod.scrollState(review.frame, .diff_pane).?;
+    const thumb = scroll.thumb().?;
+    const column = review.frame.panes.mark_column;
+    var checked: usize = 0;
+    for (thumb.first..thumb.first + thumb.len) |cell| {
+        const row: u16 = @intCast(scroll.track.y + cell);
+        try testing.expectEqualStrings("┃", win.readCell(scroll.track.x, row).?.char.grapheme);
+        const painted = win.readCell(column.x, row).?;
+        if (markOf(painted.char.grapheme)) |mark| {
+            try testing.expectEqual(theme_dark.scrollMarkStyle(mark), painted.style);
+            checked += 1;
+        }
+    }
+    try testing.expect(checked > 0);
+}
+
+test "M30 scrollbar the File Tree scroll bar and a DiffPane whose rows fit paint no Scroll Mark" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_][2]usize{ .{ 60, 2 }, .{ 1, 3 } }) |shape| {
+        var state = try testScrollPresentation(&store, shape[0], shape[1], .{ .cols = 80, .rows = 12 });
+        defer state.deinit();
+        var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+        const win = headlessWindow(&screen);
+        const review = state.projection().review.?;
+        try testing.expect(review.frame.row_marks.len > 0);
+        drawReview(arena.allocator(), win, review, theme_dark, 0);
+        const sidebar = review.frame.panes.sidebar_track;
+        try testing.expect((frame_mod.scrollState(review.frame, .sidebar).?.thumb() != null) == (shape[0] > 1));
+        for (0..sidebar.height) |cell| try testing.expectEqual(@as(?view_mod.ScrollMark, null), markOf(win.readCell(sidebar.x, @intCast(sidebar.y + cell)).?.char.grapheme));
+        if (shape[0] > 1) continue;
+        const diff = review.frame.panes.diff_track;
+        for (0..diff.height) |cell| {
+            const grapheme = win.readCell(diff.x, @intCast(diff.y + cell)).?.char.grapheme;
+            try testing.expect(markOf(grapheme) == null and !std.mem.eql(u8, grapheme, "┃"));
+            try testing.expect(markOf(win.readCell(review.frame.panes.mark_column.x, @intCast(diff.y + cell)).?.char.grapheme) == null);
+        }
+    }
+}
+
+test "M30 scrollbar an allocation failure in the mark projection paints the thumb without Scroll Marks" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try testScrollPresentation(&store, 60, 2, .{ .cols = 80, .rows = 12 });
+    defer state.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    const review = state.projection().review.?;
+    var failing = testing.FailingAllocator.init(arena.allocator(), .{ .fail_index = 0 });
+    drawReview(failing.allocator(), win, review, theme_dark, 0);
+    try testing.expect(failing.has_induced_failure);
+    const track = review.frame.panes.diff_track;
+    const thumb = frame_mod.scrollState(review.frame, .diff_pane).?.thumb().?;
+    for (0..track.height) |cell| {
+        const grapheme = win.readCell(track.x, @intCast(track.y + cell)).?.char.grapheme;
+        try testing.expectEqual(cell >= thumb.first and cell < thumb.first + thumb.len, std.mem.eql(u8, grapheme, "┃"));
+        try testing.expectEqual(@as(?view_mod.ScrollMark, null), markOf(grapheme));
+        try testing.expect(markOf(win.readCell(review.frame.panes.mark_column.x, @intCast(track.y + cell)).?.char.grapheme) == null);
+    }
+}
+
+test "M30 scrollbar a Theme preview paints the Scroll Marks in the previewed Theme" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try testScrollPresentation(&store, 60, 2, .{ .cols = 80, .rows = 12 });
+    defer state.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var screen = try vaxis.Screen.init(arena.allocator(), .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    const themes = @import("theme.zig");
+    try state.dispatch(.{ .action = .open_theme_overlay });
+    try state.dispatch(.{ .key = .{ .codepoint = keymap.special.down } });
+    try state.dispatch(.{ .key = .{ .codepoint = keymap.special.down } });
+    const projection = state.projection();
+    try testing.expectEqual(ThemeId.light, projection.theme);
+    drawReview(arena.allocator(), win, projection.review.?, themes.value(projection.theme), 0);
+    const column = projection.review.?.frame.panes.mark_column;
+    var checked: usize = 0;
+    for (0..column.height) |cell| {
+        const painted = win.readCell(column.x, @intCast(column.y + cell)).?;
+        const mark = markOf(painted.char.grapheme) orelse continue;
+        try testing.expectEqual(themes.light.scrollMarkStyle(mark), painted.style);
+        checked += 1;
+    }
+    try testing.expect(checked > 0);
+}
+
+/// A Presentation over `raw` with `comments` and `drafts` on Pull Request 1.
+fn testHitPresentation(store: *bbr.review.InMemoryStore, raw: []const u8, comments: []const bbr.review.Comment, drafts: []const bbr.review.Draft) !presentation.Presentation {
+    const key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1);
+    for (drafts) |draft| try store.store().put(key.identity().remote, draft);
+    return presentation.Presentation.init(testing.allocator, .{ .reviews = store.store(), .cell_metrics = terminal_cell_metrics }, .{
+        .initial = .{ .key = key, .session = try testRawSession(raw, comments) },
+        .geometry = .{ .cols = 80, .rows = 12 },
+    });
+}
+
+/// Runs the disclosure builds and the Buffer Search scans that `state` asks for.
+fn settleBufferSearch(state: *presentation.Presentation) !void {
+    while (state.takeCommand()) |taken| {
+        var command = taken;
+        switch (command) {
+            .build_buffer_disclosure => |build| {
+                build.build();
+                try state.dispatch(.{ .buffer_disclosure_built = build });
+            },
+            .scan_buffer_search => |*scan| {
+                const completed = presentation.executeBufferSearchScan(testing.allocator, scan);
+                command.deinit();
+                try state.dispatch(.{ .buffer_search_scanned = completed });
+            },
+            else => {
+                command.deinit();
+                return error.UnexpectedCommand;
+            },
+        }
+    }
+}
+
+fn typeBufferSearch(state: *presentation.Presentation, text: []const u8) !void {
+    try state.dispatch(.{ .key = .{ .codepoint = text[0], .text = text } });
+    try settleBufferSearch(state);
+}
+
+fn expectHitMarks(a: std.mem.Allocator, win: Canvas, review: ReviewProjection) !usize {
+    const frame = review.frame;
+    win.clear();
+    drawReview(a, win, review, theme_dark, 0);
+    const column = frame.panes.mark_column;
+    const total = frame.visual_rows.len;
+    try testing.expect(total > column.height);
+    const row_cells = try scroll_marks.project(a, column.height, total, frame.row_marks, &.{});
+    var hits: usize = 0;
+    for (0..column.height) |cell| {
+        var hit = false;
+        if (frame.buffer_search_ranges) for (frame.search_ranges) |range| {
+            hit = hit or (range.visual_row < total and view_mod.trackCell(column.height, total, range.visual_row) == cell);
+        };
+        const painted = markOf(win.readCell(column.x, @intCast(column.y + cell)).?.char.grapheme);
+        try testing.expectEqual(if (hit) .buffer_search_hit else row_cells[cell], painted);
+        hits += @intFromBool(hit);
+    }
+    return hits;
+}
+
+const m30_hit_diff = blk: {
+    var raw: []const u8 = "diff --git a/h.txt b/h.txt\n--- a/h.txt\n+++ b/h.txt\n@@ -0,0 +1,40 @@\n";
+    for (1..41) |line| raw = raw ++ std.fmt.comptimePrint("+line {d}\n", .{line});
+    break :blk raw ++ "diff --git a/n.txt b/n.txt\n--- a/n.txt\n+++ b/n.txt\n@@ -1 +1 @@\n-old\n+a needle\n";
+};
+
+test "M30 scrollbar the mark column paints each Scroll Mark kind and the track only the border and the thumb" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const comments = [_]bbr.review.Comment{
+        .{ .id = 1, .author = "Ada", .body = "open Thread", .anchor = .{ .path = "h.txt", .to = 5 } },
+        .{ .id = 2, .author = "Bea", .body = "resolved Thread", .resolved = true, .anchor = .{ .path = "h.txt", .to = 20 } },
+    };
+    const drafts = [_]bbr.review.Draft{.{ .local_id = 1, .kind = .comment, .scope = .{ .@"inline" = .{ .path = "h.txt", .to = 30 } }, .body = "a Draft" }};
+    var state = try testHitPresentation(&store, m30_hit_diff, &comments, &drafts);
+    defer state.deinit();
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try typeBufferSearch(&state, "needle");
+    var review = state.projection().review.?;
+    review.frame.navigation.scroll = 10;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    drawReview(a, win, review, theme_dark, 0);
+    const frame = review.frame;
+    const column = frame.panes.mark_column;
+    const scroll = frame_mod.scrollState(frame, .diff_pane).?;
+    const thumb = scroll.thumb().?;
+    const marks = try scroll_marks.project(a, column.height, scroll.total, frame.row_marks, frame.search_ranges);
+    var seen = std.EnumSet(view_mod.ScrollMark).initEmpty();
+    for (marks, 0..) |mark, cell| {
+        const row: u16 = @intCast(column.y + cell);
+        const painted = win.readCell(column.x, row).?;
+        if (mark) |kind| {
+            seen.insert(kind);
+            try testing.expectEqualStrings(view_paint.scrollMarkGlyph(kind), painted.char.grapheme);
+            try testing.expectEqual(theme_dark.scrollMarkStyle(kind), painted.style);
+        } else try testing.expect(markOf(painted.char.grapheme) == null);
+        try testing.expectEqualStrings(if (cell >= thumb.first and cell < thumb.first + thumb.len) "┃" else "│", win.readCell(scroll.track.x, row).?.char.grapheme);
+    }
+    try testing.expectEqual(std.EnumSet(view_mod.ScrollMark).initFull(), seen);
+}
+
+test "M30 scrollbar a Buffer Search hit in a source Line and in a ReviewBody outranks the row marks of its cell" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const comments = [_]bbr.review.Comment{.{ .id = 1, .author = "Ada", .body = "a needle in a Thread", .anchor = .{ .path = "h.txt", .to = 5 } }};
+    const drafts = [_]bbr.review.Draft{.{ .local_id = 1, .kind = .comment, .scope = .{ .@"inline" = .{ .path = "h.txt", .to = 30 } }, .body = "a needle in a Draft" }};
+    var state = try testHitPresentation(&store, m30_hit_diff, &comments, &drafts);
+    defer state.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    try testing.expectEqual(@as(usize, 0), try expectHitMarks(a, win, state.projection().review.?));
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try typeBufferSearch(&state, "needle");
+    const review = state.projection().review.?;
+    const frame = review.frame;
+    try testing.expectEqual(@as(usize, 3), state.projection().buffer_search.?.total);
+    try testing.expectEqual(@as(usize, 3), try expectHitMarks(a, win, review));
+    const track = frame.panes.diff_track;
+    const row_cells = try scroll_marks.project(a, track.height, frame.visual_rows.len, frame.row_marks, &.{});
+    var found = std.EnumSet(buffer_mod.RowKind).initEmpty();
+    for (frame.search_ranges) |range| {
+        const kind = std.meta.activeTag(frame.buffer.rows[frame.visual_rows[range.visual_row].buffer_index]);
+        found.insert(kind);
+        const outranked: ?view_mod.ScrollMark = switch (kind) {
+            .comment => .unresolved_thread,
+            .draft => .draft,
+            else => null,
+        };
+        if (outranked) |mark| try testing.expectEqual(@as(?view_mod.ScrollMark, mark), row_cells[view_mod.trackCell(track.height, frame.visual_rows.len, range.visual_row)]);
+    }
+    try testing.expect(found.contains(.line) and found.contains(.comment) and found.contains(.draft));
+}
+
+test "M30 scrollbar a query edit changes the hit marks and clearing the query keeps the row marks" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const comments = [_]bbr.review.Comment{.{ .id = 1, .author = "Ada", .body = "a Thread", .anchor = .{ .path = "h.txt", .to = 5 } }};
+    var state = try testHitPresentation(&store, m30_hit_diff, &comments, &.{});
+    defer state.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try typeBufferSearch(&state, "line 1");
+    const broad = state.projection().review.?.frame.search_ranges;
+    const broad_cells = try expectHitMarks(a, win, state.projection().review.?);
+    try typeBufferSearch(&state, "5");
+    try testing.expectEqualStrings("line 15", state.projection().buffer_search.?.query);
+    const narrow = state.projection().review.?.frame.search_ranges;
+    try testing.expectEqual(@as(usize, 1), narrow.len);
+    try testing.expect(broad.len > narrow.len);
+    try testing.expect(broad_cells > try expectHitMarks(a, win, state.projection().review.?));
+    for ("line 15") |_| {
+        try state.dispatch(.{ .key = .{ .codepoint = keymap.special.backspace } });
+        try settleBufferSearch(&state);
+    }
+    const cleared = state.projection();
+    try testing.expectEqualStrings("", cleared.buffer_search.?.query);
+    try testing.expectEqual(@as(usize, 0), try expectHitMarks(a, win, cleared.review.?));
+    const column = cleared.review.?.frame.panes.mark_column;
+    var row_marked: usize = 0;
+    for (0..column.height) |cell| row_marked += @intFromBool(markOf(win.readCell(column.x, @intCast(column.y + cell)).?.char.grapheme) != null);
+    try testing.expect(row_marked > 0);
+}
+
+test "M30 scrollbar a Search Occurrence inside a closed Fold gives no mark" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const raw = "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,25 +1,25 @@\n-a\n+A\n" ++
+        " c1\n c2\n c3\n c4\n c5 needle\n c6\n c7\n c8\n c9\n c10\n-m\n+M\n" ++
+        " d1\n d2\n d3\n d4\n d5 needle\n d6\n d7\n d8\n d9\n d10\n-b\n+B\n";
+    var state = try testHitPresentation(&store, raw, &.{}, &.{});
+    defer state.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try typeBufferSearch(&state, "needle");
+    const review = state.projection().review.?;
+    try testing.expectEqual(@as(usize, 2), state.projection().buffer_search.?.total);
+    var closed_folds: usize = 0;
+    for (review.frame.visual_rows) |visual| {
+        const row = review.frame.buffer.rows[visual.buffer_index];
+        closed_folds += @intFromBool(row == .disclosure and row.disclosure.kind == .fold and !row.disclosure.expanded);
+    }
+    try testing.expectEqual(@as(usize, 1), closed_folds);
+    try testing.expectEqual(@as(usize, 1), review.frame.search_ranges.len);
+    try testing.expectEqual(@as(usize, 1), try expectHitMarks(a, win, review));
+}
+
+test "M30 scrollbar Review Search highlights in the DiffPane give no mark" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try testScrollSearchPresentation(&store, .{ .cols = 80, .rows = 12 });
+    defer state.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen);
+    const review = state.projection().review.?;
+    try testing.expect(!review.frame.buffer_search_ranges);
+    try testing.expect(review.frame.search_ranges.len > 0);
+    try testing.expectEqual(@as(usize, 0), try expectHitMarks(a, win, review));
 }

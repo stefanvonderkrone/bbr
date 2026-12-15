@@ -92,6 +92,15 @@ pub const State = struct {
         };
     }
 
+    /// Set the scroll of the shown lines. A press or a Scroll Drag on the
+    /// help track gives an offset inside the scroll range.
+    pub fn setScroll(self: *State, offset: usize) void {
+        switch (self.mode) {
+            .browse => |*snapshot| snapshot.scroll = offset,
+            .input => |*input| input.current.scroll = offset,
+        }
+    }
+
     pub fn applyKey(self: *State, km: keymap.Keymap, key: keymap.KeyStroke, page: u16) !enum { stay, close } {
         switch (self.mode) {
             .input => |*input| {
@@ -255,7 +264,7 @@ pub const fixed_sections = [_]FixedSection{
     } },
     // The Review Search branch of `applyKey`
     .{ .title = "Review Search Input", .entries = &.{
-        .{ .keys = "⌫ ctrl-w ctrl-k", .description = "erase scalar, word, or query" },
+        .{ .keys = "⌫ ctrl-w ctrl-u/ctrl-k", .description = "erase scalar, word, or query" },
         .{ .keys = "esc ctrl-c", .description = "close Review Search" },
     } },
     .{ .title = "Help", .entries = &.{
@@ -272,6 +281,7 @@ pub const fixed_sections = [_]FixedSection{
     .{ .title = "Mouse", .entries = &.{
         .{ .keys = "click", .description = "focus, select, toggle" },
         .{ .keys = "wheel", .description = "scroll" },
+        .{ .keys = "track drag", .description = "jump and drag scroll bar" },
         .{ .keys = "shift option", .description = "native terminal selection" },
         .{ .keys = "config", .description = "[input.mouse] enabled = false" },
     } },

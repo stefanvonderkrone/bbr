@@ -201,13 +201,47 @@ fn drawScrollbar(win: Canvas, track: view.Rect, bar: view.Scrollbar, style: vaxi
     const extent = if (bar.axis == .vertical) track.height else track.width;
     const range = view.thumb(extent, bar.total, bar.offset) orelse return;
     const grapheme: []const u8 = switch (bar.axis) {
-        .vertical => if (bar.ring == .border) "┃" else "│",
+        .vertical => if (bar.ring == .border) vertical_thumbs[0] else vertical_thumbs[1],
         .horizontal => if (bar.ring == .border) "━" else "─",
     };
-    for (range.first..range.first + range.len) |step| switch (bar.axis) {
-        .vertical => writeGlyph(win, track.x, track.y + step, grapheme, style),
-        .horizontal => writeGlyph(win, track.x + step, track.y, grapheme, style),
+    for (range.first..range.first + range.len) |step| {
+        switch (bar.axis) {
+            .vertical => writeGlyph(win, track.x, track.y + step, grapheme, style),
+            .horizontal => writeGlyph(win, track.x + step, track.y, grapheme, style),
+        }
+    }
+}
+
+pub fn drawMarkColumn(win: Canvas, column: view.Rect, marks: []const ?view.ScrollMark, theme: Theme) void {
+    if (column.isEmpty() or marks.len == 0) return;
+    std.debug.assert(marks.len == column.height);
+    for (marks, 0..) |mark, row| {
+        const kind = mark orelse continue;
+        writeGlyph(win, column.x, column.y + row, scrollMarkGlyph(kind), theme.scrollMarkStyle(kind));
+    }
+}
+
+/// The thumb glyphs of a vertical scroll bar in a border ring and in any other ring.
+pub const vertical_thumbs = [_][]const u8{ "┃", "│" };
+
+pub fn scrollMarkGlyph(mark: view.ScrollMark) []const u8 {
+    return switch (mark) {
+        .buffer_search_hit => "◆",
+        .draft => "✎",
+        .unresolved_thread => "●",
+        .resolved_thread => "✓",
+        .file_header => "━",
     };
+}
+
+comptime {
+    const marks = std.meta.tags(view.ScrollMark);
+    for (marks, 0..) |mark, index| {
+        for (marks[index + 1 ..]) |other| if (std.mem.eql(u8, scrollMarkGlyph(mark), scrollMarkGlyph(other)))
+            @compileError("Scroll Marks " ++ @tagName(mark) ++ " and " ++ @tagName(other) ++ " share a glyph in view_paint.scrollMarkGlyph");
+        for (vertical_thumbs) |thumb| if (std.mem.eql(u8, scrollMarkGlyph(mark), thumb))
+            @compileError("Scroll Mark " ++ @tagName(mark) ++ " has the thumb glyph " ++ thumb ++ " in view_paint.scrollMarkGlyph");
+    }
 }
 
 /// The line arms that leave one cell.
@@ -334,5 +368,72 @@ test "M23 ancestry titled rules clip Unicode text and keep the Anchor Indicator 
             try testing.expectEqualStrings("─", last.char.grapheme);
             try testing.expectEqual(style, last.style);
         }
+    }
+}
+
+fn barTree(scroll: view.Scrollbar, area: view.Rect, visitor: anytype) void {
+    const root: view.View(Pair) = .{ .slot = .left, .border = .{}, .scrollbar = scroll };
+    view.walk(Pair, &root, area, visitor);
+}
+
+test "M30 scrollbar the painted thumb covers the track cell of every visible row" {
+    var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 9, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(testing.allocator);
+    const win = headless(&screen);
+    var painter: Painter(Pair) = .{ .win = win, .theme = @import("theme.zig").dark };
+    barTree(.{ .ring = .border, .total = 20, .offset = 6 }, .{ .width = 3, .height = 9 }, &painter);
+    for (0..7) |cell| {
+        const expected = if (cell >= 2 and cell <= 4) "┃" else "│";
+        try testing.expectEqualStrings(expected, win.readCell(2, @intCast(cell + 1)).?.char.grapheme);
+    }
+}
+
+const theme_mod = @import("theme.zig");
+
+test "M30 scrollbar a Scroll Mark column paints each kind on the base background and keeps unmarked cells" {
+    var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 9, .cols = 3, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(testing.allocator);
+    const win = headless(&screen);
+    for (theme_mod.builtins) |builtin| {
+        const marks = [_]?view.ScrollMark{ .buffer_search_hit, .draft, .unresolved_thread, .resolved_thread, .file_header, null, null };
+        const glyphs = [_][]const u8{ "◆", "✎", "●", "✓", "━" };
+        const column: view.Rect = .{ .x = 1, .y = 1, .width = 1, .height = marks.len };
+        fillRect(win, .{ .width = win.width, .height = win.height }, builtin.value.added);
+        writeGlyph(win, 1, 6, "x", builtin.value.removed);
+        drawMarkColumn(win, .{}, &marks, builtin.value);
+        drawMarkColumn(win, column, &.{}, builtin.value);
+        try testing.expectEqualStrings(" ", win.readCell(1, 1).?.char.grapheme);
+        try testing.expectEqual(builtin.value.added, win.readCell(1, 1).?.style);
+        drawMarkColumn(win, column, &marks, builtin.value);
+        for (marks[0..glyphs.len], glyphs, 0..) |mark, glyph, row| {
+            const cell = win.readCell(1, @intCast(row + 1)).?;
+            try testing.expectEqualStrings(glyph, cell.char.grapheme);
+            try testing.expectEqual(builtin.value.scrollMarkStyle(mark.?), cell.style);
+            try testing.expectEqual(builtin.value.context.bg, cell.style.bg);
+        }
+        const previous = win.readCell(1, 6).?;
+        try testing.expectEqualStrings("x", previous.char.grapheme);
+        try testing.expectEqual(builtin.value.removed, previous.style);
+        try testing.expectEqualStrings(" ", win.readCell(1, 7).?.char.grapheme);
+        try testing.expectEqual(builtin.value.added, win.readCell(1, 7).?.style);
+        for (0..win.height) |row| {
+            try testing.expectEqualStrings(" ", win.readCell(0, @intCast(row)).?.char.grapheme);
+            try testing.expectEqual(builtin.value.added, win.readCell(0, @intCast(row)).?.style);
+        }
+    }
+}
+
+test "M30 scrollbar each Scroll Mark glyph has a cell width of 1" {
+    for (std.meta.tags(view.ScrollMark)) |mark| try testing.expectEqual(@as(usize, 1), vaxis.gwidth.gwidth(scrollMarkGlyph(mark), .unicode));
+}
+
+test "M30 scrollbar a join leaves every Scroll Mark glyph alone" {
+    var screen = try vaxis.Screen.init(testing.allocator, .{ .rows = 1, .cols = 1, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(testing.allocator);
+    const win = headless(&screen);
+    for (std.meta.tags(view.ScrollMark)) |mark| {
+        writeGlyph(win, 0, 0, scrollMarkGlyph(mark), .{});
+        join(win, 0, 0, .{ .left = true, .right = true });
+        try testing.expectEqualStrings(scrollMarkGlyph(mark), win.readCell(0, 0).?.char.grapheme);
     }
 }

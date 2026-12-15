@@ -22,6 +22,7 @@ pub const Action = enum {
     quit,
     open_file_finder,
     open_buffer_search,
+    clear_buffer_search,
     open_review_search,
     next_review_search_occurrence,
     previous_review_search_occurrence,

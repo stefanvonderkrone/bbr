@@ -86,6 +86,10 @@ Disabling wrapping does not create an arbitrary clipping boundary.
 Print into a one-row child window whose width is the desired region.
 Without that child, a long side-by-side line can paint across the divider.
 
+## Session hand-over
+
+Presentation.init consumes a Session also when it fails, so end an `errdefer session.destroy();` scope before the hand-over. `tools/check_session_ownership.py` enforces this.
+
 ## C object lifetimes
 
 An arbitrary integer converted to a function pointer can fail the alignment check.

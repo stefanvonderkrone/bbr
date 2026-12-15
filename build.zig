@@ -376,7 +376,7 @@ pub fn build(b: *std.Build) void {
         "tools/check_row_scans.py",         "tools/check_navigation_fields.py", "tools/check_action_errors.py",
         "tools/check_tui_boundaries.py",    "tools/check_task_spawns.py",       "tools/check_read_limits.py",
         "tools/check_dependency_pins.py",   "tools/check_test_reach.py",        "tools/check_review_rules.py",
-        "tools/check_test_cache_home.py",
+        "tools/check_test_cache_home.py",   "tools/check_session_ownership.py",
     }) |path| test_step.dependOn(&addToolCheck(b, path, install_facts, source_tree).step);
     const diagnostic_tests = b.addTest(.{ .root_module = test_exe.root_module, .filters = &.{"diagnostics"} });
     const diagnostic_core_tests = b.addTest(.{ .root_module = mod, .filters = &.{"diagnostics"} });
@@ -481,6 +481,14 @@ pub fn build(b: *std.Build) void {
     const code_tests = b.addTest(.{ .name = "code-highlighting-tests", .root_module = test_exe.root_module, .filters = &.{"M23 highlighting"} });
     const code_step = b.step("test-code-highlighting", "Run fenced-code Highlighting tests");
     code_step.dependOn(&b.addRunArtifact(code_tests).step);
+
+    const scrollbar_tests = b.addTest(.{
+        .name = "scrollbar-tests",
+        .root_module = test_exe.root_module,
+        .filters = &.{"M30 scrollbar"},
+    });
+    const scrollbar_step = b.step("test-scrollbars", "Run M30 scroll bar tests");
+    scrollbar_step.dependOn(&b.addRunArtifact(scrollbar_tests).step);
 
     const rehighlight_tests = b.addTest(.{ .name = "rehighlight-tests", .root_module = test_exe.root_module, .filters = &.{"M33 rehighlight"} });
     const rehighlight_step = b.step("test-rehighlight", "Run M33 re-highlight tests");

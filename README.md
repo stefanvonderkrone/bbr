@@ -333,6 +333,10 @@ The default workflow keys are `F` for the Session-local File finder, `p` for the
 Picker, `i`/`I`/`C` for inline/File-level/Review-level Comments, `gC` for recovery linking,
 `g a`/`g c`/`g n` for Approved/Changes Requested/No Verdict, `ctrl-y`/`ctrl-e` for one-row
 scrolling, and `y` for OSC 52 source-text yank.
+In the DiffPane, `/` opens Buffer Search, and `n` and `N` move between accepted Search Occurrences.
+The `g /` chord runs `clear_buffer_search` and removes the accepted query, its highlights, and its hit Scroll Marks.
+The Command Palette also lists "Clear Buffer Search".
+After a clear, `n` and `N` do nothing until the next accepted query.
 The File finder focuses a changed File in the current Session. The PullRequest Picker opens all
 open PullRequests, accepts input while loading, shows a small spinner, and replaces the Session
 only after Enter confirms a result; Escape dismisses either Overlay. Unavailable Actions remain
@@ -374,6 +378,25 @@ never confirm. The vertical wheel scrolls three rows by default. Set `[input.mou
 to restore ordinary terminal mouse handling, or configure `vertical_scroll_rows` to another positive
 count. Terminals commonly use Shift or Option as a terminal-dependent bypass for native selection
 while mouse reporting is enabled.
+
+The File Tree, the DiffPane, the Review Search Results list, and the help show a scroll bar when
+their rows do not fit. A left press in a scroll bar track off the thumb jumps to that position. A press in the
+track also starts a Scroll Drag. While you hold the button, the thumb follows the pointer row, also
+outside the track. A drag past a track end stops at the first or the last row. The release, any
+other mouse event, and any key end the Scroll Drag. The wheel over a track does nothing. Use the
+wheel over the Pane or list content.
+
+The DiffPane shows Scroll Marks in a mark column directly left of its scroll bar. A Scroll Mark
+shows where an item sits in the Buffer: `◆` a Buffer Search hit, `✎` a Draft, `●` an unresolved
+Thread, `✓` a resolved Thread in a dim style, and `━` a File header. A column cell shows only its
+highest priority Scroll Mark, in that order. The scroll bar keeps only the border and the thumb. So
+you see the thumb and the mark of the same row side by side. A press on a Scroll Mark acts as a
+press on the track cell beside it. The mark of a closed Outdated section is the exception. The wheel over the mark column scrolls the DiffPane.
+A closed Outdated section gives one mark on its disclosure row.
+The mark uses the highest hidden kind, Draft, then unresolved Thread, then resolved Thread.
+Draft Replies count as Drafts.
+A press on that mark scrolls to the disclosure row, also on the thumb, and keeps the section
+closed.
 
 Syntax highlighting is loaded lazily for every File with a row in the DiffPane, and for one more
 File above and one more File below them. The File under the cursor loads first. `max_file_bytes`

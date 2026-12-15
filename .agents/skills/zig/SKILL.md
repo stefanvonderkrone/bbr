@@ -25,7 +25,7 @@ List the archive with `tar -tf`, then read a member with `tar -xOf`.
 Before editing, read each reference that matches the work:
 
 - [Standard library](stdlib.md) covers process environments, collections, stream failures, bounded reads, paths, directory permissions, symlink saves, and arenas.
-- [Runtime ownership](runtime.md) covers task lifetimes, cancellation, HTTP headers, URI schemes, terminal cells, clipping, clipboard allocators, and C object lifetimes.
+- [Runtime ownership](runtime.md) covers task lifetimes, cancellation, HTTP headers, URI schemes, terminal cells, clipping, clipboard allocators, Session hand-over, and C object lifetimes.
 - [Error handling](errors.md) covers failure boundaries, checked error handlers, native causes, and `error.Reported`.
 - [Tests](testing.md) covers test discovery, module ownership, private environments, headless cells, and stalled pagination tests.
 - [Builds and performance](build-performance.md) covers dependency checks, platform workarounds, benchmark checksums, allocation metrics, vector scans, and bounded algorithms.
