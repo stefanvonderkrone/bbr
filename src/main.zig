@@ -1604,6 +1604,7 @@ test {
     _ = @import("tui/emoji.zig");
     _ = @import("tui/code_highlighting.zig");
     _ = @import("tui/config.zig");
+    _ = @import("tui/comment_overview.zig");
     _ = @import("tui/review_body.zig");
     _ = @import("tui/review_card.zig");
     _ = @import("tui/scroll_marks.zig");

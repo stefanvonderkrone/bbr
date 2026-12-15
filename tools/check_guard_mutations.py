@@ -41,6 +41,7 @@ PACK = "tools/pack_grammar_libraries.zig"
 LOADER = "src/highlight/grammar_libraries.zig"
 ENRICHMENT = "src/tui/file_enrichment.zig"
 PRESENTATION = "src/tui/presentation.zig"
+FRAME = "src/tui/frame.zig"
 APP = "src/tui/app.zig"
 CODE = "src/tui/code_highlighting.zig"
 MUTATIONS = [
@@ -309,6 +310,18 @@ MUTATIONS = [
              "if (ready.isSet(@intFromEnum(grammar))) try state.dispatch",
              "if (false and ready.isSet(@intFromEnum(grammar))) try state.dispatch",
              "test-rehighlight"),
+    Mutation("m29-hidden-diffpane-scroll-bar", FRAME,
+             ".diff_pane => if (projection.main_pane != .diff_pane) null else .{",
+             ".diff_pane => .{",
+             "test-comment-overview"),
+    Mutation("m29-overview-scroll-bar-keeps-selection", PRESENTATION,
+             ".comment_overview_entries => (self.published orelse return).overview.scroll = offset,",
+             ".comment_overview_entries => (self.published orelse return).scrollOverviewRows(delta),",
+             "test-comment-overview"),
+    Mutation("m29-overview-scroll-survives-frame-build", PRESENTATION,
+             "if (frame_mod.overviewRects(previous.geometry).entries.height != published.overviewViewport()) published.followOverviewSelection();",
+             "published.followOverviewSelection();",
+             "test-comment-overview"),
     Mutation("m33-failure-once", PRESENTATION,
              "if (self.shown_grammar_failures.get(grammar)) |shown| if (shown.eql(failure)) return;\n",
              "",

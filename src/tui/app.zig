@@ -302,41 +302,47 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
 
         const projection = state.projection();
         if (painted_revision) |revision| if (std.meta.eql(revision, projection.revision)) continue;
-        const active_theme = theme.value(projection.theme);
-        const win = Canvas.init(vx.window());
-        const frame = frame_arena.allocator();
-        const status_items = projectionStatusItems(frame, projection);
-        const regions = windowRegions(win, statusRows(&status_items, win));
-        const content_win = childRect(win, regions.get(.content).content);
-        drawStatus(childRect(win, regions.get(.status).content), &status_items);
-        if (projection.review) |review_projection| {
-            const visual_cursor = review_projection.frame.navigation.cursor;
-            const buffer_cursor = if (visual_cursor < review_projection.frame.visual_rows.len) review_projection.frame.visual_rows[visual_cursor].buffer_index else 0;
-            const selected_file = review_projection.frame.buffer.fileIndexForRow(buffer_cursor) orelse 0;
-            render.drawReview(frame, content_win, review_projection, active_theme, selected_file);
-        } else {
-            const status = presentationStatus(frame, projection, null);
-            render.drawLoading(frame, content_win, projection.loading_pull_request_id, active_theme, status);
-        }
-        if (projection.list_overlay) |overlay| render.drawListOverlay(frame, content_win, overlay, projection.action_availability, projection.configured_theme, if (projection.review) |review| review.diff.files else &.{}, active_theme);
-        if (projection.review_search) |review_search| render.drawReviewSearch(frame, content_win, review_search, active_theme);
-        if (projection.composer) |composer| render.drawComposerProjection(frame, content_win, composer, active_theme);
-        if (projection.unknown_resolution) |resolution| render.drawComposerProjection(frame, content_win, .{
-            .label = "Link existing Bitbucket Comment ID",
-            .body = resolution.comment_id,
-        }, active_theme);
-        if (projection.delete_confirmation) |confirmation| render.drawComposerProjection(frame, content_win, .{
-            .label = "Delete local Draft · Enter delete · Esc cancel",
-            .body = deleteConfirmationText(frame, confirmation),
-        }, active_theme);
-        if (projection.submission_tree) |tree| if (projection.review) |review_projection|
-            if (presentation.OwnedReviewIdentity.eql(tree.key, review_projection.key))
-                render.drawSubmissionTree(frame, content_win, active_theme, tree);
-        if (projection.help) |help| render.drawHelp(frame, content_win, active_theme, help, projection.action_availability);
+        paintProjection(frame_arena.allocator(), Canvas.init(vx.window()), projection, theme.value(projection.theme));
         try vx.render(writer);
         painted_revision = projection.revision;
         _ = frame_arena.reset(.{ .retain_with_limit = frame_arena_retained_limit });
     }
+}
+
+/// Paint one whole frame of `projection` on `win`.
+fn paintProjection(frame: std.mem.Allocator, win: Canvas, projection: presentation.Projection, active_theme: theme.Theme) void {
+    const status_items = projectionStatusItems(frame, projection);
+    const regions = windowRegions(win, statusRows(&status_items, win));
+    const content_win = childRect(win, regions.get(.content).content);
+    drawStatus(childRect(win, regions.get(.status).content), &status_items);
+    if (projection.review) |review_projection| {
+        const visual_cursor = review_projection.frame.navigation.cursor;
+        const buffer_cursor = if (visual_cursor < review_projection.frame.visual_rows.len) review_projection.frame.visual_rows[visual_cursor].buffer_index else 0;
+        const selected_file = review_projection.frame.buffer.fileIndexForRow(buffer_cursor) orelse 0;
+        switch (review_projection.frame.main_pane) {
+            .diff_pane => render.drawReview(frame, content_win, review_projection, active_theme, selected_file),
+            .comment_overview => render.drawCommentOverview(frame, content_win, review_projection, active_theme),
+        }
+    } else {
+        const status = presentationStatus(frame, projection, null);
+        render.drawLoading(frame, content_win, projection.loading_pull_request_id, active_theme, status);
+    }
+    if (projection.list_overlay) |overlay| render.drawListOverlay(frame, content_win, overlay, projection.action_availability, projection.configured_theme, if (projection.review) |review| review.diff.files else &.{}, active_theme);
+    if (projection.review_search) |review_search| render.drawReviewSearch(frame, content_win, review_search, active_theme);
+    if (projection.composer) |composer| render.drawComposerProjection(frame, content_win, composer, active_theme);
+    if (projection.unknown_resolution) |resolution| render.drawComposerProjection(frame, content_win, .{
+        .label = "Link existing Bitbucket Comment ID",
+        .body = resolution.comment_id,
+    }, active_theme);
+    if (projection.delete_confirmation) |confirmation| render.drawComposerProjection(frame, content_win, .{
+        .label = "Delete local Draft · Enter delete · Esc cancel",
+        .body = deleteConfirmationText(frame, confirmation),
+    }, active_theme);
+    if (projection.submission_tree) |tree| if (projection.review) |review_projection|
+        if (presentation.OwnedReviewIdentity.eql(tree.key, review_projection.key))
+            render.drawSubmissionTree(frame, content_win, active_theme, tree);
+    if (projection.help) |help| render.drawHelp(frame, content_win, active_theme, help, projection.action_availability);
+    render.resolveFrame(win, active_theme);
 }
 
 fn pickerTickWorker(loop: *Loop, future_id: u64, scope: presentation.WorkId, io: std.Io) void {
@@ -668,6 +674,8 @@ fn actionErrorText(err: presentation.ActionError) []const u8 {
         .suggestion_requires_new_version => "Suggestions require the new File version",
         .target_action_unavailable => "This action is unavailable for the current target",
         .no_review_item => "This action requires a Comment or Draft under the cursor",
+        .overview_entry_unavailable => "The entry is no longer in the Review",
+        .overview_filters_cleared => "Comment Overview filters cleared to show the entry",
         .draft_owned_by_submission => "an active Submission owns this local Draft",
         .draft_submission_in_flight => "this local Draft is being submitted",
         .draft_outcome_unresolved => "outcome unknown — resolve before editing",
@@ -754,13 +762,19 @@ fn themeSaveOutcome(err: anyerror) presentation.ThemePersisted.Outcome {
     };
 }
 
-/// `Re-anchor local Draft #7 → src/f.zig new 12-14 · Enter accept · Esc cancel`
+/// `Re-anchor local Draft #7 → src/f.zig new 12-14 · Enter accept · Esc cancel`.
+/// The re-anchor keys work only in the DiffPane, so the Comment Overview
+/// shows `Re-anchor local Draft #7 paused · g d resume`.
 fn reanchorStatus(
     frame: std.mem.Allocator,
     projection: presentation.Projection,
     visible_key: ?presentation.OwnedReviewIdentity,
     reanchor: presentation.ReanchorProjection,
 ) []const u8 {
+    if (projection.review) |review| if (review.frame.main_pane == .comment_overview)
+        return std.fmt.allocPrint(frame, "Re-anchor local Draft #{d} paused · g d resume", .{reanchor.temp_id}) catch |err| switch (err) {
+            error.OutOfMemory => "Re-anchor local Draft paused · g d resume",
+        };
     const fallback = "Re-anchor local Draft · Enter accept · Esc cancel";
     const detail = if (reanchor.candidate) |candidate| std.fmt.allocPrint(frame, "{s} {s} {d}-{d}", .{
         candidate.path,
@@ -1505,7 +1519,8 @@ fn cancelPresentationWork(work: *std.ArrayList(PresentationWork), io: std.Io, id
 const StatusFacts = struct {
     header: session.ReviewHeader,
     reviewer_verdict: ?bbr.bitbucket.ReviewerVerdict,
-    /// The 1-based cursor row, or 0 in an empty Buffer.
+    main_pane: presentation.MainPane = .diff_pane,
+    /// The 1-based cursor row or selected Overview Entry, or 0 when empty.
     position: usize,
     total: usize,
     layout: buffer_mod.Layout,
@@ -1534,11 +1549,19 @@ fn projectionStatusItems(frame: std.mem.Allocator, projection: presentation.Proj
     const active_theme = theme.value(projection.theme);
     const review = projection.review orelse return loadingStatusItems(active_theme, presentationStatus(frame, projection, null), projection.diagnostic_state);
     const visual_cursor = review.navigation.cursor;
+    const overview = review.frame.overview;
     return statusItems(frame, active_theme, .{
         .header = review.header,
         .reviewer_verdict = review.reviewer_verdict,
-        .position = @min(visual_cursor + 1, review.buffer.rows.len),
-        .total = review.buffer.rows.len,
+        .main_pane = review.frame.main_pane,
+        .position = switch (review.frame.main_pane) {
+            .diff_pane => @min(visual_cursor + 1, review.buffer.rows.len),
+            .comment_overview => if (overview.selected) |index| index + 1 else 0,
+        },
+        .total = switch (review.frame.main_pane) {
+            .diff_pane => review.buffer.rows.len,
+            .comment_overview => overview.listing.entries.len,
+        },
         .layout = review.preferences.layout,
         .scope = switch (review.preferences.scope) {
             .changes => .changes,
@@ -1584,14 +1607,19 @@ fn statusItems(frame: std.mem.Allocator, active_theme: theme.Theme, facts: Statu
         items.position_width = @intCast(std.fmt.count("{d}/{d}", .{ facts.total, facts.total }));
         if (diagnosticStatus(facts.diagnostic_state)) |text| items.add(.diagnostics, text, .message);
     }
-    items.hint(.layout, "s", if (facts.layout == .unified) " split" else " unified");
-    // Names the *current* scope; `f` cycles Changes → fetched → whole.
-    items.hint(.scope, "f", switch (facts.scope) {
-        .changes => ": changes",
-        .fetched => ": fetched",
-        .whole => ": whole",
-    });
-    items.hint(.isolate, "o", if (facts.isolate) " all files" else " isolate");
+    switch (facts.main_pane) {
+        .diff_pane => {
+            items.hint(.layout, "s", if (facts.layout == .unified) " split" else " unified");
+            // Names the *current* scope; `f` cycles Changes → fetched → whole.
+            items.hint(.scope, "f", switch (facts.scope) {
+                .changes => ": changes",
+                .fetched => ": fetched",
+                .whole => ": whole",
+            });
+            items.hint(.isolate, "o", if (facts.isolate) " all files" else " isolate");
+        },
+        .comment_overview => {},
+    }
     // A transient message (error/summary) or an in-progress indicator takes the
     // place of the key hints, with the pending-draft count on `X`.
     const message = if (facts.searching) null else facts.status_msg;
@@ -1608,9 +1636,19 @@ fn statusItems(frame: std.mem.Allocator, active_theme: theme.Theme, facts: Statu
                 error.OutOfMemory => " submit",
             }, .drafts);
         }
-        items.hint(.comment, "c/i", " comment");
-        items.hint(.file, "[ ]", " file");
-        items.hint(.switch_review, "p", " switch");
+        switch (facts.main_pane) {
+            .diff_pane => {
+                items.hint(.comment, "c/i", " comment");
+                items.hint(.file, "[ ]", " file");
+                items.hint(.main_pane, "g o", " comments");
+                items.hint(.switch_review, "p", " switch");
+            },
+            .comment_overview => {
+                items.hint(.filter, "/", " filter");
+                items.hint(.open, "↵", " open");
+                items.hint(.main_pane, "g d", " DiffPane");
+            },
+        }
         items.hint(.help, "?", " help");
         items.hint(.quit, "q", " quit");
     }
@@ -2161,6 +2199,23 @@ test "a re-anchor banner shows no action error of another PullRequest" {
     try std.testing.expectEqualStrings(own, presentationStatus(frame.allocator(), projection, visible).?);
 }
 
+test "M29 overview an armed re-anchor banner names only the keys of the shown Main Pane" {
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{});
+    defer state.deinit();
+    var frame = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer frame.deinit();
+    var projection = state.projection();
+    projection.reanchor = .{ .temp_id = 3, .candidate = .{ .path = "src/f.zig", .side = .new, .top = 12, .bottom = 14 }, .refusal = null };
+    var review = try render.overviewTestReview(.{ .cols = 90, .rows = 20 }, render.overview_test_frame);
+    projection.review = review;
+    try std.testing.expectEqualStrings("Re-anchor local Draft #3 paused · g d resume", presentationStatus(frame.allocator(), projection, null).?);
+    review.frame.main_pane = .diff_pane;
+    projection.review = review;
+    try std.testing.expectEqualStrings("Re-anchor local Draft #3 → src/f.zig new 12-14 · Enter accept · Esc cancel", presentationStatus(frame.allocator(), projection, null).?);
+}
+
 const TestStatus = struct {
     title: []const u8 = "Fix parser",
     verdict: ?bbr.bitbucket.ReviewerVerdict = .approved,
@@ -2171,12 +2226,14 @@ const TestStatus = struct {
     diagnostic_state: bbr.diagnostic.State = .off,
     searching: bool = false,
     search_has_no_matches: bool = false,
+    main_pane: presentation.MainPane = .diff_pane,
 };
 
 fn testStatusItems(arena: std.mem.Allocator, active_theme: theme.Theme, case: TestStatus) StatusItems {
     return statusItems(arena, active_theme, .{
         .header = .{ .pull_request_id = 7, .title = case.title, .source_ref = "review", .base_ref = "main", .source_commit = "", .base_commit = "", .locator = "", .source_label = "" },
         .reviewer_verdict = case.verdict,
+        .main_pane = case.main_pane,
         .position = case.position,
         .total = case.total,
         .layout = .unified,
@@ -2223,7 +2280,7 @@ test "the status puts the meta items above the hint items and separates items on
     const wide = try testStatusRows(a, try testDrawStatus(a, theme.dark, .{}));
     try std.testing.expectEqual(@as(usize, 2), wide.len);
     try std.testing.expectEqualStrings("#7 Fix parser  ·  Approved  ·  review → main  ·  1/1", wide[0]);
-    try std.testing.expectEqualStrings("s split  ·  f: changes  ·  o isolate  ·  X submit 2  ·  c/i comment  ·  [ ] file  ·  p switch  ·  ? help  ·  q quit", wide[1]);
+    try std.testing.expectEqualStrings("s split  ·  f: changes  ·  o isolate  ·  g o comments  ·  X submit 2  ·  c/i comment  ·  [ ] file  ·  p switch  ·  ? help  ·  q quit", wide[1]);
 
     const case: TestStatus = .{ .title = "Teach the parser to keep comments" };
     const win = try testDrawStatusAt(a, theme.dark, case, 50);
@@ -2245,6 +2302,41 @@ test "the status puts the meta items above the hint items and separates items on
         for (narrow) |row| rows_with_item += @intFromBool(std.mem.indexOf(u8, row, item) != null);
         try std.testing.expectEqual(@as(usize, 1), rows_with_item);
     }
+}
+
+test "M29 overview the system Theme paints a selected entry without a terminal foreground on a fixed background" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{});
+    defer state.deinit();
+    var projection = state.projection();
+    projection.review = try render.overviewTestReview(.{ .cols = 90, .rows = 20 }, render.overview_test_frame);
+    var screen = try vaxis.Screen.init(a, .{ .rows = 20, .cols = 90, .x_pixel = 0, .y_pixel = 0 });
+    const win = Canvas.init(.{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = &screen });
+    paintProjection(a, win, projection, theme.system);
+    var band_cells: usize = 0;
+    for (0..win.height) |row| for (0..win.width) |col| {
+        const style = win.readCell(@intCast(col), @intCast(row)).?.style;
+        if (style.bg != .rgb) continue;
+        errdefer std.debug.print("cell {d},{d} fg {any}\n", .{ col, row, style.fg });
+        band_cells += 1;
+        try std.testing.expect(style.fg == .rgb);
+    };
+    try std.testing.expect(band_cells > 0);
+}
+
+test "M29 overview the status shows the Comment Overview hints and the listing position" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = try testStatusRows(a, try testDrawStatus(a, theme.dark, .{ .main_pane = .comment_overview, .position = 3, .total = 12 }));
+    try std.testing.expect(std.mem.endsWith(u8, rows[0], "3/12"));
+    try std.testing.expectEqualStrings("/ filter  ·  ↵ open  ·  g d DiffPane  ·  X submit 2  ·  ? help  ·  q quit", rows[1]);
+    try std.testing.expectEqualStrings("The entry is no longer in the Review", actionErrorText(.overview_entry_unavailable));
+    try std.testing.expectEqualStrings("Comment Overview filters cleared to show the entry", actionErrorText(.overview_filters_cleared));
 }
 
 test "diagnostic logging state is a meta item that hides no status message or key hint" {
@@ -2468,6 +2560,61 @@ test "M30 scrollbar a status height change keeps each track as tall as its viewp
         try state.dispatch(.{ .key = .{ .codepoint = keymap.special.escape } });
     }
     try std.testing.expect(changed > 0);
+}
+
+test "M29 overview an accepted Buffer Search leaves the Overview status and returns with g d" {
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    const review = try session.create(std.testing.allocator);
+    const a = review.arena.allocator();
+    review.source = .{ .remote = .{ .id = 1, .title = "Status", .state = "OPEN", .author_display_name = "Ada", .source_branch = "feature", .destination_branch = "main", .source_commit = "source", .destination_commit = "base" } };
+    review.header = .{ .title = "Status", .source_ref = "feature", .base_ref = "main", .source_commit = "source", .base_commit = "base", .locator = "repo", .source_label = "Bitbucket" };
+    review.diff = try bbr.diff.parse(a, "diff --git a/a.zig b/a.zig\n--- a/a.zig\n+++ b/a.zig\n@@ -0,0 +1,2 @@\n+needle\n+hay\n");
+    try review.initializeEnrichment();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1), .session = review },
+        .geometry = .{ .cols = 80, .rows = 20 },
+    });
+    defer state.deinit();
+    var frame = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer frame.deinit();
+    try completeViewBuild(&state);
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try state.dispatch(.{ .key = .{ .codepoint = 'n', .text = "needle" } });
+    try completeSearchWork(&state);
+    try state.dispatch(.{ .key = .{ .codepoint = keymap.special.enter } });
+    try completeSearchWork(&state);
+    try std.testing.expect(state.projection().buffer_search != null);
+
+    try state.dispatch(.{ .action = .show_comment_overview });
+    try completeSearchWork(&state);
+    var projection = state.projection();
+    try std.testing.expectEqual(presentation.MainPane.comment_overview, projection.review.?.frame.main_pane);
+    const items = projectionStatusItems(frame.allocator(), projection);
+    try std.testing.expectEqual(@as(usize, 0), items.lines.get(.search).len);
+    try std.testing.expect(items.lines.get(.position).len > 0);
+    try std.testing.expect(presentationStatus(frame.allocator(), projection, projection.review.?.key) == null);
+
+    try state.dispatch(.{ .action = .show_diff_pane });
+    projection = state.projection();
+    try std.testing.expectEqualStrings("needle", projection.buffer_search.?.query);
+}
+
+fn completeSearchWork(state: *presentation.Presentation) !void {
+    while (state.takeCommand()) |command| {
+        var owned = command;
+        switch (owned) {
+            .build_buffer_disclosure => |job| {
+                job.build();
+                try state.dispatch(.{ .buffer_disclosure_built = job });
+            },
+            .scan_buffer_search => |*scan| {
+                defer owned.deinit();
+                try state.dispatch(.{ .buffer_search_scanned = presentation.executeBufferSearchScan(std.testing.allocator, scan) });
+            },
+            else => owned.deinit(),
+        }
+    }
 }
 
 fn completeViewBuild(state: *presentation.Presentation) !void {

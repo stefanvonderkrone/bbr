@@ -6,18 +6,23 @@ const buffer_mod = @import("buffer.zig");
 const CellMetrics = @import("cell_metrics.zig").CellMetrics;
 
 pub const Identity = union(enum) {
+    /// The "All Files" entry that leads the File Tree while the Comment
+    /// Overview shows.
+    root,
     directory: []const u8,
     file: usize,
 
     pub fn eql(a: Identity, b: Identity) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
         return switch (a) {
+            .root => true,
             .directory => |path| std.mem.eql(u8, path, b.directory),
             .file => |index| index == b.file,
         };
     }
 };
 
+pub const root_label = "All Files";
 /// The File Read State of one File, index-aligned with `Diff.files`. A null
 /// fingerprint marks an unverifiable File, which is never read.
 pub const FileReadEntry = struct {
@@ -70,11 +75,9 @@ pub fn build(
     wanted_cursor: ?Identity,
     wanted_scroll: usize,
     metrics: CellMetrics,
+    root_entry: bool,
 ) !Projection {
-    var nodes: std.ArrayList(Node) = .empty;
-    try nodes.append(allocator, .{ .kind = .root, .path = "", .parent = null });
-    for (diff.files, 0..) |file, file_index| try insertFile(allocator, &nodes, file.displayPath(), file_index);
-    sortChildren(&nodes, 0);
+    const nodes = try sortedNodes(allocator, diff);
 
     var index = nodes.items.len;
     while (index > 1) {
@@ -85,10 +88,29 @@ pub fn build(
     }
 
     var entries: std.ArrayList(Entry) = .empty;
+    if (root_entry) {
+        var comments: usize = 0;
+        var drafts: usize = 0;
+        for (tallies) |file_tally| {
+            comments += file_tally.comments;
+            drafts += file_tally.drafts;
+        }
+        const tally = try makeTally(allocator, comments, drafts);
+        try entries.append(allocator, .{
+            .identity = .root,
+            .parent = null,
+            .depth = 0,
+            .label = try truncate(allocator, root_label, content_width -| 3 -| metrics.width(tally), metrics),
+            .comments = comments,
+            .drafts = drafts,
+            .tally = tally,
+            .tally_width = metrics.width(tally),
+        });
+    }
     for (nodes.items[0].children.items) |child| try emit(allocator, &nodes, child, null, 0, diff, tallies, collapsed, active_file, content_width, metrics, &entries);
 
     var cursor: usize = 0;
-    if (wanted_cursor) |wanted| cursor = findVisible(entries.items, wanted) orelse nearestVisibleAncestor(entries.items, nodes.items, wanted) orelse 0;
+    if (wanted_cursor) |wanted| cursor = findVisible(entries.items, wanted) orelse nearestVisibleAncestor(entries.items, diff, wanted) orelse 0;
     if (entries.items.len > 0) cursor = @min(cursor, entries.items.len - 1);
     var scroll = wanted_scroll;
     const max_scroll = entries.items.len -| viewport;
@@ -96,6 +118,30 @@ pub fn build(
     if (cursor < scroll) scroll = cursor;
     if (viewport > 0 and cursor >= scroll + viewport) scroll = cursor + 1 - viewport;
     return .{ .entries = try entries.toOwnedSlice(allocator), .cursor = cursor, .scroll = scroll, .viewport = viewport };
+}
+
+fn sortedNodes(allocator: std.mem.Allocator, diff: bbr.diff.Diff) !std.ArrayList(Node) {
+    var nodes: std.ArrayList(Node) = .empty;
+    try nodes.append(allocator, .{ .kind = .root, .path = "", .parent = null });
+    for (diff.files, 0..) |file, file_index| try insertFile(allocator, &nodes, file.displayPath(), file_index);
+    sortChildren(&nodes, 0);
+    return nodes;
+}
+
+/// The File indices in File Tree order. Collapsed Directories do not change it.
+pub fn fileOrder(allocator: std.mem.Allocator, diff: bbr.diff.Diff) ![]usize {
+    var scratch = std.heap.ArenaAllocator.init(allocator);
+    defer scratch.deinit();
+    const nodes = try sortedNodes(scratch.allocator(), diff);
+    var order: std.ArrayList(usize) = try .initCapacity(allocator, diff.files.len);
+    appendFiles(nodes.items, 0, &order);
+    return order.toOwnedSlice(allocator);
+}
+
+fn appendFiles(nodes: []const Node, index: usize, order: *std.ArrayList(usize)) void {
+    const node = nodes[index];
+    if (node.kind == .file) return order.appendAssumeCapacity(node.file_index);
+    for (node.children.items) |child| appendFiles(nodes, child, order);
 }
 
 fn insertFile(allocator: std.mem.Allocator, nodes: *std.ArrayList(Node), path: []const u8, file_index: usize) !void {
@@ -188,7 +234,7 @@ fn emit(
     const expanded = !containsPath(collapsed, end.path);
     const parent_path = if (parent_identity) |parent| switch (parent) {
         .directory => |path| path,
-        .file => "",
+        .root, .file => "",
     } else "";
     const relative = if (parent_path.len == 0) end.path else end.path[@min(end.path.len, parent_path.len + 1)..];
     const prefix = @min(depth * 2 + 2, content_width);
@@ -247,10 +293,19 @@ fn findVisible(entries: []const Entry, wanted: Identity) ?usize {
     return null;
 }
 
-fn nearestVisibleAncestor(entries: []const Entry, nodes: []const Node, wanted: Identity) ?usize {
-    if (wanted != .file or wanted.file >= nodes.len) return null;
-    // A hidden File is represented by the nearest visible collapsed Directory.
-    for (entries, 0..) |entry, index| if (entry.identity == .directory and !entry.expanded and entry.active_descendant) return index;
+/// A hidden File or Directory is represented by its visible collapsed
+/// ancestor Directory.
+fn nearestVisibleAncestor(entries: []const Entry, diff: bbr.diff.Diff, wanted: Identity) ?usize {
+    const path = switch (wanted) {
+        .root => return null,
+        .directory => |directory| directory,
+        .file => |file| if (file < diff.files.len) diff.files[file].displayPath() else return null,
+    };
+    for (entries, 0..) |entry, index| {
+        if (entry.identity != .directory or entry.expanded) continue;
+        const directory = entry.identity.directory;
+        if (path.len > directory.len and std.mem.startsWith(u8, path, directory) and path[directory.len] == '/') return index;
+    }
     return null;
 }
 
@@ -260,7 +315,7 @@ test "empty File Tree is a valid stable projection" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const empty_diff: bbr.diff.Diff = .{ .files = &.{} };
-    const tree = try build(arena.allocator(), empty_diff, &.{}, &.{}, &.{}, null, 0, 0, null, 0, .bytes);
+    const tree = try build(arena.allocator(), empty_diff, &.{}, &.{}, &.{}, null, 0, 0, null, 0, .bytes, false);
     try testing.expectEqual(@as(usize, 0), tree.entries.len);
     try testing.expectEqual(@as(usize, 0), tree.cursor);
     try testing.expectEqual(@as(usize, 0), tree.scroll);
@@ -271,7 +326,7 @@ test "compacted File Tree is deterministic and keeps stable identities" {
     defer arena.deinit();
     const diff = try bbr.diff.parse(arena.allocator(), "diff --git a/docs/adr/a.md b/docs/adr/a.md\n--- a/docs/adr/a.md\n+++ b/docs/adr/a.md\n@@ -1 +1 @@\n-a\n+b\n" ++
         "diff --git a/src/z.zig b/src/z.zig\n--- a/src/z.zig\n+++ b/src/z.zig\n@@ -1 +1 @@\n-a\n+b\n");
-    const tree = try build(arena.allocator(), diff, &.{ .{}, .{} }, &.{ .{}, .{} }, &.{}, 0, 28, 8, .{ .file = 0 }, 0, .bytes);
+    const tree = try build(arena.allocator(), diff, &.{ .{}, .{} }, &.{ .{}, .{} }, &.{}, 0, 28, 8, .{ .file = 0 }, 0, .bytes, false);
     try testing.expectEqual(@as(usize, 4), tree.entries.len);
     try testing.expectEqualStrings("docs/adr/", tree.entries[0].label);
     try testing.expect(tree.entries[0].identity.eql(.{ .directory = "docs/adr" }));
@@ -293,11 +348,81 @@ test "File Tree truncation respects injected grapheme boundaries and fixed talli
     const metrics_vtable: CellMetrics.VTable = .{ .next = Metrics.next };
     const metrics_context: u8 = 0;
     const metrics: CellMetrics = .{ .ptr = &metrics_context, .vtable = &metrics_vtable };
-    const tree = try build(a, diff, &.{.{ .comments = 1 }}, &.{.{}}, &.{}, 0, 12, 4, .{ .file = 0 }, 0, metrics);
+    const tree = try build(a, diff, &.{.{ .comments = 1 }}, &.{.{}}, &.{}, 0, 12, 4, .{ .file = 0 }, 0, metrics, false);
     try testing.expectEqualStrings("●1", tree.entries[0].tally);
     try testing.expect(std.mem.endsWith(u8, tree.entries[0].label, "…"));
     try testing.expect(std.unicode.utf8ValidateSlice(tree.entries[0].label));
     try testing.expectEqualStrings("ab🙂…", try truncate(a, "ab🙂xy", 5, metrics));
+}
+
+test "M29 overview a hidden File Tree Filter selects its own collapsed Directory" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const files = [_]bbr.diff.File{
+        .{ .old_path = "src/deep/a.zig", .new_path = "src/deep/a.zig", .status = .modified, .hunks = &.{} },
+        .{ .old_path = "lib/x.zig", .new_path = "lib/x.zig", .status = .modified, .hunks = &.{} },
+        .{ .old_path = "lib/y.zig", .new_path = "lib/y.zig", .status = .modified, .hunks = &.{} },
+        .{ .old_path = "src/b.zig", .new_path = "src/b.zig", .status = .modified, .hunks = &.{} },
+    };
+    const reads = [_]FileReadEntry{ .{}, .{}, .{}, .{} };
+    const cases = [_]struct { wanted: Identity, collapsed: []const []const u8, active: ?usize, expected: Identity }{
+        .{ .wanted = .{ .file = 0 }, .collapsed = &.{ "lib", "src" }, .active = 1, .expected = .{ .directory = "src" } },
+        .{ .wanted = .{ .file = 0 }, .collapsed = &.{"src"}, .active = null, .expected = .{ .directory = "src" } },
+        .{ .wanted = .{ .directory = "src/deep" }, .collapsed = &.{ "lib", "src" }, .active = 1, .expected = .{ .directory = "src" } },
+        .{ .wanted = .{ .file = 2 }, .collapsed = &.{ "lib", "src" }, .active = 0, .expected = .{ .directory = "lib" } },
+    };
+    for (cases) |case| {
+        const tree = try build(arena.allocator(), .{ .files = &files }, &.{ .{}, .{}, .{}, .{} }, &reads, case.collapsed, case.active, 28, 10, case.wanted, 0, .bytes, true);
+        try testing.expect(tree.entries[tree.cursor].identity.eql(case.expected));
+    }
+}
+
+test "M29 overview fileOrder follows the File Tree entries" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const diff = try bbr.diff.parse(a, "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-a\n+b\n" ++
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n" ++
+        "diff --git a/a/b.txt b/a/b.txt\n--- a/a/b.txt\n+++ b/a/b.txt\n@@ -1 +1 @@\n-a\n+b\n" ++
+        "diff --git a/src/z/y.zig b/src/z/y.zig\n--- a/src/z/y.zig\n+++ b/src/z/y.zig\n@@ -1 +1 @@\n-a\n+b\n");
+    const tree = try build(a, diff, &.{ .{}, .{}, .{}, .{} }, &.{ .{}, .{}, .{}, .{} }, &.{}, null, 40, 10, null, 0, .bytes, false);
+    var expected: std.ArrayList(usize) = .empty;
+    for (tree.entries) |entry| if (entry.identity == .file) try expected.append(a, entry.identity.file);
+    const order = try fileOrder(testing.allocator, diff);
+    defer testing.allocator.free(order);
+    try testing.expectEqualSlices(usize, &.{ 2, 1, 0, 3 }, expected.items);
+    try testing.expectEqualSlices(usize, expected.items, order);
+}
+
+test "M29 overview the root entry leads the File Tree, sums every File tally, and keeps every other depth" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const diff = try bbr.diff.parse(a, "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-a\n+b\n" ++
+        "diff --git a/src/z/y.zig b/src/z/y.zig\n--- a/src/z/y.zig\n+++ b/src/z/y.zig\n@@ -1 +1 @@\n-a\n+b\n" ++
+        "diff --git a/src/z/x.zig b/src/z/x.zig\n--- a/src/z/x.zig\n+++ b/src/z/x.zig\n@@ -1 +1 @@\n-a\n+b\n");
+    const tallies = [_]buffer_mod.FileTally{ .{ .comments = 2 }, .{ .comments = 1, .drafts = 3 }, .{} };
+    const plain = try build(a, diff, &tallies, &.{ .{}, .{}, .{} }, &.{}, null, 40, 10, .{ .file = 2 }, 0, .bytes, false);
+    const rooted = try build(a, diff, &tallies, &.{ .{}, .{}, .{} }, &.{}, null, 40, 10, .{ .file = 2 }, 0, .bytes, true);
+
+    for (plain.entries) |entry| try testing.expect(entry.identity != .root);
+    try testing.expectEqual(plain.entries.len + 1, rooted.entries.len);
+    const root = rooted.entries[0];
+    try testing.expect(root.identity == .root);
+    try testing.expectEqual(@as(usize, 0), root.depth);
+    try testing.expectEqual(@as(?Identity, null), root.parent);
+    try testing.expectEqualStrings("All Files", root.label);
+    try testing.expectEqual(@as(usize, 3), root.comments);
+    try testing.expectEqual(@as(usize, 3), root.drafts);
+    try testing.expectEqualStrings("●3 ✎3", root.tally);
+    for (plain.entries, rooted.entries[1..]) |expected, actual| {
+        try testing.expect(expected.identity.eql(actual.identity));
+        try testing.expectEqual(expected.depth, actual.depth);
+        try testing.expectEqualStrings(expected.label, actual.label);
+    }
+    try testing.expect(rooted.entries[rooted.cursor].identity.eql(.{ .file = 2 }));
+    const at_root = try build(a, diff, &tallies, &.{ .{}, .{}, .{} }, &.{}, null, 40, 10, .root, 0, .bytes, true);
+    try testing.expectEqual(@as(usize, 0), at_root.cursor);
 }
 
 test "M22 read File entries follow File Read State" {
@@ -305,7 +430,7 @@ test "M22 read File entries follow File Read State" {
     defer arena.deinit();
     const diff = try bbr.diff.parse(arena.allocator(), "diff --git a/a.zig b/a.zig\n--- a/a.zig\n+++ b/a.zig\n@@ -1 +1 @@\n-a\n+b\n" ++
         "diff --git a/b.zig b/b.zig\n--- a/b.zig\n+++ b/b.zig\n@@ -1 +1 @@\n-a\n+b\n");
-    const tree = try build(arena.allocator(), diff, &.{ .{}, .{} }, &.{ .{ .read = true }, .{} }, &.{}, 0, 28, 8, .{ .file = 0 }, 0, .bytes);
+    const tree = try build(arena.allocator(), diff, &.{ .{}, .{} }, &.{ .{ .read = true }, .{} }, &.{}, 0, 28, 8, .{ .file = 0 }, 0, .bytes, false);
     try testing.expect(tree.entries[0].identity.eql(.{ .file = 0 }));
     try testing.expect(!tree.entries[0].unread);
     try testing.expect(tree.entries[1].unread);
@@ -330,7 +455,7 @@ test "M22 read Directories follow deep descendants through expanded and collapse
     for (cases) |case| for ([_]bool{ false, true }) |last_read| {
         const tree = try build(arena.allocator(), .{ .files = &files }, &.{ .{}, .{}, .{}, .{}, .{} }, &.{
             .{ .read = true }, .{ .read = true }, .{ .read = last_read }, .{ .read = true }, .{ .read = true },
-        }, case.collapsed, 2, 28, 10, null, 0, .bytes);
+        }, case.collapsed, 2, 28, 10, null, 0, .bytes, false);
         try testing.expectEqual(case.rows, tree.entries.len);
         for (tree.entries) |entry| {
             if (entry.identity != .directory) continue;

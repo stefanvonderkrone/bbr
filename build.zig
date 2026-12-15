@@ -550,6 +550,14 @@ pub fn build(b: *std.Build) void {
     const acceptance_step = b.step("test-m23-acceptance", "Run combined M23 acceptance tests");
     acceptance_step.dependOn(&b.addRunArtifact(acceptance_tests).step);
 
+    const comment_overview_tests = b.addTest(.{
+        .name = "comment-overview-tests",
+        .root_module = test_exe.root_module,
+        .filters = &.{"M29 overview"},
+    });
+    const comment_overview_step = b.step("test-comment-overview", "Run Comment Overview tests");
+    comment_overview_step.dependOn(&b.addRunArtifact(comment_overview_tests).step);
+
     const fixture_mod = b.createModule(.{
         .root_source_file = b.path("tests/user_grammar_fixture.zig"),
         .target = target,
@@ -624,6 +632,23 @@ pub fn build(b: *std.Build) void {
     const run_pack_tests = b.addRunArtifact(pack_tests);
     test_step.dependOn(&run_pack_tests.step);
     b.step("test-grammar-library-pack", "Run the tests of tools/pack_grammar_libraries.zig").dependOn(&run_pack_tests.step);
+    if (exe != test_exe) requireLinkedTests(b, exe.root_module);
+}
+
+/// An embedded `exe` imports the packed GrammarLibraries, so a test on its module runs the whole pack pipeline.
+fn requireLinkedTests(b: *std.Build, embedded_root: *std.Build.Module) void {
+    var seen: std.AutoArrayHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var pending: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| pending.append(b.allocator, &top.step) catch @panic("OOM");
+    while (pending.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        pending.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const compile = step.cast(std.Build.Step.Compile) orelse continue;
+        if (compile.kind == .@"test" and compile.root_module == embedded_root) std.process.fatal(
+            "build.zig: the test '{s}' uses exe.root_module, which packs every GrammarLibrary. Use .root_module = test_exe.root_module.",
+            .{compile.name},
+        );
+    }
 }
 
 /// The parts that every bbr executable shares. Only the GrammarDelivery differs between the installed

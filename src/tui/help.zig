@@ -213,10 +213,23 @@ fn filter(lines: []Line, query: search.Query) []Line {
 
 const FixedSection = struct { title: []const u8, entries: []const Entry };
 
-/// The keys of the Overlays that capture input outside the Keymap.
-pub const fixed_sections = [_]FixedSection{
-    // `applySubmissionTreeKey`
-    .{ .title = "Submission Overlay", .entries = &.{
+/// An Overlay or input that reads keys outside the Keymap. `applyKey` in
+/// `presentation.zig` switches on it, so a new one needs a fixed section here.
+/// The declaration order is the order of the help sections.
+pub const FixedKeyInput = enum {
+    submission_overlay,
+    delete_confirmation,
+    unknown_resolution,
+    composer,
+    list_overlay,
+    buffer_search_input,
+    comment_overview_query,
+    review_search,
+    help,
+};
+
+pub const fixed_sections = std.EnumArray(FixedKeyInput, FixedSection).init(.{
+    .submission_overlay = .{ .title = "Submission Overlay", .entries = &.{
         .{ .keys = "j k ↑ ↓", .description = "select Draft" },
         .{ .keys = "⏎", .description = "jump to Draft or posted Comment (X shows the Overlay again)" },
         .{ .keys = "e", .description = "edit Draft" },
@@ -230,44 +243,43 @@ pub const fixed_sections = [_]FixedSection{
         .{ .keys = "p", .description = "open PullRequest Picker" },
         .{ .keys = "q esc ctrl-c", .description = "close Overlay without stopping Submission" },
     } },
-    // `applyDeleteConfirmationInput` callers in `applyKey`
-    .{ .title = "Delete Confirmation", .entries = &.{
+    .delete_confirmation = .{ .title = "Delete Confirmation", .entries = &.{
         .{ .keys = "y ⏎", .description = "delete" },
         .{ .keys = "n esc ctrl-c", .description = "cancel" },
     } },
-    // `applyUnknownResolutionInput` callers in `applyKey`
-    .{ .title = "Link Existing Comment", .entries = &.{
+    .unknown_resolution = .{ .title = "Link Existing Comment", .entries = &.{
         .{ .keys = "0-9", .description = "type Comment ID" },
         .{ .keys = "⌫", .description = "erase digit" },
         .{ .keys = "⏎", .description = "link Draft to Comment" },
         .{ .keys = "esc ctrl-c", .description = "cancel" },
     } },
-    // The Composer branch of `applyKey`
-    .{ .title = "Composer", .entries = &.{
+    .composer = .{ .title = "Composer", .entries = &.{
         .{ .keys = "⏎", .description = "insert newline" },
         .{ .keys = "⌫ ctrl-w ctrl-u", .description = "erase scalar, word, or to line start" },
         .{ .keys = "ctrl-d ctrl-s", .description = "save" },
         .{ .keys = "esc ctrl-c", .description = "cancel" },
     } },
-    // The List Overlay branch of `applyKey`
-    .{ .title = "Pickers and Command Palette", .entries = &.{
+    .list_overlay = .{ .title = "Pickers and Command Palette", .entries = &.{
         .{ .keys = "↑ ↓ ctrl-p ctrl-n", .description = "select entry" },
         .{ .keys = "⌫", .description = "erase scalar" },
         .{ .keys = "⏎", .description = "confirm entry" },
         .{ .keys = "esc ctrl-c", .description = "close" },
     } },
-    // The Buffer Search input branch of `applyKey`
-    .{ .title = "Buffer Search Input", .entries = &.{
+    .buffer_search_input = .{ .title = "Buffer Search Input", .entries = &.{
         .{ .keys = "⌫ ctrl-w ctrl-u", .description = "erase scalar, word, or query" },
         .{ .keys = "⏎", .description = "accept search" },
         .{ .keys = "esc ctrl-c", .description = "cancel search" },
     } },
-    // The Review Search branch of `applyKey`
-    .{ .title = "Review Search Input", .entries = &.{
+    .comment_overview_query = .{ .title = "Comment Overview Filter Input", .entries = &.{
+        .{ .keys = "⌫ ctrl-w ctrl-u", .description = "erase scalar, word, or query" },
+        .{ .keys = "⏎", .description = "keep filter" },
+        .{ .keys = "esc ctrl-c", .description = "restore filter" },
+    } },
+    .review_search = .{ .title = "Review Search Input", .entries = &.{
         .{ .keys = "⌫ ctrl-w ctrl-u/ctrl-k", .description = "erase scalar, word, or query" },
         .{ .keys = "esc ctrl-c", .description = "close Review Search" },
     } },
-    .{ .title = "Help", .entries = &.{
+    .help = .{ .title = "Help", .entries = &.{
         .{ .keys = "/", .description = "search help with an empty query" },
         .{ .keys = "⌫ ctrl-w ctrl-u", .description = "erase scalar, word, or query during search" },
         .{ .keys = "⏎", .description = "keep help filter and scroll" },
@@ -278,14 +290,16 @@ pub const fixed_sections = [_]FixedSection{
         .{ .keys = "g G", .description = "go to top / bottom" },
         .{ .keys = "other key", .description = "close help outside search input" },
     } },
-    .{ .title = "Mouse", .entries = &.{
-        .{ .keys = "click", .description = "focus, select, toggle" },
-        .{ .keys = "wheel", .description = "scroll" },
-        .{ .keys = "track drag", .description = "jump and drag scroll bar" },
-        .{ .keys = "shift option", .description = "native terminal selection" },
-        .{ .keys = "config", .description = "[input.mouse] enabled = false" },
-    } },
-};
+});
+
+const mouse_section: FixedSection = .{ .title = "Mouse", .entries = &.{
+    .{ .keys = "click", .description = "focus, select, toggle" },
+    .{ .keys = "click again", .description = "open selected Overview Entry" },
+    .{ .keys = "wheel", .description = "scroll" },
+    .{ .keys = "track drag", .description = "jump and drag scroll bar" },
+    .{ .keys = "shift option", .description = "native terminal selection" },
+    .{ .keys = "config", .description = "[input.mouse] enabled = false" },
+} };
 
 /// Build the help lines: one heading per section, one entry per Action with
 /// all of its chords, and a blank line between sections. An Action without a
@@ -317,7 +331,7 @@ fn build(scratch: std.mem.Allocator, km: keymap.Keymap) ![]Line {
             try lines.append(scratch, .{ .entry = .{ .keys = "unbound", .description = try actionHelp(scratch, action), .action = action } });
         }
     }
-    for (fixed_sections) |section| {
+    for (fixed_sections.values ++ [_]FixedSection{mouse_section}) |section| {
         if (lines.items.len > 0) try lines.append(scratch, .blank);
         try lines.append(scratch, .{ .heading = section.title });
         for (section.entries) |entry| try lines.append(scratch, .{ .entry = entry });
@@ -562,8 +576,8 @@ test "help keeps only nonempty headings and separators and includes fixed keys" 
     _ = try state.applyKey(km, .{ .codepoint = keymap.special.escape }, 3);
     try typeQuery(&state, km, "ctrl-w");
     const fixed = state.view().lines;
-    try testing.expectEqual(@as(usize, 11), fixed.len);
-    for ([_][]const u8{ "Composer", "Buffer Search Input", "Review Search Input", "Help" }, 0..) |title, index| {
+    try testing.expectEqual(@as(usize, 14), fixed.len);
+    for ([_][]const u8{ "Composer", "Buffer Search Input", "Comment Overview Filter Input", "Review Search Input", "Help" }, 0..) |title, index| {
         try testing.expectEqualStrings(title, fixed[index * 3].heading);
         try testing.expect(std.mem.indexOf(u8, fixed[index * 3 + 1].entry.keys, "ctrl-w") != null);
     }
@@ -572,6 +586,16 @@ test "help keeps only nonempty headings and separators and includes fixed keys" 
     try testing.expectEqual(@as(usize, 1), state.view().lines.len);
     try testing.expect(state.view().lines[0] == .no_matches);
     try testing.expectEqualStrings("Motions", state.view().query.input);
+}
+
+test "M29 overview help lists the second click that opens an Overview Entry" {
+    var state = try State.init(testing.allocator, .default);
+    defer state.deinit();
+    try typeQuery(&state, .default, "click again");
+    const lines = state.view().lines;
+    try testing.expectEqual(@as(usize, 2), lines.len);
+    try testing.expectEqualStrings("Mouse", lines[0].heading);
+    try testing.expectEqualStrings("open selected Overview Entry", lines[1].entry.description);
 }
 
 test "help accepts filters cancels to prior query and scroll and clears before closing" {

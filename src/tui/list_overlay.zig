@@ -132,25 +132,15 @@ pub const FuzzyList = struct {
     /// Recompute the matches from the current query. A blank query matches
     /// every item in item order. The cursor is clamped into the new set.
     fn refilter(self: *FuzzyList, haystack: anytype) void {
-        const text = std.mem.trim(u8, self.query(), " \t");
         const item_count = haystack.len();
         std.debug.assert(item_count <= self.match_buf.len);
-        if (text.len == 0) {
+        var needles: Query.Needles = undefined;
+        const parsed = Query.parse(self.query(), &needles) orelse {
             for (0..item_count) |index| self.match_buf[index] = index;
             self.match_count = item_count;
             self.clamp();
             return;
-        }
-
-        var needles: [max_needles][]const u8 = undefined;
-        var needle_count: usize = 0;
-        var words = std.mem.tokenizeScalar(u8, text, ' ');
-        while (words.next()) |word| {
-            if (needle_count == needles.len) break;
-            needles[needle_count] = word;
-            needle_count += 1;
-        }
-        const parsed: Query = .{ .text = text, .needles = needles[0..needle_count] };
+        };
 
         var count: usize = 0;
         for (0..item_count) |index| {
@@ -190,6 +180,23 @@ pub const FuzzyList = struct {
 pub const Query = struct {
     text: []const u8,
     needles: []const []const u8,
+
+    pub const Needles = [max_needles][]const u8;
+
+    /// The trimmed query and its words in `needles`, or null for a blank
+    /// query. The result borrows `text` and `needles`.
+    pub fn parse(text: []const u8, needles: *Needles) ?Query {
+        const trimmed = std.mem.trim(u8, text, " \t");
+        if (trimmed.len == 0) return null;
+        var count: usize = 0;
+        var words = std.mem.tokenizeScalar(u8, trimmed, ' ');
+        while (words.next()) |word| {
+            if (count == needles.len) break;
+            needles[count] = word;
+            count += 1;
+        }
+        return .{ .text = trimmed, .needles = needles[0..count] };
+    }
 
     /// Rank `haystack` against every needle.
     pub fn rank(self: Query, haystack: []const u8) ?f64 {
@@ -372,14 +379,22 @@ pub const CommandPalette = struct {
         .{ .action = .recover_submission, .title = "Resume Submission", .description = "Continue an interrupted Submission" },
         .{ .action = .resolve_unpublished, .title = "Mark Draft Unpublished", .description = "Confirm that an unknown-outcome Draft was not posted" },
         .{ .action = .link_existing_comment, .title = "Link Existing Comment", .description = "Link an unknown-outcome Draft to a posted Comment" },
-        .{ .action = .focus_next_pane, .title = "Switch Pane", .description = "Move focus between the Sidebar and the DiffPane" },
+        .{ .action = .focus_next_pane, .title = "Switch Pane", .description = "Move focus between the Sidebar and the Main Pane" },
+        .{ .action = .show_comment_overview, .title = "Show Comment Overview", .description = "List every Comment, Reply, and Draft in this Review" },
+        .{ .action = .show_diff_pane, .title = "Show DiffPane", .description = "Show the diff in the Main Pane" },
+        .{ .action = .open_overview_entry, .title = "Open in DiffPane", .description = "Show the selected entry's ReviewCard in the DiffPane" },
+        .{ .action = .edit_overview_query, .title = "Filter Comments", .description = "Type a query over author, body, and path" },
+        .{ .action = .toggle_overview_unresolved, .title = "Unresolved Only", .description = "Show only unresolved Threads" },
+        .{ .action = .toggle_overview_drafts, .title = "Drafts Only", .description = "Show only Drafts" },
+        .{ .action = .toggle_overview_mine, .title = "Mine Only", .description = "Show only your Comments and Drafts" },
+        .{ .action = .toggle_overview_order, .title = "Toggle Comment Order", .description = "Switch between Review order and newest first" },
         .{ .action = .open_theme_overlay, .title = "Theme", .description = "Preview and choose the color Theme" },
         .{ .action = .toggle_diagnostic_logging, .title = "Toggle diagnostic logging", .description = "Enable or disable private error records for this process" },
         .{ .action = .help, .title = "Keybindings", .description = "Show the keybinding help" },
         .{ .action = .quit, .title = "Quit", .description = "Quit bbr" },
     };
 
-    const pane_contexts = [_]InteractionContext{ .diff, .diff_source, .diff_disclosure, .diff_review_card, .sidebar, .sidebar_directory, .sidebar_file };
+    const pane_contexts = [_]InteractionContext{ .diff, .diff_source, .diff_disclosure, .diff_review_card, .sidebar, .sidebar_directory, .sidebar_file, .comment_overview };
 
     comptime {
         @setEvalBranchQuota(100_000);
@@ -848,6 +863,64 @@ test "scroll top keeps the selected row inside the viewport" {
     p.moveDown();
     try testing.expectEqual(@as(usize, 1), p.list().scrollTop(2));
     try testing.expectEqual(@as(usize, 0), p.list().scrollTop(0));
+}
+
+test "M29 overview the Command Palette lists the Main Pane Actions from every Pane" {
+    for ([_]InteractionContext{ .diff, .sidebar, .sidebar_file, .comment_overview }) |context| {
+        var palette = try ListOverlay.openCommandPalette(testing.allocator, context);
+        defer palette.deinit();
+        var titles: [4]bool = .{ false, false, false, false };
+        for (0..palette.command_palette.row_count) |row| {
+            const entry = palette.command_palette.command(row);
+            if (entry.action == .show_comment_overview) titles[0] = std.mem.eql(u8, entry.title, "Show Comment Overview");
+            if (entry.action == .show_diff_pane) titles[1] = std.mem.eql(u8, entry.title, "Show DiffPane");
+            if (entry.action == .open_file_finder) titles[2] = true;
+            if (entry.action == .open_review_search) titles[3] = true;
+            if (entry.action == .focus_next_pane) try testing.expectEqualStrings("Move focus between the Sidebar and the Main Pane", entry.description);
+        }
+        try testing.expect(titles[0] and titles[1] and titles[2]);
+        try testing.expectEqual(context == .diff or context == .comment_overview, titles[3]);
+    }
+}
+
+test "M29 overview the Command Palette lists Open in DiffPane only from the Comment Overview" {
+    for ([_]InteractionContext{ .diff, .diff_review_card, .sidebar, .sidebar_file, .comment_overview }) |context| {
+        var palette = try ListOverlay.openCommandPalette(testing.allocator, context);
+        defer palette.deinit();
+        var listed = false;
+        for (0..palette.command_palette.row_count) |row| {
+            const entry = palette.command_palette.command(row);
+            if (entry.action != .open_overview_entry) continue;
+            try testing.expectEqualStrings("Open in DiffPane", entry.title);
+            try testing.expectEqualStrings("Show the selected entry's ReviewCard in the DiffPane", entry.description);
+            listed = true;
+        }
+        try testing.expectEqual(context == .comment_overview, listed);
+    }
+}
+
+test "M29 overview the Command Palette lists the filter and order entries only from the Comment Overview" {
+    const expected = [_]struct { action: Action, title: []const u8, description: []const u8 }{
+        .{ .action = .edit_overview_query, .title = "Filter Comments", .description = "Type a query over author, body, and path" },
+        .{ .action = .toggle_overview_unresolved, .title = "Unresolved Only", .description = "Show only unresolved Threads" },
+        .{ .action = .toggle_overview_drafts, .title = "Drafts Only", .description = "Show only Drafts" },
+        .{ .action = .toggle_overview_mine, .title = "Mine Only", .description = "Show only your Comments and Drafts" },
+        .{ .action = .toggle_overview_order, .title = "Toggle Comment Order", .description = "Switch between Review order and newest first" },
+    };
+    for ([_]InteractionContext{ .diff, .diff_review_card, .sidebar, .sidebar_file, .comment_overview }) |context| {
+        var palette = try ListOverlay.openCommandPalette(testing.allocator, context);
+        defer palette.deinit();
+        var listed: usize = 0;
+        for (0..palette.command_palette.row_count) |row| {
+            const entry = palette.command_palette.command(row);
+            for (expected) |item| if (item.action == entry.action) {
+                try testing.expectEqualStrings(item.title, entry.title);
+                try testing.expectEqualStrings(item.description, entry.description);
+                listed += 1;
+            };
+        }
+        try testing.expectEqual(@as(usize, if (context == .comment_overview) expected.len else 0), listed);
+    }
 }
 
 test "M22 read the Command Palette lists Toggle File Read from the Sidebar File and the DiffPane" {

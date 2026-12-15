@@ -26,6 +26,45 @@ const scroll_marks = @import("scroll_marks.zig");
 const search = @import("search.zig");
 const review_card = @import("review_card.zig");
 const code_highlighting = @import("code_highlighting.zig");
+const comment_overview = @import("comment_overview.zig");
+
+/// The Pane right of the Sidebar shows the DiffPane or the Comment Overview.
+pub const MainPane = frame_mod.MainPane;
+
+/// The File Tree starts with the root entry only while the Comment Overview
+/// shows.
+fn hasRootEntry(main_pane: MainPane) bool {
+    return switch (main_pane) {
+        .diff_pane => false,
+        .comment_overview => true,
+    };
+}
+
+/// The selection after a listing rebuild: the same Owner when the listing
+/// still shows it, else the next shown entry in the old order, else the last
+/// entry. A selection that never existed starts on the first entry.
+fn keptOverviewSelection(
+    allocator: Allocator,
+    old_records: []const comment_overview.Record,
+    old_listing: comment_overview.Listing,
+    records: []const comment_overview.Record,
+    listing: comment_overview.Listing,
+    selected: ?review_card.Owner,
+) !?review_card.Owner {
+    if (listing.entries.len == 0) return null;
+    const wanted = selected orelse return records[listing.entries[0].record].owner;
+    var shown: std.AutoHashMapUnmanaged(review_card.Owner, void) = .empty;
+    try shown.ensureTotalCapacity(allocator, @intCast(listing.entries.len));
+    for (listing.entries) |entry| shown.putAssumeCapacity(records[entry.record].owner, {});
+    if (shown.contains(wanted)) return wanted;
+    var after_wanted = false;
+    for (old_listing.entries) |entry| {
+        const owner = old_records[entry.record].owner;
+        if (after_wanted and shown.contains(owner)) return owner;
+        if (std.meta.eql(owner, wanted)) after_wanted = true;
+    }
+    return records[listing.entries[listing.entries.len - 1].record].owner;
+}
 const BuiltInGrammar = @import("../highlight/grammar_match.zig").BuiltInGrammar;
 const grammar_libraries = @import("../highlight/grammar_libraries.zig");
 
@@ -3206,6 +3245,7 @@ pub const DisclosureBuild = struct {
         draft_save,
         draft_mutation,
         review_destination,
+        overview_destination,
         card_destination,
 
         /// The path whose errors a build of this kind shows and clears.
@@ -3214,7 +3254,7 @@ pub const DisclosureBuild = struct {
                 .enrichment, .cache_update => .file_enrichment,
                 .input, .accepted, .restore, .clear_input, .open_input => .buffer_search,
                 .draft_save, .draft_mutation => .draft,
-                .general, .view, .review_destination, .card_destination => .buffer,
+                .general, .view, .review_destination, .overview_destination, .card_destination => .buffer,
             };
         }
 
@@ -3223,7 +3263,7 @@ pub const DisclosureBuild = struct {
         fn isMaintenance(kind: Kind) bool {
             return switch (kind) {
                 .enrichment, .cache_update => true,
-                .input, .accepted, .restore, .general, .clear_input, .open_input, .view, .draft_save, .draft_mutation, .review_destination, .card_destination => false,
+                .input, .accepted, .restore, .general, .clear_input, .open_input, .view, .draft_save, .draft_mutation, .review_destination, .overview_destination, .card_destination => false,
             };
         }
 
@@ -3232,15 +3272,24 @@ pub const DisclosureBuild = struct {
         fn opensOccurrence(kind: Kind) bool {
             return switch (kind) {
                 .input, .accepted, .restore, .clear_input => true,
-                .general, .open_input, .view, .enrichment, .cache_update, .draft_save, .draft_mutation, .review_destination, .card_destination => false,
+                .general, .open_input, .view, .enrichment, .cache_update, .draft_save, .draft_mutation, .review_destination, .overview_destination, .card_destination => false,
             };
         }
 
         /// Whether a build of this kind publishes a new Buffer Search corpus.
         fn buildsSearchCorpus(kind: Kind) bool {
             return switch (kind) {
-                .view, .enrichment, .cache_update, .draft_save, .draft_mutation, .review_destination, .card_destination => true,
+                .view, .enrichment, .cache_update, .draft_save, .draft_mutation, .review_destination, .overview_destination, .card_destination => true,
                 .input, .accepted, .restore, .general, .clear_input, .open_input => false,
+            };
+        }
+
+        /// The Main Pane that a job of this kind shows. A destination shows
+        /// the DiffPane. Every other job keeps the Main Pane.
+        fn publishedPane(kind: Kind) ?MainPane {
+            return switch (kind) {
+                .review_destination, .overview_destination, .card_destination => .diff_pane,
+                .input, .accepted, .restore, .general, .clear_input, .open_input, .view, .enrichment, .cache_update, .draft_save, .draft_mutation => null,
             };
         }
     };
@@ -3267,6 +3316,8 @@ pub const DisclosureBuild = struct {
     file_reads: []const FileReadEntry = &.{},
     wanted_cursor: ?file_tree.Identity = null,
     tree_scroll: usize = 0,
+    /// The Main Pane at create. A job publishes only while it still shows.
+    main_pane: MainPane,
     active_file: ?usize = null,
     source_active_file: ?usize = null,
     /// The File Enrichment results of an `.enrichment` build, in arrival order.
@@ -3312,6 +3363,11 @@ pub const DisclosureBuild = struct {
     destination_occurrence: ?usize = null,
     review_request_id: u64 = 0,
     review_destination_id: u64 = 0,
+    overview_destination_id: u64 = 0,
+    /// The Comment or Draft whose ReviewCard header an Overview destination finds.
+    overview_owner: ?review_card.Owner = null,
+    /// The anchored Line of an Overview destination that a Fold can hide.
+    overview_source: ?search.SourceLocation = null,
     destination_row: ?usize = null,
     destination_card: ?search.ReviewBodyOwner = null,
     destination_id: u64 = 0,
@@ -3364,6 +3420,7 @@ pub const DisclosureBuild = struct {
             .epoch = published.epoch,
             .request_id = request_id,
             .frame_revision = published.visual_rows_revision,
+            .main_pane = published.main_pane,
             .cache_revision = published.session.enrichment.revision,
             .cache_policy = published.session.enrichment.cache,
             .cache_focused = published.session.enrichment.focused,
@@ -3389,6 +3446,7 @@ pub const DisclosureBuild = struct {
         job.source_active_file = job.active_file;
         if (published.tree.entries.len > 0) {
             job.wanted_cursor = switch (published.tree.entries[published.tree.cursor].identity) {
+                .root => .root,
                 .file => |index| .{ .file = index },
                 .directory => |path| .{ .directory = try a.dupe(u8, path) },
             };
@@ -3405,6 +3463,13 @@ pub const DisclosureBuild = struct {
             if (input.query) |query| job.input_query_text = try a.dupe(u8, query.text);
         }
         return job;
+    }
+
+    /// The File Tree inputs of the job still match `published`.
+    fn treeCurrent(self: *const DisclosureBuild, published: *const Published) bool {
+        if (self.main_pane != published.main_pane or self.tree_scroll != published.tree.scroll) return false;
+        const saved = self.wanted_cursor orelse return published.tree.entries.len == 0;
+        return published.tree.entries.len > 0 and saved.eql(published.tree.entries[published.tree.cursor].identity);
     }
 
     pub fn build(self: *DisclosureBuild) void {
@@ -3553,20 +3618,25 @@ pub const DisclosureBuild = struct {
             self.plans = self.built_plans;
         }
         self.buffer = try self.buildBuffer();
-        if (self.kind == .review_destination) {
-            const occurrence = self.review_snapshot.?.occurrences[self.destination_occurrence.?];
-            if (occurrence.location == .source and self.preferences.scope == .changes) {
-                const hidden = sourceFoldDisclosure(self.session, self.buffer, occurrence.location.source);
-                const target: DisclosureTarget = .{ .base = self.disclosure_keys.?, .add = hidden };
-                if (!target.matches(self.disclosures)) {
-                    const keys = try target.build(self.arena.child_allocator);
-                    self.disclosure_keys.?.release();
-                    self.disclosure_keys = keys;
-                    self.disclosures = keys.items();
-                    self.buffer = try self.buildBuffer();
-                }
+        const destination_source: ?search.SourceLocation = switch (self.kind) {
+            .review_destination => switch (self.review_snapshot.?.occurrences[self.destination_occurrence.?].location) {
+                .source => |source| source,
+                .review_body => null,
+            },
+            .overview_destination => self.overview_source,
+            else => null,
+        };
+        if (destination_source) |source| if (self.preferences.scope == .changes) {
+            const hidden = sourceFoldDisclosure(self.session, self.buffer, source);
+            const target: DisclosureTarget = .{ .base = self.disclosure_keys.?, .add = hidden };
+            if (!target.matches(self.disclosures)) {
+                const keys = try target.build(self.arena.child_allocator);
+                self.disclosure_keys.?.release();
+                self.disclosure_keys = keys;
+                self.disclosures = keys.items();
+                self.buffer = try self.buildBuffer();
             }
-        }
+        };
         if (self.kind.buildsSearchCorpus()) {
             self.search_corpus = try BufferSearchCorpus.reuseOrBuild(self.previous_corpus, a, self.searchCandidateInputs());
             if (self.accepted_query_text) |text| {
@@ -3604,15 +3674,17 @@ pub const DisclosureBuild = struct {
         if (self.version_restoration) |target| self.version_destination = versionNavigationDestination(self.session, self.buffer, self.visual_rows, target, self.preferences.selected_version);
         if (self.deletion_origin) |origin| self.surviving_row = survivingRowAfterDeletion(origin.deletion_rows, self.deleted_ids);
         const panes = frame_mod.paneRects(self.geometry);
-        self.tree = try file_tree.build(a, self.session.diff, self.buffer.file_tallies, self.file_reads, self.collapsed_directories, self.active_file, panes.sidebar_content.width, panes.sidebar_content.height, self.wanted_cursor, self.tree_scroll, self.cell_metrics);
+        self.tree = try file_tree.build(a, self.session.diff, self.buffer.file_tallies, self.file_reads, self.collapsed_directories, self.active_file, panes.sidebar_content.width, panes.sidebar_content.height, self.wanted_cursor, self.tree_scroll, self.cell_metrics, hasRootEntry(self.kind.publishedPane() orelse self.main_pane));
         self.projection = try SearchProjection.create(self.buffer, self.visual_rows, .{
             .session = self.session,
             .drafts = self.drafts,
             .scopes = self.scopes,
             .selected_version = self.preferences.selected_version,
         });
-        if (self.kind == .review_destination) {
-            self.destination_row = occurrenceVisualRowFor(self.buffer, self.visual_rows, self.review_snapshot.?.occurrences[self.destination_occurrence.?]);
+        switch (self.kind) {
+            .review_destination => self.destination_row = occurrenceVisualRowFor(self.buffer, self.visual_rows, self.review_snapshot.?.occurrences[self.destination_occurrence.?]),
+            .overview_destination => self.destination_row = reviewCardHeaderRow(self.buffer, self.visual_rows, self.overview_owner.?),
+            else => {},
         }
         if (self.kind == .card_destination) {
             self.destination_row = self.projection.?.navigation.owners.get(cardHeaderOwner(self.destination_card.?));
@@ -4109,6 +4181,8 @@ pub const Projection = struct {
     action_error: ?ActionError,
     /// The PullRequest of `action_error` when it belongs to one PullRequest.
     action_error_key: ?OwnedRemoteReviewIdentity,
+    /// Null while the DiffPane is hidden. The search stays in `Published`,
+    /// so `g d` shows it again.
     buffer_search: ?BufferSearchProjection,
     review_search: ?ReviewSearchProjection,
     clipboard_status: ?ClipboardStatus,
@@ -4259,6 +4333,8 @@ pub const ActionAvailability = struct {
     approved_refusal: ?ReviewerVerdictRefusal = .local_review,
     changes_requested_refusal: ?ReviewerVerdictRefusal = .local_review,
     no_verdict_refusal: ?ReviewerVerdictRefusal = .local_review,
+    /// The Comment Overview has a selected Overview Entry.
+    overview_selection: bool = false,
 
     pub fn verdictRefusal(self: ActionAvailability, target: bbr.bitbucket.ReviewerVerdict) ?ReviewerVerdictRefusal {
         return switch (target) {
@@ -4293,6 +4369,7 @@ pub const ActionAvailability = struct {
             .set_verdict_approved => self.approved_refusal == null,
             .set_verdict_changes_requested => self.changes_requested_refusal == null,
             .set_verdict_none => self.no_verdict_refusal == null,
+            .open_overview_entry => self.overview_selection,
             else => true,
         };
     }
@@ -4458,6 +4535,8 @@ const MaintenanceStep = union(enum) {
     failed_build,
     /// A non-speculative result that `dropEnrichments` drops.
     dropped_result,
+    /// The Comment Overview rebuild of `refreshOverview`.
+    overview_refresh,
 };
 
 const MaintenanceFailure = struct {
@@ -4540,6 +4619,8 @@ pub const ActionError = enum {
     reviewer_verdict_launch_failed,
     published_comment_edit_unsupported,
     no_review_item,
+    overview_entry_unavailable,
+    overview_filters_cleared,
     draft_edit_conflict,
     draft_reply_has_no_anchor,
     draft_scope_not_inline,
@@ -5135,6 +5216,27 @@ const Published = struct {
     search_corpus: ?*BufferSearchCorpus = null,
     review_search: ReviewSearchState,
     active_search: enum { none, buffer, review } = .none,
+    /// Only `showMainPane` changes it after init.
+    main_pane: MainPane,
+    overview: comment_overview.State,
+    /// The open query input of the Comment Overview.
+    overview_query_input: ?comment_overview.QueryInput,
+    overview_indexes: ArenaRing(2),
+    overview_listings: ArenaRing(2),
+    overview_index: comment_overview.Index,
+    overview_listing: comment_overview.Listing,
+    /// A Draft, Draft state, or ScopeProjection change marks the index
+    /// stale. The index rebuilds only while the Comment Overview shows. A
+    /// build that fails with another error than `OutOfMemory` fails the
+    /// same way again. So it marks the index failed. A Comment Overview
+    /// action builds a failed index again. Examples are showing it, a
+    /// filter toggle, and a query edit. A Draft, Draft state,
+    /// ScopeProjection, or Authenticated Account change also marks a failed
+    /// index stale. Then `refreshOverview` builds it again. A File Tree
+    /// Filter change builds only the listing over a failed index.
+    overview_index_state: enum { current, stale, failed },
+    /// Only the Overview destination with this generation can publish.
+    overview_destination_generation: u64,
 
     fn create(
         allocator: Allocator,
@@ -5217,6 +5319,17 @@ const Published = struct {
         published.buffers = ArenaRing(2).init(allocator);
         published.trees = ArenaRing(2).init(allocator);
         errdefer published.trees.deinit();
+        published.overview_indexes = ArenaRing(2).init(allocator);
+        errdefer published.overview_indexes.deinit();
+        published.overview_listings = ArenaRing(2).init(allocator);
+        errdefer published.overview_listings.deinit();
+        published.main_pane = .diff_pane;
+        published.overview = .{};
+        published.overview_query_input = null;
+        published.overview_index = .{};
+        published.overview_listing = .{};
+        published.overview_index_state = .stale;
+        published.overview_destination_generation = 0;
         published.worker_frame = null;
         published.code_highlighting = .{};
         errdefer published.buffers.deinit();
@@ -5265,6 +5378,8 @@ const Published = struct {
         self.collapsed_directories.deinit(allocator);
         self.buffers.deinit();
         self.trees.deinit();
+        self.overview_indexes.deinit();
+        self.overview_listings.deinit();
         self.review_arena.deinit();
         self.session.destroy();
         self.backing_allocator.destroy(self);
@@ -5354,6 +5469,7 @@ const Published = struct {
             if (session.diff.files.len == 0) null else .{ .file = 0 },
             0,
             cell_metrics,
+            hasRootEntry(published.main_pane),
         );
         published.search_corpus = published.bufferSearchCorpus(preferences, published.isolated_file) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
@@ -5383,6 +5499,8 @@ const Published = struct {
         self.collapsed_directories.deinit(allocator);
         self.buffers.deinit();
         self.trees.deinit();
+        self.overview_indexes.deinit();
+        self.overview_listings.deinit();
         if (self.worker_frame) |worker_frame| worker_frame.destroy();
         self.search_projection.release();
         self.disclosure_inputs.release();
@@ -5448,7 +5566,27 @@ const Published = struct {
             .file_tree = self.tree,
             .focus = self.focus,
             .selected_version = self.selected_version,
-            .version_title_targets = frame_mod.versionTitleTargets(frame_mod.paneRects(self.geometry).diff, self.selected_version),
+            .version_title_targets = switch (self.main_pane) {
+                .diff_pane => frame_mod.versionTitleTargets(frame_mod.paneRects(self.geometry).diff, self.selected_version),
+                .comment_overview => .{},
+            },
+            .main_pane = self.main_pane,
+            .overview = switch (self.main_pane) {
+                .diff_pane => .{},
+                .comment_overview => .{
+                    .records = self.overview_index.records,
+                    .listing = self.overview_listing,
+                    .state = &self.overview,
+                    .selected = self.overviewSelectedEntry(),
+                    .query_input = self.overview_query_input != null,
+                    .filter_path = if (self.overview.file_tree_filter) |filter| switch (filter) {
+                        .root => "",
+                        .directory => |path| path,
+                        .file => |index| self.session.diff.files[index].displayPath(),
+                    } else "",
+                    .cell_metrics = self.cell_metrics,
+                },
+            },
             .search_ranges = switch (self.active_search) {
                 .none => &.{},
                 .buffer => self.buffer_search.currentRanges(),
@@ -5472,6 +5610,7 @@ const Published = struct {
 
     fn setDraftState(self: *Published, temp_id: bbr.review.TempId, state: bbr.review.DraftState) void {
         self.review.setState(temp_id, state);
+        self.overview_index_state = .stale;
         // Workers only release references. A sole Published owner can update
         // DraftState before the next handoff. Retained snapshots stay immutable.
         if (self.disclosure_inputs_current and self.disclosure_inputs.content_owner == null and self.disclosure_inputs.references.load(.acquire) == 1) {
@@ -5596,6 +5735,7 @@ const Published = struct {
             .temp_id = draft.local_id,
             .resolution = .{ .resolved = .{ .state = .current, .scope = draft.effectiveScope() } },
         });
+        self.overview_index_state = .stale;
         return reposted;
     }
 
@@ -5605,6 +5745,8 @@ const Published = struct {
         const mutation = job.mutation.?;
         const draft = self.review.get(mutation.temp_id) orelse return error.DraftEditConflict;
         const owned = try mutation.clone(self.review_arena.allocator());
+        // The store write can fail after a partial change, so mark first.
+        self.overview_index_state = .stale;
         switch (owned.change) {
             .body => |body| {
                 store.editDraftBody(self.key.storeKey(), .{
@@ -5760,6 +5902,7 @@ const Published = struct {
             wanted_cursor,
             self.tree.scroll,
             self.cell_metrics,
+            hasRootEntry(self.main_pane),
         );
         var accepted_batch: ?search.Batch = null;
         var accepted_ranges: ?[]frame_mod.ProjectedSourceRange = null;
@@ -6099,6 +6242,7 @@ const Published = struct {
     fn resizeHeight(self: *Published, geometry: frame_mod.Geometry) void {
         self.geometry = geometry;
         frame_mod.resizeViewports(&self.navigation, &self.tree, geometry);
+        self.followOverviewSelection();
         self.frame_revision += 1;
     }
 
@@ -6121,6 +6265,175 @@ const Published = struct {
         return frame_mod.visualIndexForBufferIndex(self.visual_rows, buffer_index);
     }
 
+    fn overviewSelectedEntry(self: *const Published) ?usize {
+        const owner = self.overview.selected orelse return null;
+        for (self.overview_listing.entries, 0..) |entry, index| {
+            if (std.meta.eql(self.overview_index.records[entry.record].owner, owner)) return index;
+        }
+        return null;
+    }
+
+    fn overviewViewport(self: *const Published) usize {
+        return frame_mod.overviewRects(self.geometry).entries.height;
+    }
+
+    /// Builds the index when it is stale or failed, then builds the listing
+    /// for `state`. Then it publishes both and `state` in one infallible
+    /// step. A failure keeps the previous ones. The listing arena owns the
+    /// Directory path of the File Tree Filter. So the path lives as long as
+    /// the published listing.
+    fn rebuildOverview(self: *Published, authenticated_account_uuid: ?[]const u8, borrowed: comment_overview.State) buffer_mod.BuildError!void {
+        try self.publishOverview(try self.stageOverviewIndex(authenticated_account_uuid), borrowed);
+    }
+
+    /// Builds the index into the next index arena when it is stale or
+    /// failed. With a current index it stages nothing and returns null. `publishOverview`
+    /// commits or aborts a staged index.
+    fn stageOverviewIndex(self: *Published, authenticated_account_uuid: ?[]const u8) buffer_mod.BuildError!?comment_overview.Index {
+        if (self.overview_index_state == .current) return null;
+        const allocator = self.overview_indexes.begin();
+        errdefer self.overview_indexes.abort();
+        return comment_overview.buildIndex(allocator, .{
+            .diff = self.session.diff,
+            .threads = self.session.threads,
+            .drafts = self.review.drafts.items,
+            .scope_projections = self.scope_projection.items,
+            .mention_names = self.session.mention_names,
+            .authenticated_account_uuid = authenticated_account_uuid,
+            .emphasis_cache = &self.emphasis_cache,
+            .cell_metrics = self.cell_metrics,
+        }) catch |err| {
+            switch (err) {
+                error.OutOfMemory => {},
+                error.LayoutUnsupported, error.InvalidSpan, error.InvalidEmphasis => self.overview_index_state = .failed,
+            }
+            return err;
+        };
+    }
+
+    /// Builds the listing for `borrowed` over the `staged` index, or over
+    /// the published index without one. Only a staged index makes the
+    /// index current.
+    fn publishOverview(self: *Published, staged: ?comment_overview.Index, borrowed: comment_overview.State) !void {
+        errdefer if (staged != null) self.overview_indexes.abort();
+        const index = staged orelse self.overview_index;
+        const index_staged = staged != null;
+        const allocator = self.overview_listings.begin();
+        errdefer self.overview_listings.abort();
+        var state = borrowed;
+        if (state.file_tree_filter) |*filter| if (filter.* == .directory) {
+            filter.* = .{ .directory = try allocator.dupe(u8, filter.directory) };
+        };
+        const listing = try comment_overview.buildListing(allocator, &index, &state);
+        const selected = try keptOverviewSelection(allocator, self.overview_index.records, self.overview_listing, index.records, listing, state.selected);
+        if (index_staged) {
+            self.overview_indexes.commit();
+            self.overview_index_state = .current;
+        }
+        self.overview_listings.commit();
+        self.overview_index = index;
+        self.overview_listing = listing;
+        self.overview = state;
+        self.overview.selected = selected;
+        self.followOverviewSelection();
+        self.frame_revision += 1;
+    }
+
+    fn changeOverview(self: *Published, authenticated_account_uuid: ?[]const u8, change: comment_overview.Change) buffer_mod.BuildError!void {
+        var state = self.overview;
+        state.apply(change);
+        try self.rebuildOverview(authenticated_account_uuid, state);
+    }
+
+    /// The one writer of `main_pane` after init. The Main Pane takes focus.
+    /// Leaving the Comment Overview closes its query input and cancels a
+    /// pending Overview destination.
+    fn showMainPane(self: *Published, pane: MainPane) void {
+        if (self.main_pane == .comment_overview and pane != .comment_overview) {
+            self.overview_query_input = null;
+            self.overview_destination_generation +%= 1;
+        }
+        self.main_pane = pane;
+        self.focus = .diff;
+        self.frame_revision += 1;
+    }
+
+    /// The scroll keeps its top entry until the selection leaves the
+    /// viewport. Then it moves the minimum distance that shows the selection.
+    fn followOverviewSelection(self: *Published) void {
+        const viewport = self.overviewViewport();
+        var scroll = @min(self.overview.scroll, self.overview_listing.entries.len -| viewport);
+        if (self.overviewSelectedEntry()) |index| {
+            if (index < scroll) scroll = index;
+            if (viewport > 0 and index >= scroll + viewport) scroll = index + 1 - viewport;
+        }
+        self.overview.scroll = scroll;
+    }
+
+    fn selectOverviewEntry(self: *Published, index: usize) void {
+        const entries = self.overview_listing.entries;
+        if (index >= entries.len) return;
+        self.overview.selected = self.overview_index.records[entries[index].record].owner;
+        self.followOverviewSelection();
+        self.frame_revision += 1;
+    }
+
+    /// Moves the scroll by `delta` rows and keeps the selection in view.
+    fn scrollOverviewRows(self: *Published, delta: isize) void {
+        const len = self.overview_listing.entries.len;
+        if (len == 0) return;
+        const viewport = @max(self.overviewViewport(), 1);
+        const scroll = if (delta < 0) self.overview.scroll -| @abs(delta) else @min(self.overview.scroll +| @abs(delta), len -| viewport);
+        self.overview.scroll = scroll;
+        const current = self.overviewSelectedEntry() orelse scroll;
+        self.selectOverviewEntry(std.math.clamp(current, scroll, @min(scroll + viewport, len) - 1));
+    }
+
+    /// The Motions work on the listing as the DiffPane Motions work on the
+    /// Buffer. A Count applies to `down` and `up`.
+    fn moveOverview(self: *Published, action: Action) void {
+        const count: usize = @max(self.navigation.count, 1);
+        self.navigation.count = 0;
+        const len = self.overview_listing.entries.len;
+        if (len == 0) return;
+        const viewport = @max(self.overviewViewport(), 1);
+        const half = @max(viewport / 2, 1);
+        const current = self.overviewSelectedEntry() orelse 0;
+        const scroll = self.overview.scroll;
+        const last = len - 1;
+        switch (action) {
+            .scroll_row_up => return self.scrollOverviewRows(-1),
+            .scroll_row_down => return self.scrollOverviewRows(1),
+            .center => {
+                self.overview.scroll = @min(current -| (viewport - 1) / 2, len -| viewport);
+                return self.selectOverviewEntry(current);
+            },
+            else => {},
+        }
+        const target: usize = switch (action) {
+            .down => @min(current +| count, last),
+            .up => current -| count,
+            .half_page_down => @min(current +| half, last),
+            .half_page_up => current -| half,
+            .page_down => @min(current +| viewport, last),
+            .page_up => current -| viewport,
+            .to_top => 0,
+            .to_bottom => last,
+            .cursor_view_top => @min(scroll, last),
+            .cursor_view_middle => @min(scroll + (@min(viewport, len -| scroll) -| 1) / 2, last),
+            .cursor_view_bottom => @min(scroll + viewport - 1, last),
+            else => return,
+        };
+        switch (action) {
+            .half_page_down => self.overview.scroll = @min(scroll +| half, len -| viewport),
+            .half_page_up => self.overview.scroll = scroll -| half,
+            .page_down => self.overview.scroll = @min(scroll +| viewport, len -| viewport),
+            .page_up => self.overview.scroll = scroll -| viewport,
+            else => {},
+        }
+        self.selectOverviewEntry(target);
+    }
+
     fn jumpToFileHeader(self: *Published, file_index: usize) void {
         const row = fileHeaderRow(self.buffer, file_index) orelse return;
         self.navigation.jumpTo(self.visualIndexForBufferIndex(row) orelse return);
@@ -6133,7 +6446,7 @@ const Published = struct {
     }
 
     fn rebuildFileTree(self: *Published) !void {
-        const staged = try self.stageFileTree(self.file_reads.entries);
+        const staged = try self.stageFileTree(self.main_pane, self.cursorIdentity(), self.file_reads.entries);
         staged.publish(self);
     }
 
@@ -6155,13 +6468,18 @@ const Published = struct {
         }
     };
 
-    /// The new File Tree and the Frame inputs of a later worker build. In-flight
-    /// builds see other inputs and retry, so they cannot publish an older tree.
-    fn stageFileTree(self: *Published, file_reads: []const FileReadEntry) !StagedFileTree {
+    fn cursorIdentity(self: *const Published) ?file_tree.Identity {
+        return if (self.sidebarEntry()) |entry| entry.identity else null;
+    }
+
+    /// The new File Tree for `main_pane` and the Frame inputs of a later
+    /// worker build. In-flight builds see other inputs and retry, so they
+    /// cannot publish an older tree.
+    fn stageFileTree(self: *Published, main_pane: MainPane, wanted_cursor: ?file_tree.Identity, file_reads: []const FileReadEntry) !StagedFileTree {
         const a = self.trees.begin();
         errdefer self.trees.abort();
         const panes = frame_mod.paneRects(self.geometry);
-        const tree = try file_tree.build(a, self.session.diff, self.buffer.file_tallies, file_reads, self.collapsed_directories.items, self.activeFile(), panes.sidebar_content.width, panes.sidebar_content.height, if (self.sidebarEntry()) |entry| entry.identity else null, self.tree.scroll, self.cell_metrics);
+        const tree = try file_tree.build(a, self.session.diff, self.buffer.file_tallies, file_reads, self.collapsed_directories.items, self.activeFile(), panes.sidebar_content.width, panes.sidebar_content.height, wanted_cursor, self.tree.scroll, self.cell_metrics, hasRootEntry(main_pane));
         return .{ .tree = tree, .inputs = try self.disclosure_inputs.withFileTree(self.collapsed_directories.items, file_reads) };
     }
 
@@ -6174,7 +6492,7 @@ const Published = struct {
         const staged_reads = try self.allocator.dupe(FileReadEntry, self.file_reads.entries);
         defer self.allocator.free(staged_reads);
         staged_reads[file_index].read = !entry.read;
-        const staged = try self.stageFileTree(staged_reads);
+        const staged = try self.stageFileTree(self.main_pane, self.cursorIdentity(), staged_reads);
         const identity = self.key.identity();
         const path = self.session.diff.files[file_index].displayPath();
         const persisted = if (entry.read) reads.delete(identity, path) else reads.put(identity, path, value);
@@ -6234,6 +6552,7 @@ const Published = struct {
     }
 
     fn centerActiveFile(self: *Published) void {
+        if (self.main_pane != .diff_pane) return;
         const active = self.activeFile() orelse return;
         for (self.tree.entries, 0..) |entry, index| if (entry.identity == .file and entry.identity.file == active) {
             const half = self.tree.viewport / 2;
@@ -7549,6 +7868,8 @@ pub const Presentation = struct {
             .request_shutdown => self.requestShutdown(),
         }
         if (self.published == null or self.published.?.composer == null) self.composer_footer.clearRetainingCapacity();
+        // The Comment Overview rebuild runs after every event and is a view rebuild.
+        self.withErrorOrigin(.buffer, refreshOverview, .{self});
         if (self.code_work != null or (self.published != null and self.published.?.code_highlighting.bodies.items.len > 0)) self.refreshCodeVisibility();
     }
 
@@ -7820,7 +8141,7 @@ pub const Presentation = struct {
             .replacement_error = self.replacement_error,
             .action_error = if (self.action_error) |shown| shown.err else null,
             .action_error_key = if (self.action_error) |shown| shown.key else null,
-            .buffer_search = if (self.published) |published| if (published.active_search == .buffer) published.buffer_search.projection() else null else null,
+            .buffer_search = if (self.published) |published| if (published.active_search == .buffer and published.main_pane == .diff_pane) published.buffer_search.projection() else null else null,
             .review_search = if (self.published) |published| blk: {
                 var search_view = published.review_search.projection(self.geometry, published.reviewSearchListTotal()) orelse break :blk null;
                 search_view.cell_metrics = published.cell_metrics;
@@ -8040,6 +8361,8 @@ pub const Presentation = struct {
         switch (bar) {
             .sidebar => self.scrollPane(self.published orelse return, .sidebar, delta),
             .diff_pane => self.scrollPane(self.published orelse return, .diff, delta),
+            // The listing moves under the selection, as a DiffPane scroll keeps the Line.
+            .comment_overview_entries => (self.published orelse return).overview.scroll = offset,
             .review_search_list => (self.published orelse return).review_search.list_scroll = offset,
             .help => (if (self.help) |*help| help else return).setScroll(offset),
         }
@@ -8063,7 +8386,7 @@ pub const Presentation = struct {
     /// before its Action runs, so the mouse event reveals it.
     fn mouseTargetRunsAction(target: frame_mod.HitTarget) bool {
         return switch (target) {
-            .select_old_version, .select_new_version, .sidebar_entry => true,
+            .select_old_version, .select_new_version, .sidebar_entry, .overview_entry => true,
             .sidebar, .diff, .diff_row, .list_entry, .review_search_entry, .review_search_list, .review_search_preview, .scroll_bar => false,
         };
     }
@@ -8106,10 +8429,17 @@ pub const Presentation = struct {
                 if (index >= published.tree.entries.len) return;
                 self.focusPane(published, .sidebar);
                 published.tree.cursor = index;
-                self.applyAction(switch (published.tree.entries[index].identity) {
-                    .directory => .toggle_directory,
-                    .file => .focus_file,
-                });
+                switch (published.tree.entries[index].identity) {
+                    .root => published.frame_revision += 1,
+                    .directory => self.applyAction(.toggle_directory),
+                    .file => self.applyAction(.focus_file),
+                }
+            },
+            .overview_entry => |index| {
+                const published = self.published orelse return;
+                self.focusPane(published, .diff);
+                if (published.overviewSelectedEntry() == index) return self.applyAction(.open_overview_entry);
+                published.selectOverviewEntry(index);
             },
             .diff_row => |index| {
                 const published = self.published orelse return;
@@ -8184,7 +8514,12 @@ pub const Presentation = struct {
                 const published = self.published orelse return;
                 self.scrollPane(published, .diff, if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
             },
-            .sidebar, .diff => return,
+            .overview_entry, .diff => {
+                const published = self.published orelse return;
+                if (published.main_pane != .comment_overview) return;
+                published.scrollOverviewRows(if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
+            },
+            .sidebar => return,
         }
         self.interaction_revision +%= 1;
     }
@@ -8442,6 +8777,7 @@ pub const Presentation = struct {
         if (self.delete_confirmation != null) return .delete_confirmation;
         if (self.list_overlay) |*overlay| return overlay.interactionContext();
         if (self.published) |published| if (published.buffer_search.input != null) return .buffer_search_input;
+        if (self.published) |published| if (published.overview_query_input != null) return .comment_overview_query;
         if (self.published) |published| if (published.review_search.open) return .review_search;
         return self.paneContext();
     }
@@ -8451,7 +8787,15 @@ pub const Presentation = struct {
         if (published.composer != null) return .composer;
         if (published.focus == .sidebar) {
             const entry = published.sidebarEntry() orelse return .sidebar;
-            return if (entry.identity == .directory) .sidebar_directory else .sidebar_file;
+            return switch (entry.identity) {
+                .root => .sidebar,
+                .directory => .sidebar_directory,
+                .file => .sidebar_file,
+            };
+        }
+        switch (published.main_pane) {
+            .diff_pane => {},
+            .comment_overview => return .comment_overview,
         }
         return switch (published.cursorRow() orelse return .diff) {
             .line, .line_pair => .diff_source,
@@ -8494,6 +8838,7 @@ pub const Presentation = struct {
             .approved_refusal = self.reviewerVerdictRefusal(published, .approved),
             .changes_requested_refusal = self.reviewerVerdictRefusal(published, .changes_requested),
             .no_verdict_refusal = self.reviewerVerdictRefusal(published, .no_verdict),
+            .overview_selection = published.main_pane == .comment_overview and published.overviewSelectedEntry() != null,
         };
     }
 
@@ -8850,86 +9195,112 @@ pub const Presentation = struct {
         return false;
     }
 
+    fn fixedKeyInput(self: *const Presentation) ?help_mod.FixedKeyInput {
+        if (self.visibleSubmissionOverlay()) return .submission_overlay;
+        if (self.help != null) return .help;
+        if (self.unknown_resolution != null) return .unknown_resolution;
+        if (self.delete_confirmation != null) return .delete_confirmation;
+        if (self.published) |published| if (published.composer != null) return .composer;
+        if (self.list_overlay != null) return .list_overlay;
+        const published = self.published orelse return null;
+        if (published.buffer_search.input != null) return .buffer_search_input;
+        if (published.overview_query_input != null) return .comment_overview_query;
+        if (published.review_search.open) return .review_search;
+        return null;
+    }
+
+    /// A surface that reads keys outside the Keymap is a `FixedKeyInput` arm,
+    /// so the compiler asks for its section in `help.fixed_sections`.
     fn applyKey(self: *Presentation, key: keymap_mod.KeyStroke) !void {
-        if (self.visibleSubmissionOverlay()) {
-            self.applySubmissionTreeKey(key);
-            return;
-        }
-        if (self.help != null) {
-            self.applyHelpKey(key);
-            return;
-        }
-        if (self.unknown_resolution != null) {
-            if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.applyUnknownResolutionInput(.cancel);
-            if (key.matches(keymap_mod.special.enter, .{})) return self.applyUnknownResolutionInput(.confirm);
-            if (key.matches(keymap_mod.special.backspace, .{})) return self.applyUnknownResolutionInput(.backspace);
-            if (key.text) |text| for (text) |byte| if (byte >= '0' and byte <= '9') self.applyUnknownResolutionInput(.{ .digit = byte - '0' });
-            return;
-        }
-        // The confirmation is keyboard-complete and captures everything else:
-        // no motion can drift the cursor away from the Draft it names.
-        if (self.delete_confirmation != null) {
-            if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true }) or key.matches('n', .{}))
-                return self.applyDeleteConfirmationInput(.cancel);
-            if (key.matches(keymap_mod.special.enter, .{}) or key.matches('y', .{}))
-                return self.applyDeleteConfirmationInput(.confirm);
-            return;
-        }
-        if (self.published) |published| if (published.composer != null) {
-            if (self.external_edit_pending != null) return;
-            if (self.resolver.feed(self.dependencies.keymap, .composer, key) == .action)
-                return self.applyComposerInput(.external_edit);
-            if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.applyComposerInput(.cancel);
-            if (key.matches('d', .{ .ctrl = true }) or key.matches('s', .{ .ctrl = true })) return self.applyComposerInput(.save);
-            if (key.matches(keymap_mod.special.enter, .{})) return self.applyComposerInput(.newline);
-            if (key.matches('w', .{ .ctrl = true })) return self.applyComposerInput(.delete_word);
-            if (key.matches('u', .{ .ctrl = true })) return self.applyComposerInput(.delete_to_line_start);
-            if (key.matches(keymap_mod.special.backspace, .{})) return self.applyComposerInput(.backspace);
-            if (key.text) |text| if (TextChunk.init(text)) |chunk| return self.applyComposerInput(.{ .insert = chunk }) else |_| {};
-            return;
-        };
-        if (self.list_overlay) |*overlay| {
-            if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) {
-                self.closeListOverlay();
-            } else if (key.matches(keymap_mod.special.enter, .{})) {
-                try self.confirmListOverlay();
-            } else if (key.matches(keymap_mod.special.up, .{}) or key.matches('p', .{ .ctrl = true })) {
-                overlay.moveUp();
-            } else if (key.matches(keymap_mod.special.down, .{}) or key.matches('n', .{ .ctrl = true })) {
-                overlay.moveDown();
-            } else if (key.matches(keymap_mod.special.backspace, .{})) {
-                overlay.backspace(self.publishedFiles());
-            } else if (key.text) |text| overlay.insert(text, self.publishedFiles());
-            return;
-        }
-        if (self.published) |published| if (published.buffer_search.input != null) {
-            if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.cancelBufferSearch();
-            if (key.matches(keymap_mod.special.enter, .{})) return self.submitBufferSearch();
-            if (key.matches(keymap_mod.special.backspace, .{})) return try self.editBufferSearch(.backspace);
-            if (key.matches('w', .{ .ctrl = true })) return try self.editBufferSearch(.delete_word);
-            if (key.matches('u', .{ .ctrl = true })) return try self.editBufferSearch(.delete_all);
-            if (key.text) |text| return try self.insertBufferSearch(text);
-            return;
-        };
-        if (self.published) |published| if (published.review_search.open) {
-            if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.closeReviewSearch();
-            if (key.matches(keymap_mod.special.backspace, .{})) return self.editReviewSearch(.backspace);
-            if (key.matches('w', .{ .ctrl = true })) return self.editReviewSearch(.delete_word);
-            if (key.matches('u', .{ .ctrl = true })) return self.editReviewSearch(.delete_all);
-            if (key.matches('k', .{ .ctrl = true })) return self.editReviewSearch(.delete_all);
-            switch (self.resolver.feed(self.dependencies.keymap, .review_search, key)) {
-                .action => |action| return self.applyAction(action),
-                else => {},
-            }
-            if (key.text) |text| self.insertReviewSearch(text);
-            return;
+        if (self.fixedKeyInput()) |fixed| switch (fixed) {
+            .submission_overlay => return self.applySubmissionTreeKey(key),
+            .help => return self.applyHelpKey(key),
+            .unknown_resolution => {
+                if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.applyUnknownResolutionInput(.cancel);
+                if (key.matches(keymap_mod.special.enter, .{})) return self.applyUnknownResolutionInput(.confirm);
+                if (key.matches(keymap_mod.special.backspace, .{})) return self.applyUnknownResolutionInput(.backspace);
+                if (key.text) |text| for (text) |byte| if (byte >= '0' and byte <= '9') self.applyUnknownResolutionInput(.{ .digit = byte - '0' });
+                return;
+            },
+            // The confirmation is keyboard-complete and captures everything else:
+            // no motion can drift the cursor away from the Draft it names.
+            .delete_confirmation => {
+                if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true }) or key.matches('n', .{}))
+                    return self.applyDeleteConfirmationInput(.cancel);
+                if (key.matches(keymap_mod.special.enter, .{}) or key.matches('y', .{}))
+                    return self.applyDeleteConfirmationInput(.confirm);
+                return;
+            },
+            .composer => {
+                if (self.external_edit_pending != null) return;
+                if (self.resolver.feed(self.dependencies.keymap, .composer, key) == .action)
+                    return self.applyComposerInput(.external_edit);
+                if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.applyComposerInput(.cancel);
+                if (key.matches('d', .{ .ctrl = true }) or key.matches('s', .{ .ctrl = true })) return self.applyComposerInput(.save);
+                if (key.matches(keymap_mod.special.enter, .{})) return self.applyComposerInput(.newline);
+                if (key.matches('w', .{ .ctrl = true })) return self.applyComposerInput(.delete_word);
+                if (key.matches('u', .{ .ctrl = true })) return self.applyComposerInput(.delete_to_line_start);
+                if (key.matches(keymap_mod.special.backspace, .{})) return self.applyComposerInput(.backspace);
+                if (key.text) |text| if (TextChunk.init(text)) |chunk| return self.applyComposerInput(.{ .insert = chunk }) else |_| {};
+                return;
+            },
+            .list_overlay => {
+                const overlay = &self.list_overlay.?;
+                if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) {
+                    self.closeListOverlay();
+                } else if (key.matches(keymap_mod.special.enter, .{})) {
+                    try self.confirmListOverlay();
+                } else if (key.matches(keymap_mod.special.up, .{}) or key.matches('p', .{ .ctrl = true })) {
+                    overlay.moveUp();
+                } else if (key.matches(keymap_mod.special.down, .{}) or key.matches('n', .{ .ctrl = true })) {
+                    overlay.moveDown();
+                } else if (key.matches(keymap_mod.special.backspace, .{})) {
+                    overlay.backspace(self.publishedFiles());
+                } else if (key.text) |text| overlay.insert(text, self.publishedFiles());
+                return;
+            },
+            .buffer_search_input => {
+                if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.cancelBufferSearch();
+                if (key.matches(keymap_mod.special.enter, .{})) return self.submitBufferSearch();
+                if (key.matches(keymap_mod.special.backspace, .{})) return try self.editBufferSearch(.backspace);
+                if (key.matches('w', .{ .ctrl = true })) return try self.editBufferSearch(.delete_word);
+                if (key.matches('u', .{ .ctrl = true })) return try self.editBufferSearch(.delete_all);
+                if (key.text) |text| return try self.insertBufferSearch(text);
+                return;
+            },
+            .comment_overview_query => {
+                const published = self.published.?;
+                const input = &published.overview_query_input.?;
+                if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.closeOverviewQuery(published, .{ .query = input.saved() });
+                if (key.matches(keymap_mod.special.enter, .{})) return self.closeOverviewQuery(published, null);
+                const query = published.overview.query();
+                if (key.matches(keymap_mod.special.backspace, .{})) return self.changeOverview(published, .{ .query = query[0..search.lastScalarStart(query)] });
+                if (key.matches('w', .{ .ctrl = true })) return self.changeOverview(published, .{ .query = query[0..search.wordStart(query)] });
+                if (key.matches('u', .{ .ctrl = true })) return self.changeOverview(published, .{ .query = "" });
+                if (key.text) |text| return self.insertOverviewQuery(published, text);
+                return;
+            },
+            .review_search => {
+                if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.closeReviewSearch();
+                if (key.matches(keymap_mod.special.backspace, .{})) return self.editReviewSearch(.backspace);
+                if (key.matches('w', .{ .ctrl = true })) return self.editReviewSearch(.delete_word);
+                if (key.matches('u', .{ .ctrl = true })) return self.editReviewSearch(.delete_all);
+                if (key.matches('k', .{ .ctrl = true })) return self.editReviewSearch(.delete_all);
+                switch (self.resolver.feed(self.dependencies.keymap, .review_search, key)) {
+                    .action => |action| return self.applyAction(action),
+                    else => {},
+                }
+                if (key.text) |text| self.insertReviewSearch(text);
+                return;
+            },
         };
         // Stage two of re-anchor keeps the DiffPane's whole motion and Selection
-        // vocabulary; only accept and cancel are claimed from it.
-        if (self.reanchor != null) {
+        // vocabulary; only accept and cancel are claimed from it. The Comment
+        // Overview hides the candidate, so its keys keep their own meaning.
+        if (self.reanchor != null) if (self.published) |published| if (published.main_pane == .diff_pane) {
             if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.applyReanchorInput(.cancel);
             if (key.matches(keymap_mod.special.enter, .{})) return self.applyReanchorInput(.accept);
-        }
+        };
         switch (self.resolver.feed(self.dependencies.keymap, self.interactionContext(), key)) {
             .none => {},
             .digit => |digit| self.pushCountDigit(digit),
@@ -9072,6 +9443,8 @@ pub const Presentation = struct {
     const CardDestinationFailure = union(enum) {
         /// The destination work cannot allocate. The cause has no record yet.
         dropped: anyerror,
+        /// The change from the Comment Overview to the DiffPane failed. The cause has no record yet.
+        diff_pane_failed: anyerror,
         /// The build failed. The worker boundary has its record.
         buffer_build_failed,
         /// The second build finds no row for the card. No error caused it.
@@ -9085,6 +9458,7 @@ pub const Presentation = struct {
                 self.reportFailure(.buffer_build, .prepare, err, source);
                 self.showError(.out_of_memory);
             },
+            .diff_pane_failed => |err| self.failDroppedInput(err, source),
             .buffer_build_failed => self.showError(.buffer_build_failed),
             .no_review_item => self.showError(.no_review_item),
         }
@@ -9115,6 +9489,7 @@ pub const Presentation = struct {
     }
 
     fn landOnCard(self: *Presentation, published: *Published, row: usize) void {
+        showDiffPane(published) catch |err| return self.failCardDestination(published, .{ .diff_pane_failed = err }, @src());
         published.pending_review_location = null;
         if (published.buffer_search.active != null) {
             published.buffer_search.active = null;
@@ -9290,6 +9665,7 @@ pub const Presentation = struct {
                 .set_verdict_approved => reviewerVerdictRefusalError(availability.approved_refusal),
                 .set_verdict_changes_requested => reviewerVerdictRefusalError(availability.changes_requested_refusal),
                 .set_verdict_none => reviewerVerdictRefusalError(availability.no_verdict_refusal),
+                .open_overview_entry => .no_review_item,
                 else => .local_review_remote_action_unavailable,
             });
             return;
@@ -9349,6 +9725,12 @@ pub const Presentation = struct {
         if (self.replacement != null) return;
         const published = self.published orelse return;
         self.clearError();
+        if (published.main_pane == .comment_overview and published.focus == .diff and
+            (keymap_mod.isMotion(action) or action == .scroll_row_up or action == .scroll_row_down))
+        {
+            published.moveOverview(action);
+            return;
+        }
         const active_before = published.activeFile();
         const navigation_before = published.navigation;
         const selection_cursor_before = published.navigation.cursor;
@@ -9454,6 +9836,16 @@ pub const Presentation = struct {
             .toggle_review_card => self.toggleDisclosure(published),
             .toggle_directory, .focus_file => self.activateSidebarEntry(published),
             .focus_next_pane => self.togglePaneFocus(published),
+            .show_comment_overview => _ = self.showCommentOverview(published, null),
+            .show_diff_pane => if (published.main_pane != .diff_pane) {
+                if (showDiffPane(published)) self.revealActiveFile(published) else |err| self.failDroppedInput(err, @src());
+            },
+            .open_overview_entry => self.openOverviewEntry(published),
+            .edit_overview_query => openOverviewQuery(published),
+            .toggle_overview_unresolved => self.changeOverview(published, .unresolved_only),
+            .toggle_overview_drafts => self.changeOverview(published, .drafts_only),
+            .toggle_overview_mine => self.changeOverview(published, .mine_only),
+            .toggle_overview_order => self.changeOverview(published, .order),
             .toggle_file_read => published.toggleFileRead(self.dependencies.file_reads, published.focusedFile().?) catch |err| switch (err) {
                 error.FileUnverifiable => self.showError(.file_read_unverifiable),
                 error.FileReadStoreMissing, error.Reported => self.showError(.file_read_save_failed),
@@ -10329,41 +10721,69 @@ pub const Presentation = struct {
         // while the Overlay is open; never open an obsolete occurrence.
         const current = reviewSearchResult(published, occurrence);
         if (!std.mem.eql(u8, current.body, result.body)) return;
-        var isolated = published.isolated_file;
-        var preferences = self.preferences;
         if (current.scope == .review) {
-            isolated = null;
-        } else {
-            const path = switch (current.scope) {
-                .file => |file| file.path,
-                .@"inline" => |anchor| anchor.path,
-                .review => unreachable,
+            const owner: review_card.Owner = switch (occurrence.location.review_body.owner) {
+                .comment => |id| .{ .comment = id },
+                .draft => |id| .{ .draft = id },
             };
-            var file_index: ?usize = null;
-            for (published.session.diff.files, 0..) |file, index| if (pathMatchesFile(path, file)) {
-                file_index = index;
-                break;
-            };
-            if (file_index) |index| {
-                if (isolated != null) isolated = index;
-            } else isolated = null;
-            if (current.scope == .@"inline" and current.scope_state != null and current.scope_state.? != .outdated)
-                preferences.selected_version = if (current.scope.@"inline".to != null) .new else .old;
+            const cleared = self.showCommentOverview(published, owner) orelse return;
+            self.closeReviewSearch();
+            if (cleared.count() > 0) self.showError(.overview_filters_cleared) else self.clearError();
+            return;
         }
+        const destination = reviewCardDestination(published, self.preferences, current.scope, current.scope_state);
         var required = requiredSearchDisclosure(published, occurrence);
-        if (current.scope_state == .outdated) {
-            var found = false;
-            for (published.session.diff.files, 0..) |*file, index| {
-                if (isolated != null and isolated.? != index) continue;
-                if (!scopePathMatchesFile(current.scope, file.*)) continue;
-                required.append(.{ .outdated_file = file });
-                found = true;
-            }
-            if (!found) required.append(.outdated_review);
-        }
-        self.queueReviewSearchDestination(published, preferences, isolated, required, null) catch |err| switch (err) {
+        for (destination.outdated.items[0..destination.outdated.len]) |key| required.append(key);
+        self.queueReviewSearchDestination(published, destination.preferences, destination.isolated, required, null) catch |err| switch (err) {
             error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
         };
+    }
+
+    fn openOverviewEntry(self: *Presentation, published: *Published) void {
+        const index = published.overviewSelectedEntry() orelse return;
+        self.queueOverviewDestination(published, published.overview_index.records[published.overview_listing.entries[index].record].owner);
+    }
+
+    /// Queues the Buffer build that shows the ReviewCard header of `owner`.
+    /// A collapsed ReviewCard body stays collapsed, because its header row
+    /// always shows.
+    fn queueOverviewDestination(self: *Presentation, published: *Published, owner: review_card.Owner) void {
+        cancelOverviewDestination(published);
+        const records = published.overview_index.records;
+        const position = published.overview_index.find(owner) orelse {
+            self.showError(.overview_entry_unavailable);
+            return;
+        };
+        const record = records[position];
+        const destination = reviewCardDestination(published, self.preferences, record.scope, record.scope_state);
+        var required = destination.outdated;
+        if (record.resolved) {
+            var root = position;
+            while (records[root].depth > 0) root -= 1;
+            required.append(.{ .resolved_thread = records[root].owner.comment });
+        }
+        var source: ?search.SourceLocation = null;
+        if (destination.file) |file_index| if (record.scope == .@"inline" and record.scope_state != null and record.scope_state.? != .outdated) {
+            const anchor = record.scope.@"inline";
+            source = if (anchor.to) |line|
+                .{ .file_index = file_index, .relation = .new, .new_line = line }
+            else
+                .{ .file_index = file_index, .relation = .old, .old_line = anchor.from };
+        };
+        self.commands.ensureUnusedCapacity(self.allocator, 1) catch |err| return self.failDroppedInput(err, @src());
+        const job = DisclosureBuild.create(published, destination.preferences, .{ .base = published.disclosure_keys, .add = required }, published.search_generation) catch |err| return self.failDroppedInput(err, @src());
+        job.kind = .overview_destination;
+        job.overview_destination_id = published.overview_destination_generation;
+        job.overview_owner = owner;
+        job.overview_source = source;
+        job.isolated_file = destination.isolated;
+        job.active_file = destination.file orelse job.source_active_file;
+        self.commands.insertAssumeCapacity(0, .{ .build_buffer_disclosure = job });
+    }
+
+    /// A later view supersedes a pending Overview destination.
+    fn cancelOverviewDestination(published: *Published) void {
+        published.overview_destination_generation +%= 1;
     }
 
     fn queueReviewSearchDestination(self: *Presentation, published: *Published, preferences: Preferences, isolated: ?usize, required: SearchDisclosureSet, active_file: ?usize) !void {
@@ -10896,9 +11316,7 @@ pub const Presentation = struct {
         }
 
         const active_file = if (published.session.diff.files.len == 0) null else published.isolated_file orelse published.buffer.fileIndexForRow(published.cursorBufferIndex());
-        const wanted_cursor: ?file_tree.Identity = if (published.tree.entries.len == 0) null else published.tree.entries[published.tree.cursor].identity;
-        const same_cursor = if (wanted_cursor) |cursor| if (job.wanted_cursor) |saved| cursor.eql(saved) else false else job.wanted_cursor == null;
-        if (job.active_file != active_file or job.tree_scroll != published.tree.scroll or !same_cursor) {
+        if (job.active_file != active_file or !job.treeCurrent(published)) {
             self.retryStaleInputBuild(published, job);
             return;
         }
@@ -11017,6 +11435,13 @@ pub const Presentation = struct {
                 return;
             }
         }
+        if (job.kind == .overview_destination) {
+            if (published.overview_destination_generation != job.overview_destination_id) return;
+            if (!std.meta.eql(job.geometry, published.geometry) or job.cache_revision != published.session.enrichment.revision) {
+                self.retryContentBuild(published, job);
+                return;
+            }
+        }
         if (job.kind == .draft_save and (published.composer == null or published.pending_draft_save != job.new_draft.?.local_id)) return;
         if (job.kind == .draft_mutation and published.pending_draft_mutation != job.mutation_id) return;
         if (job.kind == .card_destination and published.pending_card_destination != job.destination_id) return;
@@ -11051,13 +11476,7 @@ pub const Presentation = struct {
             self.retryContentBuild(published, job);
             return;
         }
-        if (!published.disclosure_inputs_current or job.inputs != published.disclosure_inputs or job.frame_revision != published.visual_rows_revision or job.source_active_file != published.activeFile() or job.tree_scroll != published.tree.scroll) {
-            self.retryContentBuild(published, job);
-            return;
-        }
-        const wanted_cursor: ?file_tree.Identity = if (published.tree.entries.len == 0) null else published.tree.entries[published.tree.cursor].identity;
-        const same_cursor = if (wanted_cursor) |cursor| if (job.wanted_cursor) |saved| cursor.eql(saved) else false else job.wanted_cursor == null;
-        if (!same_cursor) {
+        if (!published.disclosure_inputs_current or job.inputs != published.disclosure_inputs or job.frame_revision != published.visual_rows_revision or job.source_active_file != published.activeFile() or !job.treeCurrent(published)) {
             self.retryContentBuild(published, job);
             return;
         }
@@ -11137,6 +11556,13 @@ pub const Presentation = struct {
                 error.OutOfMemory => return self.failCardDestination(published, .{ .dropped = err }, @src()),
             };
         }
+        if (job.kind == .overview_destination) {
+            if (job.destination_row == null) {
+                self.showError(.overview_entry_unavailable);
+                return;
+            }
+            disclosures.appendSlice(self.allocator, job.disclosures) catch |err| return self.failDroppedInput(err, @src());
+        }
         const parent_reposted = if (job.new_draft) |draft| published.persistPreparedDraft(self.dependencies.reviews, draft) catch |err| {
             self.reportFailure(.composer, .write, err, @src());
             published.pending_draft_save = null;
@@ -11208,11 +11634,15 @@ pub const Presentation = struct {
         published.visual_rows = job.visual_rows;
         published.row_marks = job.row_marks;
         published.tree = job.tree;
+        if (job.kind.publishedPane()) |pane| published.showMainPane(pane);
         published.navigation = switch (job.navigation_policy) {
             .restore, .file_header, .center, .version => frame_mod.restoreNavigationIndexed(previous, job.visual_rows, job.geometry, job.projection.?.navigation),
             .reset => Nav.init(job.visual_rows.len, frame_mod.paneRects(job.geometry).diff_content.height),
         };
         published.geometry = job.geometry;
+        // A scroll bar press leaves the selection outside the entries. Only a
+        // new entries height brings it back into view.
+        if (frame_mod.overviewRects(previous.geometry).entries.height != published.overviewViewport()) published.followOverviewSelection();
         published.selected_version = job.preferences.selected_version;
         published.isolated_file = job.isolated_file;
         if (published.worker_frame) |old| old.destroy();
@@ -11291,6 +11721,7 @@ pub const Presentation = struct {
             published.navigation.jumpTo(job.destination_row.?);
             published.focus = .diff;
             published.cursorToActiveFile();
+            cancelOverviewDestination(published);
             published.review_search.open = false;
             published.review_search.pending = false;
             self.discardQueuedReviewSearchScans();
@@ -11308,6 +11739,20 @@ pub const Presentation = struct {
             published.disclosure_keys = job.disclosure_keys.?.retain();
             published.pending_card_destination = null;
             self.landOnCard(published, job.destination_row.?);
+            return;
+        }
+        if (job.kind == .overview_destination) {
+            published.expanded_disclosures.deinit(self.allocator);
+            published.expanded_disclosures = disclosures;
+            disclosures = .empty;
+            published.disclosure_keys.release();
+            published.disclosure_keys = job.disclosure_keys.?.retain();
+            published.focus = .diff;
+            published.navigation.clearMark();
+            published.navigation.jumpTo(job.destination_row.?);
+            published.navigation.center();
+            self.clearError();
+            self.revealActiveFile(published);
             return;
         }
         if (job.kind == .draft_save) {
@@ -11381,6 +11826,7 @@ pub const Presentation = struct {
                 published.review_search.destination_pending = false;
                 self.openReviewSearchOccurrence();
             },
+            .overview_destination => self.queueOverviewDestination(published, job.overview_owner.?),
             .enrichment => self.retryEnrichmentBuild(published, job),
             .cache_update => {
                 const outcome = self.queueCacheBuild(published, published.pending_cache_focus);
@@ -11562,7 +12008,7 @@ pub const Presentation = struct {
             // A user action queues these kinds once. Their intent includes
             // fields that `create` also sets, so a new snapshot needs its own
             // rule for each kind.
-            .input, .accepted, .restore, .general, .clear_input, .open_input, .view, .draft_save, .draft_mutation, .review_destination, .card_destination => return,
+            .input, .accepted, .restore, .general, .clear_input, .open_input, .view, .draft_save, .draft_mutation, .review_destination, .overview_destination, .card_destination => return,
         };
         const job = created catch |err| switch (err) {
             // The stale build still runs, and its rejection retries it.
@@ -11718,9 +12164,7 @@ pub const Presentation = struct {
             return;
         }
         const active_file = if (published.session.diff.files.len == 0) null else published.isolated_file orelse published.buffer.fileIndexForRow(published.cursorBufferIndex());
-        const wanted_cursor: ?file_tree.Identity = if (published.tree.entries.len == 0) null else published.tree.entries[published.tree.cursor].identity;
-        const same_cursor = if (wanted_cursor) |cursor| if (job.wanted_cursor) |saved| cursor.eql(saved) else false else job.wanted_cursor == null;
-        if (job.active_file != active_file or job.tree_scroll != published.tree.scroll or !same_cursor) {
+        if (job.active_file != active_file or !job.treeCurrent(published)) {
             self.retryAcceptedDisclosure(published, job);
             return;
         }
@@ -12014,6 +12458,156 @@ pub const Presentation = struct {
         published.buffer_search.active = null;
     }
 
+    /// The File Tree cursor goes to the stored File Tree Filter, or to the
+    /// root entry. The filter then names the entry under the cursor. With
+    /// `reveal`, it first clears the filters that hide that Owner and
+    /// selects it, also while the Comment Overview shows. It returns the
+    /// cleared filters, or null after a failure that keeps the previous
+    /// Presentation Frame.
+    fn showCommentOverview(self: *Presentation, published: *Published, reveal: ?review_card.Owner) ?comment_overview.Filters {
+        if (published.main_pane == .comment_overview and reveal == null) return .initEmpty();
+        const staged = published.stageOverviewIndex(self.authenticatedAccountUuid()) catch |err| {
+            self.failOverviewBuild(err, @src());
+            return null;
+        };
+        var state = published.overview;
+        var cleared: comment_overview.Filters = .initEmpty();
+        if (reveal) |owner| {
+            const index = staged orelse published.overview_index;
+            const position = index.find(owner) orelse {
+                if (staged != null) published.overview_indexes.abort();
+                self.showError(.overview_entry_unavailable);
+                return null;
+            };
+            cleared = comment_overview.hidingFilters(index.records[position], &state);
+            state.clear(cleared);
+            state.selected = owner;
+        }
+        const staged_tree = published.stageFileTree(.comment_overview, state.file_tree_filter orelse .root, published.file_reads.entries) catch |err| switch (err) {
+            error.OutOfMemory => {
+                if (staged != null) published.overview_indexes.abort();
+                self.failOverviewBuild(err, @src());
+                return null;
+            },
+        };
+        const tree = staged_tree.tree;
+        state.apply(.{ .file_tree_filter = tree.entries[tree.cursor].identity });
+        published.publishOverview(staged, state) catch |err| switch (err) {
+            error.OutOfMemory => {
+                staged_tree.discard(published);
+                self.failOverviewBuild(err, @src());
+                return null;
+            },
+        };
+        staged_tree.publish(published);
+        published.showMainPane(.comment_overview);
+        cancelOverviewDestination(published);
+        return cleared;
+    }
+
+    /// Opens the query input and saves the query that Escape restores. A
+    /// pending Count ends here, so it never reaches the query.
+    fn openOverviewQuery(published: *Published) void {
+        published.navigation.count = 0;
+        if (published.main_pane != .comment_overview or published.overview_query_input != null) return;
+        published.overview_query_input = .init(&published.overview);
+        published.frame_revision += 1;
+    }
+
+    /// Closes the query input. A `restore` change that fails keeps the
+    /// input open with the edited query.
+    fn closeOverviewQuery(self: *Presentation, published: *Published, restore: ?comment_overview.Change) void {
+        if (restore) |change| {
+            published.changeOverview(self.authenticatedAccountUuid(), change) catch |err| {
+                self.failOverviewBuild(err, @src());
+                return;
+            };
+            self.clearError();
+        }
+        published.overview_query_input = null;
+        published.frame_revision += 1;
+    }
+
+    fn insertOverviewQuery(self: *Presentation, published: *Published, text: []const u8) void {
+        if (!std.unicode.utf8ValidateSlice(text)) return;
+        var joined: [comment_overview.max_query_bytes]u8 = undefined;
+        const query = published.overview.query();
+        const len = @min(text.len, joined.len - query.len);
+        @memcpy(joined[0..query.len], query);
+        @memcpy(joined[query.len..][0..len], text[0..len]);
+        self.changeOverview(published, .{ .query = joined[0 .. query.len + len] });
+    }
+
+    /// Rebuilds the listing for the changed Overview State. An allocation
+    /// failure keeps the previous listing and Overview State.
+    fn changeOverview(self: *Presentation, published: *Published, change: comment_overview.Change) void {
+        published.navigation.count = 0;
+        if (published.main_pane != .comment_overview) return;
+        published.changeOverview(self.authenticatedAccountUuid(), change) catch |err| {
+            self.failOverviewBuild(err, @src());
+            return;
+        };
+        self.clearError();
+    }
+
+    /// A failed index, File Tree, or listing build keeps the previous ones. No later
+    /// check does the input again, so its failure replaces the shown message.
+    fn failOverviewBuild(self: *Presentation, err: buffer_mod.BuildError, comptime source: std.builtin.SourceLocation) void {
+        self.reportFailure(.comment_overview, .prepare, err, source);
+        self.showError(switch (err) {
+            error.OutOfMemory => .out_of_memory,
+            error.LayoutUnsupported, error.InvalidSpan, error.InvalidEmphasis => .buffer_build_failed,
+        });
+    }
+
+    /// A failure keeps the Main Pane and writes no record.
+    /// The caller reveals the File it lands on. A jump to another File
+    /// must not reveal the File that was active before it.
+    fn showDiffPane(published: *Published) error{OutOfMemory}!void {
+        if (published.main_pane == .diff_pane) return;
+        const staged = try published.stageFileTree(.diff_pane, published.cursorIdentity(), published.file_reads.entries);
+        staged.publish(published);
+        published.showMainPane(.diff_pane);
+    }
+
+    /// Rebuilds a stale index after any input while the Comment Overview
+    /// shows. So every Draft change path reaches the listing. The File Tree
+    /// Filter follows the File Tree cursor here. So every cursor move path
+    /// sets it, such as a key, a click, the wheel, or a collapse. A failed
+    /// index fails the same way again. So a filter change builds only the
+    /// listing over it.
+    fn refreshOverview(self: *Presentation) void {
+        const published = self.published orelse return;
+        if (published.main_pane != .comment_overview) return;
+        var state = published.overview;
+        state.apply(.{ .file_tree_filter = if (published.sidebarEntry()) |entry| entry.identity else null });
+        if (published.overview_index_state != .stale and sameFileTreeFilter(state.file_tree_filter, published.overview.file_tree_filter)) return;
+        (if (published.overview_index_state == .failed) published.publishOverview(null, state) else published.rebuildOverview(self.authenticatedAccountUuid(), state)) catch |err| switch (err) {
+            error.OutOfMemory => self.failMaintenance(.overview_refresh, .comment_overview, err, @src()),
+            error.LayoutUnsupported, error.InvalidSpan, error.InvalidEmphasis => {
+                self.reportFailure(.comment_overview, .prepare, err, @src());
+                self.showMaintenanceError(.overview_refresh, .buffer_build_failed);
+            },
+        };
+    }
+
+    fn sameFileTreeFilter(a: ?file_tree.Identity, b: ?file_tree.Identity) bool {
+        const left = a orelse return b == null;
+        const right = b orelse return false;
+        return left.eql(right);
+    }
+
+    /// Without a known Authenticated Account, no Comment is mine, so the
+    /// Overview Index rebuilds.
+    fn forgetAuthenticatedAccount(self: *Presentation) void {
+        self.authenticated_account_uuid = null;
+        if (self.published) |published| published.overview_index_state = .stale;
+    }
+
+    fn authenticatedAccountUuid(self: *const Presentation) ?[]const u8 {
+        return if (self.authenticated_account_uuid) |*uuid| uuid.slice() else null;
+    }
+
     fn togglePaneFocus(self: *Presentation, published: *Published) void {
         self.focusPane(published, if (published.focus == .diff) .sidebar else .diff);
     }
@@ -12022,7 +12616,8 @@ pub const Presentation = struct {
         _ = self;
         if (published.focus == focus) return;
         published.focus = focus;
-        if (focus == .sidebar) published.cursorToActiveFile();
+        // While the Comment Overview shows, the cursor stays on the File Tree Filter.
+        if (focus == .sidebar and published.main_pane == .diff_pane) published.cursorToActiveFile();
         published.frame_revision += 1;
     }
 
@@ -12079,10 +12674,15 @@ pub const Presentation = struct {
     fn activateSidebarEntry(self: *Presentation, published: *Published) void {
         const entry = published.sidebarEntry() orelse return;
         switch (entry.identity) {
+            .root => self.focusPane(published, .diff),
             .directory => if (entry.expanded) self.sidebarLeft(published) else self.sidebarRight(published),
+            // A File is a File Jump only while the DiffPane shows.
             .file => |file_index| {
                 self.focusPane(published, .diff);
-                _ = self.focusFile(published, file_index);
+                switch (published.main_pane) {
+                    .diff_pane => _ = self.focusFile(published, file_index),
+                    .comment_overview => {},
+                }
             },
         }
     }
@@ -12115,6 +12715,7 @@ pub const Presentation = struct {
     }
 
     fn revealActiveFile(self: *Presentation, published: *Published) void {
+        if (published.main_pane != .diff_pane) return;
         const active = published.activeFile() orelse return;
         const path = published.session.diff.files[active].displayPath();
         var hidden = false;
@@ -12271,8 +12872,10 @@ pub const Presentation = struct {
                     self.showError(.persistence_failed);
                     return;
                 };
-                if (self.published) |current| if (OwnedReviewIdentity.eql(current.key, editor.key))
+                if (self.published) |current| if (OwnedReviewIdentity.eql(current.key, editor.key)) {
                     current.review.setState(editor.temp_id, .{ .posted = comment_id });
+                    current.overview_index_state = .stale;
+                };
                 const key = editor.key;
                 self.unknown_resolution = null;
                 if (self.published) |current| if (OwnedReviewIdentity.eql(current.key, key)) self.queueReconciliation(key);
@@ -12460,7 +13063,7 @@ pub const Presentation = struct {
         if (!durableIdentityMatches(durable.key, completed.identity) or durable.comment_id != completed.comment_id) return;
         if (completed.outcome == .definitive_failure) {
             switch (completed.outcome.definitive_failure) {
-                error.Unauthorized => self.authenticated_account_uuid = null,
+                error.Unauthorized => self.forgetAuthenticatedAccount(),
                 else => {},
             }
             self.restoreCommentEditComposer(durable);
@@ -12503,7 +13106,7 @@ pub const Presentation = struct {
         if (!durableIdentityMatches(durable.key, completed.identity) or durable.comment_id != completed.comment_id) return;
         if (completed.outcome == .definitive_failure) {
             switch (completed.outcome.definitive_failure) {
-                error.Unauthorized => self.authenticated_account_uuid = null,
+                error.Unauthorized => self.forgetAuthenticatedAccount(),
                 else => {},
             }
             self.restoreCommentDeleteConfirmation(durable);
@@ -12591,7 +13194,7 @@ pub const Presentation = struct {
                 return;
             },
         };
-        if (result.invalidatesAuthenticatedAccount()) self.authenticated_account_uuid = null;
+        if (result.invalidatesAuthenticatedAccount()) self.forgetAuthenticatedAccount();
         switch (result) {
             .success, .reconciled_success => {
                 const visible = !self.shutdown_requested and self.published != null and
@@ -14479,7 +15082,9 @@ pub const Presentation = struct {
                 picked.repository.name(),
                 picked.id,
             )),
+            // A File Jump always shows the DiffPane.
             .file => |index| if (self.published) |published| {
+                showDiffPane(published) catch |err| return self.failDroppedInput(err, @src());
                 published.focus = .diff;
                 // No Action runs here, so the File Finder reveals its File
                 // itself, also when the File was active before.
@@ -15510,6 +16115,60 @@ fn disclosureChain(scope: bbr.review.CommentScope, outdated: bool, selected: Sel
         if (opposite_files.get(scope.@"inline".path)) |key| result.append(key);
     }
     return result;
+}
+
+/// Where the DiffPane shows a ReviewCard of a Thread with this projected
+/// scope: the isolation, the Selected Version, the File, and the outdated
+/// section that holds the card. The outdated keys come from the Diff and not
+/// from the current Buffer, so a section that the current isolation hides
+/// still opens.
+const ReviewCardDestination = struct {
+    preferences: Preferences,
+    isolated: ?usize,
+    file: ?usize = null,
+    outdated: SearchDisclosureSet = .{},
+};
+
+fn reviewCardDestination(published: *const Published, preferences: Preferences, scope: bbr.review.CommentScope, scope_state: ?bbr.review.ScopeState) ReviewCardDestination {
+    var result: ReviewCardDestination = .{ .preferences = preferences, .isolated = published.isolated_file };
+    const files = published.session.diff.files;
+    // An isolated Buffer leaves out a Draft without a placement.
+    if (scope == .review or scope_state == null) {
+        result.isolated = null;
+    }
+    if (scope != .review) {
+        for (files, 0..) |file, index| if (scopePathMatchesFile(scope, file)) {
+            result.file = index;
+            break;
+        };
+        if (result.file) |index| {
+            if (result.isolated != null) result.isolated = index;
+        } else result.isolated = null;
+        if (scope == .@"inline" and scope_state != null and scope_state.? != .outdated)
+            result.preferences.selected_version = if (scope.@"inline".to != null) .new else .old;
+    }
+    if (scope_state == .outdated) {
+        var found = false;
+        for (files, 0..) |*file, index| {
+            if (result.isolated != null and result.isolated.? != index) continue;
+            if (!scopePathMatchesFile(scope, file.*)) continue;
+            result.outdated.append(.{ .outdated_file = file });
+            found = true;
+        }
+        if (!found) result.outdated.append(.outdated_review);
+    }
+    return result;
+}
+
+/// The first visual row of the ReviewCard header of `owner`. The header of
+/// an expanded resolved Thread root carries the disclosure identity as its
+/// RowOwner, so the match reads the Buffer row.
+fn reviewCardHeaderRow(buffer: buffer_mod.Buffer, visual_rows: []const frame_mod.VisualRow, owner: review_card.Owner) ?usize {
+    for (visual_rows, 0..) |visual, index| switch (buffer.rows[visual.buffer_index]) {
+        .comment, .draft => |card| if (card.part == .header and std.meta.eql(card.owner, owner)) return index,
+        else => {},
+    };
+    return null;
 }
 
 fn scopePathMatchesFile(scope: bbr.review.CommentScope, file: bbr.diff.File) bool {
@@ -17941,7 +18600,7 @@ test "M21 kernel issued Frame retains Draft body and AnchorSnapshot while an edi
 }
 
 test "M21 kernel Frame worker allocation failures preserve the graph and complete Frame" {
-    for ([_]DisclosureBuild.Kind{ .general, .view, .enrichment, .cache_update, .draft_save, .review_destination, .open_input }) |kind| try testing.checkAllAllocationFailures(testing.allocator, disclosureWorkerFailureCase, .{ kind, null, false });
+    for ([_]DisclosureBuild.Kind{ .general, .view, .enrichment, .cache_update, .draft_save, .review_destination, .overview_destination, .open_input }) |kind| try testing.checkAllAllocationFailures(testing.allocator, disclosureWorkerFailureCase, .{ kind, null, false });
     try testing.checkAllAllocationFailures(testing.allocator, disclosureWorkerFailureCase, .{ .review_destination, null, true });
     for (test_draft_mutations) |mutation| try testing.checkAllAllocationFailures(testing.allocator, disclosureWorkerFailureCase, .{ .draft_mutation, mutation, false });
 }
@@ -18016,6 +18675,10 @@ fn disclosureWorkerFailureCase(allocator: Allocator, kind: DisclosureBuild.Kind,
             try completeBufferSearchScan(&presentation);
             try presentation.dispatch(.{ .action = .open_search_occurrence });
         }
+    } else if (kind == .overview_destination) {
+        try presentation.dispatch(.{ .action = .show_comment_overview });
+        try selectOverviewOwner(&presentation, .{ .comment = 2 });
+        try presentation.dispatch(.{ .action = .open_overview_entry });
     } else if (kind == .open_input) {
         try revealTemporaryReviewFold(&presentation);
         before = presentation.projection().review.?.frame;
@@ -18031,6 +18694,7 @@ fn disclosureWorkerFailureCase(allocator: Allocator, kind: DisclosureBuild.Kind,
         try testing.expectEqual(before.visual_rows.ptr, presentation.projection().review.?.frame.visual_rows.ptr);
         try testing.expectEqual(ActionError.buffer_build_failed, presentation.projection().action_error.?);
         if (kind == .enrichment) try testing.expect(presentation.published.?.session.enrichment.file(0).new == .pending);
+        if (kind == .overview_destination) try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
         if (kind == .draft_save) {
             try testing.expectEqual(@as(usize, 1), presentation.projection().review.?.drafts.len);
             try testing.expectEqual(@as(usize, 1), presentation.published.?.scope_projection.items.len);
@@ -18057,6 +18721,7 @@ fn disclosureWorkerFailureCase(allocator: Allocator, kind: DisclosureBuild.Kind,
     }
     try testing.expect(presentation.projection().action_error == null);
     if (source_destination) try testing.expect(presentation.published.?.expanded_disclosures.items.len > 0);
+    if (kind == .overview_destination) try testing.expectEqual(MainPane.diff_pane, presentation.projection().review.?.frame.main_pane);
 }
 
 test "a queued disclosure keeps the old Frame and ignores a replaced Session" {
@@ -19838,15 +20503,18 @@ test "M21 authored scope opening resolves Review File Reply and outdated locatio
         try completeBufferSearchScan(&presentation);
         try testing.expectEqual(@as(usize, 1), presentation.projection().review_search.?.results.len);
         try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+        // M29: a Review-level result shows the Comment Overview and leaves the DiffPane as it is.
+        if (index == 0) {
+            try testing.expect(presentation.takeCommand() == null);
+            try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+            try testing.expectEqualDeep(@as(?review_card.Owner, .{ .comment = 1 }), testOverviewSelectedOwner(&presentation));
+            try presentation.dispatch(.{ .action = .show_diff_pane });
+            try testing.expectEqual(@as(?usize, 0), presentation.projection().review.?.isolated_file);
+            continue;
+        }
         try completeDisclosureBuild(&presentation);
         const review = presentation.projection().review.?;
-        if (index == 0) {
-            try testing.expectEqual(@as(?usize, null), review.isolated_file);
-            try testing.expectEqual(@as(bbr.review.CommentId, 1), review.frame.visual_rows[review.navigation.cursor].owner.comment.id);
-            try presentation.dispatch(.{ .action = .next_file });
-            try dispatchView(&presentation, .{ .action = .isolate });
-            try testing.expectEqual(@as(?usize, 0), presentation.projection().review.?.isolated_file);
-        } else try testing.expectEqual(@as(?usize, 1), review.isolated_file);
+        try testing.expectEqual(@as(?usize, 1), review.isolated_file);
         if (index == 1) {
             try testing.expectEqual(@as(?usize, 1), review.buffer.fileIndexForRow(review.frame.visual_rows[review.navigation.cursor].buffer_index));
             try testing.expect(review.frame.file_tree.entries[review.frame.file_tree.cursor].identity.eql(.{ .file = 1 }));
@@ -23828,7 +24496,8 @@ test "M23 emoji search navigates exact authored owners and keeps counts and raw 
         var store = bbr.review.InMemoryStore.init(testing.allocator);
         defer store.deinit();
         const key = if (local) try OwnedReviewIdentity.initLocal(1, "refs/remotes/origin/main", "refs/heads/feature") else try OwnedReviewIdentity.init("workspace", "repo", 1);
-        try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = raw, .target = if (local) .local else .bitbucket });
+        // M29 opens a Review-level result in the Comment Overview, so a File-level Draft keeps the DiffPane route.
+        try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = raw, .scope = .{ .file = .{ .path = "a.zig", .source_commit = "source" } }, .target = if (local) .local else .bitbucket });
         var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 1, .cell_metrics = MatrixGraphemeMetrics.value }, .{
             .initial = .{ .key = key, .session = if (local) try testLocalSession(testing.allocator) else try testSession(testing.allocator, 1, 'a') },
             .geometry = .{ .cols = 38, .rows = 20 },
@@ -23912,7 +24581,8 @@ test "M23 tables search reveals authored cells and retains occurrence identity a
         var store = bbr.review.InMemoryStore.init(testing.allocator);
         defer store.deinit();
         const key = if (local) try OwnedReviewIdentity.initLocal(1, "refs/remotes/origin/main", "refs/heads/feature") else try OwnedReviewIdentity.init("workspace", "repo", 1);
-        try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = raw, .target = if (local) .local else .bitbucket });
+        // M29 opens a Review-level result in the Comment Overview, so a File-level Draft keeps the DiffPane route.
+        try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = raw, .scope = .{ .file = .{ .path = "a.zig", .source_commit = "source" } }, .target = if (local) .local else .bitbucket });
         var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 1 }, .{
             .initial = .{ .key = key, .session = if (local) try testLocalSession(testing.allocator) else try testSession(testing.allocator, 1, 'a') },
             .geometry = .{ .cols = 38, .rows = 20 },
@@ -24006,7 +24676,8 @@ test "M23 links search navigates reference uses across resize and disclosure as 
         var store = bbr.review.InMemoryStore.init(testing.allocator);
         defer store.deinit();
         const key = if (local) try OwnedReviewIdentity.initLocal(1, "refs/remotes/origin/main", "refs/heads/feature") else try OwnedReviewIdentity.init("workspace", "repo", 1);
-        try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = raw, .target = if (local) .local else .bitbucket });
+        // M29 opens a Review-level result in the Comment Overview, so a File-level Draft keeps the DiffPane route.
+        try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = raw, .scope = .{ .file = .{ .path = "a.zig", .source_commit = "source" } }, .target = if (local) .local else .bitbucket });
         var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 1 }, .{
             .initial = .{ .key = key, .session = if (local) try testLocalSession(testing.allocator) else try testSession(testing.allocator, 1, 'a') },
             .geometry = .{ .cols = 41, .rows = 20 },
@@ -24133,7 +24804,8 @@ test "M23 inline joined search reveals exact rows and retains occurrences across
         var store = bbr.review.InMemoryStore.init(testing.allocator);
         defer store.deinit();
         const key = if (local) try OwnedReviewIdentity.initLocal(1, "refs/remotes/origin/main", "refs/heads/feature") else try OwnedReviewIdentity.init("workspace", "repo", 1);
-        try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = raw, .target = if (local) .local else .bitbucket });
+        // M29 opens a Review-level result in the Comment Overview, so a File-level Draft keeps the DiffPane route.
+        try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = raw, .scope = .{ .file = .{ .path = "a.zig", .source_commit = "source" } }, .target = if (local) .local else .bitbucket });
         var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 1 }, .{
             .initial = .{ .key = key, .session = if (local) try testLocalSession(testing.allocator) else try testSession(testing.allocator, 1, 'a') },
             .geometry = .{ .cols = 38, .rows = 20 },
@@ -26307,6 +26979,7 @@ test "Review recovery restored File Tree Directory markers agree with the active
     try testing.expectEqual(@as(usize, 1), tree.entries[tree.cursor].identity.file);
     var directories: usize = 0;
     for (tree.entries) |entry| switch (entry.identity) {
+        .root => return error.TestUnexpectedResult,
         .file => |index| try testing.expectEqual(index == 1, entry.active),
         .directory => |path| {
             directories += 1;
@@ -39876,6 +40549,502 @@ test "Sidebar mouse click toggles a Directory and focuses a child File" {
     try testing.expectEqual(@as(usize, 0), frame.navigation.cursor);
 }
 
+/// A Review with `review_level` Review-level Comments and one resolved inline
+/// Thread with a Reply on `a.zig`.
+fn testOverviewSession(backing: std.mem.Allocator, id: u64, review_level: usize) !*session_mod.Session {
+    const s = try testSession(backing, id, 'a');
+    errdefer s.destroy();
+    const a = s.arena.allocator();
+    const comments = try a.alloc(bbr.review.Comment, review_level + 2);
+    for (comments[0..review_level], 0..) |*comment, index| comment.* = .{
+        .id = 10 + index,
+        .author = "Ada",
+        .author_uuid = "{ada}",
+        .body = try std.fmt.allocPrint(a, "review {d}", .{index}),
+        .scope = .review,
+    };
+    comments[review_level] = .{ .id = 500, .author = "Bo", .body = "inline root", .resolved = true, .scope = .{ .@"inline" = .{ .path = "a.zig", .to = 1 } } };
+    comments[review_level + 1] = .{ .id = 501, .parent_id = 500, .author = "Ada", .body = "inline reply" };
+    s.threads = try bbr.review.buildThreads(a, comments);
+    s.authenticated_account_uuid = "{ada}";
+    return s;
+}
+
+fn testOverviewPresentation(store: *bbr.review.InMemoryStore, review_level: usize) !Presentation {
+    return Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testOverviewSession(testing.allocator, 1, review_level) },
+        .geometry = .{ .cols = 80, .rows = 12 },
+    });
+}
+
+fn testOverviewSelectedOwner(presentation: *Presentation) ?review_card.Owner {
+    const overview = presentation.projection().review.?.frame.overview;
+    const index = overview.selected orelse return null;
+    return overview.records[overview.listing.entries[index].record].owner;
+}
+
+/// Moves the Comment Overview selection with Motions until it names `owner`.
+fn selectOverviewOwner(presentation: *Presentation, owner: review_card.Owner) !void {
+    try presentation.dispatch(.{ .action = .to_top });
+    const entries = presentation.projection().review.?.frame.overview.listing.entries.len;
+    for (0..entries) |_| {
+        if (std.meta.eql(testOverviewSelectedOwner(presentation), owner)) return;
+        try presentation.dispatch(.{ .action = .down });
+    }
+    return error.TestExpectedOverviewEntry;
+}
+
+test "M29 overview g o shows the Comment Overview and g d restores the DiffPane" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 30);
+    defer presentation.deinit();
+
+    for (0..4) |_| try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .action = .toggle_select });
+    const diff_before = presentation.projection().review.?.frame;
+    try testing.expect(diff_before.navigation.hasSelection());
+
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    var frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.comment_overview, frame.main_pane);
+    try testing.expectEqual(frame_mod.PaneFocus.diff, frame.focus);
+    try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
+    try testing.expectEqual(@as(usize, 32), frame.overview.listing.entries.len);
+    try testing.expectEqual(@as(?usize, 0), frame.overview.selected);
+    try testing.expect(frame.version_title_targets.old == null and frame.version_title_targets.new == null);
+
+    const revision = presentation.projection().revision.frame;
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try testing.expectEqual(revision, presentation.projection().revision.frame);
+    try testing.expect(presentation.projection().action_error == null);
+
+    try presentation.dispatch(.{ .push_count_digit = 3 });
+    try presentation.dispatch(.{ .action = .down });
+    try testing.expectEqual(@as(?usize, 3), presentation.projection().review.?.frame.overview.selected);
+    try presentation.dispatch(.{ .action = .up });
+    try testing.expectEqual(@as(?usize, 2), presentation.projection().review.?.frame.overview.selected);
+    try presentation.dispatch(.{ .action = .to_bottom });
+    frame = presentation.projection().review.?.frame;
+    const viewport = frame_mod.overviewRects(frame.geometry).entries.height;
+    try testing.expectEqual(@as(?usize, 31), frame.overview.selected);
+    try testing.expectEqual(32 - viewport, frame.overview.state.scroll);
+    try presentation.dispatch(.{ .action = .cursor_view_top });
+    try testing.expectEqual(@as(?usize, 32 - viewport), presentation.projection().review.?.frame.overview.selected);
+    try presentation.dispatch(.{ .action = .to_top });
+    try testing.expectEqual(@as(usize, 0), presentation.projection().review.?.frame.overview.state.scroll);
+    try presentation.dispatch(.{ .action = .page_down });
+    frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(@as(?usize, viewport), frame.overview.selected);
+    try testing.expect(frame.overview.selected.? >= frame.overview.state.scroll and frame.overview.selected.? < frame.overview.state.scroll + viewport);
+    const overview_before = frame.overview.state.*;
+
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.diff_pane, frame.main_pane);
+    try testing.expectEqual(diff_before.navigation.cursor, frame.navigation.cursor);
+    try testing.expectEqual(diff_before.navigation.scroll, frame.navigation.scroll);
+    try testing.expectEqual(diff_before.navigation.selection(), frame.navigation.selection());
+    const diff_revision = presentation.projection().revision.frame;
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    try testing.expectEqual(diff_revision, presentation.projection().revision.frame);
+
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try testing.expectEqual(frame_mod.PaneFocus.sidebar, presentation.projection().review.?.frame.focus);
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(frame_mod.PaneFocus.diff, frame.focus);
+    try testing.expectEqual(overview_before.scroll, frame.overview.state.scroll);
+    try testing.expectEqual(overview_before.selected, frame.overview.state.selected);
+}
+
+test "M29 overview a smaller terminal keeps the selected entry in view" {
+    for ([_]frame_mod.Geometry{ .{ .cols = 80, .rows = 9 }, .{ .cols = 70, .rows = 9 } }) |smaller| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try testOverviewPresentation(&store, 30);
+        defer presentation.deinit();
+        try presentation.dispatch(.{ .action = .show_comment_overview });
+        try presentation.dispatch(.{ .action = .to_bottom });
+        const records = presentation.projection().review.?.frame.overview.records.ptr;
+        try presentation.dispatch(.{ .resize = smaller });
+        while (presentation.commands.items.len > 0) try completeDisclosureBuild(&presentation);
+        const frame = presentation.projection().review.?.frame;
+        try testing.expectEqual(smaller, frame.geometry);
+        try testing.expectEqual(records, frame.overview.records.ptr);
+        const viewport = frame_mod.overviewRects(frame.geometry).entries.height;
+        try testing.expectEqual(@as(?usize, 31), frame.overview.selected);
+        try testing.expectEqual(32 - viewport, frame.overview.state.scroll);
+    }
+}
+
+test "M29 overview g o from the Sidebar of the Comment Overview changes nothing" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewTreePresentation(&store);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
+    try typeOverviewKey(&presentation, "j");
+    const before = presentation.projection().review.?.frame;
+    const overview_before = before.overview.state.*;
+    const revision = presentation.projection().revision.frame;
+
+    try typeOverviewKey(&presentation, "g");
+    try typeOverviewKey(&presentation, "o");
+    const after = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.comment_overview, after.main_pane);
+    try testing.expectEqual(frame_mod.PaneFocus.sidebar, after.focus);
+    try testing.expectEqual(before.file_tree.cursor, after.file_tree.cursor);
+    try testing.expectEqual(overview_before.selected, after.overview.state.selected);
+    try testing.expectEqual(overview_before.scroll, after.overview.state.scroll);
+    try testing.expectEqual(revision, presentation.projection().revision.frame);
+    try testing.expect(presentation.projection().action_error == null);
+}
+
+test "M29 overview g d from the Sidebar of the DiffPane changes nothing, and g o moves focus to the Main Pane" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewTreePresentation(&store);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
+    try typeOverviewKey(&presentation, "j");
+    const before = presentation.projection().review.?.frame;
+    const revision = presentation.projection().revision.frame;
+
+    try typeOverviewKey(&presentation, "g");
+    try typeOverviewKey(&presentation, "d");
+    var after = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.diff_pane, after.main_pane);
+    try testing.expectEqual(frame_mod.PaneFocus.sidebar, after.focus);
+    try testing.expectEqual(before.file_tree.cursor, after.file_tree.cursor);
+    try testing.expectEqual(before.navigation.cursor, after.navigation.cursor);
+    try testing.expectEqual(before.navigation.scroll, after.navigation.scroll);
+    try testing.expectEqual(revision, presentation.projection().revision.frame);
+    try testing.expect(presentation.projection().action_error == null);
+
+    try typeOverviewKey(&presentation, "g");
+    try typeOverviewKey(&presentation, "o");
+    after = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.comment_overview, after.main_pane);
+    try testing.expectEqual(frame_mod.PaneFocus.diff, after.focus);
+    try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
+}
+
+test "M29 overview showing the Comment Overview changes no disclosure" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 2);
+    defer presentation.deinit();
+    const published = presentation.published.?;
+    while (published.cursorRow().? != .disclosure) try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .action = .toggle_disclosure });
+    while (presentation.commands.items.len > 0) try completeDisclosureBuild(&presentation);
+    const rows = published.visual_rows;
+    const disclosures = published.expanded_disclosures.items.len;
+    try testing.expectEqual(@as(usize, 1), disclosures);
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    const overview = presentation.projection().review.?.frame.overview;
+    try testing.expectEqual(@as(usize, 4), overview.listing.entries.len);
+    try testing.expect(overview.records[overview.listing.entries[2].record].resolved);
+    try testing.expectEqual(@as(usize, 1), overview.records[overview.listing.entries[3].record].depth);
+    try testing.expectEqual(disclosures, published.expanded_disclosures.items.len);
+    try testing.expectEqual(rows.ptr, published.visual_rows.ptr);
+    try testing.expect(presentation.takeCommand() == null);
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    try testing.expectEqual(disclosures, published.expanded_disclosures.items.len);
+    try testing.expectEqual(rows.ptr, published.visual_rows.ptr);
+}
+
+test "M29 overview Tab moves focus between the Sidebar and the Comment Overview" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 2);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
+    try testing.expectEqual(frame_mod.PaneFocus.sidebar, presentation.projection().review.?.frame.focus);
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
+    try testing.expectEqual(frame_mod.PaneFocus.diff, presentation.projection().review.?.frame.focus);
+    try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'g' } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'd' } });
+    try testing.expectEqual(MainPane.diff_pane, presentation.projection().review.?.frame.main_pane);
+}
+
+test "M29 overview a Review-level Draft saved from the Comment Overview appears and the selection keeps its Owner" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 3);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .action = .down });
+    const owner = testOverviewSelectedOwner(&presentation).?;
+    try testing.expectEqual(review_card.Owner{ .comment = 12 }, owner);
+    try presentation.dispatch(.{ .action = .review_comment });
+    try presentation.dispatch(.{ .composer = .{ .insert = try TextChunk.init("new Draft") } });
+    try presentation.dispatch(.{ .composer = .save });
+    try completeDisclosureBuild(&presentation);
+    try testing.expect(presentation.projection().composer == null);
+    const overview = presentation.projection().review.?.frame.overview;
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try testing.expectEqual(@as(usize, 6), overview.listing.entries.len);
+    try testing.expect(overview.records[overview.listing.entries[3].record].owner == .draft);
+    try testing.expectEqual(owner, testOverviewSelectedOwner(&presentation).?);
+}
+
+test "M29 overview a Draft deleted in the DiffPane leaves the listing" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    var presentation = try testDraftMutationPresentation(testing.allocator, store.store(), key, .delete);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try testOverviewOwners(&presentation, &.{ .{ .draft = 1 }, .{ .draft = 2 }, .{ .draft = 3 }, .{ .draft = 4 } });
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    try startTestDraftMutation(&presentation, .delete);
+    try completeDisclosureBuild(&presentation);
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try testOverviewOwners(&presentation, &.{.{ .draft = 4 }});
+}
+
+test "M29 overview a submitting Draft stays listed with its state" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .scope = .review, .body = "first" });
+    try store.store().put(key.storeKey(), .{ .local_id = 2, .kind = .comment, .scope = .review, .body = "second" });
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = store.store(),
+        .submission_locks = locks.locks(),
+    }, .{ .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') } });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try testOverviewOwners(&presentation, &.{ .{ .draft = 1 }, .{ .draft = 2 } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'X', .text = "X" } });
+    var post = presentation.takeCommand().?;
+    defer post.deinit();
+    try testing.expectEqual(@as(bbr.review.TempId, 1), post.post_draft.draft.local_id);
+    try testOverviewOwners(&presentation, &.{ .{ .draft = 1 }, .{ .draft = 2 } });
+    const overview = presentation.projection().review.?.frame.overview;
+    try testing.expectEqualStrings("✎ draft (submitting)", overview.records[overview.listing.entries[0].record].author);
+}
+
+test "M29 overview a Draft linked to its fetched Comment leaves the listing" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{
+        .local_id = 1,
+        .kind = .comment,
+        .scope = .{ .@"inline" = .{ .path = "a.zig", .to = 1, .commit = "source" } },
+        .snapshot = .{ .text = "new", .selection_start = 0, .selection_len = 1 },
+        .body = "unknown",
+        .state = .outcome_unknown,
+    });
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = key, .session = try testCommentSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 80, .rows = 12 },
+    });
+    defer presentation.deinit();
+    try cursorToDraftCard(&presentation, 1);
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'j', .text = "j" } });
+    try expectFileTreeCursor(&presentation, .{ .file = 0 });
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 99 }, .{ .draft = 1 } });
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'g', .text = "g" } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'C', .text = "C" } });
+    try presentation.dispatch(.{ .unknown_resolution = .{ .digit = 9 } });
+    try presentation.dispatch(.{ .unknown_resolution = .{ .digit = 9 } });
+    try presentation.dispatch(.{ .unknown_resolution = .confirm });
+    try testing.expect(presentation.projection().unknown_resolution == null);
+    try testOverviewOwners(&presentation, &.{.{ .comment = 99 }});
+    var reconciliation = presentation.takeCommand().?;
+    reconciliation.deinit();
+}
+
+test "M29 overview an allocation failure in the index or listing build keeps the previous Frame" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 3);
+    defer presentation.deinit();
+    const published = presentation.published.?;
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+
+    const indexes = published.overview_indexes;
+    published.overview_indexes = ArenaRing(2).init(failing.allocator());
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try testing.expectEqual(MainPane.diff_pane, presentation.projection().review.?.frame.main_pane);
+    try testing.expectEqual(ActionError.out_of_memory, presentation.projection().action_error.?);
+    published.overview_indexes.deinit();
+    published.overview_indexes = indexes;
+
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    const before = presentation.projection().review.?.frame.overview;
+    published.overview_index_state = .stale;
+    const listings = published.overview_listings;
+    published.overview_listings = ArenaRing(2).init(failing.allocator());
+    try presentation.dispatch(.{ .action = .down });
+    var after = presentation.projection().review.?.frame.overview;
+    try testing.expectEqual(ActionError.out_of_memory, presentation.projection().action_error.?);
+    try testing.expectEqual(before.records.ptr, after.records.ptr);
+    try testing.expectEqual(before.listing.entries.ptr, after.listing.entries.ptr);
+    try testing.expectEqual(@as(?usize, 1), after.selected);
+    published.overview_listings.deinit();
+    published.overview_listings = listings;
+
+    try presentation.dispatch(.{ .action = .down });
+    after = presentation.projection().review.?.frame.overview;
+    try testing.expect(published.overview_index_state == .current);
+    try testing.expect(before.records.ptr != after.records.ptr);
+    try testing.expectEqual(@as(?usize, 2), after.selected);
+}
+
+test "M29 overview a failed Comment Overview refresh keeps the message of another path" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 3);
+    defer presentation.deinit();
+    const published = presentation.published.?;
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    showTestError(&presentation, .draft, .persistence_failed);
+
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    published.overview_index_state = .stale;
+    const listings = published.overview_listings;
+    published.overview_listings = ArenaRing(2).init(failing.allocator());
+    defer {
+        published.overview_listings.deinit();
+        published.overview_listings = listings;
+    }
+    try presentation.dispatch(.ensure_focused_enrichment);
+    try testing.expectEqual(ActionError.persistence_failed, presentation.projection().action_error.?);
+    try testing.expect(published.overview_index_state == .stale);
+
+    try presentation.dispatch(.{ .action = .down });
+    try testing.expectEqual(ActionError.out_of_memory, presentation.projection().action_error.?);
+}
+
+test "M29 overview a Session replacement shows the DiffPane and resets the Overview State" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 3);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .down });
+
+    const key_two = try OwnedReviewIdentity.init("workspace", "repo", 2);
+    try presentation.dispatch(.{ .choose_pull_request = key_two });
+    const failed = presentation.takeCommand().?.load_session;
+    try dispatchSessionLoadForTest(&presentation, .{ .session_loaded = .{ .intent = failed.intent, .outcome = .{ .failed = error.NotFound } } });
+    var frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.comment_overview, frame.main_pane);
+    try testing.expectEqual(@as(?usize, 1), frame.overview.selected);
+
+    try presentation.dispatch(.{ .choose_pull_request = key_two });
+    const load = presentation.takeCommand().?.load_session;
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try dispatchSessionLoadForTest(&presentation, .{ .session_loaded = .{
+        .command_id = load.command_id,
+        .intent = load.intent,
+        .outcome = .{ .loaded = try testOverviewSession(testing.allocator, 2, 3) },
+    } });
+    frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(@as(u64, 2), presentation.projection().review.?.pull_request.?.id);
+    try testing.expectEqual(MainPane.diff_pane, frame.main_pane);
+    const state = presentation.published.?.overview;
+    try testing.expectEqual(@as(?review_card.Owner, null), state.selected);
+    try testing.expectEqual(@as(usize, 0), state.scroll);
+    try testing.expectEqual(@as(usize, 0), state.query_len);
+    try testing.expect(!state.unresolved_only and !state.drafts_only and !state.mine_only);
+    try testing.expectEqual(comment_overview.Order.review, state.order);
+    try testing.expect(state.file_tree_filter == null);
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try testing.expectEqual(@as(?usize, 0), presentation.projection().review.?.frame.overview.selected);
+}
+
+test "M29 overview a click selects an entry and the wheel scrolls the listing" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 30);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    const rects = frame_mod.overviewRects(presentation.projection().review.?.frame.geometry);
+    const row = rects.entries.y + 2;
+    try presentation.dispatch(.{ .mouse = .{ .col = rects.entries.x + 1, .row = row, .button = .left, .type = .press } });
+    try presentation.dispatch(.{ .mouse = .{ .col = rects.entries.x + 1, .row = row, .button = .left, .type = .release } });
+    var frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(frame_mod.PaneFocus.diff, frame.focus);
+    try testing.expectEqual(@as(?usize, 2), frame.overview.selected);
+
+    try presentation.dispatch(.{ .mouse = .{ .col = rects.entries.x + 1, .row = row, .button = .wheel_down, .type = .press } });
+    frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(@as(usize, 3), frame.overview.state.scroll);
+    try testing.expectEqual(@as(?usize, 3), frame.overview.selected);
+    try presentation.dispatch(.{ .mouse = .{ .col = rects.entries.x + 1, .row = row, .button = .wheel_up, .type = .press } });
+    try testing.expectEqual(@as(usize, 0), presentation.projection().review.?.frame.overview.state.scroll);
+}
+
+/// Two Files and an item of every CommentScope. `a.txt` has a Fold over its
+/// context, and Comment 10 anchors on the folded new Line 6. Comment 11 is
+/// outdated on a path that no File has.
+fn testOverviewJumpSession(backing: std.mem.Allocator, id: u64) !*session_mod.Session {
+    const s = try testDisclosureSession(backing, id);
+    errdefer s.destroy();
+    const a = s.arena.allocator();
+    s.diff = try bbr.diff.parse(a,
+        \\diff --git a/a.txt b/a.txt
+        \\--- a/a.txt
+        \\+++ b/a.txt
+        \\@@ -1,12 +1,12 @@
+        \\-a
+        \\+A
+        \\ c1
+        \\ c2
+        \\ c3
+        \\ c4
+        \\ c5
+        \\ c6
+        \\ c7
+        \\ c8
+        \\ c9
+        \\ c10
+        \\-b
+        \\+B
+        \\diff --git a/b.txt b/b.txt
+        \\--- a/b.txt
+        \\+++ b/b.txt
+        \\@@ -1 +1 @@
+        \\-x
+        \\+y
+        \\
+    );
+    const comments = [_]bbr.review.Comment{
+        .{ .id = 1, .author = "Ada", .body = "review", .scope = .review },
+        .{ .id = 2, .author = "Ada", .body = "file\n\none\n\ntwo\n\nthree\n\nfour", .scope = .{ .file = .{ .path = "a.txt", .source_commit = "source" } } },
+        .{ .id = 3, .author = "Ada", .body = "new side", .scope = .{ .@"inline" = .{ .path = "a.txt", .to = 1 } } },
+        .{ .id = 4, .parent_id = 3, .author = "Bo", .body = "reply" },
+        .{ .id = 5, .author = "Ada", .body = "old side", .scope = .{ .@"inline" = .{ .path = "a.txt", .from = 1 } } },
+        .{ .id = 6, .author = "Ada", .body = "resolved", .resolved = true, .scope = .{ .@"inline" = .{ .path = "a.txt", .to = 12 } } },
+        .{ .id = 7, .parent_id = 6, .author = "Bo", .body = "fixed" },
+        .{ .id = 8, .author = "Cy", .body = "history", .state = .outdated, .scope = .{ .@"inline" = .{ .path = "a.txt", .from = 99 } } },
+        .{ .id = 9, .author = "Ada", .body = "other File", .scope = .{ .@"inline" = .{ .path = "b.txt", .to = 1 } } },
+        .{ .id = 10, .author = "Ada", .body = "folded", .scope = .{ .@"inline" = .{ .path = "a.txt", .to = 6 } } },
+        .{ .id = 11, .author = "Cy", .body = "gone", .state = .outdated, .scope = .{ .@"inline" = .{ .path = "gone.txt", .to = 1 } } },
+    };
+    s.threads = try bbr.review.buildThreads(a, try a.dupe(bbr.review.Comment, &comments));
+    try s.initializeEnrichment();
+    return s;
+}
+
 const m30_scroll_diff =
     \\diff --git a/src/long.zig b/src/long.zig
     \\--- a/src/long.zig
@@ -39933,6 +41102,1543 @@ fn testScrollBarSession(backing: std.mem.Allocator, id: u64, raw: []const u8) !*
     s.diff = try bbr.diff.parse(s.arena.allocator(), raw);
     try s.initializeEnrichment();
     return s;
+}
+
+fn testOverviewJumpPresentation(store: *bbr.review.InMemoryStore, id: u64) !Presentation {
+    return testOverviewJumpPresentationIn(testing.allocator, store, id);
+}
+
+fn testOverviewJumpPresentationIn(allocator: Allocator, store: *bbr.review.InMemoryStore, id: u64) !Presentation {
+    const key = try OwnedReviewIdentity.init("workspace", "repo", id);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "draft reply", .parent = .{ .comment = 3 } });
+    try store.store().put(key.storeKey(), .{ .local_id = 2, .kind = .comment, .body = "review draft" });
+    return Presentation.init(allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 2 }, .{
+        .initial = .{ .key = key, .session = try testOverviewJumpSession(testing.allocator, id) },
+        .geometry = .{ .cols = 100, .rows = 16 },
+    });
+}
+
+/// Shows the Comment Overview, selects `owner`, and presses Enter.
+fn openOverviewOwner(presentation: *Presentation, owner: review_card.Owner) !void {
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try selectOverviewOwner(presentation, owner);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+}
+
+fn expectCursorOnHeader(presentation: *Presentation, owner: review_card.Owner) !void {
+    const frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.diff_pane, frame.main_pane);
+    try testing.expectEqual(frame_mod.PaneFocus.diff, frame.focus);
+    try testing.expect(presentation.projection().action_error == null);
+    switch (presentation.projection().review.?.buffer.rows[frame.visual_rows[frame.navigation.cursor].buffer_index]) {
+        .comment, .draft => |card| {
+            try testing.expectEqual(review_card.Part.header, card.part);
+            try testing.expectEqual(owner, card.owner);
+        },
+        else => return error.TestExpectedReviewCardHeader,
+    }
+    const height = frame_mod.paneRects(frame.geometry).diff_content.height;
+    try testing.expect(frame.navigation.cursor >= frame.navigation.scroll and frame.navigation.cursor < frame.navigation.scroll + height);
+}
+
+test "M29 overview Enter puts the ReviewCard header under the cursor for every CommentScope" {
+    const Case = struct { owner: review_card.Owner, version: SelectedVersion };
+    const cases = [_]Case{
+        .{ .owner = .{ .comment = 1 }, .version = .new },
+        .{ .owner = .{ .comment = 2 }, .version = .new },
+        .{ .owner = .{ .comment = 3 }, .version = .new },
+        .{ .owner = .{ .comment = 5 }, .version = .old },
+        .{ .owner = .{ .comment = 4 }, .version = .new },
+        .{ .owner = .{ .draft = 1 }, .version = .new },
+        .{ .owner = .{ .draft = 2 }, .version = .new },
+        .{ .owner = .{ .comment = 9 }, .version = .new },
+        .{ .owner = .{ .comment = 10 }, .version = .new },
+    };
+    for (cases) |case| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try testOverviewJumpPresentation(&store, 1);
+        defer presentation.deinit();
+        try openOverviewOwner(&presentation, case.owner);
+        try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+        try completeDisclosureBuild(&presentation);
+        try expectCursorOnHeader(&presentation, case.owner);
+        try testing.expectEqual(case.version, presentation.projection().review.?.frame.selected_version);
+    }
+}
+
+test "M29 overview Enter opens only the disclosure that hides the ReviewCard" {
+    const Hiding = enum { resolved_thread, outdated_file, outdated_review, fold };
+    const Case = struct { owner: review_card.Owner, hiding: Hiding };
+    for ([_]Case{
+        .{ .owner = .{ .comment = 7 }, .hiding = .resolved_thread },
+        .{ .owner = .{ .comment = 6 }, .hiding = .resolved_thread },
+        .{ .owner = .{ .comment = 8 }, .hiding = .outdated_file },
+        .{ .owner = .{ .comment = 11 }, .hiding = .outdated_review },
+        .{ .owner = .{ .comment = 10 }, .hiding = .fold },
+    }) |case| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try testOverviewJumpPresentation(&store, 1);
+        defer presentation.deinit();
+        const published = presentation.published.?;
+        const expected: buffer_mod.DisclosureKey = switch (case.hiding) {
+            .resolved_thread => .{ .resolved_thread = 6 },
+            .outdated_file => .{ .outdated_file = &published.session.diff.files[0] },
+            .outdated_review => .outdated_review,
+            .fold => fold: {
+                for (published.buffer.rows) |row| if (row == .disclosure and row.disclosure.kind == .fold) break :fold row.disclosure.key;
+                return error.TestExpectedFold;
+            },
+        };
+        const before = published.expanded_disclosures.items.len;
+        try testing.expect(!published.disclosure_keys.contains(expected));
+        try openOverviewOwner(&presentation, case.owner);
+        try completeDisclosureBuild(&presentation);
+        try expectCursorOnHeader(&presentation, case.owner);
+        try testing.expect(presentation.published.?.disclosure_keys.contains(expected));
+        try testing.expectEqual(before + 1, presentation.published.?.expanded_disclosures.items.len);
+    }
+}
+
+test "M29 overview a collapsed ReviewCard body stays collapsed after the jump" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    const footer: buffer_mod.DisclosureKey = .{ .review_card = .{ .comment = 2 } };
+    try testing.expect(findDisclosureRow(presentation.published.?.buffer.rows, footer) != null);
+    try openOverviewOwner(&presentation, .{ .comment = 2 });
+    try completeDisclosureBuild(&presentation);
+    try expectCursorOnHeader(&presentation, .{ .comment = 2 });
+    const published = presentation.published.?;
+    try testing.expect(!published.disclosure_keys.contains(footer));
+    try testing.expect(findDisclosureRow(published.buffer.rows, footer) != null);
+}
+
+test "M29 overview Enter moves File isolation to the item's File and ends it for a Review-level item" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .next_file });
+    try dispatchView(&presentation, .{ .action = .isolate });
+    try testing.expectEqual(@as(?usize, 0), presentation.published.?.isolated_file);
+
+    try openOverviewOwner(&presentation, .{ .comment = 9 });
+    try completeDisclosureBuild(&presentation);
+    try expectCursorOnHeader(&presentation, .{ .comment = 9 });
+    try testing.expectEqual(@as(?usize, 1), presentation.published.?.isolated_file);
+    const tree = presentation.projection().review.?.frame.file_tree;
+    try testing.expect(tree.entries[tree.cursor].identity.eql(.{ .file = 1 }));
+
+    try openOverviewOwner(&presentation, .{ .comment = 1 });
+    try completeDisclosureBuild(&presentation);
+    try expectCursorOnHeader(&presentation, .{ .comment = 1 });
+    try testing.expectEqual(@as(?usize, null), presentation.published.?.isolated_file);
+}
+
+test "M29 overview Enter on an unavailable inline Draft ends File isolation" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const key = try OwnedReviewIdentity.initLocal(42, "refs/remotes/origin/main", "refs/heads/feature");
+    try store.store().put(key.storeKey(), .{
+        .local_id = 25,
+        .kind = .comment,
+        .target = .local,
+        .scope = .{ .@"inline" = .{ .path = "a.zig", .to = 1, .commit = "source" } },
+        .body = "lost anchor",
+    });
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = key, .session = try testLocalSession(testing.allocator) },
+        .geometry = .{ .cols = 100, .rows = 18 },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .next_file });
+    try dispatchView(&presentation, .{ .action = .isolate });
+    try testing.expectEqual(@as(?usize, 0), presentation.published.?.isolated_file);
+
+    try openOverviewOwner(&presentation, .{ .draft = 25 });
+    try completeDisclosureBuild(&presentation);
+    try expectCursorOnHeader(&presentation, .{ .draft = 25 });
+    try testing.expectEqual(@as(?usize, null), presentation.published.?.isolated_file);
+}
+
+test "M29 overview g o after the jump shows the same selection and scroll" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try openOverviewOwner(&presentation, .{ .comment = 9 });
+    const before = presentation.projection().review.?.frame.overview.state.*;
+    try completeDisclosureBuild(&presentation);
+    try expectCursorOnHeader(&presentation, .{ .comment = 9 });
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    const after = presentation.projection().review.?.frame.overview.state.*;
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try testing.expectEqual(before.selected, after.selected);
+    try testing.expectEqual(before.scroll, after.scroll);
+}
+
+test "M29 overview a destination that lands closes the query input and keeps the query" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try openOverviewOwner(&presentation, .{ .comment = 3 });
+    const job = try takeOverviewDestination(&presentation);
+    try typeOverviewKey(&presentation, "/");
+    try typeOverviewKey(&presentation, "x");
+    try testing.expect(presentation.projection().review.?.frame.overview.query_input);
+    job.build();
+    try presentation.dispatch(.{ .buffer_disclosure_built = job });
+    try expectCursorOnHeader(&presentation, .{ .comment = 3 });
+    try testing.expect(!presentation.projection().review.?.frame.overview.query_input);
+    try testing.expectEqual(keymap_mod.InteractionContext.diff_review_card, presentation.interactionContext());
+    try testing.expectEqualStrings("x", testOverviewQuery(&presentation));
+    const cursor = presentation.projection().review.?.frame.navigation.cursor;
+    try typeOverviewKey(&presentation, "j");
+    try testing.expect(presentation.projection().review.?.frame.navigation.cursor > cursor);
+}
+
+test "M29 overview Enter opens the entry and leaves an armed re-anchor alone" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{
+        .local_id = 1,
+        .kind = .comment,
+        .scope = .{ .@"inline" = .{ .path = "wide.zig", .to = 1, .commit = "source" } },
+        .body = "keep me here",
+    });
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = key, .session = try testWideSession(testing.allocator, 1) },
+        .viewport_rows = 20,
+    });
+    defer presentation.deinit();
+    try cursorToDraftCard(&presentation, 1);
+    try presentation.dispatch(.{ .action = .reanchor_review_item });
+    try selectSource(&presentation, .new, 5, 7);
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const job = try takeOverviewDestination(&presentation);
+    try testing.expect(presentation.takeCommand() == null);
+    job.build();
+    try presentation.dispatch(.{ .buffer_disclosure_built = job });
+    try testing.expectEqual(MainPane.diff_pane, presentation.projection().review.?.frame.main_pane);
+    try testing.expectEqual(@as(bbr.review.TempId, 1), presentation.projection().reanchor.?.temp_id);
+    try testing.expectEqual(@as(?u32, 1), draftAnchor(&presentation, 1).to);
+    try testing.expect(!presentation.projection().review.?.frame.navigation.hasSelection());
+    try testing.expect(presentation.takeCommand() == null);
+}
+
+test "M29 overview a landed destination ends the DiffPane Selection" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .toggle_select });
+    try presentation.dispatch(.{ .action = .down });
+    try testing.expect(presentation.projection().review.?.frame.navigation.hasSelection());
+    try openOverviewOwner(&presentation, .{ .comment = 9 });
+    try completeDisclosureBuild(&presentation);
+    try expectCursorOnHeader(&presentation, .{ .comment = 9 });
+    try testing.expect(!presentation.projection().review.?.frame.navigation.hasSelection());
+}
+
+test "M29 overview a Submission Overlay jump to a shown Draft card shows the DiffPane" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "failed root" });
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = store.store(),
+        .submission_locks = locks.locks(),
+    }, .{
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .geometry = .{ .cols = 100, .rows = 16 },
+    });
+    defer presentation.deinit();
+    try failSoleDraftSubmission(&presentation, key, try testSession(testing.allocator, 1, 'a'));
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testing.expect(presentation.takeCommand() == null);
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .submit });
+    try testing.expect(presentation.projection().submission_tree != null);
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testing.expect(presentation.projection().submission_tree == null);
+    try testing.expect(presentation.takeCommand() == null);
+    try expectCursorOnHeader(&presentation, .{ .draft = 1 });
+}
+
+test "M29 overview a failed DiffPane change during a Draft jump shows the Submission Overlay again" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "failed root" });
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = store.store(),
+        .submission_locks = locks.locks(),
+    }, .{
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .geometry = .{ .cols = 100, .rows = 16 },
+    });
+    defer presentation.deinit();
+    try failSoleDraftSubmission(&presentation, key, try testSession(testing.allocator, 1, 'a'));
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .submit });
+    const published = presentation.published.?;
+    presentation.diagnostic_state = .on;
+    _ = drainTestCommands(&presentation);
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    const trees = published.trees;
+    published.trees = ArenaRing(2).init(failing.allocator());
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    published.trees.deinit();
+    published.trees = trees;
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try testing.expectEqual(ActionError.out_of_memory, presentation.projection().action_error.?);
+    try testing.expect(presentation.projection().submission_tree != null);
+    const record = try takeOnlyTestRecord(&presentation);
+    try testing.expectEqual(bbr.diagnostic.Operation.completion, record.operation);
+    try testing.expectEqual(bbr.diagnostic.Phase.admission, record.phase);
+    try testing.expectEqual(error.OutOfMemory, record.cause.zig);
+}
+
+fn takeOverviewDestination(presentation: *Presentation) !*DisclosureBuild {
+    const command = presentation.takeCommand() orelse return error.MissingDisclosureBuild;
+    try testing.expect(command == .build_buffer_disclosure);
+    try testing.expectEqual(DisclosureBuild.Kind.overview_destination, command.build_buffer_disclosure.kind);
+    return command.build_buffer_disclosure;
+}
+
+test "M29 overview a second Enter supersedes the first pending destination" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try openOverviewOwner(&presentation, .{ .comment = 3 });
+    const first = try takeOverviewDestination(&presentation);
+    try openOverviewOwner(&presentation, .{ .comment = 9 });
+    const rows = presentation.projection().review.?.frame.visual_rows.ptr;
+    first.build();
+    try presentation.dispatch(.{ .buffer_disclosure_built = first });
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try testing.expectEqual(rows, presentation.projection().review.?.frame.visual_rows.ptr);
+    const second = try takeOverviewDestination(&presentation);
+    second.build();
+    try presentation.dispatch(.{ .buffer_disclosure_built = second });
+    try expectCursorOnHeader(&presentation, .{ .comment = 9 });
+}
+
+test "M29 overview a failed second Enter still supersedes the first pending destination" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    const published = presentation.published.?;
+    try openOverviewOwner(&presentation, .{ .comment = 3 });
+    const first = try takeOverviewDestination(&presentation);
+    try selectOverviewOwner(&presentation, .{ .comment = 9 });
+    published.disclosure_inputs_current = false;
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    published.disclosure_inputs_current = true;
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    _ = drainTestCommands(&presentation);
+    first.build();
+    try presentation.dispatch(.{ .buffer_disclosure_built = first });
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try testing.expectEqual(@as(?review_card.Owner, .{ .comment = 9 }), testOverviewSelectedOwner(&presentation));
+}
+
+test "M29 overview g d and g o during a pending destination keep the DiffPane cursor where it was" {
+    for ([_]Action{ .show_diff_pane, .show_comment_overview }) |action| for ([_]bool{ false, true }) |issued| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try testOverviewJumpPresentation(&store, 1);
+        defer presentation.deinit();
+        const cursor = presentation.projection().review.?.frame.navigation.cursor;
+        try openOverviewOwner(&presentation, .{ .comment = 9 });
+        const job = if (issued) try takeOverviewDestination(&presentation) else null;
+        if (action == .show_comment_overview) {
+            try presentation.dispatch(.{ .action = .show_diff_pane });
+            try presentation.dispatch(.{ .action = .show_comment_overview });
+        } else try presentation.dispatch(.{ .action = action });
+        if (job) |worker| {
+            worker.build();
+            try presentation.dispatch(.{ .buffer_disclosure_built = worker });
+        } else try completeDisclosureBuild(&presentation);
+        const frame = presentation.projection().review.?.frame;
+        try testing.expectEqual(cursor, frame.navigation.cursor);
+        try testing.expectEqual(if (action == .show_diff_pane) MainPane.diff_pane else MainPane.comment_overview, frame.main_pane);
+        try testing.expect(presentation.projection().action_error == null);
+    };
+}
+
+test "M29 overview a Session replacement during a pending destination destroys the job and changes nothing" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try openOverviewOwner(&presentation, .{ .comment = 9 });
+    const job = try takeOverviewDestination(&presentation);
+    try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 2) });
+    const load = presentation.takeCommand().?.load_session;
+    try dispatchSessionLoadForTest(&presentation, .{ .session_loaded = .{ .intent = load.intent, .outcome = .{ .loaded = try testOverviewJumpSession(testing.allocator, 2) } } });
+    const before = presentation.projection().review.?.frame;
+    job.build();
+    try presentation.dispatch(.{ .buffer_disclosure_built = job });
+    const after = presentation.projection().review.?.frame;
+    try testing.expectEqual(@as(SessionEpoch, 2), presentation.published.?.epoch);
+    try testing.expectEqual(@as(usize, 1), presentation.published.?.session.references.load(.acquire));
+    try testing.expectEqual(before.visual_rows.ptr, after.visual_rows.ptr);
+    try testing.expectEqual(before.navigation.cursor, after.navigation.cursor);
+    try testing.expect(presentation.projection().action_error == null);
+}
+
+test "M29 overview a changed geometry during a pending destination retries the build" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try openOverviewOwner(&presentation, .{ .comment = 9 });
+    const job = presentation.commands.orderedRemove(0).build_buffer_disclosure;
+    try testing.expectEqual(DisclosureBuild.Kind.overview_destination, job.kind);
+    try dispatchView(&presentation, .{ .resize = .{ .cols = 90, .rows = 20 } });
+    try presentation.commands.append(testing.allocator, .{ .build_buffer_disclosure = job });
+    _ = presentation.takeCommand().?;
+    const before = presentation.projection().review.?.frame;
+    job.build();
+    try presentation.dispatch(.{ .buffer_disclosure_built = job });
+    try testing.expectEqual(before.visual_rows.ptr, presentation.projection().review.?.frame.visual_rows.ptr);
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    const retry = try takeOverviewDestination(&presentation);
+    retry.build();
+    try presentation.dispatch(.{ .buffer_disclosure_built = retry });
+    try expectCursorOnHeader(&presentation, .{ .comment = 9 });
+    try testing.expectEqual(before.geometry, presentation.projection().review.?.frame.geometry);
+}
+
+test "M29 overview a missing destination row keeps the Comment Overview and reports overview_entry_unavailable" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try openOverviewOwner(&presentation, .{ .comment = 9 });
+    const job = try takeOverviewDestination(&presentation);
+    // The Buffer has no ReviewCard for this Owner, as for an entry that left
+    // the Review after the index build.
+    job.overview_owner = .{ .comment = 999 };
+    const before = presentation.projection().review.?.frame;
+    const selected_before = before.overview.state.selected;
+    job.build();
+    try presentation.dispatch(.{ .buffer_disclosure_built = job });
+    const after = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.comment_overview, after.main_pane);
+    try testing.expectEqual(before.visual_rows.ptr, after.visual_rows.ptr);
+    try testing.expectEqual(selected_before, after.overview.state.selected);
+    try testing.expectEqual(ActionError.overview_entry_unavailable, presentation.projection().action_error.?);
+}
+
+test "M29 overview Enter on an empty listing reports no_review_item" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 0);
+    defer presentation.deinit();
+    presentation.published.?.session.threads = &.{};
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try testing.expectEqual(@as(usize, 0), presentation.projection().review.?.frame.overview.listing.entries.len);
+    try testing.expect(!presentation.projection().action_availability.available(.open_overview_entry));
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testing.expectEqual(ActionError.no_review_item, presentation.projection().action_error.?);
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try testing.expect(presentation.takeCommand() == null);
+}
+
+test "M29 overview a click on the selected entry opens it" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    const rects = frame_mod.overviewRects(presentation.projection().review.?.frame.geometry);
+    const click: OwnedInput = .{ .mouse = .{ .col = rects.entries.x + 1, .row = rects.entries.y + 1, .button = .left, .type = .press } };
+    const release: OwnedInput = .{ .mouse = .{ .col = rects.entries.x + 1, .row = rects.entries.y + 1, .button = .left, .type = .release } };
+    try presentation.dispatch(click);
+    try presentation.dispatch(release);
+    try testing.expectEqual(@as(?usize, 1), presentation.projection().review.?.frame.overview.selected);
+    try testing.expect(presentation.takeCommand() == null);
+    const owner = testOverviewSelectedOwner(&presentation).?;
+    try presentation.dispatch(click);
+    try presentation.dispatch(release);
+    try completeDisclosureBuild(&presentation);
+    try expectCursorOnHeader(&presentation, owner);
+}
+
+fn testOverviewQuery(presentation: *Presentation) []const u8 {
+    return presentation.published.?.overview.query();
+}
+
+fn testOverviewOwners(presentation: *Presentation, owners: []const review_card.Owner) !void {
+    const overview = presentation.projection().review.?.frame.overview;
+    try testing.expectEqual(owners.len, overview.listing.entries.len);
+    for (owners, overview.listing.entries) |owner, entry| try testing.expectEqual(owner, overview.records[entry.record].owner);
+}
+
+fn typeOverviewKey(presentation: *Presentation, text: []const u8) !void {
+    try presentation.dispatch(.{ .key = .{ .codepoint = text[0], .text = text } });
+}
+
+test "M29 overview the query input edits the query and a Count never reaches it" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 3);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .push_count_digit = 3 });
+    try typeOverviewKey(&presentation, "/");
+    try testing.expectEqual(keymap_mod.InteractionContext.comment_overview_query, presentation.interactionContext());
+    try testing.expect(presentation.projection().review.?.frame.overview.query_input);
+    try testing.expectEqualStrings("", testOverviewQuery(&presentation));
+    try testing.expectEqual(@as(u32, 0), presentation.published.?.navigation.count);
+
+    try typeOverviewKey(&presentation, "2");
+    try testing.expectEqualStrings("2", testOverviewQuery(&presentation));
+    try testOverviewOwners(&presentation, &.{.{ .comment = 12 }});
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.backspace } });
+    try testing.expectEqualStrings("", testOverviewQuery(&presentation));
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 10 }, .{ .comment = 11 }, .{ .comment = 12 }, .{ .comment = 500 }, .{ .comment = 501 } });
+    try typeOverviewKey(&presentation, "inline ro");
+    try testOverviewOwners(&presentation, &.{.{ .comment = 500 }});
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'w', .mods = .{ .ctrl = true } } });
+    try testing.expectEqualStrings("inline ", testOverviewQuery(&presentation));
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 500 }, .{ .comment = 501 } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    try testing.expectEqualStrings("", testOverviewQuery(&presentation));
+    for ([_][]const u8{ "j", "u", "o", "é" }) |text| try typeOverviewKey(&presentation, text);
+    try testing.expectEqualStrings("juoé", testOverviewQuery(&presentation));
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.backspace } });
+    try testing.expectEqualStrings("juo", testOverviewQuery(&presentation));
+    try testing.expect(!presentation.published.?.overview.unresolved_only);
+    try testing.expectEqual(comment_overview.Order.review, presentation.published.?.overview.order);
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    try typeOverviewKey(&presentation, "review");
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
+    try testing.expect(!presentation.projection().review.?.frame.overview.query_input);
+    try testing.expectEqualStrings("review", testOverviewQuery(&presentation));
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 10 }, .{ .comment = 11 }, .{ .comment = 12 } });
+
+    for ([_]keymap_mod.KeyStroke{ .{ .codepoint = keymap_mod.special.escape }, .{ .codepoint = 'c', .mods = .{ .ctrl = true } } }) |cancel| {
+        try typeOverviewKey(&presentation, "/");
+        try typeOverviewKey(&presentation, "x");
+        try testing.expectEqualStrings("reviewx", testOverviewQuery(&presentation));
+        try testOverviewOwners(&presentation, &.{});
+        try presentation.dispatch(.{ .key = cancel });
+        try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
+        try testing.expectEqualStrings("review", testOverviewQuery(&presentation));
+        try testOverviewOwners(&presentation, &.{ .{ .comment = 10 }, .{ .comment = 11 }, .{ .comment = 12 } });
+    }
+}
+
+test "M29 overview the query keeps whole scalars up to 256 bytes" {
+    var state: comment_overview.State = .{};
+    state.setQuery("a" ** 255 ++ "é");
+    try testing.expectEqual(@as(usize, 255), state.query_len);
+    state.setQuery("é\xff");
+    try testing.expectEqualStrings("é", state.query());
+}
+
+test "M29 overview a filter change that hides the selected entry selects the next shown entry" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 3);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try selectOverviewOwner(&presentation, .{ .comment = 11 });
+    try typeOverviewKey(&presentation, "/");
+    try typeOverviewKey(&presentation, "review 2");
+    try testing.expectEqual(review_card.Owner{ .comment = 12 }, testOverviewSelectedOwner(&presentation).?);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    try testing.expectEqual(review_card.Owner{ .comment = 12 }, testOverviewSelectedOwner(&presentation).?);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+
+    try selectOverviewOwner(&presentation, .{ .comment = 500 });
+    try typeOverviewKey(&presentation, "u");
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 10 }, .{ .comment = 11 }, .{ .comment = 12 } });
+    try testing.expectEqual(review_card.Owner{ .comment = 12 }, testOverviewSelectedOwner(&presentation).?);
+}
+
+test "M29 overview an allocation failure during a query edit keeps the previous listing and query" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 3);
+    defer presentation.deinit();
+    const published = presentation.published.?;
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try typeOverviewKey(&presentation, "/");
+    try typeOverviewKey(&presentation, "review");
+    const before = presentation.projection().review.?.frame.overview.listing.entries;
+
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    const listings = published.overview_listings;
+    published.overview_listings = ArenaRing(2).init(failing.allocator());
+    for ([_]keymap_mod.KeyStroke{
+        .{ .codepoint = 'x', .text = "x" },
+        .{ .codepoint = keymap_mod.special.backspace },
+        .{ .codepoint = 'w', .mods = .{ .ctrl = true } },
+        .{ .codepoint = 'u', .mods = .{ .ctrl = true } },
+        .{ .codepoint = keymap_mod.special.escape },
+    }) |key| {
+        presentation.withErrorOrigin(.user, Presentation.clearError, .{&presentation});
+        try presentation.dispatch(.{ .key = key });
+        try testing.expectEqual(ActionError.out_of_memory, presentation.projection().action_error.?);
+        try testing.expectEqualStrings("review", testOverviewQuery(&presentation));
+        try testing.expectEqual(before.ptr, presentation.projection().review.?.frame.overview.listing.entries.ptr);
+        try testing.expectEqual(keymap_mod.InteractionContext.comment_overview_query, presentation.interactionContext());
+    }
+    published.overview_listings.deinit();
+    published.overview_listings = listings;
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
+    try testing.expectEqualStrings("", testOverviewQuery(&presentation));
+    try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
+}
+
+test "M29 overview an Escape that restores the query after a failed restore clears out_of_memory" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 3);
+    defer presentation.deinit();
+    const published = presentation.published.?;
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try typeOverviewKey(&presentation, "/");
+    try typeOverviewKey(&presentation, "review");
+
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    const listings = published.overview_listings;
+    published.overview_listings = ArenaRing(2).init(failing.allocator());
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
+    published.overview_listings.deinit();
+    published.overview_listings = listings;
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    try testing.expectEqual(keymap_mod.InteractionContext.comment_overview_query, presentation.interactionContext());
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
+    try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
+    try testing.expectEqualStrings("", testOverviewQuery(&presentation));
+    try testing.expectEqual(@as(?ActionError, null), presentation.projection().action_error);
+}
+
+test "M29 overview a failed Comment Overview input records the failure once" {
+    const Failure = enum { show_index, show_tree, show_listing, hide_tree, file_jump, change_listing, restore_listing };
+    for (std.enums.values(Failure)) |failure| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try testOverviewPresentation(&store, 3);
+        defer presentation.deinit();
+        presentation.diagnostic_state = .on;
+        const published = presentation.published.?;
+        switch (failure) {
+            .show_index, .show_tree, .show_listing => {},
+            .hide_tree, .change_listing => try presentation.dispatch(.{ .action = .show_comment_overview }),
+            .file_jump => {
+                try presentation.dispatch(.{ .action = .show_comment_overview });
+                try presentation.dispatch(.{ .action = .open_file_finder });
+            },
+            .restore_listing => {
+                try presentation.dispatch(.{ .action = .show_comment_overview });
+                try typeOverviewKey(&presentation, "/");
+                try typeOverviewKey(&presentation, "review");
+            },
+        }
+        _ = drainTestCommands(&presentation);
+        const pane = presentation.projection().review.?.frame.main_pane;
+        if (failure == .show_index) published.overview_index_state = .stale;
+        var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+        const ring = switch (failure) {
+            .show_index => &published.overview_indexes,
+            .show_tree, .hide_tree, .file_jump => &published.trees,
+            .show_listing, .change_listing, .restore_listing => &published.overview_listings,
+        };
+        const kept = ring.*;
+        ring.* = ArenaRing(2).init(failing.allocator());
+        defer {
+            ring.deinit();
+            ring.* = kept;
+        }
+        try presentation.dispatch(switch (failure) {
+            .show_index, .show_tree, .show_listing => .{ .action = .show_comment_overview },
+            .hide_tree => .{ .action = .show_diff_pane },
+            .file_jump => .{ .key = .{ .codepoint = keymap_mod.special.enter } },
+            .change_listing => .{ .action = .toggle_overview_unresolved },
+            .restore_listing => .{ .key = .{ .codepoint = keymap_mod.special.escape } },
+        });
+        try testing.expectEqual(pane, presentation.projection().review.?.frame.main_pane);
+        try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+        const record = try takeOnlyTestRecord(&presentation);
+        const overview_build = switch (failure) {
+            .show_index, .show_tree, .show_listing, .change_listing, .restore_listing => true,
+            .hide_tree, .file_jump => false,
+        };
+        try testing.expectEqual(if (overview_build) bbr.diagnostic.Operation.comment_overview else .completion, record.operation);
+        try testing.expectEqual(if (overview_build) bbr.diagnostic.Phase.prepare else .admission, record.phase);
+        try testing.expectEqual(error.OutOfMemory, record.cause.zig);
+    }
+}
+
+test "M29 overview a failed index build that is not an allocation failure shows buffer_build_failed" {
+    const Path = enum { show, change, refresh };
+    for (std.enums.values(Path)) |path| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try testOverviewPresentation(&store, 3);
+        defer presentation.deinit();
+        presentation.diagnostic_state = .on;
+        const published = presentation.published.?;
+        if (path != .show) try presentation.dispatch(.{ .action = .show_comment_overview });
+        _ = drainTestCommands(&presentation);
+        // Emphasis that does not cover its line fails the index build with
+        // error.InvalidEmphasis.
+        const entry = published.emphasis_cache.entries.getPtr(&published.session.diff.files[0].hunks[0]).?;
+        const kept = entry.*;
+        defer entry.* = kept;
+        const mismatch = [_]buffer_mod.Segment{.{ .text = "?", .emphasis = true }};
+        var broken: [8][]const buffer_mod.Segment = undefined;
+        for (broken[0..kept.len]) |*line| line.* = &mismatch;
+        entry.* = broken[0..kept.len];
+        published.overview_index_state = .stale;
+        try presentation.dispatch(switch (path) {
+            .show => .{ .action = .show_comment_overview },
+            .change => .{ .action = .toggle_overview_unresolved },
+            .refresh => .ensure_focused_enrichment,
+        });
+        try testing.expectEqual(@as(?ActionError, .buffer_build_failed), presentation.projection().action_error);
+        try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+        try presentation.dispatch(.ensure_focused_enrichment);
+        try testing.expectEqual(@as(?ActionError, .buffer_build_failed), presentation.projection().action_error);
+        try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+    }
+}
+
+test "M29 overview a File Tree cursor move after a failed index build changes the listing and writes no record" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewTreePresentation(&store);
+    defer presentation.deinit();
+    presentation.diagnostic_state = .on;
+    const published = presentation.published.?;
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    _ = drainTestCommands(&presentation);
+    // Emphasis that does not cover its line fails the index build with
+    // error.InvalidEmphasis.
+    const entry = published.emphasis_cache.entries.getPtr(&published.session.diff.files[0].hunks[0]).?;
+    const kept = entry.*;
+    defer entry.* = kept;
+    const mismatch = [_]buffer_mod.Segment{.{ .text = "?", .emphasis = true }};
+    var broken: [8][]const buffer_mod.Segment = undefined;
+    for (broken[0..kept.len]) |*line| line.* = &mismatch;
+    entry.* = broken[0..kept.len];
+    published.overview_index_state = .stale;
+    try presentation.dispatch(.ensure_focused_enrichment);
+    try testing.expectEqual(@as(?ActionError, .buffer_build_failed), presentation.projection().action_error);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+
+    try presentation.dispatch(.{ .action = .down });
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 2 }, .{ .comment = 3 } });
+    try testing.expectEqualStrings("src", presentation.projection().review.?.frame.overview.filter_path);
+    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+    try presentation.dispatch(.ensure_focused_enrichment);
+    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+}
+
+test "M29 overview a failed listing build over a failed index records once and runs again on the next event" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewTreePresentation(&store);
+    defer presentation.deinit();
+    presentation.diagnostic_state = .on;
+    const published = presentation.published.?;
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    _ = drainTestCommands(&presentation);
+    // Emphasis that does not cover its line fails the index build with
+    // error.InvalidEmphasis.
+    const entry = published.emphasis_cache.entries.getPtr(&published.session.diff.files[0].hunks[0]).?;
+    const kept_emphasis = entry.*;
+    defer entry.* = kept_emphasis;
+    const mismatch = [_]buffer_mod.Segment{.{ .text = "?", .emphasis = true }};
+    var broken: [8][]const buffer_mod.Segment = undefined;
+    for (broken[0..kept_emphasis.len]) |*line| line.* = &mismatch;
+    entry.* = broken[0..kept_emphasis.len];
+    published.overview_index_state = .stale;
+    try presentation.dispatch(.ensure_focused_enrichment);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    const kept_listings = published.overview_listings;
+    published.overview_listings = ArenaRing(2).init(failing.allocator());
+    try presentation.dispatch(.{ .action = .down });
+    published.overview_listings.deinit();
+    published.overview_listings = kept_listings;
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    const record = try takeOnlyTestRecord(&presentation);
+    try testing.expectEqual(bbr.diagnostic.Operation.comment_overview, record.operation);
+    try testing.expectEqual(bbr.diagnostic.Phase.prepare, record.phase);
+    try testing.expectEqual(error.OutOfMemory, record.cause.zig);
+
+    try presentation.dispatch(.ensure_focused_enrichment);
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 2 }, .{ .comment = 3 } });
+    try testing.expectEqualStrings("src", presentation.projection().review.?.frame.overview.filter_path);
+    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+}
+
+test "M29 overview a failed Overview destination records the dropped input once" {
+    const Failure = enum { direct_queue, retry_queue, admission };
+    for (std.enums.values(Failure)) |failure| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var once: FailOnceAllocator = .{ .child = testing.allocator };
+        var presentation = try testOverviewJumpPresentationIn(once.allocator(), &store, 1);
+        defer presentation.deinit();
+        presentation.diagnostic_state = .on;
+        const published = presentation.published.?;
+        try presentation.dispatch(.{ .action = .show_comment_overview });
+        try selectOverviewOwner(&presentation, .{ .comment = 7 });
+        if (failure == .direct_queue) published.disclosure_inputs_current = false;
+        try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+        if (failure != .direct_queue) {
+            const job = if (failure == .retry_queue) job: {
+                const pending = presentation.commands.orderedRemove(0).build_buffer_disclosure;
+                try dispatchView(&presentation, .{ .resize = .{ .cols = 90, .rows = 20 } });
+                try presentation.commands.insert(presentation.allocator, 0, .{ .build_buffer_disclosure = pending });
+                break :job try takeOverviewDestination(&presentation);
+            } else try takeOverviewDestination(&presentation);
+            _ = drainTestCommands(&presentation);
+            job.build();
+            try testing.expect(job.disclosures.len > 0);
+            if (failure == .retry_queue) published.disclosure_inputs_current = false else once.armed = true;
+            try presentation.dispatch(.{ .buffer_disclosure_built = job });
+            if (failure == .admission) try testing.expect(once.failed);
+        }
+        try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+        try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+        try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+    }
+}
+
+test "M29 overview u, d, a, and o change the listing, and g d and g o keep the query, the toggles, and the order" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 2);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try typeOverviewKey(&presentation, "u");
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 10 }, .{ .comment = 11 } });
+    try typeOverviewKey(&presentation, "u");
+    try typeOverviewKey(&presentation, "a");
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 10 }, .{ .comment = 11 } });
+    try typeOverviewKey(&presentation, "u");
+    try typeOverviewKey(&presentation, "o");
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 11 }, .{ .comment = 10 } });
+    try typeOverviewKey(&presentation, "d");
+    try testOverviewOwners(&presentation, &.{});
+    try typeOverviewKey(&presentation, "d");
+    try typeOverviewKey(&presentation, "/");
+    try typeOverviewKey(&presentation, "1");
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testOverviewOwners(&presentation, &.{.{ .comment = 11 }});
+    const state = presentation.published.?.overview;
+
+    try typeOverviewKey(&presentation, "g");
+    try typeOverviewKey(&presentation, "d");
+    try testing.expectEqual(MainPane.diff_pane, presentation.projection().review.?.frame.main_pane);
+    try typeOverviewKey(&presentation, "g");
+    try typeOverviewKey(&presentation, "o");
+    const overview = presentation.projection().review.?.frame.overview;
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try testing.expectEqualStrings("1", testOverviewQuery(&presentation));
+    try testing.expect(overview.state.unresolved_only and overview.state.mine_only and !overview.state.drafts_only);
+    try testing.expectEqual(comment_overview.Order.newest_first, overview.state.order);
+    try testing.expectEqual(state.selected, overview.state.selected);
+    try testOverviewOwners(&presentation, &.{.{ .comment = 11 }});
+}
+
+test "M29 overview a lost Authenticated Account keeps no Comment in mine only" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const loaded = try testOverviewSession(testing.allocator, 1, 2);
+    loaded.source.remote.author_uuid = "{author}";
+    loaded.source.remote.reviewer_verdicts = &.{};
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = loaded },
+        .geometry = .{ .cols = 80, .rows = 12 },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try typeOverviewKey(&presentation, "a");
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 10 }, .{ .comment = 11 } });
+    try presentation.dispatch(.{ .action = .set_verdict_approved });
+    const command = presentation.takeCommand().?.change_reviewer_verdict;
+    try presentation.dispatch(.{ .reviewer_verdict_changed = .{
+        .command_id = command.command_id,
+        .identity = command.identity,
+        .target = command.target,
+        .outcome = .{ .completed = .{ .api_error = error.Unauthorized } },
+    } });
+    try testing.expect(presentation.authenticated_account_uuid == null);
+    try testOverviewOwners(&presentation, &.{});
+}
+
+/// `src/a.zig`, `src/b.zig`, and `top.zig` with a Review-level Comment (1)
+/// and one Comment on each File (2, 3, and 4). The Comment Overview File
+/// Tree is "All Files", `src/`, `a.zig`, `b.zig`, and `top.zig`.
+fn testOverviewTreeSession(backing: std.mem.Allocator, id: u64) !*session_mod.Session {
+    const s = try testDisclosureSession(backing, id);
+    errdefer s.destroy();
+    const a = s.arena.allocator();
+    s.diff = try bbr.diff.parse(a,
+        \\diff --git a/src/a.zig b/src/a.zig
+        \\--- a/src/a.zig
+        \\+++ b/src/a.zig
+        \\@@ -1 +1 @@
+        \\-old a
+        \\+new a
+        \\diff --git a/src/b.zig b/src/b.zig
+        \\--- a/src/b.zig
+        \\+++ b/src/b.zig
+        \\@@ -1 +1 @@
+        \\-old b
+        \\+new b
+        \\diff --git a/top.zig b/top.zig
+        \\--- a/top.zig
+        \\+++ b/top.zig
+        \\@@ -1 +1 @@
+        \\-old top
+        \\+new top
+        \\
+    );
+    const comments = [_]bbr.review.Comment{
+        .{ .id = 1, .author = "Ada", .body = "review", .scope = .review },
+        .{ .id = 2, .author = "Ada", .body = "a", .scope = .{ .@"inline" = .{ .path = "src/a.zig", .to = 1 } } },
+        .{ .id = 3, .author = "Bo", .body = "b", .scope = .{ .file = .{ .path = "src/b.zig", .source_commit = "source" } } },
+        .{ .id = 4, .author = "Cy", .body = "top", .scope = .{ .@"inline" = .{ .path = "top.zig", .to = 1 } } },
+    };
+    s.threads = try bbr.review.buildThreads(a, try a.dupe(bbr.review.Comment, &comments));
+    try s.initializeEnrichment();
+    return s;
+}
+
+fn testOverviewTreePresentation(store: *bbr.review.InMemoryStore) !Presentation {
+    return Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testOverviewTreeSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 100, .rows = 16 },
+    });
+}
+
+fn expectFileTreeCursor(presentation: *Presentation, identity: file_tree.Identity) !void {
+    const tree = presentation.projection().review.?.frame.file_tree;
+    try testing.expect(tree.entries[tree.cursor].identity.eql(identity));
+}
+
+const overview_all_comments = [_]review_card.Owner{ .{ .comment = 1 }, .{ .comment = 2 }, .{ .comment = 3 }, .{ .comment = 4 } };
+
+test "M29 overview a File Tree cursor move sets the File Tree Filter, and the root entry clears it" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewTreePresentation(&store);
+    defer presentation.deinit();
+    for (presentation.projection().review.?.frame.file_tree.entries) |entry| try testing.expect(entry.identity != .root);
+
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    var frame = presentation.projection().review.?.frame;
+    const root = frame.file_tree.entries[0];
+    try testing.expect(root.identity == .root);
+    try testing.expectEqualStrings("All Files", root.label);
+    try testing.expectEqual(@as(usize, 3), root.comments);
+    try testing.expectEqualStrings("●3", root.tally);
+    try testing.expectEqual(@as(usize, 5), frame.file_tree.entries.len);
+    try expectFileTreeCursor(&presentation, .root);
+    try testOverviewOwners(&presentation, &overview_all_comments);
+    try testing.expectEqualStrings("", frame.overview.filter_path);
+
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try testing.expectEqual(keymap_mod.InteractionContext.sidebar, presentation.interactionContext());
+    try presentation.dispatch(.{ .action = .down });
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 2 }, .{ .comment = 3 } });
+    try testing.expectEqualStrings("src", presentation.projection().review.?.frame.overview.filter_path);
+    try presentation.dispatch(.{ .action = .down });
+    try testOverviewOwners(&presentation, &.{.{ .comment = 2 }});
+    try testing.expectEqualStrings("src/a.zig", presentation.projection().review.?.frame.overview.filter_path);
+    try presentation.dispatch(.{ .action = .down });
+    try testOverviewOwners(&presentation, &.{.{ .comment = 3 }});
+    try presentation.dispatch(.{ .action = .down });
+    try testOverviewOwners(&presentation, &.{.{ .comment = 4 }});
+
+    try presentation.dispatch(.{ .action = .up });
+    try presentation.dispatch(.{ .action = .left });
+    try expectFileTreeCursor(&presentation, .{ .directory = "src" });
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 2 }, .{ .comment = 3 } });
+    try presentation.dispatch(.{ .action = .left });
+    frame = presentation.projection().review.?.frame;
+    try testing.expect(!frame.file_tree.entries[1].expanded);
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 2 }, .{ .comment = 3 } });
+
+    try presentation.dispatch(.{ .action = .up });
+    try expectFileTreeCursor(&presentation, .root);
+    try testOverviewOwners(&presentation, &overview_all_comments);
+    try testing.expect(presentation.published.?.overview.file_tree_filter == null);
+}
+
+test "M29 overview the root entry takes the Sidebar Motions and the Submission Actions" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .scope = .review, .body = "draft" });
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = store.store(),
+        .submission_locks = locks.locks(),
+    }, .{
+        .initial = .{ .key = key, .session = try testOverviewTreeSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 100, .rows = 6 },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
+    try expectFileTreeCursor(&presentation, .root);
+    const tree = presentation.projection().review.?.frame.file_tree;
+    try testing.expect(tree.viewport < tree.entries.len);
+
+    // As on a File entry, `G` and `g g` move the DiffPane cursor.
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'G', .text = "G" } });
+    var frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(frame.visual_rows.len - 1, frame.navigation.cursor);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'g', .text = "g" } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'g', .text = "g" } });
+    frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(@as(usize, 0), frame.navigation.cursor);
+    try expectFileTreeCursor(&presentation, .root);
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .mods = .{ .ctrl = true } } });
+    try testing.expectEqual(@as(usize, 1), presentation.projection().review.?.frame.file_tree.scroll);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'y', .mods = .{ .ctrl = true } } });
+    try testing.expectEqual(@as(usize, 0), presentation.projection().review.?.frame.file_tree.scroll);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'k', .text = "k" } });
+    try expectFileTreeCursor(&presentation, .root);
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'Y', .text = "Y" } });
+    try testing.expectEqual(ActionError.action_refused, presentation.projection().action_error.?);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'X', .text = "X" } });
+    try testing.expect(presentation.projection().submission_tree != null);
+    var post = presentation.takeCommand().?;
+    defer post.deinit();
+    try testing.expectEqual(@as(bbr.review.TempId, 1), post.post_draft.draft.local_id);
+}
+
+test "M29 overview the File Tree cursor stays on the File Tree Filter" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewTreePresentation(&store);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .next_file });
+    try testing.expectEqual(@as(?usize, 0), presentation.published.?.activeFile());
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    for (0..3) |_| try presentation.dispatch(.{ .action = .down });
+    try expectFileTreeCursor(&presentation, .{ .file = 1 });
+
+    for (0..2) |_| try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
+    try testing.expectEqual(frame_mod.PaneFocus.sidebar, presentation.projection().review.?.frame.focus);
+    try expectFileTreeCursor(&presentation, .{ .file = 1 });
+    try testOverviewOwners(&presentation, &.{.{ .comment = 3 }});
+
+    try presentation.dispatch(.{ .resize = .{ .cols = 90, .rows = 16 } });
+    try completeDisclosureBuild(&presentation);
+    const frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(@as(u16, 90), frame.geometry.cols);
+    try testing.expectEqual(MainPane.comment_overview, frame.main_pane);
+    try testing.expect(frame.file_tree.entries[0].identity == .root);
+    try expectFileTreeCursor(&presentation, .{ .file = 1 });
+    try testOverviewOwners(&presentation, &.{.{ .comment = 3 }});
+
+    // A view build that starts in the DiffPane and ends in the Comment
+    // Overview with the same File Tree cursor rebuilds with the root entry.
+    try presentation.dispatch(.{ .action = .up });
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    try expectFileTreeCursor(&presentation, .{ .file = 0 });
+    try presentation.dispatch(.{ .resize = .{ .cols = 100, .rows = 16 } });
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try expectFileTreeCursor(&presentation, .{ .file = 0 });
+    while (presentation.commands.items.len > 0) try completeDisclosureBuild(&presentation);
+    try testing.expectEqual(@as(u16, 100), presentation.projection().review.?.frame.geometry.cols);
+    try testing.expect(presentation.projection().review.?.frame.file_tree.entries[0].identity == .root);
+    try expectFileTreeCursor(&presentation, .{ .file = 0 });
+}
+
+test "M29 overview a File build or a height change in the Comment Overview keeps the File Tree cursor and scroll" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testManyFileSession(testing.allocator, 1, 30) },
+        .geometry = .{ .cols = 80, .rows = 12 },
+    });
+    defer presentation.deinit();
+    for (0..20) |_| try presentation.dispatch(.{ .action = .next_file });
+    try dispatchView(&presentation, .{ .action = .isolate });
+    try presentation.dispatch(.{ .action = .next_file });
+    try testing.expect(presentation.published.?.pending_view != null);
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    while (presentation.commands.items.len > 0) try completeDisclosureBuild(&presentation);
+    var frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.comment_overview, frame.main_pane);
+    try testing.expectEqual(@as(?usize, 21), presentation.published.?.activeFile());
+    try expectFileTreeCursor(&presentation, .root);
+    try testing.expectEqual(@as(usize, 0), frame.file_tree.scroll);
+
+    try presentation.dispatch(.{ .resize = .{ .cols = 80, .rows = 11 } });
+    frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.comment_overview, frame.main_pane);
+    try expectFileTreeCursor(&presentation, .root);
+    try testing.expectEqual(@as(usize, 0), frame.file_tree.scroll);
+}
+
+test "M29 overview the excerpt cuts on the graphemes of the Presentation CellMetrics" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const s = try testSession(testing.allocator, 1, 'a');
+    const a = s.arena.allocator();
+    s.threads = bbr.review.buildThreads(a, try a.dupe(bbr.review.Comment, &.{
+        .{ .id = 1, .author = "Ada", .body = "a" ** 194 ++ "👩‍💻 more", .scope = .review },
+    })) catch |err| {
+        s.destroy();
+        return err;
+    };
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .cell_metrics = MatrixGraphemeMetrics.value }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = s },
+        .geometry = .{ .cols = 80, .rows = 12 },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    const overview = presentation.projection().review.?.frame.overview;
+    try testing.expectEqualStrings("a" ** 194 ++ "…", overview.records[overview.listing.entries[0].record].excerpt);
+}
+
+test "M29 overview g d hides the root entry and follows the active File, and g o restores the File Tree Filter" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewTreePresentation(&store);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .next_file });
+    const active = presentation.published.?.activeFile().?;
+    try testing.expect(active != 2);
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    for (0..4) |_| try presentation.dispatch(.{ .action = .down });
+    try expectFileTreeCursor(&presentation, .{ .file = 2 });
+
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    var frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(@as(usize, 4), frame.file_tree.entries.len);
+    for (frame.file_tree.entries) |entry| try testing.expect(entry.identity != .root);
+    try expectFileTreeCursor(&presentation, .{ .file = active });
+
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try expectFileTreeCursor(&presentation, .{ .file = 2 });
+    try testOverviewOwners(&presentation, &.{.{ .comment = 4 }});
+
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    for (0..3) |_| try presentation.dispatch(.{ .action = .up });
+    try expectFileTreeCursor(&presentation, .{ .directory = "src" });
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .left });
+    try presentation.dispatch(.{ .action = .right });
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    frame = presentation.projection().review.?.frame;
+    try expectFileTreeCursor(&presentation, .{ .directory = "src" });
+    try testing.expectEqualStrings("src", frame.overview.filter_path);
+    try testOverviewOwners(&presentation, &.{ .{ .comment = 2 }, .{ .comment = 3 } });
+}
+
+test "M29 overview Enter on a File Tree File while the Comment Overview shows moves focus to the Comment Overview" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewTreePresentation(&store);
+    defer presentation.deinit();
+    const navigation = presentation.projection().review.?.frame.navigation;
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    for (0..4) |_| try presentation.dispatch(.{ .action = .down });
+    try testing.expectEqual(keymap_mod.InteractionContext.sidebar_file, presentation.interactionContext());
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    var frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(frame_mod.PaneFocus.diff, frame.focus);
+    try testing.expectEqual(MainPane.comment_overview, frame.main_pane);
+    try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
+    try testing.expectEqual(navigation, frame.navigation);
+    try testing.expect(presentation.takeCommand() == null);
+    try expectFileTreeCursor(&presentation, .{ .file = 2 });
+    try testOverviewOwners(&presentation, &.{.{ .comment = 4 }});
+
+    const content = frame.panes.sidebar_content;
+    for ([_]struct { entry: usize, owners: []const review_card.Owner, focus: frame_mod.PaneFocus }{
+        .{ .entry = 3, .owners = &.{.{ .comment = 3 }}, .focus = .diff },
+        .{ .entry = 0, .owners = &overview_all_comments, .focus = .sidebar },
+    }) |case| {
+        const row = content.y + @as(u16, @intCast(case.entry));
+        try presentation.dispatch(.{ .mouse = .{ .col = content.x, .row = row, .button = .left, .type = .press } });
+        try presentation.dispatch(.{ .mouse = .{ .col = content.x, .row = row, .button = .left, .type = .release } });
+        frame = presentation.projection().review.?.frame;
+        try testing.expectEqual(case.focus, frame.focus);
+        try testing.expectEqual(case.entry, frame.file_tree.cursor);
+        try testing.expectEqual(MainPane.comment_overview, frame.main_pane);
+        try testOverviewOwners(&presentation, case.owners);
+    }
+    try testing.expect(presentation.takeCommand() == null);
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    try testing.expectEqual(navigation, presentation.projection().review.?.frame.navigation);
+}
+
+test "M29 overview a File Jump shows the DiffPane" {
+    for ([_]bool{ false, true }) |issued| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try testOverviewJumpPresentation(&store, 1);
+        defer presentation.deinit();
+        try openOverviewOwner(&presentation, .{ .comment = 9 });
+        const job = if (issued) try takeOverviewDestination(&presentation) else null;
+
+        try presentation.dispatch(.{ .key = .{ .codepoint = 'F', .text = "F" } });
+        try testing.expect(testListOverlay(&presentation, .file_finder) != null);
+        try presentation.dispatch(.{ .key = .{ .codepoint = 'a', .text = "a" } });
+        try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+        var frame = presentation.projection().review.?.frame;
+        try testing.expectEqual(MainPane.diff_pane, frame.main_pane);
+        try testing.expectEqual(frame_mod.PaneFocus.diff, frame.focus);
+        for (frame.file_tree.entries) |entry| try testing.expect(entry.identity != .root);
+        try expectFileHeaderOnTop(frame, 0);
+
+        if (job) |worker| {
+            worker.build();
+            try presentation.dispatch(.{ .buffer_disclosure_built = worker });
+        } else while (presentation.takeCommand()) |command| {
+            var stale = command;
+            if (stale == .build_buffer_disclosure) {
+                stale.build_buffer_disclosure.build();
+                try presentation.dispatch(.{ .buffer_disclosure_built = stale.build_buffer_disclosure });
+            } else stale.deinit();
+        }
+        frame = presentation.projection().review.?.frame;
+        try testing.expectEqual(MainPane.diff_pane, frame.main_pane);
+        try expectFileHeaderOnTop(frame, 0);
+        try testing.expect(presentation.projection().action_error == null);
+    }
+}
+
+test "M29 overview a File Jump to another File keeps the Directory of the old active File collapsed" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewTreePresentation(&store);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .next_file });
+    try testing.expectEqual(@as(?usize, 0), presentation.published.?.activeFile());
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try expectFileTreeCursor(&presentation, .{ .directory = "src" });
+    try presentation.dispatch(.{ .action = .toggle_directory });
+    try testing.expect(!presentation.projection().review.?.frame.file_tree.entries[1].expanded);
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'F', .text = "F" } });
+    try testing.expect(testListOverlay(&presentation, .file_finder) != null);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 't', .text = "top" } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.diff_pane, frame.main_pane);
+    try testing.expectEqual(@as(?usize, 2), presentation.published.?.activeFile());
+    try testing.expect(frame.file_tree.entries[0].identity.eql(.{ .directory = "src" }));
+    try testing.expect(!frame.file_tree.entries[0].expanded);
+    try expectFileTreeCursor(&presentation, .{ .file = 2 });
+    try expectFileHeaderOnTop(frame, 2);
+    try testing.expect(presentation.projection().action_error == null);
+}
+
+/// Opens Review Search with `g f`, scans `query`, and selects the first
+/// result of `owner`.
+fn selectReviewSearchOwner(presentation: *Presentation, query: []const u8, owner: review_card.Owner) !void {
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'g', .text = "g" } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'f', .text = "f" } });
+    try testing.expect(presentation.projection().review_search != null);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'k', .mods = .{ .ctrl = true } } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = query[0], .text = query } });
+    try completeBufferSearchScan(presentation);
+    for (presentation.projection().review_search.?.results, 0..) |result, index| {
+        if (result.occurrence.location != .review_body) continue;
+        const found: review_card.Owner = switch (result.occurrence.location.review_body.owner) {
+            .comment => |id| .{ .comment = id },
+            .draft => |id| .{ .draft = id },
+        };
+        if (!std.meta.eql(found, owner)) continue;
+        for (0..index) |_| try presentation.dispatch(.{ .action = .next_review_search_occurrence });
+        return;
+    }
+    return error.TestExpectedReviewSearchResult;
+}
+
+fn expectOverviewShows(presentation: *Presentation, owner: review_card.Owner) !void {
+    const frame = presentation.projection().review.?.frame;
+    try testing.expect(presentation.projection().review_search == null);
+    try testing.expectEqual(MainPane.comment_overview, frame.main_pane);
+    try testing.expectEqual(frame_mod.PaneFocus.diff, frame.focus);
+    try testing.expectEqualDeep(@as(?review_card.Owner, owner), testOverviewSelectedOwner(presentation));
+    const selected = frame.overview.selected.?;
+    const viewport = frame_mod.overviewRects(frame.geometry).entries.height;
+    try testing.expect(selected >= frame.overview.state.scroll and selected < frame.overview.state.scroll + viewport);
+    try testing.expect(frame.file_tree.entries[0].identity == .root);
+}
+
+test "M29 overview a Review-level Review Search result shows the Comment Overview with the item selected" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "pending note" });
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = key, .session = try testOverviewSession(testing.allocator, 1, 30) },
+        .geometry = .{ .cols = 80, .rows = 12 },
+    });
+    defer presentation.deinit();
+    const diff_before = presentation.projection().review.?.frame;
+
+    try selectReviewSearchOwner(&presentation, "review 27", .{ .comment = 37 });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testing.expect(presentation.takeCommand() == null);
+    try expectOverviewShows(&presentation, .{ .comment = 37 });
+    try testing.expect(presentation.projection().review.?.frame.overview.state.scroll > 0);
+    try testing.expect(presentation.projection().action_error == null);
+    try testing.expectEqual(diff_before.visual_rows.ptr, presentation.projection().review.?.frame.visual_rows.ptr);
+
+    try presentation.dispatch(.{ .action = .to_top });
+    try selectReviewSearchOwner(&presentation, "pending note", .{ .draft = 1 });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testing.expect(presentation.takeCommand() == null);
+    try expectOverviewShows(&presentation, .{ .draft = 1 });
+    try testing.expect(presentation.projection().action_error == null);
+
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    const diff_after = presentation.projection().review.?.frame;
+    try testing.expectEqual(diff_before.navigation.cursor, diff_after.navigation.cursor);
+    try testing.expectEqual(diff_before.visual_rows.ptr, diff_after.visual_rows.ptr);
+}
+
+test "M29 overview an allocation failure in the Review Search route keeps the previous Frame and Review Search" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var failing = testing.FailingAllocator.init(testing.allocator, .{});
+    var presentation = try testOverviewPresentation(&store, 3);
+    defer presentation.deinit();
+    const published = presentation.published.?;
+    try selectReviewSearchOwner(&presentation, "review 2", .{ .comment = 12 });
+    const before = presentation.projection().review.?.frame;
+    try testing.expect(published.overview_index_state == .stale);
+
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = fail_index });
+        var indexes = published.overview_indexes;
+        var trees = published.trees;
+        var listings = published.overview_listings;
+        published.overview_indexes = ArenaRing(2).init(failing.allocator());
+        published.trees = ArenaRing(2).init(failing.allocator());
+        published.overview_listings = ArenaRing(2).init(failing.allocator());
+        try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+        if (!failing.has_induced_failure) {
+            indexes.deinit();
+            trees.deinit();
+            listings.deinit();
+            break;
+        }
+
+        const after = presentation.projection().review.?.frame;
+        try testing.expectEqual(ActionError.out_of_memory, presentation.projection().action_error.?);
+        try testing.expect(presentation.projection().review_search != null);
+        try testing.expectEqual(MainPane.diff_pane, after.main_pane);
+        try testing.expectEqual(before.focus, after.focus);
+        try testing.expectEqual(before.visual_rows.ptr, after.visual_rows.ptr);
+        try testing.expectEqual(before.file_tree.entries.ptr, after.file_tree.entries.ptr);
+        try testing.expectEqual(before.file_tree.cursor, after.file_tree.cursor);
+        try testing.expectEqual(before.overview.listing.entries.ptr, after.overview.listing.entries.ptr);
+        try testing.expect(published.overview_index_state == .stale);
+        try testing.expectEqual(@as(?review_card.Owner, null), published.overview.selected);
+        published.overview_indexes.deinit();
+        published.trees.deinit();
+        published.overview_listings.deinit();
+        published.overview_indexes = indexes;
+        published.trees = trees;
+        published.overview_listings = listings;
+    }
+    try testing.expect(fail_index > 0);
+    try testing.expect(presentation.takeCommand() == null);
+    try expectOverviewShows(&presentation, .{ .comment = 12 });
+    try testing.expect(presentation.projection().action_error == null);
+}
+
+fn setOverviewQuery(presentation: *Presentation, text: []const u8) !void {
+    try presentation.dispatch(.{ .action = .edit_overview_query });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    if (text.len > 0) try presentation.dispatch(.{ .key = .{ .codepoint = text[0], .text = text } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+}
+
+test "M29 overview the Review Search route clears only the filters that hide the item and keeps the order" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try setOverviewQuery(&presentation, "folded");
+    try presentation.dispatch(.{ .action = .toggle_overview_unresolved });
+    try presentation.dispatch(.{ .action = .toggle_overview_order });
+    var state = presentation.projection().review.?.frame.overview.state.*;
+    try testing.expect(state.file_tree_filter.?.eql(.{ .file = 0 }));
+
+    // The query and the File Tree Filter hide the Review-level Comment. Unresolved only does not.
+    try selectReviewSearchOwner(&presentation, "review", .{ .comment = 1 });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try expectOverviewShows(&presentation, .{ .comment = 1 });
+    state = presentation.projection().review.?.frame.overview.state.*;
+    try testing.expectEqualStrings("", state.query());
+    try testing.expect(state.file_tree_filter == null);
+    try testing.expectEqual(@as(usize, 0), presentation.projection().review.?.frame.file_tree.cursor);
+    try testing.expect(state.unresolved_only and !state.drafts_only and !state.mine_only);
+    try testing.expectEqual(comment_overview.Order.newest_first, state.order);
+    try testing.expectEqual(ActionError.overview_filters_cleared, presentation.projection().action_error.?);
+
+    // No filter hides the Review-level Draft, so the route clears nothing.
+    try setOverviewQuery(&presentation, "draft");
+    try presentation.dispatch(.{ .action = .toggle_overview_drafts });
+    try presentation.dispatch(.{ .action = .toggle_overview_mine });
+    try selectReviewSearchOwner(&presentation, "review draft", .{ .draft = 2 });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try expectOverviewShows(&presentation, .{ .draft = 2 });
+    state = presentation.projection().review.?.frame.overview.state.*;
+    try testing.expectEqualStrings("draft", state.query());
+    try testing.expect(state.unresolved_only and state.drafts_only and state.mine_only);
+    try testing.expectEqual(comment_overview.Order.newest_first, state.order);
+    try testing.expect(presentation.projection().action_error == null);
+
+    // The query, Drafts only, and mine only hide the Comment of another author.
+    try selectReviewSearchOwner(&presentation, "review", .{ .comment = 1 });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try expectOverviewShows(&presentation, .{ .comment = 1 });
+    state = presentation.projection().review.?.frame.overview.state.*;
+    try testing.expectEqualStrings("", state.query());
+    try testing.expect(state.unresolved_only and !state.drafts_only and !state.mine_only);
+    try testing.expectEqual(comment_overview.Order.newest_first, state.order);
+    try testing.expectEqual(ActionError.overview_filters_cleared, presentation.projection().action_error.?);
+}
+
+test "M29 overview a File-level or inline Review Search result from the Comment Overview shows the DiffPane once" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    const Case = struct { query: []const u8, owner: review_card.Owner };
+    for ([_]Case{ .{ .query = "file", .owner = .{ .comment = 2 } }, .{ .query = "new side", .owner = .{ .comment = 3 } } }) |case| {
+        try presentation.dispatch(.{ .action = .show_comment_overview });
+        try selectReviewSearchOwner(&presentation, case.query, case.owner);
+        try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+        const command = presentation.takeCommand() orelse return error.MissingDisclosureBuild;
+        try testing.expectEqual(DisclosureBuild.Kind.review_destination, command.build_buffer_disclosure.kind);
+        try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+        command.build_buffer_disclosure.build();
+        try presentation.dispatch(.{ .buffer_disclosure_built = command.build_buffer_disclosure });
+        try testing.expect(presentation.takeCommand() == null);
+        const review = presentation.projection().review.?;
+        try testing.expect(presentation.projection().review_search == null);
+        try testing.expectEqual(MainPane.diff_pane, review.frame.main_pane);
+        try testing.expectEqual(frame_mod.PaneFocus.diff, review.frame.focus);
+        try testing.expectEqual(case.owner.comment, review.frame.visual_rows[review.navigation.cursor].owner.comment.id);
+        for (review.frame.file_tree.entries) |entry| try testing.expect(entry.identity != .root);
+        try testing.expect(presentation.projection().action_error == null);
+    }
+}
+
+test "M29 overview a source Review Search result from the Comment Overview shows the DiffPane once" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testSession(testing.allocator, 1, 'a') },
+        .geometry = .{ .cols = 70, .rows = 25 },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'g', .text = "g" } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'f', .text = "f" } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'n', .text = "needle" } });
+    try completeBufferSearchScan(&presentation);
+    var command = presentation.takeCommand().?;
+    const responses = [_]bbr.http.Canned{
+        .{ .status = 200, .body = "old\n" },
+        .{ .status = 200, .body = "new\nneedle after hunk\n" },
+    };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws" });
+    var plain: bbr.highlight.PlainHighlighter = .{};
+    const enrichment = try file_enrichment.enrich(testing.allocator, bb, plain.highlighter(), command.enrich_file.request());
+    const work_id = command.enrich_file.work_id;
+    const command_id = command.enrich_file.command_id;
+    command.deinit();
+    try presentation.dispatch(.{ .file_enrichment_completed = .{
+        .command_id = command_id,
+        .work_id = work_id,
+        .session_epoch = 1,
+        .file_index = 0,
+        .outcome = .{ .completed = enrichment },
+    } });
+    try completeDisclosureBuild(&presentation);
+    var scan_command = presentation.takeCommand().?;
+    const completed = executeReviewSourceScan(testing.allocator, &scan_command.scan_review_source);
+    scan_command.deinit();
+    try presentation.dispatch(.{ .review_source_scanned = completed });
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try completeDisclosureBuild(&presentation);
+    try testing.expect(presentation.takeCommand() == null);
+    const review = presentation.projection().review.?;
+    try testing.expect(presentation.projection().review_search == null);
+    try testing.expectEqual(MainPane.diff_pane, review.frame.main_pane);
+    try testing.expectEqual(@as(?u32, 2), review.frame.visual_rows[review.navigation.cursor].yank_candidates.new.?.newNo());
+    for (review.frame.file_tree.entries) |entry| try testing.expect(entry.identity != .root);
+}
+
+test "M29 overview a Review-level result from an earlier Session Epoch does nothing" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try selectReviewSearchOwner(&presentation, "review", .{ .comment = 1 });
+    const published = presentation.published.?;
+    published.review_search.results.?[published.review_search.selected.?].occurrence.session_epoch = published.epoch - 1;
+    const revision = presentation.projection().revision.frame;
+    const queued = presentation.commands.items.len;
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testing.expectEqual(queued, presentation.commands.items.len);
+    try testing.expect(presentation.projection().review_search != null);
+    try testing.expectEqual(MainPane.diff_pane, presentation.projection().review.?.frame.main_pane);
+    try testing.expectEqual(revision, presentation.projection().revision.frame);
+    try testing.expect(presentation.projection().action_error == null);
 }
 
 const m22_two_files =
@@ -40784,7 +43490,9 @@ fn m30ReviewSearchState(store: *bbr.review.InMemoryStore, geometry: frame_mod.Ge
         const s = try m30ManyFilesSession(1);
         errdefer s.destroy();
         const comments = try s.arena.allocator().alloc(bbr.review.Comment, 60);
-        for (comments, 0..) |*comment, index| comment.* = .{ .id = index + 1, .author = "Ada", .body = "note" };
+        // Inline Comments open in the DiffPane through a disclosure build. A
+        // Review-level result would open the Comment Overview at once.
+        for (comments, 0..) |*comment, index| comment.* = .{ .id = index + 1, .author = "Ada", .body = "note", .scope = .{ .@"inline" = .{ .path = "f0.zig", .to = 1 } } };
         s.threads = try bbr.review.buildThreads(s.arena.allocator(), comments);
         break :blk s;
     };
@@ -41025,7 +43733,77 @@ fn m30BarState(store: *bbr.review.InMemoryStore, bar: frame_mod.ScrollBar) !Pres
             return presentation;
         },
         .sidebar, .diff_pane => return m30DragState(store, true),
+        .comment_overview_entries => return m30OverviewState(store),
     }
+}
+
+/// The Comment Overview over 40 Review-level Comments, with the mouse on.
+fn m30OverviewState(store: *bbr.review.InMemoryStore) !Presentation {
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .mouse_enabled = true }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testOverviewSession(testing.allocator, 1, 40) },
+        .geometry = .{ .cols = 100, .rows = 12 },
+    });
+    errdefer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    return presentation;
+}
+
+test "M29 overview a press on the Main Pane right border leaves the hidden DiffPane scroll" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30OverviewState(&store);
+    defer presentation.deinit();
+    const frame = presentation.frameProjection();
+    try testing.expect(frame_mod.scrollTarget(frame, .diff_pane) == null);
+    const track = frame.panes.diff_track;
+    for (0..track.height) |cell| {
+        const row: u16 = @intCast(track.y + cell);
+        try m30Left(&presentation, track.x, row, .press);
+        try m30Left(&presentation, track.x, track.y, .drag);
+        try m30Left(&presentation, track.x, row, .release);
+    }
+    try testing.expectEqual(@as(usize, 0), presentation.published.?.navigation.scroll);
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    try testing.expect(frame_mod.scrollTarget(presentation.frameProjection(), .diff_pane) != null);
+}
+
+test "M29 overview a press and a drag on the entries scroll bar move the listing and keep the selected entry" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30OverviewState(&store);
+    defer presentation.deinit();
+    const selected = testOverviewSelectedOwner(&presentation).?;
+    const track = m30Scroll(&presentation, .comment_overview_entries).track;
+    try m30Left(&presentation, track.x, track.y + track.height - 1, .press);
+    const pressed = m30Scroll(&presentation, .comment_overview_entries).offset;
+    try testing.expect(pressed > 0);
+    try m30Left(&presentation, track.x, track.y + track.height / 2, .drag);
+    try testing.expect(m30Scroll(&presentation, .comment_overview_entries).offset < pressed);
+    try testing.expectEqual(selected, testOverviewSelectedOwner(&presentation).?);
+    try testing.expectEqual(@as(usize, 0), presentation.published.?.navigation.scroll);
+    try testing.expect(presentation.scroll_drag != null);
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    try testing.expect(presentation.scroll_drag == null);
+}
+
+test "M29 overview a Frame build after a scroll bar press keeps the entries scroll" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30OverviewState(&store);
+    defer presentation.deinit();
+    const selected = testOverviewSelectedOwner(&presentation).?;
+    const track = m30Scroll(&presentation, .comment_overview_entries).track;
+    try m30Left(&presentation, track.x, track.y + track.height - 1, .press);
+    try m30Left(&presentation, track.x, track.y + track.height - 1, .release);
+    const pressed = m30Scroll(&presentation, .comment_overview_entries).offset;
+    try testing.expect(pressed > 0);
+    // A width change keeps the entries height and runs a Frame build.
+    try presentation.dispatch(.{ .resize = .{ .cols = presentation.geometry.cols + 1, .rows = presentation.geometry.rows } });
+    try completeDisclosureBuild(&presentation);
+    try testing.expectEqual(@as(u16, 101), presentation.frameProjection().geometry.cols);
+    try testing.expectEqual(pressed, m30Scroll(&presentation, .comment_overview_entries).offset);
+    try testing.expectEqual(selected, testOverviewSelectedOwner(&presentation).?);
 }
 
 test "M30 scrollbar a press off the thumb and a drag that move the scroll repaint each bar" {
@@ -42355,12 +45133,15 @@ fn openTestReviewSourceSearch(store: *bbr.review.InMemoryStore, allocator: Alloc
 const TestReviewSourceOptions = struct {
     diagnostic_state: bbr.diagnostic.State = .off,
     inactive_file_cache_max_bytes: usize = std.meta.fieldInfo(Dependencies, .inactive_file_cache_max_bytes).defaultValue().?,
+    /// A Review-level hit opens the Comment Overview. A hit of another
+    /// scope queues a `review_destination` build.
+    comment_scope: bbr.review.CommentScope = .review,
 };
 
 fn openTestReviewSourceSearchWith(store: *bbr.review.InMemoryStore, allocator: Allocator, file_count: usize, options: TestReviewSourceOptions) !Presentation {
     const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
     // The emphasis splits one ReviewBody match into two ranges.
-    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .scope = .review, .body = "a new idea\n\nn**e**w again" });
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .scope = options.comment_scope, .body = "a new idea\n\nn**e**w again" });
     var presentation = try Presentation.init(allocator, .{ .reviews = store.store(), .inactive_file_cache_max_bytes = options.inactive_file_cache_max_bytes }, .{
         .initial = .{ .key = key, .session = try testManyFileSession(testing.allocator, 1, file_count) },
         .geometry = .{ .cols = 100, .rows = 40 },
@@ -43012,6 +45793,25 @@ fn drainTestCommands(presentation: *Presentation) usize {
     return records;
 }
 
+/// Drains the commands and returns the one record among them.
+fn takeOnlyTestRecord(presentation: *Presentation) !bbr.diagnostic.Failure {
+    var only: ?bbr.diagnostic.Failure = null;
+    var records: usize = 0;
+    while (presentation.takeCommand()) |next| {
+        var command = next;
+        defer command.deinit();
+        switch (command) {
+            .report_diagnostic => |failure| {
+                records += 1;
+                only = failure;
+            },
+            else => {},
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), records);
+    return only.?;
+}
+
 test "M21 kernel a Review Search query edit shows the failure of its cache staging" {
     for ([_]bool{ false, true }) |empty_query| for ([_]bool{ false, true }) |older_message| {
         var store = bbr.review.InMemoryStore.init(testing.allocator);
@@ -43053,7 +45853,11 @@ test "M21 kernel a Review Search destination shows the failure of its cache stag
         var store = bbr.review.InMemoryStore.init(testing.allocator);
         defer store.deinit();
         var failing = testing.FailingAllocator.init(testing.allocator, .{});
-        var presentation = try openTestReviewSourceSearchWith(&store, failing.allocator(), 12, .{ .diagnostic_state = .on, .inactive_file_cache_max_bytes = 1 });
+        var presentation = try openTestReviewSourceSearchWith(&store, failing.allocator(), 12, .{
+            .diagnostic_state = .on,
+            .inactive_file_cache_max_bytes = 1,
+            .comment_scope = .{ .file = .{ .path = "11.zig", .source_commit = "source" } },
+        });
         defer presentation.deinit();
         try presentation.dispatch(.ensure_focused_enrichment);
         try runTestUntilSourceScanWaits(&presentation, 11);

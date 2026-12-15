@@ -135,6 +135,7 @@ pub fn fileTree(allocator: std.mem.Allocator, context: *const FileTreeContext) !
         null,
         0,
         tui.terminal_cell_metrics,
+        false,
     );
 }
 

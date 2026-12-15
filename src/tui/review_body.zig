@@ -3,6 +3,7 @@
 const std = @import("std");
 const terminal_text = @import("terminal_text.zig");
 const emoji = @import("emoji.zig");
+const CellMetrics = @import("cell_metrics.zig").CellMetrics;
 
 /// Session-owned account IDs and their display labels, including the leading @.
 /// The storage is const, so no write through a published Session compiles.
@@ -496,6 +497,107 @@ pub const ReviewBody = struct {
         return .{ .text = text, .blocks = try blocks.toOwnedSlice(allocator) };
     }
 };
+
+const ExcerptSource = enum { prose, suggestion, code, none };
+
+fn excerptSource(kind: BlockKind) ExcerptSource {
+    return switch (kind) {
+        .paragraph, .heading, .table => .prose,
+        .suggestion => .suggestion,
+        .code, .literal => .code,
+        .spacer => .none,
+    };
+}
+
+/// One excerpt line. Each whitespace run becomes one space, and the ends
+/// carry no space.
+const ExcerptLine = struct {
+    const max_scalar_bytes = 4;
+
+    bytes: std.ArrayList(u8) = .empty,
+    space: bool = false,
+    max_bytes: usize,
+
+    /// True when a line with text ends inside `text` or reaches the limit.
+    fn append(self: *ExcerptLine, allocator: std.mem.Allocator, text: []const u8) !bool {
+        for (text) |byte| switch (byte) {
+            '\n' => if (self.end()) return true,
+            ' ', '\t', '\r', 0x0b, 0x0c => self.separate(),
+            else => {
+                // One whole scalar past the limit settles the grapheme boundary at the limit.
+                if (self.bytes.items.len > self.max_bytes + max_scalar_bytes) return true;
+                if (self.space) try self.bytes.append(allocator, ' ');
+                self.space = false;
+                try self.bytes.append(allocator, byte);
+            },
+        };
+        return false;
+    }
+
+    fn separate(self: *ExcerptLine) void {
+        self.space = self.bytes.items.len > 0;
+    }
+
+    fn end(self: *ExcerptLine) bool {
+        self.space = false;
+        return self.bytes.items.len > 0;
+    }
+
+    fn finish(self: *ExcerptLine, allocator: std.mem.Allocator, metrics: CellMetrics) ![]const u8 {
+        const text = self.bytes.items;
+        if (text.len <= self.max_bytes) return self.bytes.toOwnedSlice(allocator);
+        var len: usize = 0;
+        while (len < text.len) {
+            const grapheme = metrics.next(text[len..]).byte_len;
+            if (len + grapheme > self.max_bytes) break;
+            len += grapheme;
+        }
+        while (len > 0 and text[len - 1] == ' ') len -= 1;
+        self.bytes.shrinkRetainingCapacity(len);
+        try self.bytes.appendSlice(allocator, "…");
+        return self.bytes.toOwnedSlice(allocator);
+    }
+};
+
+/// The first non-blank line of visible prose. A longer line keeps the whole
+/// graphemes of `metrics` within `max_bytes`, then `…`. A body without prose
+/// gives "suggestion" for a Suggestion, else the first line of code. The
+/// caller owns the result.
+pub fn excerpt(allocator: std.mem.Allocator, body: ReviewBody, max_bytes: usize, metrics: CellMetrics) ![]const u8 {
+    var line: ExcerptLine = .{ .max_bytes = max_bytes };
+    errdefer line.bytes.deinit(allocator);
+    var suggestion = false;
+    for (body.blocks) |block| switch (excerptSource(block.kind)) {
+        .prose => {
+            for (block.spans) |span| {
+                // A table cell ends with a hard break, but its row is one line.
+                if (span.hard_break and block.kind == .table) {
+                    line.separate();
+                } else if (span.join or span.hard_break) {
+                    if (line.end()) return line.finish(allocator, metrics);
+                } else if (span.marks.link_destination and span.destination_brackets) {
+                    if (span.text.len == 0) continue;
+                    line.separate();
+                    if (try line.append(allocator, "‹") or try line.append(allocator, span.text) or try line.append(allocator, "›")) return line.finish(allocator, metrics);
+                } else if (!span.hidden and !span.generated) {
+                    if (span.marks.link_title) line.separate();
+                    if (try line.append(allocator, span.text)) return line.finish(allocator, metrics);
+                }
+            }
+            if (line.end()) return line.finish(allocator, metrics);
+        },
+        .suggestion => suggestion = true,
+        .code, .none => {},
+    };
+    if (suggestion) return allocator.dupe(u8, "suggestion");
+    for (body.blocks) |block| if (excerptSource(block.kind) == .code) {
+        for (block.spans) |span| {
+            if (!span.hidden and !span.generated and try line.append(allocator, span.text)) return line.finish(allocator, metrics);
+        }
+        if (line.end()) return line.finish(allocator, metrics);
+    };
+    return line.finish(allocator, metrics);
+}
 
 fn freeBlocks(allocator: std.mem.Allocator, blocks: []const Block) void {
     for (blocks) |block| freeBlock(allocator, block);
@@ -1905,4 +2007,54 @@ test "M23 inline unclosed Suggestion keeps earlier formatting and literal code c
     try testing.expectEqualStrings(source, body.text.visible);
     try testing.expectEqual(source.len, body.blocks[1].fences.?[1].start);
     try testing.expectEqual(source.len, body.blocks[1].fences.?[1].end);
+}
+
+/// One grapheme for each UTF-8 scalar.
+const scalar_metrics: CellMetrics = .{ .ptr = &scalar_context, .vtable = &.{ .next = scalarNext } };
+const scalar_context: u8 = 0;
+fn scalarNext(_: *const anyopaque, text: []const u8) @import("cell_metrics.zig").Measurement {
+    return .{ .byte_len = std.unicode.utf8ByteSequenceLength(text[0]) catch |err| switch (err) {
+        error.Utf8InvalidStartByte => 1,
+    }, .cell_width = 1 };
+}
+
+fn expectExcerpt(expected: []const u8, raw: []const u8, names: *const MentionNames, max_bytes: usize) !void {
+    const sanitized = try terminal_text.sanitize(testing.allocator, raw);
+    defer sanitized.deinit(testing.allocator);
+    const body = try ReviewBody.parseWithMentions(testing.allocator, sanitized, names);
+    defer freeBlocks(testing.allocator, body.blocks);
+    const text = try excerpt(testing.allocator, body, max_bytes, scalar_metrics);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings(expected, text);
+}
+
+test "M29 overview the excerpt applies mention names and collapses whitespace" {
+    const names = try MentionNames.init(&[_]MentionName{.{ "id", "@Ada" }}, testing.allocator);
+    defer names.deinit(testing.allocator);
+    try expectExcerpt("Ask @Ada about this", "\n\n  Ask   @{id}\t about this  \nsecond line", &names, 200);
+    try expectExcerpt("Title", "# **Title**\n\nbody", &names, 200);
+    try expectExcerpt("Who Role", "| Who | Role |\n| --- | --- |\n| Ada | Lead |", &names, 200);
+    try expectExcerpt("alt", "![alt](<>)", &names, 200);
+}
+
+test "M29 overview the excerpt separates a link destination and title like the ReviewCard" {
+    try expectExcerpt("See docs ‹/guide› \"Guide\" now", "See [docs](/guide \"Guide\") now", &.{}, 200);
+    try expectExcerpt("See https://example.com now", "See https://example.com now", &.{}, 200);
+}
+
+test "M29 overview the excerpt stops at the byte limit on a grapheme boundary and ends with …" {
+    const raw = "a" ** 199 ++ "é and more";
+    try expectExcerpt("a" ** 199 ++ "…", raw, &.{}, 200);
+    try expectExcerpt("a" ** 199 ++ "é…", raw, &.{}, 201);
+    try expectExcerpt("ab…", "ab cd", &.{}, 3);
+    try expectExcerpt("ab cd", "ab cd", &.{}, 5);
+    try expectExcerpt("red text", "\x1b[31mred\x1b[0m text\x07", &.{}, 200);
+}
+
+test "M29 overview the excerpt names a Suggestion and falls back to code" {
+    try expectExcerpt("suggestion", "```suggestion\nconst a = 1;\n```", &.{}, 200);
+    try expectExcerpt("const a = 1;", "```zig\n\n   const   a = 1;\nnext\n```", &.{}, 200);
+    try expectExcerpt("prose", "```zig\ncode\n```\n\nprose", &.{}, 200);
+    try expectExcerpt("", "", &.{}, 200);
+    try expectExcerpt("", "  \n\n ", &.{}, 200);
 }
