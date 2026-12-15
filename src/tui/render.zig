@@ -197,12 +197,14 @@ const overview_chip_gap: usize = 2;
 
 /// The query on the left and the chips on the right. Chips that do not fit
 /// drop from the end, as a repel without wrap shrinks its last children.
+/// An open query that does not fit loses its start, so its end and the
+/// cursor cell stay in view.
 fn drawOverviewFilter(scratch: std.mem.Allocator, win: Canvas, overview: *const comment_overview.Frame, theme: Theme) void {
     if (win.height == 0) return;
     const metrics = overview.cell_metrics;
-    const query = overview.state.query();
+    var query = overview.state.query();
     const cursor: []const u8 = if (overview.query_input) "▏" else "";
-    const texts = [_]OverviewText{
+    var texts = [_]OverviewText{
         .{ .text = "/", .part = .query },
         .{ .text = query, .part = .query },
         .{ .text = cursor, .part = .query },
@@ -210,6 +212,14 @@ fn drawOverviewFilter(scratch: std.mem.Allocator, win: Canvas, overview: *const 
     };
     var query_width: usize = 0;
     for (texts) |text| query_width += metrics.width(text.text);
+    if (overview.query_input) {
+        while (query_width > win.width and query.len > 0) {
+            const measured = metrics.next(query);
+            query = query[measured.byte_len..];
+            query_width -|= measured.cell_width;
+        }
+        texts[1].text = query;
+    }
 
     const all_chips = overviewChips(scratch, overview);
     const chips = if (all_chips[0].text.len == 0) all_chips[1..] else all_chips[0..];
@@ -6765,6 +6775,25 @@ test "M29 overview the filter row shows the query, the cursor cell, and the acti
     drawCommentOverview(a, win, try overviewTestReview(geometry, overview), theme_dark);
     try testing.expectEqualStrings("/filter", try overviewRowText(a, win, rects.filter.x, rects.filter.y, 7));
     try testing.expectEqual(theme_dark.overviewStyle(.placeholder, .comment).fg, style(win, rects.filter.x + 1, rects.filter.y).fg);
+}
+
+test "M29 overview an open long query drops its start so its end and the cursor cell stay visible" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 1, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    const win = headlessWindow(&screen).child(.{ .width = 50, .height = 1 });
+    var overview = overview_test_frame;
+    var state: comment_overview.State = .{};
+    state.setQuery("a" ** 60 ++ "needle");
+    overview.state = &state;
+    overview.query_input = true;
+    drawOverviewFilter(a, win, &overview, theme_dark);
+    try testing.expectEqualStrings("/" ++ "a" ** 42 ++ "needle▏", try overviewRowText(a, win, 0, 0, 50));
+
+    overview.query_input = false;
+    drawOverviewFilter(a, win, &overview, theme_dark);
+    try testing.expectEqualStrings("/" ++ "a" ** 48 ++ "…", try overviewRowText(a, win, 0, 0, 50));
 }
 
 test "M29 overview the Main Pane paints one Pane at a time" {
