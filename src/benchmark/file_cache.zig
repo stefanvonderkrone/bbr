@@ -471,7 +471,8 @@ pub const MeasuringHttpClient = struct {
     notes: *Notes,
     random: std.Random,
     policy: RetryPolicy = .{},
-    gave_up: bool = false,
+    /// The first error that stops the run: `error.RetriesExhausted`, or a failed write to the request log.
+    failure: ?anyerror = null,
     traffic: Traffic = .{},
     latencies: std.ArrayList(u64) = .empty,
     out_of_memory: bool = false,
@@ -498,9 +499,10 @@ pub const MeasuringHttpClient = struct {
         defer self.change(.in_flight, false);
         var attempt: usize = 0;
         while (true) {
-            if (self.gaveUp()) return error.RetriesExhausted;
+            if (self.failed()) |err| return err;
             attempt += 1;
-            while (try self.window.tryAcquire()) |until| {
+            // A request that the log cannot record is not sent, so it is not counted either.
+            while (self.window.tryAcquire() catch |err| return self.stop(err)) |until| {
                 const ns = @max(until -| self.clock.wall(), 1);
                 self.notes.wait(self.clock, ns, "reason=window", .{});
                 self.pause(ns);
@@ -551,7 +553,7 @@ pub const MeasuringHttpClient = struct {
         if (retryable) {
             self.traffic.retries += 1;
             if (give_up) {
-                self.gave_up = true;
+                self.failure = self.failure orelse error.RetriesExhausted;
                 self.traffic.failures += 1;
             }
         } else if (result) |response| {
@@ -570,11 +572,18 @@ pub const MeasuringHttpClient = struct {
         return self.random.uintAtMost(u64, self.policy.ceiling(attempt));
     }
 
-    /// True after one request used every attempt. Later requests then fail without a send.
-    fn gaveUp(self: *MeasuringHttpClient) bool {
+    /// Set after one request used every attempt or the request log failed. Later requests then fail without a send.
+    fn failed(self: *MeasuringHttpClient) ?anyerror {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        return self.gave_up;
+        return self.failure;
+    }
+
+    fn stop(self: *MeasuringHttpClient, err: anyerror) anyerror {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.failure = self.failure orelse err;
+        return err;
     }
 
     fn pause(self: *MeasuringHttpClient, ns: u64) void {
@@ -992,10 +1001,10 @@ pub fn run(env: Environment, options: Options, repository: []const u8, pull_requ
     env.clock.watch(&measuring);
     defer env.clock.watch(null);
     chain(env, options, .{ .measuring = &measuring, .window = &window, .notes = &notes, .dir = dir }, repository, pull_request_id) catch |err| {
-        // The bbr Client can turn RetriesExhausted into its own error. The flag keeps the cause.
-        if (!measuring.gaveUp()) return err;
+        // The bbr Client can turn the failure into its own error. The measuring client keeps the cause.
+        const cause = measuring.failed() orelse return err;
         notes.print("checkpoint kept; rerun the same command to resume", .{});
-        return error.RetriesExhausted;
+        return cause;
     };
 }
 
@@ -1068,7 +1077,7 @@ fn chain(env: Environment, options: Options, files: RunFiles, repository: []cons
         while (scenarios.next()) |scenario| try runScenario(env, options, files, &driver, scenario, pull_request_id, &lines.writer);
         // A speculative fetch can still be in flight after the last wait. It must not give up after the commit.
         try driver.quiesce();
-        if (files.measuring.gaveUp()) return error.RetriesExhausted;
+        if (files.measuring.failed()) |err| return err;
         try checkpoint.lines.appendSlice(gpa, lines.written());
         checkpoint.done.setUnion(segment);
         try checkpoint.write(gpa, env.io, files.dir, &driver);
@@ -1578,7 +1587,7 @@ const Driver = struct {
         self.outstanding -= 1;
         self.observe(input);
         try self.send(input);
-        if (self.measuring.gaveUp()) return error.RetriesExhausted;
+        if (self.measuring.failed()) |err| return err;
     }
 
     fn waitUntil(self: *Driver, condition: anytype) !void {
@@ -3349,6 +3358,51 @@ test "M28 cache a random File Jump never targets the active File" {
     // A subset with only the active File has no target, so it records no sample.
     try driver.randomJump(&recorder, jumps.random(), &.{driver.activeFile().?});
     try testing.expectEqual(@as(usize, 40), recorder.samples.items.len);
+}
+
+test "M28 cache a request log write failure stops the scenario and counts no request" {
+    const responses = fixtureResponses(matching_b);
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var transport: FakeTransport = .{ .client = fake.httpClient() };
+    var plain: bbr.highlight.PlainHighlighter = .{};
+    var clock: FakeClock = .{};
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var notes_text: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer notes_text.deinit();
+    var notes: Notes = .{ .io = testing.io, .writer = &notes_text.writer };
+    var window: RequestWindow = try .open(testing.io, tmp.dir, clock.clock(), &notes, 900);
+    defer window.deinit();
+    var prng: std.Random.DefaultPrng = .init(28);
+    var measuring: MeasuringHttpClient = .{ .io = testing.io, .inner = try transport.transport().open(), .clock = clock.clock(), .window = &window, .notes = &notes, .random = prng.random() };
+    defer measuring.deinit();
+    const env: Environment = .{
+        .gpa = testing.allocator,
+        .io = testing.io,
+        .clock = clock.clock(),
+        .transport = transport.transport(),
+        .credential = .{ .username = "u", .token = "t", .workspace = "ws" },
+        .highlighter = plain.highlighter(),
+        .bbr_version = "test",
+        .out = undefined,
+        .notes = undefined,
+        .random = prng.random(),
+    };
+    var driver: Driver = undefined;
+    try driver.init(env, withBudget(fixture_options, 1), &measuring, "repo", 7);
+    defer driver.deinit();
+    _ = try driver.start();
+    try driver.quiesce();
+    // A read-only handle makes each later write to the request log fail.
+    window.file.close(testing.io);
+    window.file = try tmp.dir.openFile(testing.io, "requests.log", .{});
+    const calls = fake.callCount();
+    const requests = measuring.mark().traffic.requests;
+    var recorder: Recorder = .{};
+    defer recorder.deinit(testing.allocator);
+    try testing.expectError(error.NotOpenForWriting, sequentialReview(&driver, &recorder));
+    try testing.expectEqual(calls, fake.callCount());
+    try testing.expectEqual(requests, measuring.mark().traffic.requests);
 }
 
 test "M28 cache S6 reopens Review Search with the S4 query after S5 replaced it" {
