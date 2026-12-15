@@ -31,8 +31,9 @@ def fake_entry(name):
 class FakeBuilds:
     """Builds that take a set time on a fake clock and stop at the time limit like `Builds.run`."""
 
-    def __init__(self, runs):
+    def __init__(self, runs, copy_seconds=0.0):
         self.runs = runs
+        self.copy_seconds = copy_seconds
         self.now = 0.0
         self.mutation = None
 
@@ -40,6 +41,7 @@ class FakeBuilds:
         return self.now
 
     def scratch_copy(self, root, scratch, mutation):
+        self.now += self.copy_seconds
         self.mutation = mutation
 
     def run_step(self, builds, scratch, cache, step, timeout):
@@ -184,6 +186,14 @@ class GuardMutationBuildsTest(unittest.TestCase):
         self.assertIn("the build did not start", out)
         self.assertIn("TIMEOUT   quick-entry (0.0s)", out)
         self.assertEqual(problems, ["hung-entry", "quick-entry"])
+
+    def test_no_build_runs_past_the_run_budget_when_the_scratch_copy_is_slow(self):
+        builds = FakeBuilds({None: (800.0, 0), "quick-entry": (350.0, 1), "late-entry": (10.0, 1)}, copy_seconds=300.0)
+        out, problems = builds.report([(None, "grammars"), (fake_entry("quick-entry"), "grammars"), (fake_entry("late-entry"), "grammars")],
+                                      budget=1700)
+        self.assertIn("TIMEOUT   quick-entry (300.0s)", out)
+        self.assertIn("did not end, because the run budget of 1700 s ran out", out)
+        self.assertEqual(problems, ["quick-entry", "late-entry"])
 
     def test_stop_all_stops_a_running_build_and_refuses_new_ones(self):
         builds = checker.Builds()

@@ -518,10 +518,10 @@ def report(runs, slots, root, cache, problems, budget=None):
         limit = time_limit(mutation, baselines)
         scratch = slots.get()
         try:
+            scratch_copy(root, scratch, mutation)
             timeout = min(limit, deadline - time.monotonic())
             if timeout <= 0:
                 return TIMED_OUT, "the build did not start", 0.0, timeout, limit
-            scratch_copy(root, scratch, mutation)
             return *run_step(builds, scratch, cache, step, timeout), timeout, limit
         finally:
             slots.put(scratch)
