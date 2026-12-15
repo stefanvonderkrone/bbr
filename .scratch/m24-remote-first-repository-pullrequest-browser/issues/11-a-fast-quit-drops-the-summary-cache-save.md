@@ -1,6 +1,6 @@
 # 11: A fast quit drops the Summary Cache save
 
-Status: wontfix
+Status: resolved
 Blocked by: none
 Spec: [M24 spec](../SPEC.md)
 
@@ -57,3 +57,16 @@ The operator closed this ticket as not reproduced.
 The save and shutdown code at commit `151352c` is the same as at commit `c870b0e9`.
 One difference exists: at `151352c`, a failed Summary Cache write or encode left no record. Commit `ef748432` added the record.
 Reopen this ticket when a fast quit drops the save again, and attach the diagnostic record.
+
+### Resolved after the PR review on 2026-12-15
+
+A review of the PR found two paths that drop a save at a quit. Both are real, and commit `e04eadda` fixes both:
+
+1. `requestShutdown` freed a queued `save_summary_cache` command.
+2. A save that waited for a running save was skipped after the quit. `acceptSummaryCacheSaved` cleared the wait, and `saveSummaryCache` returned on `shutdown_requested`. So the older snapshot stayed on disk.
+
+Two tests fail without the fix: "M24 cache a quit keeps a queued save" and "M24 cache a quit flushes the save that waits for a running save".
+
+These paths explain a lost or old save. They do not fully explain the run at `151352c` that left no file at all, because the first save there was already issued.
+That run predates the failure record of commit `ef748432`, so a failed write is the other candidate.
+Reopen this ticket with the diagnostic record if a fast quit leaves no file again.

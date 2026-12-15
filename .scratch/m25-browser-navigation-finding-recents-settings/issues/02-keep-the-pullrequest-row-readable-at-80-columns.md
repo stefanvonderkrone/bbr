@@ -29,3 +29,11 @@ Cut the Branch names and the title first, and drop the other fields only when th
 Add a render test at 80 columns with a long Branch name.
 
 ## Comments
+
+### Partial fix in the M24 PR on 2026-12-15
+
+Commit `1a081249` keeps the id and the title visible in the current Browser row.
+When the right facts would leave the title fewer than 8 cells, the row drops the right facts and gives their cells to the title.
+The test "M24 browser a PullRequest row keeps its title when a long Branch does not fit at 80 columns" covers it.
+
+Still open for the M25 PullRequest view: cut the Branch names first, so that the author, the date, and the participant counts stay visible.
