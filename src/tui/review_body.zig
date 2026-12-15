@@ -575,7 +575,12 @@ pub fn excerpt(allocator: std.mem.Allocator, body: ReviewBody, max_bytes: usize,
                     line.separate();
                 } else if (span.join or span.hard_break) {
                     if (line.end()) return line.finish(allocator, metrics);
+                } else if (span.marks.link_destination and span.destination_brackets) {
+                    if (span.text.len == 0) continue;
+                    line.separate();
+                    if (try line.append(allocator, "‹") or try line.append(allocator, span.text) or try line.append(allocator, "›")) return line.finish(allocator, metrics);
                 } else if (!span.hidden and !span.generated) {
+                    if (span.marks.link_title) line.separate();
                     if (try line.append(allocator, span.text)) return line.finish(allocator, metrics);
                 }
             }
@@ -2030,6 +2035,11 @@ test "M29 overview the excerpt applies mention names and collapses whitespace" {
     try expectExcerpt("Title", "# **Title**\n\nbody", &names, 200);
     try expectExcerpt("Who Role", "| Who | Role |\n| --- | --- |\n| Ada | Lead |", &names, 200);
     try expectExcerpt("alt", "![alt](<>)", &names, 200);
+}
+
+test "M29 overview the excerpt separates a link destination and title like the ReviewCard" {
+    try expectExcerpt("See docs ‹/guide› \"Guide\" now", "See [docs](/guide \"Guide\") now", &.{}, 200);
+    try expectExcerpt("See https://example.com now", "See https://example.com now", &.{}, 200);
 }
 
 test "M29 overview the excerpt stops at the byte limit on a grapheme boundary and ends with …" {
