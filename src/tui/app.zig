@@ -2562,6 +2562,61 @@ test "M30 scrollbar a status height change keeps each track as tall as its viewp
     try std.testing.expect(changed > 0);
 }
 
+test "M29 overview an accepted Buffer Search leaves the Overview status and returns with g d" {
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    const review = try session.create(std.testing.allocator);
+    const a = review.arena.allocator();
+    review.source = .{ .remote = .{ .id = 1, .title = "Status", .state = "OPEN", .author_display_name = "Ada", .source_branch = "feature", .destination_branch = "main", .source_commit = "source", .destination_commit = "base" } };
+    review.header = .{ .title = "Status", .source_ref = "feature", .base_ref = "main", .source_commit = "source", .base_commit = "base", .locator = "repo", .source_label = "Bitbucket" };
+    review.diff = try bbr.diff.parse(a, "diff --git a/a.zig b/a.zig\n--- a/a.zig\n+++ b/a.zig\n@@ -0,0 +1,2 @@\n+needle\n+hay\n");
+    try review.initializeEnrichment();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1), .session = review },
+        .geometry = .{ .cols = 80, .rows = 20 },
+    });
+    defer state.deinit();
+    var frame = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer frame.deinit();
+    try completeViewBuild(&state);
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try state.dispatch(.{ .key = .{ .codepoint = 'n', .text = "needle" } });
+    try completeSearchWork(&state);
+    try state.dispatch(.{ .key = .{ .codepoint = keymap.special.enter } });
+    try completeSearchWork(&state);
+    try std.testing.expect(state.projection().buffer_search != null);
+
+    try state.dispatch(.{ .action = .show_comment_overview });
+    try completeSearchWork(&state);
+    var projection = state.projection();
+    try std.testing.expectEqual(presentation.MainPane.comment_overview, projection.review.?.frame.main_pane);
+    const items = projectionStatusItems(frame.allocator(), projection);
+    try std.testing.expectEqual(@as(usize, 0), items.lines.get(.search).len);
+    try std.testing.expect(items.lines.get(.position).len > 0);
+    try std.testing.expect(presentationStatus(frame.allocator(), projection, projection.review.?.key) == null);
+
+    try state.dispatch(.{ .action = .show_diff_pane });
+    projection = state.projection();
+    try std.testing.expectEqualStrings("needle", projection.buffer_search.?.query);
+}
+
+fn completeSearchWork(state: *presentation.Presentation) !void {
+    while (state.takeCommand()) |command| {
+        var owned = command;
+        switch (owned) {
+            .build_buffer_disclosure => |job| {
+                job.build();
+                try state.dispatch(.{ .buffer_disclosure_built = job });
+            },
+            .scan_buffer_search => |*scan| {
+                defer owned.deinit();
+                try state.dispatch(.{ .buffer_search_scanned = presentation.executeBufferSearchScan(std.testing.allocator, scan) });
+            },
+            else => owned.deinit(),
+        }
+    }
+}
+
 fn completeViewBuild(state: *presentation.Presentation) !void {
     while (state.takeCommand()) |command| {
         var owned = command;

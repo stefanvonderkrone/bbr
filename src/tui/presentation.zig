@@ -3992,6 +3992,8 @@ pub const Projection = struct {
     action_error: ?ActionError,
     /// The PullRequest of `action_error` when it belongs to one PullRequest.
     action_error_key: ?OwnedRemoteReviewIdentity,
+    /// Null while the DiffPane is hidden. The search stays in `Published`,
+    /// so `g d` shows it again.
     buffer_search: ?BufferSearchProjection,
     review_search: ?ReviewSearchProjection,
     clipboard_status: ?ClipboardStatus,
@@ -7912,7 +7914,7 @@ pub const Presentation = struct {
             .replacement_error = self.replacement_error,
             .action_error = if (self.action_error) |shown| shown.err else null,
             .action_error_key = if (self.action_error) |shown| shown.key else null,
-            .buffer_search = if (self.published) |published| if (published.active_search == .buffer) published.buffer_search.projection() else null else null,
+            .buffer_search = if (self.published) |published| if (published.active_search == .buffer and published.main_pane == .diff_pane) published.buffer_search.projection() else null else null,
             .review_search = if (self.published) |published| blk: {
                 var search_view = published.review_search.projection(self.geometry, published.reviewSearchListTotal()) orelse break :blk null;
                 search_view.cell_metrics = published.cell_metrics;
