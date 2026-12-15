@@ -104,8 +104,10 @@ Each item states the choice.
     A later Overlay scroll bar gets click and drag through one new arm of `frame.ScrollBar`.
 11. Any key input ends a Scroll Drag.
     A wheel event, a press of another button, and a motion event without a button also end it.
-12. A negative pointer coordinate in a drag or release event becomes 0.
-    So a drag above the window reaches the first row, and a release outside the window ends the drag.
+12. A negative pointer coordinate in a drag event becomes 0.
+    So a drag above the window reaches the first row.
+    A release with a negative coordinate hits no cell, as a release below or right of the window does.
+    So it ends the drag, and it does not complete a click on the cell at row 0 or column 0.
 13. M30 adds no status part and changes no status text.
 
 ## Glossary changes

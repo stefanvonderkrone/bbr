@@ -793,16 +793,19 @@ fn portableKey(key: vaxis.Key) keymap.KeyStroke {
     };
 }
 
-/// A drag or release above or left of the window clamps to 0, so a Scroll
-/// Drag reaches the first row and a release outside the window ends it.
+/// A drag above or left of the window clamps to 0, so a Scroll Drag reaches
+/// the first row. A release there moves past the last cell, as a release
+/// below or right of the window is: it ends a Scroll Drag and hits no target.
 fn portableMouse(mouse: vaxis.Mouse, io: std.Io) ?presentation.MouseInput {
-    if (mouse.col < 0 or mouse.row < 0) switch (mouse.type) {
+    const outside = mouse.col < 0 or mouse.row < 0;
+    if (outside) switch (mouse.type) {
         .press, .motion => return null,
         .drag, .release => {},
     };
+    const past_last_cell = outside and mouse.type == .release;
     return .{
-        .col = @intCast(@max(mouse.col, 0)),
-        .row = @intCast(@max(mouse.row, 0)),
+        .col = if (past_last_cell) std.math.maxInt(u16) else @intCast(@max(mouse.col, 0)),
+        .row = if (past_last_cell) std.math.maxInt(u16) else @intCast(@max(mouse.row, 0)),
         .time_ns = std.Io.Clock.awake.now(io).nanoseconds,
         .button = switch (mouse.button) {
             .left => .left,
@@ -2488,16 +2491,14 @@ fn expectTracksMatchViewports(frame: @import("frame.zig").Projection) !void {
     try std.testing.expectEqual(@as(usize, sidebar.track.height), frame.file_tree.viewport);
 }
 
-test "M30 scrollbar portableMouse clamps a negative drag or release coordinate and drops a negative press" {
+test "M30 scrollbar portableMouse clamps a negative drag coordinate and drops a negative press" {
     const io = std.testing.io;
-    for ([_]vaxis.Mouse.Type{ .drag, .release }) |kind| {
-        const mouse = portableMouse(.{ .col = -3, .row = -1, .button = .left, .mods = .{}, .type = kind }, io).?;
-        try std.testing.expectEqual(@as(u16, 0), mouse.col);
-        try std.testing.expectEqual(@as(u16, 0), mouse.row);
-        const below = portableMouse(.{ .col = 7, .row = -2, .button = .left, .mods = .{}, .type = kind }, io).?;
-        try std.testing.expectEqual(@as(u16, 7), below.col);
-        try std.testing.expectEqual(@as(u16, 0), below.row);
-    }
+    const mouse = portableMouse(.{ .col = -3, .row = -1, .button = .left, .mods = .{}, .type = .drag }, io).?;
+    try std.testing.expectEqual(@as(u16, 0), mouse.col);
+    try std.testing.expectEqual(@as(u16, 0), mouse.row);
+    const below = portableMouse(.{ .col = 7, .row = -2, .button = .left, .mods = .{}, .type = .drag }, io).?;
+    try std.testing.expectEqual(@as(u16, 7), below.col);
+    try std.testing.expectEqual(@as(u16, 0), below.row);
     for ([_]vaxis.Mouse.Type{ .press, .motion }) |kind| {
         try std.testing.expect(portableMouse(.{ .col = -1, .row = 4, .button = .left, .mods = .{}, .type = kind }, io) == null);
         try std.testing.expect(portableMouse(.{ .col = 4, .row = -1, .button = .left, .mods = .{}, .type = kind }, io) == null);
@@ -2505,6 +2506,31 @@ test "M30 scrollbar portableMouse clamps a negative drag or release coordinate a
     const inside = portableMouse(.{ .col = 5, .row = 6, .button = .left, .mods = .{}, .type = .press }, io).?;
     try std.testing.expectEqual(@as(u16, 5), inside.col);
     try std.testing.expectEqual(@as(u16, 6), inside.row);
+}
+
+test "M30 scrollbar a release above the window after a press on a version title selects no version" {
+    const io = std.testing.io;
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    const review = try session.create(std.testing.allocator);
+    const a = review.arena.allocator();
+    review.source = .{ .remote = .{ .id = 1, .title = "Title", .state = "OPEN", .author_display_name = "Ada", .source_branch = "feature", .destination_branch = "main", .source_commit = "source", .destination_commit = "base" } };
+    review.header = .{ .title = "Title", .source_ref = "feature", .base_ref = "main", .source_commit = "source", .base_commit = "base", .locator = "repo", .source_label = "Bitbucket" };
+    review.diff = try bbr.diff.parse(a, "diff --git a/a.zig b/a.zig\n--- a/a.zig\n+++ b/a.zig\n@@ -1 +1 @@\n-old\n+new\n");
+    try review.initializeEnrichment();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1), .session = review },
+        .geometry = .{ .cols = 80, .rows = 10 },
+    });
+    defer state.deinit();
+    const before = state.projection().review.?;
+    const old = before.frame.version_title_targets.old.?;
+    try std.testing.expectEqual(@as(u16, 0), old.y);
+    try state.dispatch(.{ .mouse = portableMouse(.{ .col = @intCast(old.x), .row = @intCast(old.y), .button = .left, .mods = .{}, .type = .press }, io).? });
+    try state.dispatch(.{ .mouse = portableMouse(.{ .col = @intCast(old.x), .row = -1, .button = .left, .mods = .{}, .type = .release }, io).? });
+    try completeViewBuild(&state);
+    try std.testing.expectEqual(before.selected_version, state.projection().review.?.selected_version);
+    try std.testing.expect(before.selected_version != .old);
 }
 
 /// Set when a test Picker tick reaches its wait, so the test cancels it there.
