@@ -2079,8 +2079,10 @@ fn disclosureWorker(completion: runtime.CompletionSink, job: *presentation.Discl
 
 fn reviewSourceWorker(completion: runtime.CompletionSink, value: presentation.ScanReviewSource) void {
     var command = value;
-    defer command.deinit();
-    runtime.deliver(completion, .{ .review_source_scanned = presentation.executeReviewSourceScan(std.heap.page_allocator, &command) });
+    const scanned = presentation.executeReviewSourceScan(std.heap.page_allocator, &command);
+    // The result keeps a Session reference, so this release is never the last.
+    command.deinit();
+    runtime.deliver(completion, .{ .review_source_scanned = scanned });
 }
 
 pub const Outcome = enum {
@@ -3130,6 +3132,61 @@ test "M28 cache an unsupported command kind fails the run and names the kind" {
     defer command.deinit();
     try testing.expectError(error.UnsupportedCommand, driver.executor().execute(driver.sink(), &command));
     try testing.expectEqual(std.meta.Tag(OwnedCommand).copy_clipboard, driver.unsupported.?);
+}
+
+test "M28 cache the Review Source worker releases its Session reference before it delivers" {
+    const session = try session_mod.create(testing.allocator);
+    session.header = .{ .title = "Review", .source_ref = "feature", .base_ref = "main", .source_commit = "source", .base_commit = "base", .locator = "repo", .source_label = "Bitbucket" };
+    session.source = .{ .remote = .{ .id = 1, .title = "Review", .state = "OPEN", .author_display_name = "Reviewer", .source_branch = "feature", .destination_branch = "main", .source_commit = "source", .destination_commit = "base" } };
+    session.diff = try bbr.diff.parse(session.arena.allocator(), "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n-a\n+A\n c1\n c2\n");
+    try session.initializeEnrichment();
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try presentation.Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
+    });
+    defer state.deinit();
+    try state.dispatch(.ensure_focused_enrichment);
+    var enrichment = state.takeCommand().?;
+    const blob = "a\nc1\nc2\n";
+    const responses = [_]bbr.http.Canned{ .{ .status = 200, .body = blob }, .{ .status = 200, .body = blob } };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    const client = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "workspace" });
+    var plain: bbr.highlight.PlainHighlighter = .{};
+    const result = try file_enrichment.enrich(testing.allocator, client, plain.highlighter(), enrichment.enrich_file.request());
+    try state.dispatch(.{ .file_enrichment_completed = .{
+        .command_id = enrichment.enrich_file.command_id,
+        .work_id = enrichment.enrich_file.work_id,
+        .session_epoch = enrichment.enrich_file.session_epoch,
+        .file_index = 0,
+        .outcome = .{ .completed = result },
+    } });
+    enrichment.deinit();
+    const enriched = state.takeCommand().?.build_buffer_disclosure;
+    enriched.build();
+    try state.dispatch(.{ .buffer_disclosure_built = enriched });
+    try state.dispatch(.{ .action = .open_review_search });
+    try state.dispatch(.{ .key = .{ .codepoint = 'c', .text = "c1" } });
+    var authored = state.takeCommand().?;
+    try state.dispatch(.{ .buffer_search_scanned = presentation.executeBufferSearchScan(testing.allocator, &authored.scan_buffer_search) });
+    authored.deinit();
+    const scan = state.takeCommand().?.scan_review_source;
+
+    const ReferenceSink = struct {
+        references: ?usize = null,
+
+        fn post(ptr: *anyopaque, input: OwnedInput) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            var owned = input;
+            self.references = owned.review_source_scanned.session.references.load(.acquire);
+            owned.deinit();
+        }
+    };
+    var delivered: ReferenceSink = .{};
+    const references = session.references.load(.acquire);
+    reviewSourceWorker(.{ .ptr = &delivered, .post_fn = ReferenceSink.post }, scan);
+    // The result takes over the reference of the command, so the main thread drops the last one.
+    try testing.expectEqual(references, delivered.references.?);
 }
 
 test "M28 cache a random File Jump never targets the active File" {
