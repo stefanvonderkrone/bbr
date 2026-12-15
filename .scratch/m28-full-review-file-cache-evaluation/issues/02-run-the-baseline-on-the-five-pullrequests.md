@@ -119,7 +119,7 @@ So the script now runs `zig build install-bench-file-cache` once and then runs `
 It stops at once on exit code `3`.
 Nobody executed the changed script, because the M28 rest work bans every run of it, also with a stubbed `zig`.
 `sh -n` and `shellcheck` pass, and a review read checks the exit code paths.
-`zig build test` runs the real binary with `summarize` and no files, and it expects exit code `3`.
+`zig build build-benchmarks` runs the real binary with `summarize` and no files, and it expects exit code `3`. The step moved out of `zig build test` in the PullRequest review, so the test step links no benchmark.
 
 2026-11-01: Review finding M28-10. `zig build test` compiled no benchmark executable, so CI missed a compile error in a benchmark root.
 A compile error in `src/benchmark_file_cache.zig` passed `zig build test` before the change.
