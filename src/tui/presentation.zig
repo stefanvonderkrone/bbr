@@ -10517,6 +10517,7 @@ pub const Presentation = struct {
     /// A collapsed ReviewCard body stays collapsed, because its header row
     /// always shows.
     fn queueOverviewDestination(self: *Presentation, published: *Published, owner: review_card.Owner) void {
+        cancelOverviewDestination(published);
         const records = published.overview_index.records;
         const position = published.overview_index.find(owner) orelse {
             self.showError(.overview_entry_unavailable);
@@ -10541,7 +10542,6 @@ pub const Presentation = struct {
         self.commands.ensureUnusedCapacity(self.allocator, 1) catch |err| return self.failDroppedInput(err, @src());
         const job = DisclosureBuild.create(published, destination.preferences, .{ .base = published.disclosure_keys, .add = required }, published.search_generation) catch |err| return self.failDroppedInput(err, @src());
         job.kind = .overview_destination;
-        published.overview_destination_generation +%= 1;
         job.overview_destination_id = published.overview_destination_generation;
         job.overview_owner = owner;
         job.overview_source = source;
@@ -41156,6 +41156,26 @@ test "M29 overview a second Enter supersedes the first pending destination" {
     second.build();
     try presentation.dispatch(.{ .buffer_disclosure_built = second });
     try expectCursorOnHeader(&presentation, .{ .comment = 9 });
+}
+
+test "M29 overview a failed second Enter still supersedes the first pending destination" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    const published = presentation.published.?;
+    try openOverviewOwner(&presentation, .{ .comment = 3 });
+    const first = try takeOverviewDestination(&presentation);
+    try selectOverviewOwner(&presentation, .{ .comment = 9 });
+    published.disclosure_inputs_current = false;
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    published.disclosure_inputs_current = true;
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    _ = drainTestCommands(&presentation);
+    first.build();
+    try presentation.dispatch(.{ .buffer_disclosure_built = first });
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    try testing.expectEqual(@as(?review_card.Owner, .{ .comment = 9 }), testOverviewSelectedOwner(&presentation));
 }
 
 test "M29 overview g d and g o during a pending destination keep the DiffPane cursor where it was" {
