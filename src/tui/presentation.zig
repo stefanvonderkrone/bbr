@@ -4416,8 +4416,30 @@ const BufferSearchState = struct {
     accepted_navigation_rows: ?[]SearchNavigationRow = null,
     saved_disclosures: ?*DisclosureKeys = null,
     input: ?BufferSearchInput = null,
+    /// The latest `.restore` build. The build drops when the input opens
+    /// before it lands, so the input restores its disclosures instead.
+    restore: ?Restore = null,
+
+    const Restore = struct { request_id: u64, target: *DisclosureKeys, search: ?*DisclosureKeys };
+
+    fn noteRestore(self: *BufferSearchState, job: *const DisclosureBuild) void {
+        self.dropRestore();
+        self.restore = .{
+            .request_id = job.request_id,
+            .target = job.target.base.retain(),
+            .search = if (job.restore_search_disclosures) |keys| keys.retain() else null,
+        };
+    }
+
+    fn dropRestore(self: *BufferSearchState) void {
+        const restore = self.restore orelse return;
+        restore.target.release();
+        if (restore.search) |keys| keys.release();
+        self.restore = null;
+    }
 
     fn deinit(self: *BufferSearchState, allocator: Allocator) void {
+        self.dropRestore();
         if (self.input) |*input| input.deinit(allocator);
         if (self.accepted_query) |*query| query.deinit(allocator);
         if (self.accepted_batch) |*batch| batch.deinit(allocator);
@@ -10141,12 +10163,16 @@ pub const Presentation = struct {
         self.cancelQueuedViewBuild(published);
         const corpus = published.search_corpus orelse return;
         corpus.retain();
-        const saved_expanded = (published.review_search.saved_disclosures orelse published.disclosure_keys).retain();
-        const saved_search = if (published.buffer_search.saved_disclosures) |keys|
+        const restore = if (published.buffer_search.restore) |pending|
+            if (pending.request_id == published.search_generation and published.review_search.saved_disclosures == null) pending else null
+        else
+            null;
+        const saved_expanded = (published.review_search.saved_disclosures orelse if (restore) |pending| pending.target else published.disclosure_keys).retain();
+        const saved_search = if (if (restore) |pending| pending.search else published.buffer_search.saved_disclosures) |keys|
             keys.retain()
         else
             null;
-        const restoring = published.review_search.saved_disclosures != null;
+        const restoring = published.review_search.saved_disclosures != null or restore != null;
         if (restoring) {
             self.queueBufferSearchOpening(published, saved_expanded) catch |err| switch (err) {
                 error.OutOfMemory => {
@@ -10196,6 +10222,7 @@ pub const Presentation = struct {
             job.clear_review_disclosures = published.buffer_search.input.?.restoring_review_disclosures;
             if (published.buffer_search.input.?.saved_search_disclosures) |saved| {
                 job.restore_search_disclosures = saved.retain();
+                published.buffer_search.noteRestore(job);
             }
             self.discardQueuedBufferSearchScans(job);
             var input = published.buffer_search.input.?;
@@ -11516,6 +11543,7 @@ pub const Presentation = struct {
         if (job.kind == .restore or job.kind == .clear_input and job.clear_saved_disclosures) {
             if (published.buffer_search.saved_disclosures) |baseline| baseline.release();
             published.buffer_search.saved_disclosures = restored_search;
+            published.buffer_search.dropRestore();
         }
         if (review_saved) |keys| {
             if (published.review_search.saved_disclosures) |old| old.release();
@@ -11589,6 +11617,7 @@ pub const Presentation = struct {
         if (job.kind == .clear_input) published.buffer_search.input.?.request_id = replacement.request_id;
         if (job.restore_search_disclosures) |keys| {
             replacement.restore_search_disclosures = keys.retain();
+            if (job.kind == .restore) published.buffer_search.noteRestore(replacement);
         }
         if (job.review_saved_disclosures) |keys| {
             replacement.review_saved_disclosures = keys.retain();
@@ -11731,6 +11760,7 @@ pub const Presentation = struct {
         published.search_generation = request_id;
         job.kind = kind;
         job.result_error = result_error;
+        if (kind == .restore) published.buffer_search.noteRestore(job);
         self.commands.appendAssumeCapacity(.{ .build_buffer_disclosure = job });
         return job;
     }
@@ -19944,6 +19974,46 @@ test "M21 kernel g slash clears accepted Buffer Search highlights marks and trav
     try testing.expect(presentation.projection().buffer_search == null);
     try testing.expectEqual(@as(usize, 0), presentation.projection().review.?.frame.search_ranges.len);
     try testing.expectEqual(collapsed_rows, presentation.projection().review.?.buffer.rows.len);
+}
+
+test "M21 kernel g slash and a motion restore disclosures when slash opens before the restore lands" {
+    for ([_][2]bool{ .{ false, false }, .{ false, true }, .{ true, false }, .{ true, true } }) |case| {
+        const motion, const typed = case;
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 2 }, .{
+            .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDisclosureSession(testing.allocator, 1) },
+            .geometry = .{ .cols = 100, .rows = 12 },
+        });
+        defer presentation.deinit();
+        const collapsed_rows = presentation.projection().review.?.buffer.rows.len;
+
+        try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+        try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "eight" } });
+        try completeBufferSearchScan(&presentation);
+        try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+        try testing.expect(presentation.projection().review.?.buffer.rows.len > collapsed_rows);
+
+        if (motion) {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'j' } });
+        } else {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'g' } });
+            try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+        }
+        const restore = presentation.takeCommand().?.build_buffer_disclosure;
+        try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+        restore.build();
+        try presentation.dispatch(.{ .buffer_disclosure_built = restore });
+        _ = try completeTestDisclosureBuilds(&presentation);
+        if (typed) {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'z', .text = "zzz" } });
+            try completeBufferSearchScan(&presentation);
+        }
+        try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
+        _ = try completeTestDisclosureBuilds(&presentation);
+        try testing.expectEqual(motion, presentation.projection().buffer_search != null);
+        try testing.expectEqual(collapsed_rows, presentation.projection().review.?.buffer.rows.len);
+    }
 }
 
 test "M21 kernel Escape hides accepted Buffer Search status until traversal" {
