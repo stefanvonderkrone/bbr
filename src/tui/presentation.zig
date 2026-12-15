@@ -489,7 +489,7 @@ fn settleDisclosureBuilds(state: *Presentation) !void {
     }
 }
 
-test "Enter on two hidden-row indicators before the first expand lands expands both ReviewCards" {
+test "pending disclosure toggle Enter on two hidden-row indicators before the first expand lands expands both ReviewCards" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
     var state = try twoCollapsedDraftCards(store.store());
@@ -512,7 +512,7 @@ test "Enter on two hidden-row indicators before the first expand lands expands b
     try testing.expectError(error.MissingHiddenIndicator, hiddenIndicatorRow(state.published.?, second));
 }
 
-test "Enter twice on one hidden-row indicator before the expand lands leaves its ReviewCard collapsed" {
+test "pending disclosure toggle Enter twice on one hidden-row indicator before the expand lands leaves its ReviewCard collapsed" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
     var state = try twoCollapsedDraftCards(store.store());
@@ -531,7 +531,7 @@ test "Enter twice on one hidden-row indicator before the expand lands leaves its
     _ = try hiddenIndicatorRow(state.published.?, card);
 }
 
-test "Two quick toggles over Review Search disclosures both stay after Buffer Search restores them" {
+test "pending disclosure toggle two quick toggles over Review Search disclosures both stay after Buffer Search restores them" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
     var state = try twoCollapsedDraftCards(store.store());
@@ -556,7 +556,29 @@ test "Two quick toggles over Review Search disclosures both stay after Buffer Se
     try testing.expect(disclosureExpanded(state.published.?, second));
 }
 
-test "A toggle that Buffer Search discards before it runs does not come back with the next toggle" {
+test "pending disclosure toggle a failed toggle build does not come back with the next toggle" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try twoCollapsedDraftCards(store.store());
+    defer state.deinit();
+    const first: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 1 } };
+    const second: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 2 } };
+
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, first));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const failed = try takeDisclosureBuild(&state);
+    failed.failed = true;
+    try state.dispatch(.{ .buffer_disclosure_built = failed });
+    try testing.expectEqual(ActionError.buffer_build_failed, state.projection().action_error.?);
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, second));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(!disclosureExpanded(state.published.?, first));
+    try testing.expect(disclosureExpanded(state.published.?, second));
+}
+
+test "pending disclosure toggle a toggle that Buffer Search discards before it runs does not come back with the next toggle" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
     var state = try twoCollapsedDraftCards(store.store());
