@@ -46,3 +46,7 @@ That happens only when a blocked command, such as a Buffer Search scan, sits at 
 Recommendation: needs-info.
 Repeat ticket 07 step C on the merged build with diagnostics on, and record whether a `save_summary_cache` command is issued.
 Fix only when the run shows which path drops the save.
+
+### Rerun on 2026-12-15
+
+Three runs at commit `c870b0e9` pressed `q` at once after the first Browser rows. Each run saved the Summary Cache. The drop did not reproduce.

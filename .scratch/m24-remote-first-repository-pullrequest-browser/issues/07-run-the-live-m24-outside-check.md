@@ -1,6 +1,6 @@
 # 07: Run the live M24 outside check
 
-Status: ready-for-human
+Status: resolved
 Blocked by: 06
 Spec: [M24 spec](../SPEC.md)
 
@@ -142,3 +142,18 @@ The check stays open, because step B4 failed and the request count is postponed.
 - Request count: postponed. It needs a logging proxy.
 - Return with `b` and both Sort changes: pass.
 - The operator asked for a Browser rework. M25 owns it in [M25 ticket 01](../../m25-browser-navigation-finding-recents-settings/issues/01-rework-the-browser-into-repository-and-pullrequest-views.md).
+
+## Completion
+
+The agent and the operator ran the check again on 2026-12-15 on the Credential Workspace.
+The build was commit `c870b0e9`, and the startup steps ran again on commit `e8b1b6e3`.
+
+- Shape check: pass. `bbr check-browser` exits 0. It saw 534 Repositories and the participant fields with approvals and changes requested. The 2026-11-04 run already matched the totals with the web UI.
+- Startup B1 and B2: the first try failed with `remote: <NotBitbucket>`, because the WorkingCopy remote uses the host `ssh.bitbucket.org`. Commit `e8b1b6e3` accepts that host. After the fix, both places open the outcome that the spec requires.
+- Startup B3: pass. `bbr detect` outside Git prints `resolved: browser`, and the plain Browser opens.
+- Startup B4: `q` in the Detecting Frame shows "shutting down…" and exits after a short delay. [Ticket 10](10-quit-in-the-detecting-frame-waits-for-the-detect-request.md) records it as a follow-up.
+- Browser timing: the first rows show after about 2.05 s with no Summary Cache, and after about 0.13 s with the Summary Cache.
+- Summary Cache: mode `-rw-------`, no URL, no description, and no Credential. Three runs with `q` at once after the first rows each saved the file, so [ticket 11](11-a-fast-quit-drops-the-summary-cache-save.md) did not reproduce.
+- Request count: the operator skipped it again. No `429` showed in any run.
+- Return with `b` and both Sort changes: pass.
+- New finding: at 80 columns, many PullRequest rows show only the id. [M25 ticket 02](../../m25-browser-navigation-finding-recents-settings/issues/02-keep-the-pullrequest-row-readable-at-80-columns.md) records it.
