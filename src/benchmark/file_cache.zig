@@ -1064,6 +1064,8 @@ fn chain(env: Environment, options: Options, files: RunFiles, repository: []cons
         defer lines.deinit();
         var scenarios = segment.iterator();
         while (scenarios.next()) |scenario| try runScenario(env, options, files, &driver, scenario, pull_request_id, &lines.writer);
+        // A speculative fetch can still be in flight after the last wait. It must not give up after the commit.
+        try driver.quiesce();
         if (files.measuring.gaveUp()) return error.RetriesExhausted;
         try checkpoint.lines.appendSlice(gpa, lines.written());
         checkpoint.done.setUnion(segment);
@@ -3464,6 +3466,47 @@ test "M28 cache gives up after 8 attempts and a rerun resumes at the first unfin
     try testing.expectEqual(@as(usize, 0), try intField(output, "scenario=s7 ", "cold_fetches"));
     try testing.expect(try intField(output, "scenario=s7 ", "refetches") > 0);
     try testing.expect(try intField(output, "scenario=s8 ", "refetches") > 0);
+}
+
+/// Delays each failed call in real time, so a failing fetch is still in flight when its scenario ends.
+const SlowFailureHttpClient = struct {
+    inner: bbr.http.HttpClient,
+
+    fn httpClient(self: *SlowFailureHttpClient) bbr.http.HttpClient {
+        return .{ .ptr = self, .vtable = &.{ .send = send } };
+    }
+
+    fn send(ptr: *anyopaque, allocator: Allocator, request: bbr.http.client.Request) anyerror!bbr.http.client.Response {
+        const self: *SlowFailureHttpClient = @ptrCast(@alignCast(ptr));
+        return self.inner.send(allocator, request) catch |err| {
+            try testing.io.sleep(.fromMilliseconds(50), .awake);
+            return err;
+        };
+    }
+};
+
+test "M28 cache a speculative fetch that gives up after the last File Jump keeps the segment unfinished" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmpPath(&tmp);
+    defer testing.allocator.free(path);
+    var options = withBudget(fixture_options, 1);
+    options.scenarios = .initOne(.s3);
+    // The last call of a healthy run is a speculative fetch of a neighbor that the last jump evicted.
+    const responses = fixtureResponses(matching_b);
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var flaky: FlakyHttpClient = .{ .fake = &fake, .healthy_calls = try healthyCalls(options, &.{.s3}) - 1 };
+    defer flaky.deinit();
+    var slow: SlowFailureHttpClient = .{ .inner = flaky.httpClient() };
+    var transport: FakeTransport = .{ .client = slow.httpClient() };
+    var clock: FakeClock = .{};
+    var notes: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer notes.deinit();
+    try testing.expectError(error.RetriesExhausted, runIn(&transport, path, options, &clock, &notes.writer));
+    const kept = try tmp.dir.readFileAlloc(testing.io, "fixture-7-s3.txt", testing.allocator, .unlimited);
+    defer testing.allocator.free(kept);
+    try testing.expectEqual(@as(usize, 0), scenarioLineCount(kept));
+    try testing.expect(std.mem.indexOf(u8, kept, "progress done= ") != null);
 }
 
 test "M28 cache a rerun of a finished run sends no request" {
