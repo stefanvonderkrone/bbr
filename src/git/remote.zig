@@ -87,7 +87,8 @@ fn normalizeFileRemote(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
     return std.fmt.allocPrint(allocator, "file:{s}", .{path});
 }
 
-const host = "bitbucket.org";
+/// Bitbucket Cloud serves Git over HTTPS and SSH on `bitbucket.org`, and over SSH on `ssh.bitbucket.org`.
+const hosts = [_][]const u8{ "bitbucket.org", "ssh.bitbucket.org" };
 
 /// Parse `url` into a `Remote`. `rewrites` are applied longest-alias-first (as
 /// git does) purely to recover the real host for validation; the `workspace`
@@ -126,7 +127,10 @@ fn hostIsBitbucket(s: []const u8) bool {
 }
 
 fn hostMatches(h: []const u8) bool {
-    return std.mem.eql(u8, h, host);
+    for (hosts) |known| {
+        if (std.mem.eql(u8, h, known)) return true;
+    }
+    return false;
 }
 
 /// Pull the trailing `workspace/repo` out of a remote URL. The tail is the same
@@ -189,7 +193,15 @@ test "https url form, with and without user and .git" {
     try expectRemote("https://bitbucket.org/check24/sample/", "check24", "sample");
 }
 
+test "ssh.bitbucket.org is a Bitbucket Cloud remote host" {
+    try expectRemote("git@ssh.bitbucket.org:check24/sample.git", "check24", "sample");
+    try expectRemote("ssh://git@ssh.bitbucket.org/check24/sample.git", "check24", "sample");
+    try expectRemote("ssh://git@ssh.bitbucket.org:22/check24/sample.git", "check24", "sample");
+}
+
 test "non-bitbucket host is rejected" {
+    try testing.expectError(error.NotBitbucket, parse("git@notbitbucket.org:foo/bar.git", &.{}));
+    try testing.expectError(error.NotBitbucket, parse("git@ssh.bitbucket.org.example.com:foo/bar.git", &.{}));
     try testing.expectError(error.NotBitbucket, parse("git@github.com:foo/bar.git", &.{}));
     try testing.expectError(error.NotBitbucket, parse("https://gitlab.com/foo/bar.git", &.{}));
 }
