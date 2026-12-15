@@ -408,6 +408,8 @@ An empty listing has no selection.
 
 The scroll keeps its top entry until the selection leaves the viewport.
 Then the scroll moves the minimum distance that shows the selection.
+A listing rebuild follows the selection with the same rule, also after a scroll bar press moved the selection out of the viewport.
+The operator confirmed this rule on 2026-12-15.
 
 The Motions work on the listing as the DiffPane Motions work on the Buffer.
 A Count applies to `down` and `up`.
@@ -904,6 +906,16 @@ It does not gate the hermetic suite.
 6. [Document M29 and verify the integrated suite](issues/06-document-m29-and-verify-the-integrated-suite.md)
 7. [Run the live M29 outside check](issues/07-run-the-live-m29-outside-check.md)
 8. [Give the Overview entries scroll bar a mouse target](issues/08-give-the-overview-entries-scroll-bar-a-mouse-target.md)
+
+Follow-up tickets after M29:
+
+9. [Make Sidebar Motions visible while the Comment Overview shows](issues/09-make-sidebar-motions-visible-in-the-comment-overview.md)
+10. [Give the re-anchor keys a fixed help section](issues/10-give-the-re-anchor-keys-a-fixed-help-section.md)
+11. [Show Overview Entries as ReviewCards](issues/11-show-overview-entries-as-reviewcards.md)
+12. [Enter on a hidden indicator sometimes does not expand](issues/12-enter-on-a-hidden-indicator-sometimes-does-not-expand.md), in its own pull request on `main`
+13. [Match mentions by their shown name in the Overview query](issues/13-match-mentions-by-their-shown-name-in-the-overview-query.md)
+
+The operator answered the open questions of tickets 09, 11, 12, and 13 and the rebuild scroll rule on 2026-12-15.
 
 ## Out of Scope
 

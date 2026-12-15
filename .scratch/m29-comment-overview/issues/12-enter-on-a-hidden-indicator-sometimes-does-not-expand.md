@@ -48,3 +48,7 @@ So the second target does not contain the first key.
 The fix takes the base and the add or remove choice from the pending target.
 
 The failing test: expand Draft 10, take its build command, move to Draft Reply 11, press Enter, land the first build, settle, and expect both cards expanded.
+
+## Answer
+
+The operator decided on 2026-12-15 that the fix lands in its own pull request on `main`, not in the M29 pull request.
