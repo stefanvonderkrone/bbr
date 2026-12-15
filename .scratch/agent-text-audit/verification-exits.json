@@ -1,0 +1,250 @@
+[
+  {
+    "path": "tools/check_action_errors.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_agent_docs.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_benchmark_builds.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_benchmark_metrics.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_box_glyphs.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_dependency_pins.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_diagnostics.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_doc_symbols.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_error_comparisons.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_navigation_fields.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_read_limits.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_review_rules.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_row_scans.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_scratch_paths.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_search_index.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_stdio_writers.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_task_spawns.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_test_reach.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_tui_boundaries.py",
+    "exit": 0
+  },
+  {
+    "path": "tools/check_xdg_reads.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/api_auth_cli_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/auth_cli_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/broken_pipe_cli_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_action_errors_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_agent_docs_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_benchmark_builds_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_benchmark_metrics_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_box_glyphs_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_cancellation_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_dependency_pins_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_diagnostics_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_doc_symbols_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_error_comparisons_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_navigation_fields_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_read_limits_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_review_rules_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_row_scans_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_scratch_paths_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_search_index_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_stdio_writers_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_task_spawns_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_test_reach_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_tui_boundaries_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/check_xdg_reads_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/completion_cli_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/config_load_cli_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/convert_drops_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/diagnostic_logging_ci_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/diagnostic_logging_cli_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/diagnostic_types_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/external_edit_ci_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/git_launch_cli_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/prepare_release_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/publish_release_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/read_only_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/record_once_cli_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/redirected_output_cli_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/reload_location_ci_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/source_lines_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/store_message_cli_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/task_spawn_slots_test.py",
+    "exit": 0
+  },
+  {
+    "path": "tests/verify_bbr_control_test.py",
+    "exit": 0
+  }
+]

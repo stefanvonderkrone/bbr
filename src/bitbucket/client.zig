@@ -18,6 +18,7 @@ const Anchor = review.Anchor;
 const CommentId = review.CommentId;
 const git_path = @import("../diff/path.zig");
 const diagnostics = @import("../diagnostics.zig");
+const terminal_text = @import("../terminal_text.zig");
 
 pub const base_url = "https://api.bitbucket.org/2.0";
 
@@ -112,45 +113,121 @@ pub const Client = struct {
             const api_error = parsed.value.@"error" orelse return;
             var scope_buffer: [1024]u8 = undefined;
             const missing = missingTokenScopes(api_error.detail, &scope_buffer);
-            const original: []const u8 = api_error.message orelse "";
-            const expanded = if (missing.len == 0) null else std.fmt.allocPrint(
-                self.allocator,
-                "{s}{s}Missing token scopes: {s}",
-                .{ original, if (original.len == 0) "" else " ", missing },
-            ) catch |err| switch (err) {
+            var out: std.Io.Writer.Allocating = .init(self.allocator);
+            defer out.deinit();
+            redact(self.allocator, &out.writer, api_error.message orelse "", token, headers) catch |err| switch (err) {
+                error.OutOfMemory, error.WriteFailed => return,
+            };
+            if (missing.len != 0) {
+                // Filter the hint on its own, so an open sequence at the end
+                // of the message cannot take its first bytes.
+                const hint = std.fmt.allocPrint(self.allocator, " Missing token scopes: {s}", .{missing}) catch |err| switch (err) {
+                    error.OutOfMemory => return,
+                };
+                defer self.allocator.free(hint);
+                redact(self.allocator, &out.writer, hint, token, headers) catch |err| switch (err) {
+                    error.OutOfMemory, error.WriteFailed => return,
+                };
+            }
+            const message = std.mem.trim(u8, out.written(), " ");
+            if (message.len == 0) return;
+            self.message = self.allocator.dupe(u8, message) catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
-            defer if (expanded) |text| self.allocator.free(text);
-            const message: []const u8 = if (expanded) |text| text else api_error.message orelse return;
-            if (message.len == 0) return;
-            var redacted: std.ArrayList(u8) = .empty;
-            defer redacted.deinit(self.allocator);
+        }
+
+        /// One private-use code point stands for each raw credential while
+        /// the filter runs. The filter keeps it, or deletes it with the
+        /// sequence around it.
+        const placeholder = "\u{f0000}";
+
+        /// Write `text` filtered, with each credential replaced by
+        /// `[redacted]`. Each raw credential becomes `placeholder` first, so
+        /// the filter sees the whole text and cannot cut a credential or a
+        /// sequence. Then each run between two placeholders has its lines
+        /// joined and is redacted again, for a credential that a deleted
+        /// sequence or a line break joins. No pass reads a marker, so a short
+        /// credential cannot match inside one.
+        fn redact(allocator: Allocator, writer: *std.Io.Writer, text: []const u8, token: []const u8, headers: []const httpc.Header) error{ OutOfMemory, WriteFailed }!void {
+            var protected: std.Io.Writer.Allocating = .init(allocator);
+            defer protected.deinit();
             var position: usize = 0;
-            while (position < message.len) {
-                const remaining = message[position..];
-                var secret_len: usize = if (std.mem.startsWith(u8, remaining, token)) token.len else 0;
-                for (headers) |header| {
-                    if (!std.mem.eql(u8, header.name, "authorization") and !std.mem.eql(u8, header.name, "proxy-authorization")) continue;
-                    const start = if (std.mem.indexOfScalar(u8, header.value, ' ')) |space| space + 1 else 0;
-                    const value = header.value[start..];
-                    if (std.mem.startsWith(u8, remaining, value)) secret_len = @max(secret_len, value.len);
+            while (position < text.len) {
+                if (std.mem.startsWith(u8, text[position..], placeholder)) {
+                    position += placeholder.len;
+                    continue;
                 }
-                if (secret_len != 0) {
-                    redacted.appendSlice(self.allocator, "[redacted]") catch |err| switch (err) {
-                        error.OutOfMemory => return,
-                    };
-                    position += secret_len;
+                const end = secretEnd(text, position, token, headers);
+                if (end != position) {
+                    try protected.writer.writeAll(placeholder);
+                    position = end;
                 } else {
-                    const byte = message[position];
-                    redacted.append(self.allocator, if (byte < 0x20 or byte == 0x7f) ' ' else byte) catch |err| switch (err) {
-                        error.OutOfMemory => return,
-                    };
+                    try protected.writer.writeByte(text[position]);
                     position += 1;
                 }
             }
-            self.message = redacted.toOwnedSlice(self.allocator) catch |err| switch (err) {
-                error.OutOfMemory => return,
-            };
+            var filtered: std.Io.Writer.Allocating = .init(allocator);
+            defer filtered.deinit();
+            try terminal_text.writeBlock(protected.written(), &filtered.writer);
+            const result = filtered.written();
+            var start: usize = 0;
+            while (true) {
+                const end = std.mem.indexOfPos(u8, result, start, placeholder) orelse result.len;
+                try redactRun(writer, joinLines(result[start..end]), token, headers);
+                if (end == result.len) return;
+                try writer.writeAll("[redacted]");
+                start = end + placeholder.len;
+            }
+        }
+
+        fn joinLines(text: []u8) []u8 {
+            var end: usize = 0;
+            var after_line_break = false;
+            for (text) |byte| {
+                if (byte == '\n' and after_line_break) continue;
+                after_line_break = byte == '\n';
+                text[end] = if (after_line_break) ' ' else byte;
+                end += 1;
+            }
+            return text[0..end];
+        }
+
+        fn redactRun(writer: *std.Io.Writer, run: []const u8, token: []const u8, headers: []const httpc.Header) std.Io.Writer.Error!void {
+            var start: usize = 0;
+            var position: usize = 0;
+            while (position < run.len) {
+                const end = secretEnd(run, position, token, headers);
+                if (end == position) {
+                    position += 1;
+                    continue;
+                }
+                try writer.writeAll(run[start..position]);
+                try writer.writeAll("[redacted]");
+                position = end;
+                start = position;
+            }
+            try writer.writeAll(run[start..]);
+        }
+
+        /// Return the end of the credentials that start at `position`, or
+        /// `position` when none starts there. A credential that starts inside
+        /// a match extends it, so an overlapping echo leaves no tail.
+        fn secretEnd(text: []const u8, position: usize, token: []const u8, headers: []const httpc.Header) usize {
+            var end = position + secretLen(text[position..], token, headers);
+            var probe = position + 1;
+            while (probe < end) : (probe += 1) end = @max(end, probe + secretLen(text[probe..], token, headers));
+            return end;
+        }
+
+        fn secretLen(remaining: []const u8, token: []const u8, headers: []const httpc.Header) usize {
+            var len: usize = if (std.mem.startsWith(u8, remaining, token)) token.len else 0;
+            for (headers) |header| {
+                if (!std.mem.eql(u8, header.name, "authorization") and !std.mem.eql(u8, header.name, "proxy-authorization")) continue;
+                const start = if (std.mem.indexOfScalar(u8, header.value, ' ')) |space| space + 1 else 0;
+                const value = header.value[start..];
+                if (std.mem.startsWith(u8, remaining, value)) len = @max(len, value.len);
+            }
+            return len;
         }
     };
 
@@ -1318,6 +1395,9 @@ pub const Client = struct {
         // Bitbucket numbers the pages that `next` links to one by one.
         var page = self;
         page.diagnostic.context.page = opts.page orelse 1;
+        // A Deleted Comment never counts toward the limit, because the prune
+        // below drops it when no Reply survives.
+        var counted: usize = 0;
         while (true) : (page.diagnostic.context.page.? += 1) {
             const res = try page.send(allocator, .{
                 .method = .GET,
@@ -1337,7 +1417,7 @@ pub const Client = struct {
             defer parsed.deinit();
             for (parsed.value.values) |wire| {
                 if (opts.limit) |limit| {
-                    if (out.items.len >= limit) break;
+                    if (counted >= limit) break;
                 }
                 const item = try decodeItem(decode, page.diagnostic, .{ allocator, wire } ++ decode_args);
                 if (Item == types.Task) {
@@ -1350,10 +1430,11 @@ pub const Client = struct {
                 }
                 errdefer deinit(allocator, item);
                 try out.append(allocator, item);
+                if (!(Item == Comment and item.deleted)) counted += 1;
             }
             if (!opts.follow) break;
             if (opts.limit) |limit| {
-                if (out.items.len >= limit) break;
+                if (counted >= limit) break;
             }
             const next = parsed.value.next orelse break;
             try followed.follow(page.diagnostic, allocator, url, next);
@@ -2565,7 +2646,7 @@ pub const WorkspacePullRequestOptions = struct {
     concurrency: usize = 1,
 };
 
-/// The largest page of each list endpoint. IMPLEMENTATION.md records the live checks.
+/// The largest page of each list endpoint, verified against the live API.
 pub const max_pagelen = struct {
     pub const repositories: u32 = 100;
     pub const branches: u32 = 100;
@@ -2726,7 +2807,10 @@ const PrSummaryJson = struct {
     title: []const u8,
     state: []const u8,
     author: ?struct { display_name: ?[]const u8 = null } = null,
-    source: struct { branch: struct { name: []const u8 } },
+    source: struct {
+        branch: struct { name: []const u8 },
+        repository: ?struct { full_name: []const u8 = "" } = null,
+    },
     destination: struct {
         branch: struct { name: []const u8 },
         repository: ?struct { full_name: []const u8 = "" } = null,
@@ -2868,6 +2952,7 @@ fn dupeSummary(allocator: Allocator, pj: PrSummaryJson) !PullRequestSummary {
         .state = pj.state,
         .author_display_name = if (pj.author) |a| (a.display_name orelse "") else "",
         .source_branch = pj.source.branch.name,
+        .source_repository = if (pj.source.repository) |repository| repository.full_name else "",
         .destination_branch = pj.destination.branch.name,
         .draft = pj.draft,
         .updated_on = parseUpdatedOn(pj.updated_on),
@@ -2884,6 +2969,7 @@ fn cloneSummary(allocator: Allocator, s: PullRequestSummary) !PullRequestSummary
     copy.state = try allocator.dupe(u8, s.state);
     copy.author_display_name = try allocator.dupe(u8, s.author_display_name);
     copy.source_branch = try allocator.dupe(u8, s.source_branch);
+    copy.source_repository = try allocator.dupe(u8, s.source_repository);
     copy.destination_branch = try allocator.dupe(u8, s.destination_branch);
     copy.destination_repository = try allocator.dupe(u8, s.destination_repository);
     return copy;
@@ -2894,6 +2980,7 @@ fn deinitSummary(allocator: Allocator, s: PullRequestSummary) void {
     allocator.free(s.state);
     allocator.free(s.author_display_name);
     allocator.free(s.source_branch);
+    allocator.free(s.source_repository);
     allocator.free(s.destination_branch);
     allocator.free(s.destination_repository);
 }
@@ -3523,11 +3610,11 @@ test "API lifecycle PullRequest mutations return optional detail fields without 
 
 test "API lifecycle commit lookup requests summary fields instead of the short default response" {
     const a = testing.allocator;
-    const fields = "values.id,values.title,values.state,values.author.display_name,values.source.branch.name,values.destination.branch.name,values.destination.repository.full_name,values.draft,values.updated_on,values.participants.approved,values.participants.state,next,page,pagelen,size";
+    const fields = "values.id,values.title,values.state,values.author.display_name,values.source.branch.name,values.source.repository.full_name,values.destination.branch.name,values.destination.repository.full_name,values.draft,values.updated_on,values.participants.approved,values.participants.state,next,page,pagelen,size";
     const endpoint = base_url ++ "/repositories/check24/myrepo/commit/abc123/pullrequests";
     const next = endpoint ++ "?fields=" ++ fields ++ "&pagelen=1&page=2";
-    const short = "{\"repo_indexed\":true,\"type\":\"paginated_pullrequests\",\"page\":1,\"pagelen\":1,\"values\":[{\"draft\":false,\"id\":2389,\"links\":{\"self\":{\"href\":\"" ++ base_url ++ "/repositories/check24/myrepo/pullrequests/2389\"}},\"queued\":false,\"title\":\"Change\",\"type\":\"pullrequest\"}]}";
-    const summary = "{\"id\":2389,\"title\":\"Change\",\"state\":\"MERGED\",\"author\":{\"display_name\":\"Ada\"},\"source\":{\"branch\":{\"name\":\"feature\"}},\"destination\":{\"branch\":{\"name\":\"main\"},\"repository\":{\"full_name\":\"check24/myrepo\"}},\"draft\":false}";
+    const short = "{\"repo_indexed\":true,\"type\":\"paginated_pullrequests\",\"page\":1,\"pagelen\":1,\"values\":[{\"draft\":false,\"id\":43,\"links\":{\"self\":{\"href\":\"" ++ base_url ++ "/repositories/check24/myrepo/pullrequests/43\"}},\"queued\":false,\"title\":\"Change\",\"type\":\"pullrequest\"}]}";
+    const summary = "{\"id\":43,\"title\":\"Change\",\"state\":\"MERGED\",\"author\":{\"display_name\":\"Ada\"},\"source\":{\"branch\":{\"name\":\"feature\"}},\"destination\":{\"branch\":{\"name\":\"main\"},\"repository\":{\"full_name\":\"check24/myrepo\"}},\"draft\":false}";
     const responses = [_]httpc_fixture.Canned{
         .{ .request_key = "?fields=" ++ fields ++ "&pagelen=1&page=2", .body = "{\"page\":2,\"pagelen\":1,\"values\":[" ++ summary ++ "]}" },
         .{ .request_key = "?fields=" ++ fields, .body = "{\"page\":1,\"pagelen\":1,\"values\":[" ++ summary ++ "],\"next\":\"" ++ next ++ "\"}" },
@@ -3541,7 +3628,7 @@ test "API lifecycle commit lookup requests summary fields instead of the short d
     try testing.expectEqualStrings(endpoint ++ "?fields=" ++ fields ++ "&pagelen=1", fake.urlAt(0).?);
     try testing.expectEqualStrings(next, fake.urlAt(1).?);
     for (result) |pr| {
-        try testing.expectEqual(@as(u64, 2389), pr.id);
+        try testing.expectEqual(@as(u64, 43), pr.id);
         try testing.expectEqualStrings("Change", pr.title);
         try testing.expectEqualStrings("MERGED", pr.state);
         try testing.expectEqualStrings("Ada", pr.author_display_name);
@@ -4231,6 +4318,28 @@ test "listPullRequests parses summaries" {
     try testing.expectEqualStrings("feature/nav", prs[1].source_branch);
 }
 
+test "listPullRequests decodes the source Repository and defaults an absent Repository to empty" {
+    const a = testing.allocator;
+    var fake: FakeHttpClient = .{ .body =
+        \\{"values":[
+        \\  {"id":1,"title":"Change","state":"OPEN",
+        \\   "source":{"branch":{"name":"feature"},"repository":{"full_name":"test-workspace/fork"}},
+        \\   "destination":{"branch":{"name":"main"},"repository":{"full_name":"demo/sample"}}},
+        \\  {"id":2,"title":"Change","state":"OPEN",
+        \\   "source":{"branch":{"name":"feature"}},
+        \\   "destination":{"branch":{"name":"main"}}}
+        \\]}
+    };
+    const bb = Client.init(fake.httpClient(), .{ .workspace = "test-workspace", .username = "demo", .token = "sample" });
+    const prs = try bb.listPullRequests(a, "sample", .{});
+    defer deinitSummaries(a, prs);
+
+    try testing.expectEqual(@as(usize, 2), prs.len);
+    try testing.expectEqualStrings("test-workspace/fork", prs[0].source_repository);
+    try testing.expectEqualStrings("demo/sample", prs[0].destination_repository);
+    try testing.expectEqualStrings("", prs[1].source_repository);
+}
+
 test "listPullRequests builds a filtered, percent-encoded URL" {
     const a = testing.allocator;
     var fake: FakeHttpClient = .{ .status = 200, .body = fixture_pr_list };
@@ -4909,14 +5018,14 @@ test "getComments normalizes mixed-side inline ranges to the new side" {
     try testing.expectEqual(@as(?u32, 9), anchor.start_to);
 }
 
-// A real single-comment shape captured from PR 1726 (comment 811927613): an
+// A single-comment shape based on a live capture: an
 // inline suggestion Bitbucket flags outdated. `from` is JSON null, `to` set.
 const outdated_comment_page =
     \\{ "values": [
-    \\  { "id": 811927613, "deleted": false, "pending": false,
-    \\    "content": { "raw": "```suggestion\n        : phpOrigin;\n```\n\nyou already fall back" },
-    \\    "user": { "display_name": "Stefan von der Krone" },
-    \\    "inline": { "from": null, "to": 38, "path": "app/routes/rpc/$.ts",
+    \\  { "id": 11, "deleted": false, "pending": false,
+    \\    "content": { "raw": "```suggestion\n        : fallbackOrigin;\n```\n\nthis already has a fallback" },
+    \\    "user": { "display_name": "Ada" },
+    \\    "inline": { "from": null, "to": 38, "path": "src/rpc/$.ts",
     \\                "start_from": null, "start_to": null, "outdated": true, "base_rev": null } }
     \\] }
 ;
@@ -4926,7 +5035,7 @@ test "an inline.outdated comment parses to AnchorState.outdated" {
     var fake: FakeHttpClient = .{ .status = 200, .body = outdated_comment_page };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{});
+    const comments = try bb.getComments(a, "sample", 42, .{});
     defer @import("client.zig").deinitComments(a, comments);
 
     try testing.expectEqual(@as(usize, 1), comments.len);
@@ -4936,11 +5045,11 @@ test "an inline.outdated comment parses to AnchorState.outdated" {
     try testing.expect(comments[0].suggestion() != null);
 }
 
-// A multi-line-anchored comment as Bitbucket returns it (captured from a probe
-// on PR 1856): a new-side range spans start_to..to, old side null.
+// A multi-line-anchored comment as Bitbucket returns it (based on a live
+// probe): a new-side range spans start_to..to, old side null.
 const range_comment_page =
     \\{ "values": [
-    \\  { "id": 822941278, "deleted": false,
+    \\  { "id": 12, "deleted": false,
     \\    "content": { "raw": "spans three lines" }, "user": { "display_name": "Ada" },
     \\    "inline": { "from": null, "to": 69, "path": ".storybook/main.ts",
     \\                "start_from": null, "start_to": 67, "outdated": false } }
@@ -4952,7 +5061,7 @@ test "a multi-line-anchored comment parses start_to and to into a range" {
     var fake: FakeHttpClient = .{ .status = 200, .body = range_comment_page };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    const comments = try bb.getComments(a, "pr-webapp", 1856, .{});
+    const comments = try bb.getComments(a, "sample", 7, .{});
     defer @import("client.zig").deinitComments(a, comments);
 
     try testing.expectEqual(@as(usize, 1), comments.len);
@@ -4966,19 +5075,19 @@ test "a multi-line-anchored comment parses start_to and to into a range" {
 
 // A list page as the *list* endpoint actually shapes it (no inline.outdated),
 // with two comments: one anchored to the PR's current revision, one to an older
-// one. Mirrors PR 1726: outdated is derived from links.code, not a flag.
+// one. Mirrors a live capture: outdated is derived from links.code, not a flag.
 const list_with_revisions =
     \\{ "values": [
     \\  { "id": 1, "deleted": false,
     \\    "content": { "raw": "current one" }, "user": { "display_name": "Ada" },
-    \\    "inline": { "from": null, "to": 30, "path": "app/utility/env.ts" },
+    \\    "inline": { "from": null, "to": 30, "path": "src/env.ts" },
     \\    "links": { "code": { "href":
-    \\      "https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/diff/check24/pr-webapp:f6180208c871..41739df6fc7f?path=app%2Futility%2Fenv.ts" } } },
+    \\      "https://api.bitbucket.org/2.0/repositories/check24/sample/diff/check24/sample:abc123abc123..def456def456?path=src%2Fenv.ts" } } },
     \\  { "id": 2, "deleted": false,
     \\    "content": { "raw": "stale one" }, "user": { "display_name": "Ada" },
-    \\    "inline": { "from": null, "to": 38, "path": "app/routes/rpc/$.ts" },
+    \\    "inline": { "from": null, "to": 38, "path": "src/rpc/$.ts" },
     \\    "links": { "code": { "href":
-    \\      "https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/diff/check24/pr-webapp:c034a30e082c..826e08904076?path=app%2Froutes%2Frpc%2F%24.ts" } } }
+    \\      "https://api.bitbucket.org/2.0/repositories/check24/sample/diff/check24/sample:0123abcd0123..4567cdef4567?path=src%2Frpc%2F%24.ts" } } }
     \\] }
 ;
 
@@ -4987,10 +5096,10 @@ test "outdated is derived from links.code revision vs PR head" {
     var fake: FakeHttpClient = .{ .status = 200, .body = list_with_revisions };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    // PR head as captured for 1726.
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{
-        .source = "f6180208c871",
-        .destination = "41739df6fc7f",
+    // PR head of the fixture.
+    const comments = try bb.getComments(a, "sample", 42, .{
+        .source = "abc123abc123",
+        .destination = "def456def456",
     });
     defer @import("client.zig").deinitComments(a, comments);
 
@@ -5006,7 +5115,7 @@ test "without PR head, list comments default to current (no false outdated)" {
     var fake: FakeHttpClient = .{ .status = 200, .body = list_with_revisions };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{}); // no head
+    const comments = try bb.getComments(a, "sample", 42, .{}); // no head
     defer @import("client.zig").deinitComments(a, comments);
 
     try testing.expectEqual(review.AnchorState.current, comments[0].state);
@@ -5015,28 +5124,29 @@ test "without PR head, list comments default to current (no false outdated)" {
 
 test "parseCodeRevision extracts the src..dst pair" {
     const rev = parseCodeRevision(
-        "https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/diff/check24/pr-webapp:aaaa..bbbb?path=x",
+        "https://api.bitbucket.org/2.0/repositories/check24/sample/diff/check24/sample:aaaa..bbbb?path=x",
     ).?;
     try testing.expectEqualStrings("aaaa", rev.src);
     try testing.expectEqualStrings("bbbb", rev.dst);
     try testing.expect(parseCodeRevision("no colon or range here") == null);
 }
 
-// A full comments-list page captured live from PR 1726, then sanitized (author
-// names, prose, suggestion code, file paths, and workspace scrubbed; comment
-// ids and the links.code commit ranges kept, since outdated detection rides on
-// them). Guards the real wire shape against schema drift.
-const fixture_comments_1726 = @embedFile("testdata/comments_pr1726.json");
+// A full comments-list page captured live, then sanitized (author names,
+// prose, suggestion code, file paths, workspace, comment ids, and commit
+// hashes replaced with fake values; the links.code commit-range relations are
+// kept, since outdated detection rides on them). Guards the real wire shape
+// against schema drift.
+const fixture_comments_42 = @embedFile("testdata/comments_pr42.json");
 
-test "sanitized PR 1726 fixture: shape, deleted-skip, and outdated detection" {
+test "sanitized PR 42 fixture: shape, deleted-skip, and outdated detection" {
     const a = testing.allocator;
-    var fake: FakeHttpClient = .{ .status = 200, .body = fixture_comments_1726 };
+    var fake: FakeHttpClient = .{ .status = 200, .body = fixture_comments_42 };
     const bb = Client.init(fake.httpClient(), testCredential());
 
-    // PR 1726's real head (the "current" comment anchors exactly this range).
-    const comments = try bb.getComments(a, "pr-webapp", 1726, .{
-        .source = "f6180208c871",
-        .destination = "41739df6fc7f",
+    // The fixture PR head (the "current" comment anchors exactly this range).
+    const comments = try bb.getComments(a, "sample", 42, .{
+        .source = "abc123abc123",
+        .destination = "def456def456",
     });
     defer @import("client.zig").deinitComments(a, comments);
 
@@ -5068,9 +5178,9 @@ test "sanitized PR 1726 fixture: shape, deleted-skip, and outdated detection" {
 }
 
 test "hashMatches tolerates abbreviation" {
-    try testing.expect(hashMatches("f6180208c871", "f6180208c871abcd1234"));
-    try testing.expect(hashMatches("f6180208c871abcd1234", "f6180208c871"));
-    try testing.expect(!hashMatches("f6180208c871", "c034a30e082c"));
+    try testing.expect(hashMatches("abc123abc123", "abc123abc123abcd1234"));
+    try testing.expect(hashMatches("abc123abc123abcd1234", "abc123abc123"));
+    try testing.expect(!hashMatches("abc123abc123", "0123abcd0123"));
     try testing.expect(!hashMatches("", "abc"));
 }
 
@@ -7033,7 +7143,7 @@ test "M24 acquisition the Browser shape check uses the named Repository" {
 test "partial responses request exactly the decoded PullRequest and Repository fields" {
     try testing.expectEqualStrings(
         "values.id,values.title,values.state,values.author.display_name,values.source.branch.name," ++
-            "values.destination.branch.name,values.destination.repository.full_name,values.draft,values.updated_on," ++
+            "values.source.repository.full_name,values.destination.branch.name,values.destination.repository.full_name,values.draft,values.updated_on," ++
             "values.participants.approved,values.participants.state,next,page,pagelen,size",
         partialFields(PrListPage),
     );
@@ -7097,5 +7207,65 @@ test "diagnostics coordinator allocation failures keep every joined page failure
             return error.TestUnexpectedResult;
         }
         if (concurrency > 1) try testing.expect(failed_with_requests);
+    }
+}
+
+test "terminal text: a rejection message never shows a credential next to, inside, or around a control sequence" {
+    const token = "WQZKWQ";
+    const basic = "ZKQWZQ";
+    const bearer = "KWZQKW";
+    const headers = [_]httpc.Header{
+        .{ .name = "authorization", .value = "Basic " ++ basic },
+        .{ .name = "proxy-authorization", .value = "Bearer " ++ bearer },
+    };
+    const credentials = [_][]const u8{ token, basic, bearer };
+    const pieces = [_][]const u8{
+        "\x1b",         "[",      "]",            "P",        "X",             "^",      "_",        "\\",   "\x07",    "\u{9c}",
+        "\u{90}",       "\u{98}", "\u{9d}",       "\u{9e}",   "\u{9f}",        "\u{9b}", "0",        ";",    "?",       " ",
+        "/",            "a",      "m",            "\n",       "\r",            "\t",     "\u{202e}", "\x7f", "\x1b[2J", "\x1b]x\x07",
+        "\x1b]x\x1b\\", "\x1bPx", "\x1bPx\x1b\\", "\u{9b}2J", "\u{9d}x\u{9c}",
+    };
+    const splitters = [_][]const u8{ "\x1b[2J", "\x1b]x\x07", "\x1b]x\x1b\\", "\x1b]x\u{9c}", "\x1bPx\x1b\\", "\x1b_x\u{9c}", "\u{9b}2J", "\u{90}x\u{9c}", "\u{9d}x\x07" };
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const random = prng.random();
+    var message: std.ArrayList(u8) = .empty;
+    defer message.deinit(testing.allocator);
+    for (0..20000) |_| {
+        message.clearRetainingCapacity();
+        // A credential split by a sequence can lose a part to an earlier
+        // unterminated string, so only the whole credential must stay hidden.
+        var split: ?[]const u8 = null;
+        const want_split = random.boolean();
+        for (0..random.uintLessThan(usize, 24)) |_| {
+            if (random.uintLessThan(u8, 4) != 0) {
+                try message.appendSlice(testing.allocator, pieces[random.uintLessThan(usize, pieces.len)]);
+                continue;
+            }
+            const credential = credentials[random.uintLessThan(usize, credentials.len)];
+            if (want_split and split == null) {
+                const cut = 1 + random.uintLessThan(usize, credential.len - 1);
+                try message.appendSlice(testing.allocator, credential[0..cut]);
+                try message.appendSlice(testing.allocator, splitters[random.uintLessThan(usize, splitters.len)]);
+                try message.appendSlice(testing.allocator, credential[cut..]);
+                split = credential;
+            } else try message.appendSlice(testing.allocator, credential);
+        }
+        const body = try std.json.Stringify.valueAlloc(testing.allocator, .{ .@"error" = .{ .message = message.items } }, .{});
+        defer testing.allocator.free(body);
+        var detail: Client.ErrorDetail = .{ .allocator = testing.allocator, .io = testing.io };
+        defer detail.deinit();
+        detail.record(error.BadRequest, body, token, &headers);
+        var buffer: [1024]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buffer);
+        if (detail.message) |stored| try terminal_text.writeJoinedLines(stored, &writer);
+        const shown = writer.buffered();
+        const leaked = if (split) |credential|
+            std.mem.indexOf(u8, shown, credential) != null
+        else
+            std.mem.indexOfAny(u8, shown, "WQZK") != null;
+        if (leaked) {
+            std.debug.print("message {any}\nshown {s}\n", .{ message.items, shown });
+            return error.TestUnexpectedResult;
+        }
     }
 }

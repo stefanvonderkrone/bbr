@@ -24,17 +24,17 @@ The shared cause is that the input keeps no record of its failure.
 `BufferSearchInput.failPendingScan` drops the batch.
 Every failure site of the input calls it.
 After that, an input that failed looks like an input whose scan has no batch.
-So `acceptBufferSearch` cannot know that a restore is due or which message says why nothing opened.
+So `submitBufferSearch` cannot know that a restore is due or which message says why nothing opened.
 
 For fault 1:
 
 1. `failBufferSearchScan` queues the restore build and keeps `accept_when_ready`.
-2. When that build fails, `acceptBufferDisclosure` calls `failPendingInput`, which runs `acceptBufferSearch` when an Enter key waits.
+2. When that build fails, `acceptBufferDisclosure` calls `failPendingInput`, which runs `submitBufferSearch` when an Enter key waits.
    When the build cannot queue, `failBufferSearchScan` calls `failPendingInput` too.
-3. `acceptBufferSearch` installs a null batch and a null active occurrence. It queues no build.
+3. `submitBufferSearch` installs a null batch and a null active occurrence. It queues no build.
 4. Later, `clearBufferSearchActive` returns early, because no occurrence is active. So nothing restores the disclosures.
 
-An Enter key after the failed restore takes the same path through `acceptBufferSearch`. This case comes from a read of the code. No test checks it.
+An Enter key after the failed restore takes the same path through `submitBufferSearch`. This case comes from a read of the code. No test checks it.
 `cancelBufferSearch` has no such fault. It compares the expanded disclosures with `saved_expanded_disclosures` and queues a `.restore` build.
 But a cancel and a failed scan restore to different baselines.
 `saved_expanded_disclosures` holds the disclosures at the open of the input. So it keeps a Resolved Thread that an earlier accepted search expanded.
@@ -48,7 +48,7 @@ For fault 2:
 
 1. The failure sites call `failDroppedInput` or `showError(.out_of_memory)` after `failPendingInput`. The input stays open without a batch.
 2. A later Enter key has the origin `.user`.
-   For an input without a batch, `acceptBufferSearch` calls `clearErrorExcept` with only `buffer_search_scan_failed` and `buffer_search_no_matches`.
+   For an input without a batch, `submitBufferSearch` calls `clearErrorExcept` with only `buffer_search_scan_failed` and `buffer_search_no_matches`.
    So it clears `out_of_memory`.
 3. The same path also clears `buffer_build_failed` after a failed input build or a failed restore. Triage must decide whether that message is part of this fault.
 
@@ -61,7 +61,7 @@ Give `BufferSearchInput` a record of its failure. `failPendingInput` sets it. A 
 - whether the view still shows a preview that a restore must undo
 - the message that says why the input has no batch
 
-Then `acceptBufferSearch` uses the record:
+Then `submitBufferSearch` uses the record:
 
 - When a restore is due, the accept queues a `.restore` build to the baseline of the failed scan.
   That baseline is `buffer_search.saved_disclosures`, the target of the restore of `failBufferSearchScan`.

@@ -14,9 +14,13 @@ const Style = vaxis.Style;
 const Color = vaxis.Cell.Color;
 const review_card = @import("review_card.zig");
 const ThemeId = @import("theme_id.zig").ThemeId;
+const view = @import("view.zig");
 
 /// One kind of content on the status row. Each kind has its own Style.
 pub const StatusPart = enum { bar, separator, pull_request, title, ref, position, key, hint, drafts, verdict_approved, verdict_changes_requested, verdict_none, message, busy, no_match };
+
+/// One kind of content in the Comment Overview. Each kind has its own Style.
+pub const OverviewPart = enum { author, scope, excerpt, resolved, context, query, placeholder, chip, chip_active, message };
 
 /// The status row palette. Its polarity follows the Theme.
 pub const StatusBar = struct { bg: Color, fg: Color, muted: Color };
@@ -212,8 +216,59 @@ pub const Theme = struct {
         return style;
     }
 
+    /// A Scroll Mark keeps the DiffPane content base background.
+    pub fn scrollMarkStyle(self: Theme, mark: view.ScrollMark) Style {
+        var style: Style = .{ .bg = self.context.bg };
+        switch (mark) {
+            .buffer_search_hit => {
+                style.fg = self.accent;
+                style.bold = true;
+            },
+            .draft => {
+                style.fg = self.draft.fg;
+                style.bold = true;
+            },
+            .unresolved_thread => {
+                style.fg = self.status_renamed;
+                style.bold = true;
+            },
+            .resolved_thread => {
+                style.fg = self.status_added;
+                style.dim = true;
+            },
+            .file_header => style.fg = self.pane_border.fg,
+        }
+        return style;
+    }
+
     pub fn resolvedThreadStyle(self: Theme) Style {
         return self.resolveStyle(.{ .fg = self.status_added, .bg = self.context.bg, .bold = true });
+    }
+
+    /// Every Comment Overview part has the base background. Only the selected
+    /// entry gets its own background, from `cursorBg`.
+    pub fn overviewStyle(self: Theme, part: OverviewPart, role: review_card.CardRole) Style {
+        var style: Style = .{ .fg = self.context.fg, .bg = self.context.bg };
+        switch (part) {
+            .author => {
+                const header = self.reviewCardStyle(role, .header, .{});
+                style.fg = header.fg;
+                style.bold = header.bold;
+            },
+            .scope => style.fg = self.section.fg,
+            .excerpt, .query => {},
+            .resolved => {
+                style.fg = self.resolvedThreadStyle().fg;
+                style.bold = true;
+            },
+            .context => style.fg = self.card_border_dim.fg,
+            .placeholder, .chip, .message => style.fg = self.gutter.fg,
+            .chip_active => {
+                style.fg = self.accent;
+                style.bold = true;
+            },
+        }
+        return style;
     }
 
     /// Every status part keeps the bar background, so the whole row reads as one bar.
@@ -573,6 +628,32 @@ comptime {
             if (!std.meta.eql(entry.value.reviewCardStyle(role, part, .{}).bg, entry.value.context.bg))
                 @compileError("Theme \"" ++ entry.name ++ "\" ReviewCard role " ++ @tagName(role) ++ " part " ++ @tagName(part) ++ " must have the context background, because a ReviewCard paints the Theme base background. Only code and Suggestion rows keep their own");
         };
+        for (std.meta.tags(review_card.CardRole)) |role| for (std.meta.tags(OverviewPart)) |part| {
+            if (!std.meta.eql(entry.value.overviewStyle(part, role).bg, entry.value.context.bg))
+                @compileError("Theme \"" ++ entry.name ++ "\" Comment Overview part " ++ @tagName(part) ++ " role " ++ @tagName(role) ++ " must have the context background, because the Comment Overview paints the Theme base background. Only the selected entry has its own");
+        };
+        checkScrollMarks(entry);
+    }
+}
+
+fn checkScrollMarks(comptime entry: Builtin) void {
+    const theme = entry.value;
+    const marks = std.meta.tags(view.ScrollMark);
+    for (marks, 0..) |mark, index| {
+        const prefix = "Theme \"" ++ entry.name ++ "\" Scroll Mark " ++ @tagName(mark);
+        const style = theme.scrollMarkStyle(mark);
+        if (!std.meta.eql(style.bg, theme.context.bg))
+            @compileError(prefix ++ " must have the context background, because a Scroll Mark paints the DiffPane content base background");
+        if (style.dim != (mark == .resolved_thread))
+            @compileError(prefix ++ " must be dim only for resolved_thread, so a resolved Thread does not compete with an open one");
+        if (mark == .file_header) continue;
+        if (std.meta.eql(style.fg, theme.pane_border.fg) or std.meta.eql(style.fg, theme.pane_border_focused.fg))
+            @compileError(prefix ++ " must have a foreground that differs from pane_border and pane_border_focused, so it stands out from the border");
+        for (marks[index + 1 ..]) |other| {
+            if (other == .file_header) continue;
+            if (std.meta.eql(style.fg, theme.scrollMarkStyle(other).fg))
+                @compileError(prefix ++ " must have a foreground that differs from Scroll Mark " ++ @tagName(other));
+        }
     }
 }
 
@@ -580,6 +661,14 @@ comptime {
 // Tests
 // ---------------------------------------------------------------------------
 const testing = std.testing;
+
+test "M30 scrollbar Scroll Marks use the DiffPane content base background instead of the Pane border background" {
+    var theme = dark;
+    theme.context.bg = .{ .rgb = .{ 1, 2, 3 } };
+    theme.pane_border.bg = .{ .rgb = .{ 4, 5, 6 } };
+    for (std.meta.tags(view.ScrollMark)) |mark|
+        try testing.expectEqual(theme.context.bg, theme.scrollMarkStyle(mark).bg);
+}
 
 test "statusColor maps each change kind to its own color" {
     try testing.expectEqual(dark.status_added, dark.statusColor(.added));

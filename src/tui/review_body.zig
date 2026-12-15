@@ -1,7 +1,9 @@
 //! Pure, width-independent interpretation of authored review Markdown.
 
 const std = @import("std");
+const terminal_text = @import("terminal_text.zig");
 const emoji = @import("emoji.zig");
+const CellMetrics = @import("cell_metrics.zig").CellMetrics;
 
 /// Session-owned account IDs and their display labels, including the leading @.
 /// The storage is const, so no write through a published Session compiles.
@@ -11,11 +13,11 @@ pub const MentionName = struct { []const u8, []const u8 };
 
 test "mentions resolve prose and link labels without changing authored bytes or code" {
     const a = std.testing.allocator;
-    const names = try MentionNames.init(&[_]MentionName{.{ "63ac09cbfa5fbde2ba44ac24", "@Stefan von der Krone" }}, a);
+    const names = try MentionNames.init(&[_]MentionName{.{ "000000000000000000000042", "@Ada von der Lovelace" }}, a);
     defer names.deinit(a);
-    const token = "@{63ac09cbfa5fbde2ba44ac24}";
+    const token = "@{000000000000000000000042}";
     const raw = "# **" ++ token ++ "**\n\n> " ++ token ++ "\n\n- [" ++ token ++ "](url/" ++ token ++ ")\n\n| Who |\n| --- |\n| " ++ token ++ " |\n\n\\" ++ token ++ " `" ++ token ++ "` @{missing} @{} @{bad id}\n\n```\n" ++ token ++ "\n```\n\n    " ++ token ++ "\n\n```suggestion\n" ++ token ++ "\n```";
-    const body = try ReviewBody.parseWithMentions(a, raw, &names);
+    const body = try ReviewBody.parseWithMentions(a, try terminal_text.sanitize(a, raw), &names);
     defer freeBlocks(a, body.blocks);
     var count: usize = 0;
     for (body.blocks) |block| for (block.spans) |span| {
@@ -25,14 +27,14 @@ test "mentions resolve prose and link labels without changing authored bytes or 
             try std.testing.expectEqualStrings("@{missing}", span.text);
         } else {
             count += 1;
-            try std.testing.expectEqualStrings("@Stefan von der Krone", span.text);
+            try std.testing.expectEqualStrings("@Ada von der Lovelace", span.text);
             try std.testing.expectEqualStrings(token, raw[span.source.start..span.source.end]);
             try std.testing.expect(block.kind != .code and block.kind != .suggestion);
             try std.testing.expect(!span.marks.inline_code and !span.marks.link_destination);
         }
     };
     try std.testing.expectEqual(@as(usize, 4), count);
-    try std.testing.expectEqualStrings(raw, body.source);
+    try std.testing.expectEqualStrings(raw, body.text.visible);
 }
 
 test "emoji metadata belongs to its catalog emoji and leaves unsupported text literal" {
@@ -54,11 +56,11 @@ test "emoji metadata belongs to its catalog emoji and leaves unsupported text li
         .{ .raw = ":pray: {: data-emoji-id='1f64f' }", .converted = false },
     };
     for (examples) |example| {
-        const body = try ReviewBody.parse(a, example.raw);
+        const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, example.raw));
         defer freeBlocks(a, body.blocks);
         const span = body.blocks[0].spans[0];
         try std.testing.expectEqual(if (example.converted) example.raw.len else @as(usize, 6), span.source.end);
-        try std.testing.expectEqualStrings(example.raw, body.source);
+        try std.testing.expectEqualStrings(example.raw, body.text.visible);
         if (example.converted) try std.testing.expectEqual(@as(usize, 1), body.blocks[0].spans.len);
     }
     for ([_][]const u8{
@@ -71,7 +73,7 @@ test "emoji metadata belongs to its catalog emoji and leaves unsupported text li
         ":unknown:{: data-emoji-id='1f64f' }",
         "text{: data-emoji-id='1f64f' }",
     }) |raw| {
-        const body = try ReviewBody.parse(a, raw);
+        const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
         defer freeBlocks(a, body.blocks);
         for (body.blocks) |block| for (block.spans) |span| try std.testing.expectEqual(@as(usize, 0), span.emoji.len);
     }
@@ -82,25 +84,28 @@ test "mention and emoji metadata parsing releases partial allocations" {
         fn run(a: std.mem.Allocator) !void {
             const names = try MentionNames.init(&[_]MentionName{.{ "id", "@Ada" }}, a);
             defer names.deinit(a);
-            const body = try ReviewBody.parseWithMentions(a, "**@{id}** :pray:{: data-emoji-id='1f64f' data-emoji-text='🙏' }\n\n| Who |\n| --- |\n| [@{id}][user] |\n\n[user]: /account", &names);
+            const body = try ReviewBody.parseWithMentions(a, try terminal_text.sanitize(a, "**@{id}** :pray:{: data-emoji-id='1f64f' data-emoji-text='🙏' }\n\n| Who |\n| --- |\n| [@{id}][user] |\n\n[user]: /account"), &names);
             defer freeBlocks(a, body.blocks);
         }
     }.run, .{});
 }
 
 test "M23 highlighting keeps only the first fence information token" {
-    const body = try ReviewBody.parse(std.testing.allocator, "```TS extra\nconst a = 1;\n```\n\n> ~~~javascript extra\n> let b = 2;\n> ~~~");
+    const body = try ReviewBody.parse(std.testing.allocator, try terminal_text.sanitize(std.testing.allocator, "```TS extra\nconst a = 1;\n```\n\n> ~~~javascript extra\n> let b = 2;\n> ~~~"));
     defer freeBlocks(std.testing.allocator, body.blocks);
     try std.testing.expectEqualStrings("TS", body.blocks[0].fence_identifier);
     try std.testing.expectEqualStrings("javascript", body.blocks[2].fence_identifier);
-    const whitespace = try ReviewBody.parse(std.testing.allocator, "```\x0bTS\x0cextra\nx\n```");
+    // VT and FF are filtered before Markdown reads the fence.
+    const text = try terminal_text.sanitize(std.testing.allocator, "```\x0bTS\x0cextra\nx\n```");
+    defer text.deinit(std.testing.allocator);
+    const whitespace = try ReviewBody.parse(std.testing.allocator, text);
     defer freeBlocks(std.testing.allocator, whitespace.blocks);
-    try std.testing.expectEqualStrings("TS", whitespace.blocks[0].fence_identifier);
+    try std.testing.expectEqualStrings("TSextra", whitespace.blocks[0].fence_identifier);
 }
 
 test "M23 emoji converts fixture sequences with emoji-style symbols through shared prose rules" {
     const raw = "## **:heart: :one: :flag_gb: :woman_technologist::skin-tone-2:**\n\n- :mask:\n\n> [:thumbsup::skin-tone-2:](url/:mask:)\n\n| :white_check_mark: |\n| --- |\n| :mask: |";
-    const body = try ReviewBody.parse(std.testing.allocator, raw);
+    const body = try ReviewBody.parse(std.testing.allocator, try terminal_text.sanitize(std.testing.allocator, raw));
     defer freeBlocks(std.testing.allocator, body.blocks);
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(std.testing.allocator);
@@ -108,7 +113,7 @@ test "M23 emoji converts fixture sequences with emoji-style symbols through shar
         if (!span.hidden and !span.generated) try text.appendSlice(std.testing.allocator, span.text);
     };
     try std.testing.expectEqualStrings("❤️ 1️⃣ 🇬🇧 👩🏻‍💻😷👍🏻url/:mask:✅😷", text.items);
-    try std.testing.expectEqualStrings(raw, body.source);
+    try std.testing.expectEqualStrings(raw, body.text.visible);
 }
 
 test "M23 emoji every pinned fixture entry and variation keeps exact catalog bytes and source ownership" {
@@ -118,7 +123,7 @@ test "M23 emoji every pinned fixture entry and variation keeps exact catalog byt
         skinVariations: []const @This() = &.{},
 
         fn check(self: @This()) !void {
-            const body = try ReviewBody.parse(std.testing.allocator, self.shortName);
+            const body = try ReviewBody.parse(std.testing.allocator, try terminal_text.sanitize(std.testing.allocator, self.shortName));
             defer freeBlocks(std.testing.allocator, body.blocks);
             try std.testing.expectEqual(@as(usize, 1), body.blocks.len);
             try std.testing.expectEqual(@as(usize, 1), body.blocks[0].spans.len);
@@ -138,7 +143,7 @@ test "M23 emoji every pinned fixture entry and variation keeps exact catalog byt
 
 test "M23 emoji keeps escapes unknown names aliases ASCII and code literal" {
     const raw = "\\:mask: :MASK: :Mask: :unknown: :+1: :thumbs_up: :gb: (y) :-) :white\\_check_mark: `:mask:` [label](dest/:mask: \"title :mask:\")\n\n```\n:mask:\n```\n\n    :mask:\n\n```suggestion\n:mask:\n```";
-    const body = try ReviewBody.parse(std.testing.allocator, raw);
+    const body = try ReviewBody.parse(std.testing.allocator, try terminal_text.sanitize(std.testing.allocator, raw));
     defer freeBlocks(std.testing.allocator, body.blocks);
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(std.testing.allocator);
@@ -243,12 +248,13 @@ const ListState = struct {
 };
 
 pub const ReviewBody = struct {
-    /// Borrowed, byte-for-byte authored Review storage.
-    source: []const u8,
+    /// Borrowed. `text.raw` is the authored Review storage, byte for byte.
+    /// Every Block, Span, and row range is an offset in `text.visible`.
+    text: terminal_text.Sanitized,
     blocks: []const Block,
 
-    pub fn parseWithMentions(allocator: std.mem.Allocator, source: []const u8, names: *const MentionNames) !ReviewBody {
-        const body = try parse(allocator, source);
+    pub fn parseWithMentions(allocator: std.mem.Allocator, text: terminal_text.Sanitized, names: *const MentionNames) !ReviewBody {
+        const body = try parse(allocator, text);
         body.applyMentionNames(names);
         return body;
     }
@@ -264,8 +270,9 @@ pub const ReviewBody = struct {
         };
     }
 
-    pub fn parse(allocator: std.mem.Allocator, source: []const u8) !ReviewBody {
-        const first = try parseBlocks(allocator, source, &.{});
+    pub fn parse(allocator: std.mem.Allocator, text: terminal_text.Sanitized) !ReviewBody {
+        const source = text.visible;
+        const first = try parseBlocks(allocator, text, &.{});
         var definitions: std.ArrayList(Definition) = .empty;
         defer definitions.deinit(allocator);
         errdefer freeBlocks(allocator, first.blocks);
@@ -286,12 +293,13 @@ pub const ReviewBody = struct {
             const entry = try references.index.getOrPut(allocator, definition.name);
             if (!entry.found_existing) entry.value_ptr.* = ordinal;
         }
-        const resolved = try parseBlocks(allocator, source, &references);
+        const resolved = try parseBlocks(allocator, text, &references);
         freeBlocks(allocator, first.blocks);
         return resolved;
     }
 
-    fn parseBlocks(allocator: std.mem.Allocator, source: []const u8, references: *const ReferenceDefinitions) !ReviewBody {
+    fn parseBlocks(allocator: std.mem.Allocator, text: terminal_text.Sanitized, references: *const ReferenceDefinitions) !ReviewBody {
+        const source = text.visible;
         var blocks: std.ArrayList(Block) = .empty;
         errdefer {
             for (blocks.items) |block| freeBlock(allocator, block);
@@ -486,9 +494,110 @@ pub const ReviewBody = struct {
             }
         }
         blocks.items.len = kept;
-        return .{ .source = source, .blocks = try blocks.toOwnedSlice(allocator) };
+        return .{ .text = text, .blocks = try blocks.toOwnedSlice(allocator) };
     }
 };
+
+const ExcerptSource = enum { prose, suggestion, code, none };
+
+fn excerptSource(kind: BlockKind) ExcerptSource {
+    return switch (kind) {
+        .paragraph, .heading, .table => .prose,
+        .suggestion => .suggestion,
+        .code, .literal => .code,
+        .spacer => .none,
+    };
+}
+
+/// One excerpt line. Each whitespace run becomes one space, and the ends
+/// carry no space.
+const ExcerptLine = struct {
+    const max_scalar_bytes = 4;
+
+    bytes: std.ArrayList(u8) = .empty,
+    space: bool = false,
+    max_bytes: usize,
+
+    /// True when a line with text ends inside `text` or reaches the limit.
+    fn append(self: *ExcerptLine, allocator: std.mem.Allocator, text: []const u8) !bool {
+        for (text) |byte| switch (byte) {
+            '\n' => if (self.end()) return true,
+            ' ', '\t', '\r', 0x0b, 0x0c => self.separate(),
+            else => {
+                // One whole scalar past the limit settles the grapheme boundary at the limit.
+                if (self.bytes.items.len > self.max_bytes + max_scalar_bytes) return true;
+                if (self.space) try self.bytes.append(allocator, ' ');
+                self.space = false;
+                try self.bytes.append(allocator, byte);
+            },
+        };
+        return false;
+    }
+
+    fn separate(self: *ExcerptLine) void {
+        self.space = self.bytes.items.len > 0;
+    }
+
+    fn end(self: *ExcerptLine) bool {
+        self.space = false;
+        return self.bytes.items.len > 0;
+    }
+
+    fn finish(self: *ExcerptLine, allocator: std.mem.Allocator, metrics: CellMetrics) ![]const u8 {
+        const text = self.bytes.items;
+        if (text.len <= self.max_bytes) return self.bytes.toOwnedSlice(allocator);
+        var len: usize = 0;
+        while (len < text.len) {
+            const grapheme = metrics.next(text[len..]).byte_len;
+            if (len + grapheme > self.max_bytes) break;
+            len += grapheme;
+        }
+        while (len > 0 and text[len - 1] == ' ') len -= 1;
+        self.bytes.shrinkRetainingCapacity(len);
+        try self.bytes.appendSlice(allocator, "…");
+        return self.bytes.toOwnedSlice(allocator);
+    }
+};
+
+/// The first non-blank line of visible prose. A longer line keeps the whole
+/// graphemes of `metrics` within `max_bytes`, then `…`. A body without prose
+/// gives "suggestion" for a Suggestion, else the first line of code. The
+/// caller owns the result.
+pub fn excerpt(allocator: std.mem.Allocator, body: ReviewBody, max_bytes: usize, metrics: CellMetrics) ![]const u8 {
+    var line: ExcerptLine = .{ .max_bytes = max_bytes };
+    errdefer line.bytes.deinit(allocator);
+    var suggestion = false;
+    for (body.blocks) |block| switch (excerptSource(block.kind)) {
+        .prose => {
+            for (block.spans) |span| {
+                // A table cell ends with a hard break, but its row is one line.
+                if (span.hard_break and block.kind == .table) {
+                    line.separate();
+                } else if (span.join or span.hard_break) {
+                    if (line.end()) return line.finish(allocator, metrics);
+                } else if (span.marks.link_destination and span.destination_brackets) {
+                    if (span.text.len == 0) continue;
+                    line.separate();
+                    if (try line.append(allocator, "‹") or try line.append(allocator, span.text) or try line.append(allocator, "›")) return line.finish(allocator, metrics);
+                } else if (!span.hidden and !span.generated) {
+                    if (span.marks.link_title) line.separate();
+                    if (try line.append(allocator, span.text)) return line.finish(allocator, metrics);
+                }
+            }
+            if (line.end()) return line.finish(allocator, metrics);
+        },
+        .suggestion => suggestion = true,
+        .code, .none => {},
+    };
+    if (suggestion) return allocator.dupe(u8, "suggestion");
+    for (body.blocks) |block| if (excerptSource(block.kind) == .code) {
+        for (block.spans) |span| {
+            if (!span.hidden and !span.generated and try line.append(allocator, span.text)) return line.finish(allocator, metrics);
+        }
+        if (line.end()) return line.finish(allocator, metrics);
+    };
+    return line.finish(allocator, metrics);
+}
 
 fn freeBlocks(allocator: std.mem.Allocator, blocks: []const Block) void {
     for (blocks) |block| freeBlock(allocator, block);
@@ -1437,7 +1546,7 @@ const testing = std.testing;
 test "M23 tables recognize aligned cells without splitting protected pipes as project behavior" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const body = try ReviewBody.parse(arena.allocator(), "| Name | State |\n| :--- | ---: |\n| **Ada** | `a|b` \\| ready |\n| Bo |\n| extra | cells | stay |\n\n*after*");
+    const body = try ReviewBody.parse(arena.allocator(), try terminal_text.sanitize(arena.allocator(), "| Name | State |\n| :--- | ---: |\n| **Ada** | `a|b` \\| ready |\n| Bo |\n| extra | cells | stay |\n\n*after*"));
     try testing.expect(body.blocks[0].kind == .table);
     try testing.expectEqual(@as(usize, 2), body.blocks[1].kind.table.cells.len);
     try testing.expectEqual(Alignment.right, body.blocks[1].kind.table.cells[1].alignment);
@@ -1449,7 +1558,7 @@ test "M23 tables recognize aligned cells without splitting protected pipes as pr
 test "M23 tables release table and reference allocations on failure" {
     const Check = struct {
         fn run(allocator: std.mem.Allocator) !void {
-            const body = try ReviewBody.parse(allocator, "before\n\n| Name | State |\n| :---: | ---: |\n| [Ada][id] | `a|b` \\| Ready |\n| Bo |\n| extra | cells | literal |\n\n[id]: /host");
+            const body = try ReviewBody.parse(allocator, try terminal_text.sanitize(allocator, "before\n\n| Name | State |\n| :---: | ---: |\n| [Ada][id] | `a|b` \\| Ready |\n| Bo |\n| extra | cells | literal |\n\n[id]: /host"));
             defer freeBlocks(allocator, body.blocks);
         }
     };
@@ -1459,10 +1568,10 @@ test "M23 tables release table and reference allocations on failure" {
 test "M23 tables stop at lists and reference definitions as project behavior" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const body = try ReviewBody.parse(arena.allocator(), "| A | B |\n| --- | --- |\n| [docs][id] | ready |\n[id]: /path\n\n- **after**");
+    const body = try ReviewBody.parse(arena.allocator(), try terminal_text.sanitize(arena.allocator(), "| A | B |\n| --- | --- |\n| [docs][id] | ready |\n[id]: /path\n\n- **after**"));
     try testing.expect(body.blocks[1].spans[1].marks.link_label);
     try testing.expectEqualStrings("/path", body.blocks[1].spans[3].text);
-    const list = try ReviewBody.parse(arena.allocator(), "| A | B |\n| --- | --- |\n| x | y |\n- **after**");
+    const list = try ReviewBody.parse(arena.allocator(), try terminal_text.sanitize(arena.allocator(), "| A | B |\n| --- | --- |\n| x | y |\n- **after**"));
     try testing.expect(list.blocks[2].marker != null);
 }
 
@@ -1470,10 +1579,10 @@ test "M23 tables do not consume code headings or quotes as headers as project be
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     for ([_][]const u8{ "    | A | B |\n    | --- | --- |", "# A | B\n--- | ---", "> A | B\n> --- | ---", "``` A | B\n--- | ---\n```" }) |raw| {
-        const body = try ReviewBody.parse(arena.allocator(), raw);
+        const body = try ReviewBody.parse(arena.allocator(), try terminal_text.sanitize(arena.allocator(), raw));
         for (body.blocks) |block| try testing.expect(block.kind != .table);
     }
-    const missing = try ReviewBody.parse(arena.allocator(), "| A | B |\n| --- | --- |\none cell\n\n# after");
+    const missing = try ReviewBody.parse(arena.allocator(), try terminal_text.sanitize(arena.allocator(), "| A | B |\n| --- | --- |\none cell\n\n# after"));
     try testing.expectEqual(@as(usize, 2), missing.blocks[1].kind.table.cells.len);
     try testing.expectEqual(missing.blocks[1].kind.table.cells[1].spans.start, missing.blocks[1].kind.table.cells[1].spans.end);
 }
@@ -1482,7 +1591,7 @@ test "M23 tables protected pipes do not replace Setext headings as project behav
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     for ([_][]const u8{ "a\\|b\n---\ntail", "`a|b`\n---\ntail" }) |raw| {
-        const body = try ReviewBody.parse(arena.allocator(), raw);
+        const body = try ReviewBody.parse(arena.allocator(), try terminal_text.sanitize(arena.allocator(), raw));
         try testing.expect(body.blocks[0].kind == .heading);
         try testing.expectEqualStrings("tail", body.blocks[1].spans[0].text);
         try testing.expect(body.blocks[1].hidden_line == null);
@@ -1498,7 +1607,7 @@ test "M23 links handle large definition sets and unmatched URL brackets as proje
     for (0..2048) |index| try raw.print(a, "[id-{d}] [missing-{d}]\n", .{ index, index });
     try raw.appendSlice(a, "\nhttps://x/path");
     for (0..100_000) |_| try raw.append(a, ')');
-    const body = try ReviewBody.parse(a, raw.items);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw.items));
     var destinations: usize = 0;
     for (body.blocks) |block| for (block.spans) |span| if (span.marks.link_destination) {
         destinations += 1;
@@ -1512,7 +1621,7 @@ test "M23 links style URL text in labels and enclosing emphasis as project behav
     defer arena.deinit();
     const a = arena.allocator();
     for ([_][]const u8{ "[**https://x**](/target)", "**https://x**" }) |raw| {
-        const body = try ReviewBody.parse(a, raw);
+        const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
         var styled_url = false;
         for (body.blocks[0].spans) |span| if (std.mem.eql(u8, span.text, "https://x")) {
             try testing.expect(span.marks.strong);
@@ -1538,7 +1647,7 @@ test "M23 links bare URLs keep destination shortcodes and trim unmatched punctua
         .{ .raw = "~~done~~ https://x/path~", .destination = "https://x/path~" },
     };
     for (examples) |example| {
-        const body = try ReviewBody.parse(a, example.raw);
+        const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, example.raw));
         var found = false;
         for (body.blocks[0].spans) |span| if (span.marks.link_destination) {
             found = true;
@@ -1551,7 +1660,7 @@ test "M23 links bare URLs keep destination shortcodes and trim unmatched punctua
 test "M23 links release both reference parsing passes on allocation failure" {
     const Check = struct {
         fn run(allocator: std.mem.Allocator) !void {
-            const body = try ReviewBody.parse(allocator, "[id]: /first \"Title\"\n[ID]: /duplicate\n\n> [**Docs**][ID]\n> ![art][id]\n\n[missing][none]");
+            const body = try ReviewBody.parse(allocator, try terminal_text.sanitize(allocator, "[id]: /first \"Title\"\n[ID]: /duplicate\n\n> [**Docs**][ID]\n> ![art][id]\n\n[missing][none]"));
             defer {
                 for (body.blocks) |block| allocator.free(block.spans);
                 allocator.free(body.blocks);
@@ -1566,7 +1675,7 @@ test "M23 links resolve Unicode reference names before their uses and ignore cod
     defer arena.deinit();
     const a = arena.allocator();
     const raw = "[σ]: /first\n\n> [Σ][Σ]\n>\n> [inner]: /inside\n> [inner]\n\n    [code]: /hidden\n\n[code]";
-    const body = try ReviewBody.parse(a, raw);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     var destinations: std.ArrayList([]const u8) = .empty;
     for (body.blocks) |block| for (block.spans) |span| if (span.marks.link_destination) try destinations.append(a, span.text);
     try testing.expectEqual(@as(usize, 2), destinations.items.len);
@@ -1580,7 +1689,7 @@ test "M23 links malformed constructs and missing references stay locally literal
     const a = arena.allocator();
     for ([_][]const u8{ "[**bad**](https://x \"unclosed)", "![*bad*](a_(b)", "[**missing**][none]", "[**missing**][unclosed" }) |raw| {
         const source = try std.fmt.allocPrint(a, "{s} **valid**", .{raw});
-        const body = try ReviewBody.parse(a, source);
+        const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, source));
         var visible: std.ArrayList(u8) = .empty;
         for (body.blocks[0].spans) |span| {
             try visible.appendSlice(a, span.text);
@@ -1596,7 +1705,7 @@ test "M23 links resolve body local references with first definition and literal 
     defer arena.deinit();
     const a = arena.allocator();
     const raw = "[Docs][ID]\n![art][id]\n[id][]\n[id]\n[missing][no]\n\n[id]: ../first \"Title\"\n[ID]: /duplicate\n[unused]: /other\n\n```\n[no]: /code\n```";
-    const body = try ReviewBody.parse(a, raw);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     var count: usize = 0;
     var duplicate = false;
     var unused = false;
@@ -1623,7 +1732,7 @@ test "M23 links parse image text titles balanced destinations and bare URL punct
     defer arena.deinit();
     const a = arena.allocator();
     const raw = "[**Docs**](../a_(b)/:mask: \"Guide *literal*\") ![diagram](images/a.png 'Title') https://x/a_(b)). `https://code` ABC-123";
-    const body = try ReviewBody.parse(a, raw);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     var destinations: std.ArrayList([]const u8) = .empty;
     var titles: std.ArrayList([]const u8) = .empty;
     var image = false;
@@ -1646,7 +1755,7 @@ test "M23 containers project mixed list nesting and quote paragraphs as project 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const body = try ReviewBody.parse(a, "4. first\n    continuation\n    - child\n        8. grandchild\n1. second\n\n> quoted\n> continuation\n>> deeper\n\n1) literal");
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, "4. first\n    continuation\n    - child\n        8. grandchild\n1. second\n\n> quoted\n> continuation\n>> deeper\n\n1) literal"));
     const expected = [_][]const u8{ "first continuation", "child", "grandchild", "second", "", "quoted continuation", "deeper", "", "1) literal" };
     try testing.expectEqual(expected.len, body.blocks.len);
     for (body.blocks, expected) |block, text| {
@@ -1661,7 +1770,7 @@ test "M23 containers keep blank line rules malformed markers and code boundaries
     defer arena.deinit();
     const a = arena.allocator();
     const raw = "prose\n- literal\n\n- item\n1. literal switch\n\n7. ordered\n2. next\n\n> - quoted\n>     ~~~zig\n>     a\tb **literal**\n>     ~~~\n>     continuation\n>\n>         indented\n>\n>     ```\n>     unfinished\n\noutside";
-    const body = try ReviewBody.parse(a, raw);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
     var codes: usize = 0;
     var seven = false;
     var eight = false;
@@ -1694,7 +1803,7 @@ test "M23 containers keep inline styles across joined authored lines as project 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const body = try ReviewBody.parse(a, "> - **first\n>     second**\n>\n> Title\n> =====");
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, "> - **first\n>     second**\n>\n> Title\n> ====="));
     var visible: std.ArrayList(u8) = .empty;
     for (body.blocks[0].spans) |span| if (!span.hidden) {
         try testing.expect(span.marks.strong);
@@ -1709,10 +1818,10 @@ test "M23 literal fences hide only valid delimiters and retain code bytes" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const body = try ReviewBody.parse(a, "**before**\n\n  ~~~~zig extra\r\n  \t*x* :mask: <b>  \r\n  ~~~\n  ````\n  ~~~~~ \r\n**after**");
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, "**before**\n\n  ~~~~zig extra\r\n  \t*x* :mask: <b>  \r\n  ~~~\n  ````\n  ~~~~~ \r\n**after**"));
     var visible: std.ArrayList(u8) = .empty;
     for (body.blocks[2].spans) |span| try visible.appendSlice(a, span.text);
-    try testing.expectEqualStrings("\t*x* :mask: <b>  \r\n~~~\n````\n", visible.items);
+    try testing.expectEqualStrings("\t*x* :mask: <b>  \n~~~\n````\n", visible.items);
     try testing.expect(body.blocks[3].spans[1].marks.strong);
 }
 
@@ -1721,7 +1830,7 @@ test "M23 literal unclosed fences close for display without adding authored byte
     defer arena.deinit();
     const a = arena.allocator();
     for ([_][]const u8{ "```text\n:mask: **literal**", "~~~text\n:mask: **literal**", "> ```text\n> :mask: **literal**\noutside", "- ```text\n    :mask: **literal**\noutside" }) |raw| {
-        const body = try ReviewBody.parse(a, raw);
+        const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, raw));
         const block = body.blocks[0];
         try testing.expect(block.kind == .code);
         try testing.expectEqualStrings("text", block.fence_identifier);
@@ -1734,8 +1843,35 @@ test "M23 literal unclosed fences close for display without adding authored byte
             try testing.expect(!span.marks.strong and !span.marks.emphasis);
         }
         try testing.expectEqualStrings(if (end == raw.len) ":mask: **literal**" else ":mask: **literal**\n", visible.items);
-        try testing.expectEqualStrings(raw, body.source);
+        try testing.expectEqualStrings(raw, body.text.visible);
         if (end < raw.len) try testing.expectEqualStrings("outside", body.blocks[1].spans[0].text);
+    }
+}
+
+test "terminal text: a control sequence at a line start leaves block-level Markdown as without it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_][2][]const u8{
+        .{ "\x1b[31m# Title\nbody", "# Title\nbody" },
+        .{ "\x1b]0;x\x07    code\n\nafter", "    code\n\nafter" },
+        .{ "\u{9b}m- item\n\x1bPx\x07y\x1b\\- next", "- item\n- next" },
+        .{ "\u{9d}t\x07```\ncode\n\x1b[0m```", "```\ncode\n```" },
+        .{ "> quote\n\x1b]0;x\u{85}y\x07> more", "> quote\n> more" },
+        .{ "Title\n\x1b[m===", "Title\n===" },
+        .{ "\u{98}one\x1b]x\u{9c}- end\n\n\u{98}two\x1b]y\x07# end", "one- end\n\ntwo# end" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("raw {any}\n", .{case[0]});
+        const filtered = try ReviewBody.parse(a, try terminal_text.sanitize(a, case[0]));
+        const plain = try ReviewBody.parse(a, try terminal_text.sanitize(a, case[1]));
+        try testing.expectEqualStrings(plain.text.visible, filtered.text.visible);
+        try testing.expectEqual(plain.blocks.len, filtered.blocks.len);
+        for (plain.blocks, filtered.blocks) |expected, actual| {
+            try testing.expectEqual(std.meta.activeTag(expected.kind), std.meta.activeTag(actual.kind));
+            try testing.expectEqual(expected.spans.len, actual.spans.len);
+            for (expected.spans, actual.spans) |want, got| try testing.expectEqualStrings(want.text, got.text);
+        }
     }
 }
 
@@ -1743,20 +1879,20 @@ test "M23 literal indented code removes four columns and preserves remaining whi
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const body = try ReviewBody.parse(a, "\t\tfirst  \r\n  \t  second\n    \tthird\n \t\r\n    fourth\n\n**after**");
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, "\t\tfirst  \r\n  \t  second\n    \tthird\n \t\r\n    fourth\n\n**after**"));
     var visible: std.ArrayList(u8) = .empty;
     for (body.blocks[0].spans) |span| try visible.appendSlice(a, span.text);
-    try testing.expectEqualStrings("\tfirst  \r\n  second\n\tthird\n\r\nfourth\n", visible.items);
+    try testing.expectEqualStrings("\tfirst  \n  second\n\tthird\n\nfourth\n", visible.items);
     try testing.expect(body.blocks[0].fences == null);
     try testing.expect(body.blocks[2].spans[1].marks.strong);
-    const malformed = try ReviewBody.parse(a, "**before**\n~~~~zig\n**literal**\n```\n~~~");
+    const malformed = try ReviewBody.parse(a, try terminal_text.sanitize(a, "**before**\n~~~~zig\n**literal**\n```\n~~~"));
     try testing.expect(malformed.blocks[0].spans[1].marks.strong);
     visible.items.len = 0;
     for (malformed.blocks[1].spans) |span| try visible.appendSlice(a, span.text);
     try testing.expectEqualStrings("**literal**\n```\n~~~", visible.items);
     try testing.expect(malformed.blocks[1].kind == .code);
-    try testing.expectEqual(malformed.source.len, malformed.blocks[1].fences.?[1].start);
-    try testing.expectEqual(malformed.source.len, malformed.blocks[1].fences.?[1].end);
+    try testing.expectEqual(malformed.text.visible.len, malformed.blocks[1].fences.?[1].start);
+    try testing.expectEqual(malformed.text.visible.len, malformed.blocks[1].fences.?[1].end);
 }
 
 test "M23 inline emphasis respects delimiter runs, escapes, and intraword underscores" {
@@ -1775,7 +1911,7 @@ test "M23 inline emphasis respects delimiter runs, escapes, and intraword unders
         .{ .authored = "[`a]b`](url)", .visible = "a]burl" },
     };
     for (examples) |example| {
-        const body = try ReviewBody.parse(a, example.authored);
+        const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, example.authored));
         var visible: std.ArrayList(u8) = .empty;
         var combined = example.combined.len == 0;
         for (body.blocks) |block| for (block.spans) |span| {
@@ -1784,7 +1920,7 @@ test "M23 inline emphasis respects delimiter runs, escapes, and intraword unders
         };
         try testing.expectEqualStrings(example.visible, visible.items);
         try testing.expect(combined);
-        try testing.expectEqualStrings(example.authored, body.source);
+        try testing.expectEqualStrings(example.authored, body.text.visible);
     }
 }
 
@@ -1793,7 +1929,7 @@ test "M23 inline code and styled links keep literal text and complete authored r
     defer arena.deinit();
     const a = arena.allocator();
     const source = "**_~~[`  *literal* <b> &amp; :mask:  `](https://x)~~_**";
-    const body = try ReviewBody.parse(a, source);
+    const body = try ReviewBody.parse(a, try terminal_text.sanitize(a, source));
     var visible: std.ArrayList(u8) = .empty;
     var offset: usize = 0;
     var saw_code = false;
@@ -1810,7 +1946,7 @@ test "M23 inline code and styled links keep literal text and complete authored r
     try testing.expectEqual(source.len, offset);
     try testing.expect(saw_code);
     try testing.expectEqualStrings("  *literal* <b> &amp; :mask:  https://x", visible.items);
-    const malformed = try ReviewBody.parse(a, "``with `tick` inside`` **valid** `unclosed");
+    const malformed = try ReviewBody.parse(a, try terminal_text.sanitize(a, "``with `tick` inside`` **valid** `unclosed"));
     var text: std.ArrayList(u8) = .empty;
     for (malformed.blocks[0].spans) |span| try text.appendSlice(a, span.text);
     try testing.expectEqualStrings("with `tick` inside valid `unclosed", text.items);
@@ -1819,7 +1955,9 @@ test "M23 inline code and styled links keep literal text and complete authored r
 test "M23 inline parsing releases partial bodies after allocation failure" {
     const Check = struct {
         fn run(allocator: std.mem.Allocator) !void {
-            const body = try ReviewBody.parse(allocator, "# *Heading* ##\n\nSetext\n=====\n\nfirst\r\nsecond  \nthird\n\n**_~~[`literal`](url)~~_**\n\n```suggestion\ncode\n```\n\n  ~~~~zig\n  \tcode\n  ~~~~~\n\n    code\n\n    more\n\n> 4. item\n>     **continued**\n>     - child\n>         ~~~zig\n>         code\n>         ~~~\n>         ```\n>         unclosed\n\n```suggestion\nunclosed");
+            const text = try terminal_text.sanitize(allocator, "# *Heading* ##\n\nSetext\n=====\n\nfirst\r\nsecond  \nthird\n\n**_~~[`literal`](url)~~_**\n\n```suggestion\ncode\n```\n\n  ~~~~zig\n  \tcode\n  ~~~~~\n\n    code\n\n    more\n\n> 4. item\n>     **continued**\n>     - child\n>         ~~~zig\n>         code\n>         ~~~\n>         ```\n>         unclosed\n\n```suggestion\nunclosed");
+            defer text.deinit(allocator);
+            const body = try ReviewBody.parse(allocator, text);
             defer {
                 for (body.blocks) |block| allocator.free(block.spans);
                 allocator.free(body.blocks);
@@ -1831,7 +1969,7 @@ test "M23 inline parsing releases partial bodies after allocation failure" {
 
 test "ReviewBody parses supported structure while retaining authored ranges" {
     const source = "\n# Heading\n\nA **strong and _nested_** [link](https://x).\n\n```suggestion\n*x*\n\n```\n";
-    const body = try ReviewBody.parse(testing.allocator, source);
+    const body = try ReviewBody.parse(testing.allocator, try terminal_text.sanitize(testing.allocator, source));
     defer {
         for (body.blocks) |block| if (block.spans.len > 0) testing.allocator.free(block.spans);
         testing.allocator.free(body.blocks);
@@ -1843,7 +1981,7 @@ test "ReviewBody parses supported structure while retaining authored ranges" {
     try testing.expect(body.blocks[2].kind == .paragraph);
     try testing.expect(body.blocks[4].kind == .suggestion);
     try testing.expectEqualStrings("*x*\n\n", body.blocks[4].spans[0].text);
-    try testing.expectEqualStrings(source, body.source);
+    try testing.expectEqualStrings(source, body.text.visible);
     var saw_nested = false;
     var saw_destination = false;
     for (body.blocks[2].spans) |span| {
@@ -1856,7 +1994,7 @@ test "ReviewBody parses supported structure while retaining authored ranges" {
 
 test "M23 inline unclosed Suggestion keeps earlier formatting and literal code content" {
     const source = "**before**\n```suggestion\n**still literal**";
-    const body = try ReviewBody.parse(testing.allocator, source);
+    const body = try ReviewBody.parse(testing.allocator, try terminal_text.sanitize(testing.allocator, source));
     defer {
         for (body.blocks) |block| testing.allocator.free(block.spans);
         testing.allocator.free(body.blocks);
@@ -1866,7 +2004,57 @@ test "M23 inline unclosed Suggestion keeps earlier formatting and literal code c
     try testing.expect(body.blocks[0].spans[1].marks.strong);
     try testing.expect(body.blocks[1].kind == .suggestion);
     try testing.expectEqualStrings("**still literal**", body.blocks[1].spans[0].text);
-    try testing.expectEqualStrings(source, body.source);
+    try testing.expectEqualStrings(source, body.text.visible);
     try testing.expectEqual(source.len, body.blocks[1].fences.?[1].start);
     try testing.expectEqual(source.len, body.blocks[1].fences.?[1].end);
+}
+
+/// One grapheme for each UTF-8 scalar.
+const scalar_metrics: CellMetrics = .{ .ptr = &scalar_context, .vtable = &.{ .next = scalarNext } };
+const scalar_context: u8 = 0;
+fn scalarNext(_: *const anyopaque, text: []const u8) @import("cell_metrics.zig").Measurement {
+    return .{ .byte_len = std.unicode.utf8ByteSequenceLength(text[0]) catch |err| switch (err) {
+        error.Utf8InvalidStartByte => 1,
+    }, .cell_width = 1 };
+}
+
+fn expectExcerpt(expected: []const u8, raw: []const u8, names: *const MentionNames, max_bytes: usize) !void {
+    const sanitized = try terminal_text.sanitize(testing.allocator, raw);
+    defer sanitized.deinit(testing.allocator);
+    const body = try ReviewBody.parseWithMentions(testing.allocator, sanitized, names);
+    defer freeBlocks(testing.allocator, body.blocks);
+    const text = try excerpt(testing.allocator, body, max_bytes, scalar_metrics);
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings(expected, text);
+}
+
+test "M29 overview the excerpt applies mention names and collapses whitespace" {
+    const names = try MentionNames.init(&[_]MentionName{.{ "id", "@Ada" }}, testing.allocator);
+    defer names.deinit(testing.allocator);
+    try expectExcerpt("Ask @Ada about this", "\n\n  Ask   @{id}\t about this  \nsecond line", &names, 200);
+    try expectExcerpt("Title", "# **Title**\n\nbody", &names, 200);
+    try expectExcerpt("Who Role", "| Who | Role |\n| --- | --- |\n| Ada | Lead |", &names, 200);
+    try expectExcerpt("alt", "![alt](<>)", &names, 200);
+}
+
+test "M29 overview the excerpt separates a link destination and title like the ReviewCard" {
+    try expectExcerpt("See docs ‹/guide› \"Guide\" now", "See [docs](/guide \"Guide\") now", &.{}, 200);
+    try expectExcerpt("See https://example.com now", "See https://example.com now", &.{}, 200);
+}
+
+test "M29 overview the excerpt stops at the byte limit on a grapheme boundary and ends with …" {
+    const raw = "a" ** 199 ++ "é and more";
+    try expectExcerpt("a" ** 199 ++ "…", raw, &.{}, 200);
+    try expectExcerpt("a" ** 199 ++ "é…", raw, &.{}, 201);
+    try expectExcerpt("ab…", "ab cd", &.{}, 3);
+    try expectExcerpt("ab cd", "ab cd", &.{}, 5);
+    try expectExcerpt("red text", "\x1b[31mred\x1b[0m text\x07", &.{}, 200);
+}
+
+test "M29 overview the excerpt names a Suggestion and falls back to code" {
+    try expectExcerpt("suggestion", "```suggestion\nconst a = 1;\n```", &.{}, 200);
+    try expectExcerpt("const a = 1;", "```zig\n\n   const   a = 1;\nnext\n```", &.{}, 200);
+    try expectExcerpt("prose", "```zig\ncode\n```\n\nprose", &.{}, 200);
+    try expectExcerpt("", "", &.{}, 200);
+    try expectExcerpt("", "  \n\n ", &.{}, 200);
 }

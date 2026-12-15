@@ -143,6 +143,38 @@ pub fn describe(outcome: Outcome, writer: *std.Io.Writer) std.Io.Writer.Error!vo
     try writer.print("resolved: browser {s} expanded\n", .{repository});
 }
 
+/// The WorkingCopy facts that find an AdjacentPullRequest.
+pub const Location = struct {
+    /// The Workspace of the Remote. Null when the caller names the Repository, because then no Remote is read.
+    remote_workspace: ?[]const u8,
+    repo_slug: []const u8,
+    /// The current Branch. Null when HEAD is detached.
+    branch: ?[]const u8,
+};
+
+pub fn locate(allocator: Allocator, git: GitClient, explicit_repo: ?[]const u8) !Location {
+    var location = try locateRepository(allocator, git, explicit_repo);
+    location.branch = git.currentBranch(allocator) catch |err| switch (err) {
+        GitError.DetachedHead => null,
+        else => return err,
+    };
+    return location;
+}
+
+fn locateRepository(allocator: Allocator, git: GitClient, explicit: ?[]const u8) !Location {
+    if (explicit) |r| return .{
+        .remote_workspace = null,
+        .repo_slug = try allocator.dupe(u8, r),
+        .branch = null,
+    };
+    const remote = try git.remote(allocator);
+    return .{
+        .remote_workspace = remote.workspace,
+        .repo_slug = remote.repo_slug,
+        .branch = null,
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Tests: FakeGitClient and FakeHttpClient drive every Startup Detection path.
 // ---------------------------------------------------------------------------
@@ -154,6 +186,20 @@ const Credential = @import("bitbucket/credential.zig").Credential;
 
 fn testCred() Credential {
     return .{ .username = "u", .token = "t", .workspace = "check24" };
+}
+
+test "locate explicit Repository reads Branch without touching Remote" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+
+    var git: FakeGitClient = .{
+        .branch = "feature/x",
+        .remote_result = GitError.NoRemote,
+    };
+    const location = try locate(arena.allocator(), git.gitClient(), "myrepo");
+    try testing.expectEqual(@as(?[]const u8, null), location.remote_workspace);
+    try testing.expectEqualStrings("myrepo", location.repo_slug);
+    try testing.expectEqualStrings("feature/x", location.branch.?);
 }
 
 const one_match =

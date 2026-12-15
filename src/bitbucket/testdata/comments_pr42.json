@@ -1,0 +1,635 @@
+{
+  "values": [
+    {
+      "id": 1001,
+      "deleted": false,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": null,
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": null,
+        "path": "src/file_lmrvy2.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:abc123abc123..def456def456"
+        }
+      }
+    },
+    {
+      "id": 1002,
+      "deleted": false,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": null,
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 357,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:cdef0123cdef..fedcba987654"
+        }
+      }
+    },
+    {
+      "id": 1003,
+      "deleted": false,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": null,
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 37,
+        "path": "src/file_yxbwl2.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:cdef0123cdef..fedcba987654"
+        }
+      }
+    },
+    {
+      "id": 1004,
+      "deleted": false,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": null,
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "```suggestion\n    sanitizedReplacement();\n```\n\nsanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 131,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:0123abcd0123..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1005,
+      "deleted": false,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": null,
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "```suggestion\n    sanitizedReplacement();\n```\n\nsanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 38,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:0123abcd0123..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1006,
+      "deleted": false,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": null,
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": 16,
+        "to": null,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": 13,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:0123abcd0123..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1007,
+      "deleted": false,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": null,
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 38,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": 36
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:0123abcd0123..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1008,
+      "deleted": false,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": null,
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 131,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": 129
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:0123abcd0123..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1009,
+      "deleted": false,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": null,
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 30,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:89abcdef89ab..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1010,
+      "deleted": false,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": {
+        "id": 1009
+      },
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 30,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:89abcdef89ab..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1011,
+      "deleted": true,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": {
+        "id": 1002
+      },
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 357,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:cdef0123cdef..fedcba987654"
+        }
+      }
+    },
+    {
+      "id": 1012,
+      "deleted": true,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": {
+        "id": 1003
+      },
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 37,
+        "path": "src/file_yxbwl2.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:cdef0123cdef..fedcba987654"
+        }
+      }
+    },
+    {
+      "id": 1013,
+      "deleted": true,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": {
+        "id": 1001
+      },
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": null,
+        "path": "src/file_lmrvy2.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:abc123abc123..def456def456"
+        }
+      }
+    },
+    {
+      "id": 1014,
+      "deleted": true,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": {
+        "id": 1004
+      },
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 131,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:0123abcd0123..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1015,
+      "deleted": true,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": {
+        "id": 1005
+      },
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 38,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:0123abcd0123..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1016,
+      "deleted": true,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": {
+        "id": 1006
+      },
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": 16,
+        "to": null,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": 13,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:0123abcd0123..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1017,
+      "deleted": true,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": {
+        "id": 1007
+      },
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 38,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": 36
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:0123abcd0123..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1018,
+      "deleted": true,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": {
+        "id": 1008
+      },
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 131,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": 129
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:0123abcd0123..4567cdef4567"
+        }
+      }
+    },
+    {
+      "id": 1019,
+      "deleted": true,
+      "pending": false,
+      "type": "pullrequest_comment",
+      "parent": {
+        "id": 1009
+      },
+      "content": {
+        "type": "rendered",
+        "markup": "markdown",
+        "raw": "sanitized review comment",
+        "html": "<p>sanitized</p>"
+      },
+      "user": {
+        "display_name": "Reviewer",
+        "type": "user",
+        "nickname": "reviewer",
+        "uuid": "{00000000-0000-0000-0000-000000000000}",
+        "account_id": "000000000000"
+      },
+      "inline": {
+        "from": null,
+        "to": 30,
+        "path": "src/file_yxbwl3.ts",
+        "start_from": null,
+        "start_to": null
+      },
+      "links": {
+        "code": {
+          "href": "https://api.example.com/2.0/repositories/ws/repo/diff/ws/repo:89abcdef89ab..4567cdef4567"
+        }
+      }
+    }
+  ],
+  "pagelen": 100,
+  "size": 19,
+  "page": 1
+}

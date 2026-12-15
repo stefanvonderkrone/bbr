@@ -22,6 +22,7 @@ pub const Action = enum {
     quit,
     open_file_finder,
     open_buffer_search,
+    clear_buffer_search,
     open_review_search,
     next_review_search_occurrence,
     previous_review_search_occurrence,
@@ -63,6 +64,7 @@ pub const Action = enum {
     toggle_review_card,
     toggle_directory,
     focus_file,
+    toggle_file_read,
     confirm_picker,
     yank,
     focus_next_pane,
@@ -70,6 +72,14 @@ pub const Action = enum {
     close_browser,
     open_browser_entry,
     cycle_browser_sort,
+    show_comment_overview,
+    show_diff_pane,
+    open_overview_entry,
+    edit_overview_query,
+    toggle_overview_unresolved,
+    toggle_overview_drafts,
+    toggle_overview_mine,
+    toggle_overview_order,
 };
 
 /// The terminal-independent input surface and semantic cursor target used to
@@ -99,4 +109,6 @@ pub const InteractionContext = enum {
     browser,
     browser_repository,
     browser_pull_request,
+    comment_overview,
+    comment_overview_query,
 };

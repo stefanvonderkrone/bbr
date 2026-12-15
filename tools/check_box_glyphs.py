@@ -1,31 +1,32 @@
 #!/usr/bin/env python3
-"""Fail when a terminal painter other than src/tui/view_paint.zig writes a border corner or junction glyph."""
+"""Keep border corners, junctions, thumbs, and the Scroll Marks ◆ and ━ in the shared View painter.
+
+One painter joins borders and draws scroll bars from the layout tree, so hit
+testing and paint use the same geometry instead of separate hand-written glyphs.
+The Scroll Marks ✎, ●, and ✓ also mark Drafts, Threads, and tallies in other
+text, so the check cannot reject them.
+"""
 
 from pathlib import Path
 import re
 import sys
 
 from source_lines import zig_files
+from source_lines import production
 
 PAINTERS = (Path("src/tui/render.zig"), Path("src/tui/app.zig"))
-GLYPHS = re.compile("[\u250c-\u254b\u2552-\u2570]")
-TEST_START = re.compile(r"^test\b.*\{\s*$")
+GLYPHS = re.compile("[\u250c-\u254b\u2552-\u2570\u2503\u25c6\u2501]")
 FIX = (
     "Declare a border, a rule, or a Title on a View in src/tui/layouts.zig and paint it with view_paint.paint. "
-    "To join a content row into a border, call view_paint.join."
+    "To join a content row into a border, call view_paint.join. "
+    "To show a thumb, declare view.Scrollbar. To show a Scroll Mark, call view_paint.drawMarkColumn. "
+    "Shared geometry keeps paint and hit testing together."
 )
 
 
 def violations(root):
     for relative, lines in zig_files(root, PAINTERS, literals=True):
-        in_test = False
-        for number, line in enumerate(lines, 1):
-            if in_test:
-                in_test = line != "}"
-                continue
-            if TEST_START.match(line):
-                in_test = True
-                continue
+        for number, line in production(lines):
             match = GLYPHS.search(line)
             if match:
                 yield f"{relative}:{number}: writes the box glyph {match.group()}. {FIX}"
@@ -38,7 +39,7 @@ def main():
         print(message, file=sys.stderr)
     if found:
         return 1
-    print("Only src/tui/view_paint.zig paints border corners and junctions.")
+    print("Only src/tui/view_paint.zig paints border corners, junctions, thumbs, and the checked Scroll Marks.")
     return 0
 
 

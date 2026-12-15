@@ -112,8 +112,8 @@ COPIED_ORIGIN = """pub const Presentation = struct {
     fn retryReviewSearchQuery(self: *Presentation) void {
         const shown = self.action_error;
         self.replaceReviewSearchQuery(text);
-        if (state.needs_scan) if (shown) |kept| self.withErrorOrigin(kept.origin, showError, .{ self, kept.err });
-        self.withErrorOrigin(
+        if (state.needs_scan) if (shown) |kept| self.withErrorOrigin(kept.origin, showError, .{ self, kept.err }); // Keep this error.
+        self.withErrorOrigin( // Keep this error.
             kept.origin,
             showErrorFor,
             .{ self, kept.err, kept.key },
@@ -214,6 +214,23 @@ class ActionErrorsTest(unittest.TestCase):
         (self.root / "src/tui/presentation.zig").write_text(text, encoding="utf-8")
         return list(checker.violations(self.root))
 
+    def test_an_override_needs_an_adjacent_nonempty_comment(self):
+        text = """pub const Presentation = struct {
+    fn retry(self: *Presentation) void {
+        self.withErrorOrigin(.review_search, retry, .{self});
+    }
+};
+"""
+        found = self.check(text)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("Add a comment on this line or directly above it", found[0])
+        self.assertIn("which completion must clear its error", found[0])
+        for comment in ("// Review Search owns this retry.\n", "//\n", '// "quoted reason"\n'):
+            changed = text.replace("        self.withErrorOrigin", "        " + comment + "        self.withErrorOrigin")
+            self.assertEqual(bool(self.check(changed)), comment == "//\n")
+        self.assertEqual(self.check(text.replace(");", "); // Review Search owns this retry.")), [])
+        self.assertTrue(self.check(text.replace("        self.withErrorOrigin", '        const s = "// not a reason";\n        self.withErrorOrigin')))
+
     def test_the_old_clipboard_reset_is_rejected(self):
         found = self.check(OLD_CLIPBOARD)
         self.assertEqual(len(found), 1)
@@ -277,8 +294,8 @@ class ActionErrorsTest(unittest.TestCase):
         found = self.check(
             "pub const Presentation = struct {\n"
             "    fn retry(self: *Presentation) void {\n"
-            "        self.withErrorOrigin(ErrorOrigin.user, showError, .{ self, .out_of_memory });\n"
-            "        self.withErrorOrigin(.user, showError, .{ self, .out_of_memory });\n"
+            "        self.withErrorOrigin(ErrorOrigin.user, showError, .{ self, .out_of_memory }); // Submission owns this work.\n"
+            "        self.withErrorOrigin(.user, showError, .{ self, .out_of_memory }); // User owns this work.\n"
             "    }\n"
             "};\n"
         )
@@ -289,13 +306,13 @@ class ActionErrorsTest(unittest.TestCase):
         found = self.check(
             "pub const Presentation = struct {\n"
             "    fn retry(self: *Presentation) void {\n"
-            "        self.withErrorOrigin( .user, showError, .{ self, .out_of_memory });\n"
-            "        self.withErrorOrigin(\n"
+            "        self.withErrorOrigin( .user, showError, .{ self, .out_of_memory }); // User work.\n"
+            "        self.withErrorOrigin( // Review Search owns this retry.\n"
             "            .review_search,\n"
             "            showError,\n"
             "            .{ self, .out_of_memory },\n"
             "        );\n"
-            "        self.withErrorOrigin( ErrorOrigin.user, showError, .{ self, .out_of_memory });\n"
+            "        self.withErrorOrigin( ErrorOrigin.user, showError, .{ self, .out_of_memory }); // User work.\n"
             "    }\n"
             "};\n"
         )

@@ -1,5 +1,6 @@
 //! Complete-block analysis and Session-owned fenced-code results.
 const std = @import("std");
+const terminal_text = @import("terminal_text.zig");
 const bbr = @import("bbr");
 const card = @import("review_card.zig");
 const body_mod = @import("review_body.zig");
@@ -14,17 +15,7 @@ pub fn fencePath(a: Allocator, identifier: []const u8) !?[]const u8 {
     for (normalized) |*byte| if (byte.* >= 'A' and byte.* <= 'Z') {
         byte.* += 'a' - 'A';
     };
-    const aliases = .{
-        .{ "tsx", "tsx" },       .{ "typescript", "ts" }, .{ "ts", "ts" },     .{ "mts", "ts" },    .{ "cts", "ts" },
-        .{ "javascript", "js" }, .{ "js", "js" },         .{ "jsx", "js" },    .{ "mjs", "js" },    .{ "cjs", "js" },
-        .{ "css", "css" },       .{ "go", "go" },         .{ "golang", "go" }, .{ "bash", "sh" },   .{ "sh", "sh" },
-        .{ "shell", "sh" },      .{ "json", "json" },     .{ "yaml", "yaml" }, .{ "yml", "yaml" },  .{ "python", "py" },
-        .{ "py", "py" },         .{ "ruby", "rb" },       .{ "rb", "rb" },     .{ "rust", "rs" },   .{ "rs", "rs" },
-        .{ "c", "c" },           .{ "cpp", "cpp" },       .{ "c++", "cpp" },   .{ "cxx", "cpp" },   .{ "csharp", "cs" },
-        .{ "c#", "cs" },         .{ "cs", "cs" },         .{ "java", "java" }, .{ "html", "html" }, .{ "xml", "xml" },
-        .{ "sql", "sql" },       .{ "zig", "zig" },
-    };
-    inline for (aliases) |alias| if (std.mem.eql(u8, normalized, alias[0])) return try std.fmt.allocPrint(a, "review.{s}", .{alias[1]});
+    if (bbr.highlight.grammar_name.extension(normalized)) |extension| return try std.fmt.allocPrint(a, "review.{s}", .{extension});
     for (normalized, 0..) |byte, index| {
         const alphanumeric = (byte >= 'a' and byte <= 'z') or (byte >= '0' and byte <= '9');
         if (!alphanumeric and (index == 0 or (byte != '_' and byte != '+' and byte != '-'))) return null;
@@ -36,6 +27,8 @@ pub const SourceSpan = struct { source: card.SourceRange, capture: bbr.highlight
 pub const Result = struct {
     allocator: Allocator,
     spans: []const SourceSpan,
+    /// The BuiltInGrammars whose GrammarLibrary was not ready for this Highlighting.
+    awaiting: bbr.highlight.GrammarSet = .initEmpty(),
 
     pub fn retainedBytes(self: *const Result) usize {
         return @sizeOf(Result) + self.spans.len * @sizeOf(SourceSpan);
@@ -140,7 +133,7 @@ pub const Analyze = struct {
         }
         const result = try backing.create(Result);
         errdefer backing.destroy(result);
-        result.* = .{ .allocator = backing, .spans = try backing.dupe(SourceSpan, mapped.items) };
+        result.* = .{ .allocator = backing, .spans = try backing.dupe(SourceSpan, mapped.items), .awaiting = highlighted.awaiting };
         return result;
     }
 };
@@ -153,6 +146,12 @@ pub const BlockState = struct {
     used: u64 = 0,
     left_viewport: bool = false,
     preview_visible: bool = false,
+
+    /// Ends an attempt that gave no new result. A block with an earlier result keeps it, so the
+    /// schedule pass can retry a re-highlight that a ready Grammar still awaits.
+    pub fn endAttempt(self: *BlockState) void {
+        self.state = if (self.result != null) .ready else .failed;
+    }
 };
 
 pub const Body = struct {
@@ -183,7 +182,7 @@ pub const Body = struct {
                 continue;
             }
             const path = self.grammarPath(a, block) catch |err| {
-                state.state = .failed;
+                state.endAttempt();
                 return err;
             } orelse {
                 state.state = .skipped;
@@ -237,7 +236,7 @@ pub const Storage = struct {
 
     pub fn get(self: *Storage, a: Allocator, owner: card.Owner, source: []const u8, suggestion_path: ?[]const u8) !*Body {
         for (self.bodies.items, 0..) |body, index| if (std.meta.eql(body.owner, owner)) {
-            if (std.mem.eql(u8, body.parsed.source, source) and samePath(body.suggestion_path, suggestion_path)) return body;
+            if (std.mem.eql(u8, body.parsed.text.raw, source) and samePath(body.suggestion_path, suggestion_path)) return body;
             self.remove(index);
             break;
         };
@@ -245,7 +244,7 @@ pub const Storage = struct {
         body.* = .{ .owner = owner, .arena = std.heap.ArenaAllocator.init(a), .parsed = undefined, .blocks = &.{} };
         errdefer body.destroy();
         body.suggestion_path = if (suggestion_path) |path| try body.arena.allocator().dupe(u8, path) else null;
-        body.parsed = try body_mod.ReviewBody.parse(body.arena.allocator(), source);
+        body.parsed = try body_mod.ReviewBody.parse(body.arena.allocator(), try terminal_text.sanitize(body.arena.allocator(), source));
         body.blocks = try body.arena.allocator().alloc(BlockState, body.parsed.blocks.len);
         @memset(body.blocks, .{});
         try self.bodies.append(a, body);
@@ -262,6 +261,20 @@ pub const Storage = struct {
                 block.left_viewport = false;
             }
         };
+    }
+
+    /// Sends each ready block that awaited a Grammar in `ready` back to `pending`, so its
+    /// Highlighting queues again. The block keeps its colors until the new result. Returns
+    /// whether a block changed.
+    pub fn rehighlight(self: *Storage, ready: bbr.highlight.GrammarSet) bool {
+        var changed = false;
+        for (self.bodies.items) |body| for (body.blocks) |*block| {
+            const result = block.result orelse continue;
+            if (block.state != .ready or result.awaiting.intersectWith(ready).count() == 0) continue;
+            block.state = .pending;
+            changed = true;
+        };
+        return changed;
     }
 
     fn removeResult(self: *Storage, body: *Body, ordinal: usize) void {
@@ -286,9 +299,15 @@ pub const Storage = struct {
         }
         var candidate: std.ArrayList(View) = .empty;
         defer candidate.deinit(a);
-        try candidate.appendSlice(a, self.views.items);
-        try candidate.append(a, .{ .owner = body.owner, .body = body.parsed.source, .block = ordinal, .spans = result.spans });
-        var result_bytes = self.retained_bytes + result.retainedBytes();
+        // A re-highlight replaces the earlier result of the block.
+        const previous = body.blocks[ordinal].result;
+        for (self.views.items) |view| {
+            if (previous != null and std.meta.eql(view.owner, body.owner) and view.block == ordinal) continue;
+            try candidate.append(a, view);
+        }
+        try candidate.append(a, .{ .owner = body.owner, .body = body.parsed.text.visible, .block = ordinal, .spans = result.spans });
+        // The new result fits the budget alone, so the loop never picks it as a victim.
+        var result_bytes = self.retained_bytes - (if (previous) |old| old.retainedBytes() else 0) + result.retainedBytes();
         while (result_bytes + candidate.items.len * @sizeOf(View) > budget_bytes) {
             var victim: usize = 0;
             for (candidate.items[0 .. candidate.items.len - 1], 0..) |view, index| {
@@ -315,6 +334,10 @@ pub const Storage = struct {
         };
         self.views.deinit(a);
         self.views = .{ .items = views, .capacity = views.len };
+        if (previous) |old| {
+            self.retained_bytes -= old.retainedBytes();
+            old.destroy();
+        }
         body.blocks[ordinal].result = result;
         body.blocks[ordinal].state = .ready;
         self.clock +%= 1;
@@ -374,7 +397,7 @@ test "M23 highlighting approved fence aliases and invalid identifiers" {
         .{ .identifier = "sql", .path = "review.sql" },
         .{ .identifier = "zig", .path = "review.zig" },
         .{ .identifier = "golang", .path = "review.go" },
-        .{ .identifier = "kOtLiN", .path = "review.kotlin" },
+        .{ .identifier = "kOtLiN", .path = "review.kt" },
         .{ .identifier = "A9_+-", .path = "review.a9_+-" },
         .{ .identifier = "text/x-python", .path = null },
         .{ .identifier = "src/main.go", .path = null },

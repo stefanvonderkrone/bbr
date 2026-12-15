@@ -11,11 +11,14 @@ const workspaces = @import("workspaces.zig");
 const repositories = @import("repositories.zig");
 const pullrequests = @import("pullrequests.zig");
 const comments = @import("comments.zig");
+const adjacent = @import("adjacent.zig");
 const tasks = @import("tasks.zig");
 const files = @import("files.zig");
 const commits = @import("commits.zig");
 const branches = @import("branches.zig");
 const users = @import("users.zig");
+const snapshots = @import("snapshots.zig");
+const out = @import("output.zig");
 
 pub const Verb = struct {
     name: []const u8,
@@ -25,50 +28,61 @@ pub const Verb = struct {
     /// Long flags without `--`, except the `global_flags` that every verb takes.
     value_flags: []const []const u8 = &.{},
     switch_flags: []const []const u8 = &.{},
-    handler: *const fn (std.process.Init, bbr.bitbucket.Client, []const []const u8, bool) anyerror!void,
+    handler: union(enum) {
+        bitbucket: *const fn (std.process.Init, bbr.bitbucket.Client, []const []const u8, bool) anyerror!void,
+        adjacent: *const fn (std.process.Init, bbr.bitbucket.Client, adjacent.Lookup, []const []const u8, bool) anyerror!void,
+    },
+
+    pub fn dispatch(self: Verb, init: std.process.Init, bb: bbr.bitbucket.Client, lookup: adjacent.Lookup, args: []const []const u8, json: bool) !void {
+        return switch (self.handler) {
+            .bitbucket => |handler| handler(init, bb, args, json),
+            .adjacent => |handler| handler(init, bb, lookup, args, json),
+        };
+    }
 };
 
 pub const verbs = [_]Verb{
-    .{ .name = "list-workspaces", .summary = "list workspaces for the authenticated account", .help = workspaces.list_help, .example = "bbr api list-workspaces --pagelen 10 --no-follow", .value_flags = &.{ "pagelen", "page", "query", "sort", "limit" }, .switch_flags = &.{"no-follow"}, .handler = workspaces.runList },
-    .{ .name = "get-workspace", .summary = "get one workspace", .help = workspaces.get_help, .example = "bbr api get-workspace --workspace demo", .handler = workspaces.runGet },
-    .{ .name = "list-workspace-members", .summary = "list Workspace Member names and UUIDs", .help = workspaces.members_help, .example = "bbr api list-workspace-members --json", .value_flags = &.{ "pagelen", "page", "limit" }, .switch_flags = &.{"no-follow"}, .handler = workspaces.runListMembers },
-    .{ .name = "search-workspace-members", .summary = "find Workspace Member UUIDs by name", .help = workspaces.search_members_help, .example = "bbr api search-workspace-members --name 'Ada Lovelace' --json", .value_flags = &.{ "name", "pagelen", "concurrency", "limit" }, .handler = workspaces.runSearchMembers },
-    .{ .name = "list-repositories", .summary = "list repositories in a workspace", .help = repositories.list_help, .example = "bbr api list-repositories --workspace demo --limit 10", .value_flags = &.{ "pagelen", "page", "query", "sort", "concurrency", "limit" }, .switch_flags = &.{"no-follow"}, .handler = repositories.runList },
-    .{ .name = "get-repository", .summary = "get one repository", .help = repositories.get_help, .example = "bbr api get-repository --workspace demo --repository sample", .value_flags = &.{"repository"}, .handler = repositories.runGet },
-    .{ .name = "create-branch", .summary = "create a branch from a commit or branch", .help = branches.create_help, .example = "bbr api create-branch --repository sample --name feature/example --target main", .value_flags = &.{ "repository", "name", "target" }, .handler = branches.runCreate },
-    .{ .name = "list-branches", .summary = "list branches in a repository", .help = branches.list_help, .example = "bbr api list-branches --repository sample --sort name --limit 10", .value_flags = &.{ "repository", "pagelen", "page", "query", "sort", "concurrency", "limit" }, .switch_flags = &.{"no-follow"}, .handler = branches.runList },
-    .{ .name = "get-branch", .summary = "get a branch and its target commit", .help = branches.get_help, .example = "bbr api get-branch --repository sample --name feature/example", .value_flags = &.{ "repository", "name" }, .handler = branches.runGet },
-    .{ .name = "list-pull-requests", .summary = "list pull requests in a repository", .help = pullrequests.list_help, .example = "bbr api list-pull-requests --repository sample --state OPEN --pagelen 10 --page 2 --no-follow", .value_flags = &.{ "repository", "state", "source-branch", "pagelen", "page", "query", "sort", "concurrency", "limit" }, .switch_flags = &.{"no-follow"}, .handler = pullrequests.runList },
-    .{ .name = "list-workspace-pull-requests", .summary = "list Workspace pull requests by author or reviewer", .help = pullrequests.workspace_list_help, .example = "bbr api list-workspace-pull-requests --reviewer '{reviewer}' --repository sample --repository other --state OPEN --state MERGED --limit 20", .value_flags = &.{ "author", "reviewer", "repository", "state", "query", "concurrency", "limit" }, .handler = pullrequests.runListWorkspace },
-    .{ .name = "get-pull-request", .summary = "get one pull request", .help = pullrequests.get_help, .example = "bbr api get-pull-request --repository sample --pull-request-id 42", .value_flags = &.{ "repository", "pull-request-id" }, .handler = pullrequests.runGet },
-    .{ .name = "list-default-reviewers", .summary = "list a repository's default reviewers", .help = repositories.default_reviewers_help, .example = "bbr api list-default-reviewers --repository sample --effective", .value_flags = &.{ "repository", "pagelen", "page", "concurrency", "limit" }, .switch_flags = &.{ "effective", "no-follow" }, .handler = repositories.runListDefaultReviewers },
-    .{ .name = "create-pull-request", .summary = "create a ready or draft pull request", .help = pullrequests.create_help, .example = "bbr api create-pull-request --repository sample --title 'Example change' --source-branch feature/example --draft true", .value_flags = &.{ "repository", "title", "source-branch", "source-repository", "destination-branch", "description", "description-file", "reviewer", "draft", "close-source-branch" }, .switch_flags = &.{ "clear-reviewers", "default-reviewers", "effective" }, .handler = pullrequests.runCreate },
-    .{ .name = "update-pull-request", .summary = "update an open pull request", .help = pullrequests.update_help, .example = "bbr api update-pull-request --repository sample --pull-request-id 42 --draft false", .value_flags = &.{ "repository", "pull-request-id", "title", "source-branch", "destination-branch", "description", "description-file", "reviewer", "draft", "close-source-branch" }, .switch_flags = &.{ "clear-reviewers", "default-reviewers", "effective" }, .handler = pullrequests.runUpdate },
-    .{ .name = "decline-pull-request", .summary = "close a pull request without merging", .help = pullrequests.decline_help, .example = "bbr api decline-pull-request --repository sample --pull-request-id 42", .value_flags = &.{ "repository", "pull-request-id" }, .handler = pullrequests.runDecline },
-    .{ .name = "list-commit-pull-requests", .summary = "list pull requests for a commit", .help = pullrequests.commit_list_help, .example = "bbr api list-commit-pull-requests --repository sample --commit abc123 --limit 10", .value_flags = &.{ "repository", "commit", "pagelen", "page", "limit" }, .switch_flags = &.{"no-follow"}, .handler = pullrequests.runListCommit },
-    .{ .name = "list-commits", .summary = "list commits (PR, revision, or from..to range)", .help = commits.help, .example = "bbr api list-commits --repository sample --revision main --limit 10", .value_flags = &.{ "repository", "pull-request-id", "revision", "from", "to", "pagelen", "page", "query", "sort", "limit" }, .switch_flags = &.{"no-follow"}, .handler = commits.run },
-    .{ .name = "get-diff", .summary = "raw diff of a pull request", .help = files.diff_help, .example = "bbr api get-diff --repository sample --pull-request-id 42 --out review.diff", .value_flags = &.{ "repository", "pull-request-id", "out" }, .handler = files.runDiff },
-    .{ .name = "get-compare-diff", .summary = "raw diff between two commits", .help = files.compare_help, .example = "bbr api get-compare-diff --repository sample --from abc123 --to def456 --patch", .value_flags = &.{ "repository", "from", "to", "out" }, .switch_flags = &.{"patch"}, .handler = files.runCompare },
-    .{ .name = "get-blob", .summary = "file bytes at a commit", .help = files.blob_help, .example = "bbr api get-blob --repository sample --commit abc123 --path src/main.zig --out main.zig", .value_flags = &.{ "repository", "commit", "path", "out" }, .handler = files.runBlob },
-    .{ .name = "check-blob", .summary = "verify file metadata at a commit", .help = files.check_help, .example = "bbr api check-blob --repository sample --commit abc123 --path src/main.zig --attributes -", .value_flags = &.{ "repository", "commit", "path", "attributes" }, .handler = files.runCheck },
-    .{ .name = "list-comments", .summary = "list comments on a pull request", .help = comments.list_help, .example = "bbr api list-comments --repository sample --pull-request-id 42 --no-head --limit 10", .value_flags = &.{ "repository", "pull-request-id", "source-commit", "destination-commit", "pagelen", "page", "query", "sort", "limit" }, .switch_flags = &.{ "no-head", "no-follow" }, .handler = comments.runList },
-    .{ .name = "get-comment", .summary = "get one comment", .help = comments.get_help, .example = "bbr api get-comment --repository sample --pull-request-id 42 --comment-id 7", .value_flags = &.{ "repository", "pull-request-id", "comment-id" }, .handler = comments.runGet },
-    .{ .name = "create-comment", .summary = "create a comment or reply", .help = comments.create_help, .example = "bbr api create-comment --repository sample --pull-request-id 42 --body 'Please add a test.'", .value_flags = &.{ "repository", "pull-request-id", "body", "body-file", "parent-id", "path", "to", "from", "start-to", "start-from", "file-path", "source-commit" }, .handler = comments.runCreate },
-    .{ .name = "update-comment", .summary = "edit a comment body", .help = comments.update_help, .example = "bbr api update-comment --repository sample --pull-request-id 42 --comment-id 7 --body 'Please test this case.'", .value_flags = &.{ "repository", "pull-request-id", "comment-id", "body", "body-file" }, .handler = comments.runUpdate },
-    .{ .name = "delete-comment", .summary = "delete a comment", .help = comments.delete_help, .example = "bbr api delete-comment --repository sample --pull-request-id 42 --comment-id 7", .value_flags = &.{ "repository", "pull-request-id", "comment-id" }, .handler = comments.runDelete },
-    .{ .name = "resolve-comment", .summary = "resolve a comment thread", .help = comments.resolve_help, .example = "bbr api resolve-comment --repository sample --pull-request-id 42 --comment-id 7", .value_flags = &.{ "repository", "pull-request-id", "comment-id" }, .handler = comments.runResolve },
-    .{ .name = "reopen-comment", .summary = "reopen a comment thread", .help = comments.reopen_help, .example = "bbr api reopen-comment --repository sample --pull-request-id 42 --comment-id 7", .value_flags = &.{ "repository", "pull-request-id", "comment-id" }, .handler = comments.runReopen },
-    .{ .name = "list-tasks", .summary = "list tasks on a pull request", .help = tasks.list_help, .example = "bbr api list-tasks --repository sample --pull-request-id 42 --state-filter UNRESOLVED --limit 10", .value_flags = &.{ "repository", "pull-request-id", "state-filter", "pagelen", "page", "query", "sort", "limit" }, .switch_flags = &.{"no-follow"}, .handler = tasks.runList },
-    .{ .name = "get-task", .summary = "get one task", .help = tasks.get_help, .example = "bbr api get-task --repository sample --pull-request-id 42 --task-id 3", .value_flags = &.{ "repository", "pull-request-id", "task-id" }, .handler = tasks.runGet },
-    .{ .name = "create-task", .summary = "create a task", .help = tasks.create_help, .example = "bbr api create-task --repository sample --pull-request-id 42 --content 'Add a test.'", .value_flags = &.{ "repository", "pull-request-id", "content", "content-file", "comment-id" }, .handler = tasks.runCreate },
-    .{ .name = "update-task", .summary = "update a task (content and/or state)", .help = tasks.update_help, .example = "bbr api update-task --repository sample --pull-request-id 42 --task-id 3 --state RESOLVED", .value_flags = &.{ "repository", "pull-request-id", "task-id", "content", "content-file", "state" }, .handler = tasks.runUpdate },
-    .{ .name = "delete-task", .summary = "delete a task", .help = tasks.delete_help, .example = "bbr api delete-task --repository sample --pull-request-id 42 --task-id 3", .value_flags = &.{ "repository", "pull-request-id", "task-id" }, .handler = tasks.runDelete },
-    .{ .name = "resolve-task", .summary = "resolve a task", .help = tasks.resolve_help, .example = "bbr api resolve-task --repository sample --pull-request-id 42 --task-id 3", .value_flags = &.{ "repository", "pull-request-id", "task-id" }, .handler = tasks.runResolve },
-    .{ .name = "reopen-task", .summary = "reopen a task", .help = tasks.reopen_help, .example = "bbr api reopen-task --repository sample --pull-request-id 42 --task-id 3", .value_flags = &.{ "repository", "pull-request-id", "task-id" }, .handler = tasks.runReopen },
-    .{ .name = "whoami", .summary = "authenticated account UUID", .help = pullrequests.whoami_help, .example = "bbr api whoami --json", .handler = pullrequests.runWhoami },
-    .{ .name = "get-user", .summary = "get an account by account ID or UUID", .help = users.get_help, .example = "bbr api get-user --user-id ACCOUNT_ID --json", .value_flags = &.{"user-id"}, .handler = users.runGet },
-    .{ .name = "get-verdict", .summary = "reviewer verdict for an account", .help = pullrequests.get_verdict_help, .example = "bbr api get-verdict --repository sample --pull-request-id 42 --uuid '{reviewer}'", .value_flags = &.{ "repository", "pull-request-id", "uuid" }, .handler = pullrequests.runGetVerdict },
-    .{ .name = "set-verdict", .summary = "set the reviewer verdict", .help = pullrequests.set_verdict_help, .example = "bbr api set-verdict --repository sample --pull-request-id 42 --verdict approved --expected-source-commit abc123", .value_flags = &.{ "repository", "pull-request-id", "verdict", "expected-source-commit" }, .handler = pullrequests.runSetVerdict },
+    .{ .name = "list-workspaces", .summary = "list workspaces for the authenticated account", .help = workspaces.list_help, .example = "bbr api list-workspaces --pagelen 10 --no-follow", .value_flags = &.{ "pagelen", "page", "query", "sort", "limit" }, .switch_flags = &.{"no-follow"}, .handler = .{ .bitbucket = workspaces.runList } },
+    .{ .name = "get-workspace", .summary = "get one workspace", .help = workspaces.get_help, .example = "bbr api get-workspace --workspace demo", .handler = .{ .bitbucket = workspaces.runGet } },
+    .{ .name = "list-workspace-members", .summary = "list Workspace Member names and UUIDs", .help = workspaces.members_help, .example = "bbr api list-workspace-members --json", .value_flags = &.{ "pagelen", "page", "limit" }, .switch_flags = &.{"no-follow"}, .handler = .{ .bitbucket = workspaces.runListMembers } },
+    .{ .name = "search-workspace-members", .summary = "find Workspace Member UUIDs by name", .help = workspaces.search_members_help, .example = "bbr api search-workspace-members --name 'Ada Lovelace' --json", .value_flags = &.{ "name", "pagelen", "concurrency", "limit" }, .handler = .{ .bitbucket = workspaces.runSearchMembers } },
+    .{ .name = "list-repositories", .summary = "list repositories in a workspace", .help = repositories.list_help, .example = "bbr api list-repositories --workspace demo --limit 10", .value_flags = &.{ "pagelen", "page", "query", "sort", "concurrency", "limit" }, .switch_flags = &.{"no-follow"}, .handler = .{ .bitbucket = repositories.runList } },
+    .{ .name = "get-repository", .summary = "get one repository", .help = repositories.get_help, .example = "bbr api get-repository --workspace demo --repository sample", .value_flags = &.{"repository"}, .handler = .{ .bitbucket = repositories.runGet } },
+    .{ .name = "create-branch", .summary = "create a branch from a commit or branch", .help = branches.create_help, .example = "bbr api create-branch --repository sample --name feature/example --target main", .value_flags = &.{ "repository", "name", "target" }, .handler = .{ .bitbucket = branches.runCreate } },
+    .{ .name = "list-branches", .summary = "list branches in a repository", .help = branches.list_help, .example = "bbr api list-branches --repository sample --sort name --limit 10", .value_flags = &.{ "repository", "pagelen", "page", "query", "sort", "concurrency", "limit" }, .switch_flags = &.{"no-follow"}, .handler = .{ .bitbucket = branches.runList } },
+    .{ .name = "get-branch", .summary = "get a branch and its target commit", .help = branches.get_help, .example = "bbr api get-branch --repository sample --name feature/example", .value_flags = &.{ "repository", "name" }, .handler = .{ .bitbucket = branches.runGet } },
+    .{ .name = "list-pull-requests", .summary = "list pull requests in a repository", .help = pullrequests.list_help, .example = "bbr api list-pull-requests --repository sample --state OPEN --pagelen 10 --page 2 --no-follow", .value_flags = &.{ "repository", "state", "source-branch", "pagelen", "page", "query", "sort", "concurrency", "limit" }, .switch_flags = &.{"no-follow"}, .handler = .{ .bitbucket = pullrequests.runList } },
+    .{ .name = "list-workspace-pull-requests", .summary = "list Workspace pull requests by author or reviewer", .help = pullrequests.workspace_list_help, .example = "bbr api list-workspace-pull-requests --reviewer '{reviewer}' --repository sample --repository other --state OPEN --state MERGED --limit 20", .value_flags = &.{ "author", "reviewer", "repository", "state", "query", "concurrency", "limit" }, .handler = .{ .bitbucket = pullrequests.runListWorkspace } },
+    .{ .name = "get-pull-request", .summary = "get one pull request", .help = pullrequests.get_help, .example = "bbr api get-pull-request --repository sample --pull-request-id 42", .value_flags = &.{ "repository", "pull-request-id" }, .handler = .{ .bitbucket = pullrequests.runGet } },
+    .{ .name = "get-pull-request-snapshot", .summary = "read Threads, Tasks, and Verdicts of PullRequests", .help = snapshots.help, .example = "bbr api get-pull-request-snapshot --pull-request sample/42 --pull-request other/7 --json", .value_flags = &.{ "pull-request", "out", "since" }, .handler = .{ .adjacent = snapshots.run } },
+    .{ .name = "list-default-reviewers", .summary = "list a repository's default reviewers", .help = repositories.default_reviewers_help, .example = "bbr api list-default-reviewers --repository sample --effective", .value_flags = &.{ "repository", "pagelen", "page", "concurrency", "limit" }, .switch_flags = &.{ "effective", "no-follow" }, .handler = .{ .bitbucket = repositories.runListDefaultReviewers } },
+    .{ .name = "create-pull-request", .summary = "create a ready or draft pull request", .help = pullrequests.create_help, .example = "bbr api create-pull-request --repository sample --title 'Example change' --source-branch feature/example --draft true", .value_flags = &.{ "repository", "title", "source-branch", "source-repository", "destination-branch", "description", "description-file", "reviewer", "draft", "close-source-branch" }, .switch_flags = &.{ "clear-reviewers", "default-reviewers", "effective" }, .handler = .{ .bitbucket = pullrequests.runCreate } },
+    .{ .name = "update-pull-request", .summary = "update an open pull request", .help = pullrequests.update_help, .example = "bbr api update-pull-request --repository sample --pull-request-id 42 --draft false", .value_flags = &.{ "repository", "pull-request-id", "title", "source-branch", "destination-branch", "description", "description-file", "reviewer", "draft", "close-source-branch" }, .switch_flags = &.{ "clear-reviewers", "default-reviewers", "effective" }, .handler = .{ .bitbucket = pullrequests.runUpdate } },
+    .{ .name = "decline-pull-request", .summary = "close a pull request without merging", .help = pullrequests.decline_help, .example = "bbr api decline-pull-request --repository sample --pull-request-id 42", .value_flags = &.{ "repository", "pull-request-id" }, .handler = .{ .bitbucket = pullrequests.runDecline } },
+    .{ .name = "list-commit-pull-requests", .summary = "list pull requests for a commit", .help = pullrequests.commit_list_help, .example = "bbr api list-commit-pull-requests --repository sample --commit abc123 --limit 10", .value_flags = &.{ "repository", "commit", "pagelen", "page", "limit" }, .switch_flags = &.{"no-follow"}, .handler = .{ .bitbucket = pullrequests.runListCommit } },
+    .{ .name = "list-commits", .summary = "list commits (PR, revision, or from..to range)", .help = commits.help, .example = "bbr api list-commits --repository sample --revision main --limit 10", .value_flags = &.{ "repository", "pull-request-id", "revision", "from", "to", "pagelen", "page", "query", "sort", "limit" }, .switch_flags = &.{"no-follow"}, .handler = .{ .bitbucket = commits.run } },
+    .{ .name = "get-diff", .summary = "raw diff of a pull request", .help = files.diff_help, .example = "bbr api get-diff --repository sample --pull-request-id 42 --out review.diff", .value_flags = &.{ "repository", "pull-request-id", "out" }, .handler = .{ .bitbucket = files.runDiff } },
+    .{ .name = "get-compare-diff", .summary = "raw diff between two commits", .help = files.compare_help, .example = "bbr api get-compare-diff --repository sample --from abc123 --to def456 --patch", .value_flags = &.{ "repository", "from", "to", "out" }, .switch_flags = &.{"patch"}, .handler = .{ .bitbucket = files.runCompare } },
+    .{ .name = "get-blob", .summary = "file bytes at a commit", .help = files.blob_help, .example = "bbr api get-blob --repository sample --commit abc123 --path src/main.zig --out main.zig", .value_flags = &.{ "repository", "commit", "path", "out" }, .handler = .{ .bitbucket = files.runBlob } },
+    .{ .name = "check-blob", .summary = "verify file metadata at a commit", .help = files.check_help, .example = "bbr api check-blob --repository sample --commit abc123 --path src/main.zig --attributes -", .value_flags = &.{ "repository", "commit", "path", "attributes" }, .handler = .{ .bitbucket = files.runCheck } },
+    .{ .name = "list-comments", .summary = "list comments on a pull request", .help = comments.list_help, .example = "bbr api list-comments --repository sample --pull-request-id 42 --no-head --limit 10", .value_flags = &.{ "repository", "pull-request-id", "source-commit", "destination-commit", "pagelen", "page", "query", "sort", "limit", "state-filter" }, .switch_flags = &.{ "no-head", "no-follow" }, .handler = .{ .adjacent = comments.runList } },
+    .{ .name = "get-comment", .summary = "get one comment", .help = comments.get_help, .example = "bbr api get-comment --repository sample --pull-request-id 42 --comment-id 7", .value_flags = &.{ "repository", "pull-request-id", "comment-id" }, .handler = .{ .adjacent = comments.runGet } },
+    .{ .name = "create-comment", .summary = "create a comment or reply", .help = comments.create_help, .example = "bbr api create-comment --repository sample --pull-request-id 42 --body 'Please add a test.'", .value_flags = &.{ "repository", "pull-request-id", "body", "body-file", "parent-id", "path", "to", "from", "start-to", "start-from", "file-path", "source-commit" }, .handler = .{ .adjacent = comments.runCreate } },
+    .{ .name = "update-comment", .summary = "edit a comment body", .help = comments.update_help, .example = "bbr api update-comment --repository sample --pull-request-id 42 --comment-id 7 --body 'Please test this case.'", .value_flags = &.{ "repository", "pull-request-id", "comment-id", "body", "body-file" }, .handler = .{ .adjacent = comments.runUpdate } },
+    .{ .name = "delete-comment", .summary = "delete a comment", .help = comments.delete_help, .example = "bbr api delete-comment --repository sample --pull-request-id 42 --comment-id 7", .value_flags = &.{ "repository", "pull-request-id", "comment-id" }, .handler = .{ .bitbucket = comments.runDelete } },
+    .{ .name = "resolve-comment", .summary = "resolve a comment thread", .help = comments.resolve_help, .example = "bbr api resolve-comment --repository sample --pull-request-id 42 --comment-id 7", .value_flags = &.{ "repository", "pull-request-id", "comment-id" }, .handler = .{ .adjacent = comments.runResolve } },
+    .{ .name = "reopen-comment", .summary = "reopen a comment thread", .help = comments.reopen_help, .example = "bbr api reopen-comment --repository sample --pull-request-id 42 --comment-id 7", .value_flags = &.{ "repository", "pull-request-id", "comment-id" }, .handler = .{ .adjacent = comments.runReopen } },
+    .{ .name = "list-tasks", .summary = "list tasks on a pull request", .help = tasks.list_help, .example = "bbr api list-tasks --repository sample --pull-request-id 42 --state-filter UNRESOLVED --limit 10", .value_flags = &.{ "repository", "pull-request-id", "state-filter", "pagelen", "page", "query", "sort", "limit" }, .switch_flags = &.{"no-follow"}, .handler = .{ .bitbucket = tasks.runList } },
+    .{ .name = "get-task", .summary = "get one task", .help = tasks.get_help, .example = "bbr api get-task --repository sample --pull-request-id 42 --task-id 3", .value_flags = &.{ "repository", "pull-request-id", "task-id" }, .handler = .{ .bitbucket = tasks.runGet } },
+    .{ .name = "create-task", .summary = "create a task", .help = tasks.create_help, .example = "bbr api create-task --repository sample --pull-request-id 42 --content 'Add a test.'", .value_flags = &.{ "repository", "pull-request-id", "content", "content-file", "comment-id" }, .handler = .{ .bitbucket = tasks.runCreate } },
+    .{ .name = "update-task", .summary = "update a task (content and/or state)", .help = tasks.update_help, .example = "bbr api update-task --repository sample --pull-request-id 42 --task-id 3 --state RESOLVED", .value_flags = &.{ "repository", "pull-request-id", "task-id", "content", "content-file", "state" }, .handler = .{ .bitbucket = tasks.runUpdate } },
+    .{ .name = "delete-task", .summary = "delete a task", .help = tasks.delete_help, .example = "bbr api delete-task --repository sample --pull-request-id 42 --task-id 3", .value_flags = &.{ "repository", "pull-request-id", "task-id" }, .handler = .{ .bitbucket = tasks.runDelete } },
+    .{ .name = "resolve-task", .summary = "resolve a task", .help = tasks.resolve_help, .example = "bbr api resolve-task --repository sample --pull-request-id 42 --task-id 3", .value_flags = &.{ "repository", "pull-request-id", "task-id" }, .handler = .{ .bitbucket = tasks.runResolve } },
+    .{ .name = "reopen-task", .summary = "reopen a task", .help = tasks.reopen_help, .example = "bbr api reopen-task --repository sample --pull-request-id 42 --task-id 3", .value_flags = &.{ "repository", "pull-request-id", "task-id" }, .handler = .{ .bitbucket = tasks.runReopen } },
+    .{ .name = "whoami", .summary = "authenticated account UUID", .help = pullrequests.whoami_help, .example = "bbr api whoami --json", .handler = .{ .bitbucket = pullrequests.runWhoami } },
+    .{ .name = "get-user", .summary = "get an account by account ID or UUID", .help = users.get_help, .example = "bbr api get-user --user-id ACCOUNT_ID --json", .value_flags = &.{"user-id"}, .handler = .{ .bitbucket = users.runGet } },
+    .{ .name = "get-verdict", .summary = "reviewer verdict for an account", .help = pullrequests.get_verdict_help, .example = "bbr api get-verdict --repository sample --pull-request-id 42 --uuid '{reviewer}'", .value_flags = &.{ "repository", "pull-request-id", "uuid" }, .handler = .{ .bitbucket = pullrequests.runGetVerdict } },
+    .{ .name = "set-verdict", .summary = "set the reviewer verdict", .help = pullrequests.set_verdict_help, .example = "bbr api set-verdict --repository sample --pull-request-id 42 --verdict approved --expected-source-commit abc123", .value_flags = &.{ "repository", "pull-request-id", "verdict", "expected-source-commit" }, .handler = .{ .bitbucket = pullrequests.runSetVerdict } },
 };
 
 pub const help = blk: {
@@ -231,18 +245,47 @@ fn isOptionError(err: anyerror) bool {
     };
 }
 
-fn writeError(writer: *std.Io.Writer, verb: ?Verb, err: anyerror, detail: ?*const bbr.bitbucket.Client.ErrorDetail) !void {
+fn writeError(writer: *std.Io.Writer, verb: ?Verb, err: anyerror, detail: ?*const bbr.bitbucket.Client.ErrorDetail, context: ?*const adjacent.Context) !void {
     try writer.writeAll("bbr api");
     if (verb) |v| try writer.print(" {s}", .{v.name});
     const api_error = if (detail) |d| d.reason else null;
     if (api_error != null and api_error.? == err) {
         try writer.print(": Bitbucket rejected request ({s})", .{@errorName(api_error.?)});
-        if (detail.?.message) |message| try writer.print(": {s}", .{message});
+        if (detail.?.message) |message| try writer.print(": {f}", .{out.joinLines(message)});
         try writer.writeAll("\n");
     } else if (isOptionError(err)) {
         try writer.print(": bad options ({s})\n", .{@errorName(err)});
         try writeHelp(writer, if (verb) |v| v.name else null);
     } else switch (err) {
+        error.NoAdjacentPullRequest => try writer.print(
+            ": No open PullRequest matches the Branch '{f}'. Use --repository and --pull-request-id to select a PullRequest.\n",
+            .{out.line(if (context) |c| c.branch orelse "unknown" else "unknown")},
+        ),
+        error.SeveralAdjacentPullRequests => try writer.print(
+            ": Several open PullRequests match the Branch '{f}'. Use --repository and --pull-request-id to select a PullRequest.\n",
+            .{out.line(if (context) |c| c.branch orelse "unknown" else "unknown")},
+        ),
+        error.DetachedHead => try writer.writeAll(": HEAD is detached. Use --repository and --pull-request-id to select a PullRequest.\n"),
+        error.NotAGitRepo => try writer.writeAll(": NotAGitRepo. bbr cannot read the current Branch. Use --repository and --pull-request-id to select a PullRequest.\n"),
+        error.NoRemote, error.NotBitbucket, error.MalformedUrl => try writer.print(
+            ": {s}. No Bitbucket Remote names the Repository. Use --repository and --pull-request-id to select a PullRequest.\n",
+            .{@errorName(err)},
+        ),
+        error.WorkspaceMismatch => {
+            const source: adjacent.WorkspaceSource = if (context) |c| c.found_in else .remote;
+            try writer.print(
+                ": {s} Workspace '{f}' differs from selected Workspace '{f}'. {s}\n",
+                .{
+                    if (source == .saved_snapshot) "Saved snapshot" else "Remote",
+                    out.line(if (context) |c| c.found_workspace orelse "unknown" else "unknown"),
+                    out.line(if (context) |c| c.selected_workspace orelse "unknown" else "unknown"),
+                    if (source == .saved_snapshot)
+                        "Use --workspace to select the saved snapshot Workspace, or name another --since file."
+                    else
+                        "Use --workspace to select the Remote Workspace, or use --repository and --pull-request-id.",
+                },
+            );
+        },
         error.PullRequestAuthorCannotSetReviewerVerdict => try writer.writeAll(": You are the Author of this PullRequest. bbr does not set a Reviewer Verdict on it.\n"),
         error.MissingUsername, error.MissingToken, error.MissingWorkspace => try writer.print(
             ": MissingCredential ({s})\nRun `bbr auth login` or set BITBUCKET_USERNAME, BITBUCKET_TOKEN, and --workspace or BITBUCKET_WORKSPACE.\n",
@@ -313,23 +356,25 @@ pub fn run(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, profile:
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     while (it.next()) |a| argv.append(gpa, a) catch |err| {
-        return bbr.cli_failure.fail(init.io, diagnostic, .prepare, .{ .zig = err }, @src(), writeError, .{ diagnosticVerb(argv.items), err, null });
+        return bbr.cli_failure.fail(init.io, diagnostic, .prepare, .{ .zig = err }, @src(), writeError, .{ diagnosticVerb(argv.items), err, null, null });
     };
     var detail: bbr.bitbucket.Client.ErrorDetail = .{ .allocator = gpa, .io = init.io };
     defer detail.deinit();
-    runArgs(init, gpa, argv.items, profile, &detail, diagnostic) catch |err|
-        return reportFailure(init, diagnosticVerb(argv.items), err, &detail, diagnostic);
+    var context: adjacent.Context = .{ .allocator = gpa };
+    defer context.deinit();
+    runArgs(init, gpa, argv.items, profile, &detail, &context, diagnostic) catch |err|
+        return reportFailure(init, diagnosticVerb(argv.items), err, &detail, &context, diagnostic);
 }
 
 /// The api boundary. It shows each failure that a verb returns and records it once.
-fn reportFailure(init: std.process.Init, verb: ?Verb, err: anyerror, detail: *const bbr.bitbucket.Client.ErrorDetail, diagnostic: bbr.diagnostics.Handle) anyerror {
+fn reportFailure(init: std.process.Init, verb: ?Verb, err: anyerror, detail: *const bbr.bitbucket.Client.ErrorDetail, context: ?*const adjacent.Context, diagnostic: bbr.diagnostics.Handle) anyerror {
     switch (err) {
         error.StdoutClosed, error.Reported => return err,
-        else => return bbr.cli_failure.fail(init.io, diagnostic, .execute, .{ .zig = err }, @src(), writeError, .{ verb, err, detail }),
+        else => return bbr.cli_failure.fail(init.io, diagnostic, .execute, .{ .zig = err }, @src(), writeError, .{ verb, err, detail, context }),
     }
 }
 
-fn runArgs(init: std.process.Init, gpa: std.mem.Allocator, argv: []const []const u8, profile: ?[]const u8, detail: *bbr.bitbucket.Client.ErrorDetail, diagnostic: bbr.diagnostics.Handle) !void {
+fn runArgs(init: std.process.Init, gpa: std.mem.Allocator, argv: []const []const u8, profile: ?[]const u8, detail: *bbr.bitbucket.Client.ErrorDetail, context: *adjacent.Context, diagnostic: bbr.diagnostics.Handle) !void {
     const parsed = try parseGlobal(gpa, argv);
     defer gpa.free(parsed.rest);
 
@@ -349,7 +394,9 @@ fn runArgs(init: std.process.Init, gpa: std.mem.Allocator, argv: []const []const
     bb.diagnostic = diagnostic;
     bb.error_detail = detail;
 
-    try entry.handler(init, bb, parsed.rest, parsed.json);
+    var shell = bbr.git.ShellGitClient.init(gpa, init.io, init.environ_map);
+    shell.diagnostic = diagnostic;
+    try entry.dispatch(init, bb, .{ .git = shell.gitClient(), .context = context }, parsed.rest, parsed.json);
 }
 
 test "parseGlobal extracts globals and verb" {
@@ -498,6 +545,7 @@ test "skills/bbr/VERBS.md lists every bbr api verb once" {
 
 test "every command in the bbr skill parses through its CLI handler" {
     var failed = false;
+    var lookup_count: usize = 0;
     for (verbs) |verb| {
         const source = @embedFile("cli.zig");
         const start = std.mem.indexOf(u8, source, verb.name) orelse return error.TestUnexpectedResult;
@@ -512,7 +560,7 @@ test "every command in the bbr skill parses through its CLI handler" {
         .{ .path = "skills/bbr/SKILL.md", .doc = @embedFile("bbr_skill_md") },
         .{ .path = "skills/bbr/VERBS.md", .doc = @embedFile("bbr_verbs_md") },
     }) |file| {
-        if (!try bbrApiCommandsParse(file.path, file.doc)) failed = true;
+        if (!try bbrApiCommandsParse(file.path, file.doc, &lookup_count)) failed = true;
         var lines = std.mem.splitScalar(u8, file.doc, '\n');
         var line_number: usize = 0;
         while (lines.next()) |line| {
@@ -525,6 +573,29 @@ test "every command in the bbr skill parses through its CLI handler" {
         }
     }
     try std.testing.expect(!failed);
+    try std.testing.expect(lookup_count > 0);
+}
+
+test "skills/bbr/VERBS.md recipes repeat the PullRequest Comment loop block of skills/bbr/SKILL.md" {
+    const skill = @embedFile("bbr_skill_md");
+    const block = commentLoopBlock(skill) orelse {
+        std.debug.print("skills/bbr/SKILL.md needs a `## PullRequest Comment loop` section with one ```sh block\n", .{});
+        return error.TestUnexpectedResult;
+    };
+    try std.testing.expect(std.mem.indexOf(u8, block, "bbr api ") != null);
+    if (std.mem.indexOf(u8, @embedFile("bbr_verbs_md"), block) != null) return;
+    std.debug.print("skills/bbr/VERBS.md must repeat the command block of the PullRequest Comment loop in skills/bbr/SKILL.md line for line, comments included\n", .{});
+    return error.TestUnexpectedResult;
+}
+
+fn commentLoopBlock(skill: []const u8) ?[]const u8 {
+    const section = std.mem.indexOf(u8, skill, "\n## PullRequest Comment loop\n") orelse return null;
+    const section_end = std.mem.indexOfPos(u8, skill, section + 1, "\n## ") orelse skill.len;
+    const text = skill[section..section_end];
+    if (std.mem.count(u8, text, "\n```sh\n") != 1) return null;
+    const start = std.mem.indexOf(u8, text, "\n```sh\n").? + "\n```sh\n".len;
+    const end = std.mem.indexOfPos(u8, text, start, "```\n") orelse return null;
+    return text[start..end];
 }
 
 test "copied commands remove shell quote delimiters before option parsing" {
@@ -538,6 +609,8 @@ test "copied commands remove shell quote delimiters before option parsing" {
 }
 
 test "create-comment with a missing body file sends no HTTP" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -549,13 +622,14 @@ test "create-comment with a missing body file sends no HTTP" {
     try std.testing.expectError(error.FileNotFound, comments.runCreate(
         output.init(&env, &arena),
         bb,
+        test_lookup.lookup(),
         &.{ "--repository", "REPO", "--pull-request-id", "42", "--parent-id", "7", "--body-file", "reply.md" },
         false,
     ));
     try std.testing.expectEqual(@as(usize, 0), fake.call_count);
 }
 
-fn bbrApiCommandsParse(path: []const u8, text: []const u8) !bool {
+fn bbrApiCommandsParse(path: []const u8, text: []const u8, lookup_count: *usize) !bool {
     var ok = true;
     var pos: usize = 0;
     while (std.mem.indexOfPos(u8, text, pos, "bbr api")) |start| {
@@ -564,6 +638,7 @@ fn bbrApiCommandsParse(path: []const u8, text: []const u8) !bool {
             .path = path,
             .line = std.mem.count(u8, text[0..start], "\n") + 1,
             .text = text[pos..],
+            .lookup_count = lookup_count,
         };
         if (!try command.check()) ok = false;
     }
@@ -607,6 +682,7 @@ const DocCommand = struct {
     path: []const u8,
     line: usize,
     text: []const u8,
+    lookup_count: ?*usize = null,
 
     fn check(self: DocCommand) !bool {
         const a = std.testing.allocator;
@@ -651,9 +727,19 @@ const DocCommand = struct {
         var output: TestOutput = .{};
         var fake: bbr.http.FakeHttpClient = .{ .status = 403, .max_calls = 1 };
         const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = parsed.workspace orelse "demo" });
-        row.handler(output.init(&env, &arena), bb, parsed.rest, parsed.json) catch |err| {
+        var test_lookup: TestLookup = .{
+            .git = .{
+                .branch = "feature/example",
+                .remote_result = .{ .workspace = parsed.workspace orelse "demo", .repo_slug = "sample" },
+            },
+        };
+        defer test_lookup.deinit();
+        row.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), parsed.rest, parsed.json) catch |err| {
             if (isOptionError(err)) return command.reject(name, err);
         };
+        if (test_lookup.context.branch != null) {
+            if (self.lookup_count) |count| count.* += 1;
+        }
         return true;
     }
 
@@ -963,6 +1049,8 @@ test "diagnostics the api boundary shows each failure and records it once" {
 
 /// Runs `whoami` against `fake` and returns the one record that the api boundary writes.
 fn leafEvidenceRecord(a: std.mem.Allocator, fake: *bbr.http.FakeHttpClient, message: []const u8) ![]u8 {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const home = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
@@ -987,8 +1075,8 @@ fn leafEvidenceRecord(a: std.mem.Allocator, fake: *bbr.http.FakeHttpClient, mess
     bb.diagnostic = diagnostic;
     bb.error_detail = &detail;
     const verb = findVerb("whoami").?;
-    const err = if (verb.handler(init, bb, &.{}, true)) |_| return error.TestUnexpectedResult else |err| err;
-    try std.testing.expectEqual(error.Reported, reportFailure(init, verb, err, &detail, diagnostic));
+    const err = if (verb.dispatch(init, bb, test_lookup.lookup(), &.{}, true)) |_| return error.TestUnexpectedResult else |err| err;
+    try std.testing.expectEqual(error.Reported, reportFailure(init, verb, err, &detail, null, diagnostic));
     try std.testing.expectEqualStrings(message, output.stderrBytes());
     _ = sink.setEnabled(false);
     var dir = try tmp.dir.openDir(std.testing.io, "bbr/diagnostics", .{ .iterate = true });
@@ -1029,15 +1117,66 @@ test "diagnostics the api boundary record holds the leaf evidence of a Bitbucket
 test "error writer formats option help and runtime errors without user values" {
     var buffer: [8192]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buffer);
-    try writeError(&writer, findVerb("get-pull-request"), error.InvalidNumber, null);
+    try writeError(&writer, findVerb("get-pull-request"), error.InvalidNumber, null, null);
     try std.testing.expect(std.mem.startsWith(u8, writer.buffered(), "bbr api get-pull-request: bad options (InvalidNumber)\nusage: bbr api get-pull-request"));
     try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), findVerb("get-pull-request").?.example) != null);
     writer = std.Io.Writer.fixed(&buffer);
-    try writeError(&writer, findVerb("set-verdict"), error.Forbidden, null);
+    try writeError(&writer, findVerb("set-verdict"), error.Forbidden, null, null);
     try std.testing.expectEqualStrings("bbr api set-verdict: Forbidden\n", writer.buffered());
 }
 
-test "Bitbucket rejection messages survive response cleanup and stay on stderr" {
+test "AdjacentPullRequest errors name the branch or Workspace and show explicit selection flags" {
+    const a = std.testing.allocator;
+    var context: adjacent.Context = .{ .allocator = a };
+    defer context.deinit();
+    context.branch = try a.dupe(u8, "feature/example");
+    context.found_workspace = try a.dupe(u8, "remote-team");
+    context.selected_workspace = try a.dupe(u8, "selected-team");
+    const cases = [_]struct { err: anyerror, message: []const u8 }{
+        .{
+            .err = error.NoAdjacentPullRequest,
+            .message = "bbr api list-comments: No open PullRequest matches the Branch 'feature/example'. Use --repository and --pull-request-id to select a PullRequest.\n",
+        },
+        .{
+            .err = error.SeveralAdjacentPullRequests,
+            .message = "bbr api list-comments: Several open PullRequests match the Branch 'feature/example'. Use --repository and --pull-request-id to select a PullRequest.\n",
+        },
+        .{
+            .err = error.DetachedHead,
+            .message = "bbr api list-comments: HEAD is detached. Use --repository and --pull-request-id to select a PullRequest.\n",
+        },
+        .{
+            .err = error.NotAGitRepo,
+            .message = "bbr api list-comments: NotAGitRepo. bbr cannot read the current Branch. Use --repository and --pull-request-id to select a PullRequest.\n",
+        },
+        .{
+            .err = error.NoRemote,
+            .message = "bbr api list-comments: NoRemote. No Bitbucket Remote names the Repository. Use --repository and --pull-request-id to select a PullRequest.\n",
+        },
+        .{
+            .err = error.WorkspaceMismatch,
+            .message = "bbr api list-comments: Remote Workspace 'remote-team' differs from selected Workspace 'selected-team'. Use --workspace to select the Remote Workspace, or use --repository and --pull-request-id.\n",
+        },
+    };
+    for (cases) |case| {
+        var buffer: [1024]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&buffer);
+        try writeError(&writer, findVerb("list-comments"), case.err, null, &context);
+        try std.testing.expectEqualStrings(case.message, writer.buffered());
+    }
+    try context.setWorkspaceMismatch(.saved_snapshot, "saved-team", "selected-team");
+    var buffer: [1024]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writeError(&writer, findVerb("get-pull-request-snapshot"), error.WorkspaceMismatch, null, &context);
+    try std.testing.expectEqualStrings(
+        "bbr api get-pull-request-snapshot: Saved snapshot Workspace 'saved-team' differs from selected Workspace 'selected-team'. Use --workspace to select the saved snapshot Workspace, or name another --since file.\n",
+        writer.buffered(),
+    );
+}
+
+test "terminal text: Bitbucket rejection messages survive response cleanup and stay on stderr" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1064,7 +1203,7 @@ test "Bitbucket rejection messages survive response cleanup and stay on stderr" 
         },
         .{
             .body = "{\"error\":{\"message\":\"Unsupported\\nfilter\\u001b\"}}",
-            .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Unsupported filter \n",
+            .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Unsupported filter\n",
         },
         .{ .body = "not JSON", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
         .{ .body = "{}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
@@ -1072,6 +1211,25 @@ test "Bitbucket rejection messages survive response cleanup and stay on stderr" 
         .{ .body = "{\"error\":{\"message\":42}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
         .{ .body = "{\"error\":{\"message\":\"\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
         .{ .body = "{\"error\":{\"message\":\"test-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"te\\u001b[2Jst-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"\\u001btest-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"\\u001b[2J\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest)\n" },
+        .{ .body = "{\"error\":{\"message\":\"bad \\u001b[test-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): bad [[redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"bad \\u009btest-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): bad [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"bad \\u001b[dTp0\"}}", .username = "u", .token = "t", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): bad [[redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u001b]x test-token\\u0007b\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u001b]x test-token\\u001b\\\\b\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u001b]x test-token\\u009cb\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u001bPx test-token\\u001b\\\\b\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u009dx test-token\\u0007b\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\u009bx test-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): a [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"te\\u001b]x\\u0007st-token te\\u001bPx\\u001b\\\\st-token te\\u0090x\\u009cst-token\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted] [redacted] [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"test\\u001b]dTp0ZXN0LXRva2Vu\\u0007-token\"}}", .username = "u", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"a\\udb80\\udc00b\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): ab\n" },
+        .{ .body = "{\"error\":{\"message\":\"x ababab y\"}}", .token = "abab", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): x [redacted] y\n" },
+        .{ .body = "{\"error\":{\"message\":\"red\"}}", .token = "red", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
+        .{ .body = "{\"error\":{\"message\":\"x a\\r\\nb y\"}}", .token = "a b", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): x [redacted] y\n" },
+        .{ .body = "{\"error\":{\"message\":\"Unsupported\\n\\n\\nfilter\\n\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Unsupported filter\n" },
         .{ .body = "{\"error\":{\"message\":\"Basic dTp0\"}}", .username = "u", .token = "t", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Basic [redacted]\n" },
         .{ .body = "{\"error\":{\"message\":\"dTp0\"}}", .username = "u", .token = "t", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): [redacted]\n" },
         .{ .body = "{\"error\":{\"message\":\"Invalid test-token, test-token. Retry.\"}}", .expected = "bbr api list-comments: Bitbucket rejected request (BadRequest): Invalid [redacted], [redacted]. Retry.\n" },
@@ -1084,8 +1242,8 @@ test "Bitbucket rejection messages survive response cleanup and stay on stderr" 
         var bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = case.username, .token = case.token, .workspace = "demo" });
         bb.error_detail = &detail;
         const init = output.init(&env, &arena);
-        try std.testing.expectError(case.err, comments.runList(init, bb, &.{ "--repository=sample", "--pull-request-id=42", "--query=resolution=null", "--no-head" }, true));
-        try std.testing.expectEqual(error.Reported, reportFailure(init, findVerb("list-comments"), case.err, &detail, .{}));
+        try std.testing.expectError(case.err, comments.runList(init, bb, test_lookup.lookup(), &.{ "--repository=sample", "--pull-request-id=42", "--query=resolution=null", "--no-head" }, true));
+        try std.testing.expectEqual(error.Reported, reportFailure(init, findVerb("list-comments"), case.err, &detail, null, .{}));
         try std.testing.expectEqualStrings(case.expected, output.stderrBytes());
         try std.testing.expectEqual(@as(usize, 0), output.stdout_len);
         try std.testing.expectEqual(@as(usize, 1), fake.call_count);
@@ -1130,6 +1288,7 @@ test "scope rejections name only missing token scopes on stderr" {
         .{ .body = envelope ++ "{\"required\":[\"" ++ scope ++ "\"],\"granted\":[\"" ++ scope ++ "\"]}}}", .expected = prefix ++ message ++ "\n" },
         .{ .body = envelope ++ "{\"required\":[],\"granted\":[]}}}", .expected = prefix ++ message ++ "\n" },
         .{ .body = envelope ++ "{\"required\":[\"test-token\"],\"granted\":[]}}}", .expected = prefix ++ message ++ " Missing token scopes: [redacted]\n" },
+        .{ .body = "{\"type\":\"error\",\"error\":{\"message\":\"Denied\\u001b[\",\"detail\":{\"required\":[\"" ++ scope ++ "\"],\"granted\":[]}}}", .expected = prefix ++ "Denied[ Missing token scopes: " ++ scope ++ "\n" },
         .{ .body = envelope ++ "{\"required\":[\"write\\nsecret\"],\"granted\":[]}}}", .expected = prefix ++ message ++ "\n" },
         .{ .body = envelope ++ "{\"required\":[\"" ++ "a" ** 1025 ++ "\"],\"granted\":[]}}}", .expected = prefix ++ message ++ "\n" },
         .{ .body = envelope ++ "{\"required\":[" ++ "\"scope\"," ** 64 ++ "\"scope\"],\"granted\":[]}}}", .expected = prefix ++ message ++ "\n" },
@@ -1155,7 +1314,7 @@ test "scope rejections name only missing token scopes on stderr" {
             bb.error_detail = &detail;
             const init = output.init(&env, &arena);
             try std.testing.expectError(error.Forbidden, branches.runCreate(init, bb, &.{ "--repository=sample", "--name=probe", "--target=main" }, json));
-            try std.testing.expectEqual(error.Reported, reportFailure(init, findVerb("create-branch"), error.Forbidden, &detail, .{}));
+            try std.testing.expectEqual(error.Reported, reportFailure(init, findVerb("create-branch"), error.Forbidden, &detail, null, .{}));
             try std.testing.expectEqualStrings(case.expected, output.stderrBytes());
             try std.testing.expectEqual(@as(usize, 0), output.stdout_len);
             try std.testing.expectEqual(@as(usize, 1), fake.call_count);
@@ -1189,7 +1348,7 @@ test "failed verdict changes produce no stdout success result" {
             if (std.mem.eql(u8, case.account, "{\"uuid\":\"{author}\"}")) {
                 var detail: bbr.bitbucket.Client.ErrorDetail = .{ .allocator = a, .io = std.testing.io };
                 defer detail.deinit();
-                try std.testing.expectEqual(error.Reported, reportFailure(output.init(&env, &arena), findVerb("set-verdict"), case.err, &detail, .{}));
+                try std.testing.expectEqual(error.Reported, reportFailure(output.init(&env, &arena), findVerb("set-verdict"), case.err, &detail, null, .{}));
                 try std.testing.expect(std.mem.indexOf(u8, output.stderrBytes(), "You are the Author of this PullRequest. bbr does not set a Reviewer Verdict on it.") != null);
             }
             try std.testing.expectEqual(@as(usize, 0), output.stdout_len);
@@ -1308,7 +1467,7 @@ test "diagnostics a refused set-verdict shows its message and has one record" {
             var bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "test-user", .token = "test-token", .workspace = "demo" }).withDiagnostics(handle);
             bb.error_detail = &detail;
             const args = &.{ "--repository=sample", "--pull-request-id=42", "--verdict=approved", "--expected-source-commit", case.expected_commit };
-            const failure = if (pullrequests.runSetVerdict(init, bb, args, false)) |_| error.TestUnexpectedResult else |err| reportFailure(init, findVerb("set-verdict"), err, &detail, handle);
+            const failure = if (pullrequests.runSetVerdict(init, bb, args, false)) |_| error.TestUnexpectedResult else |err| reportFailure(init, findVerb("set-verdict"), err, &detail, null, handle);
             try std.testing.expectEqual(error.Reported, failure);
             _ = handle.failure(.execute, .{ .zig = failure }, @src());
             try std.testing.expect(leaf == null);
@@ -1360,6 +1519,8 @@ test "API lifecycle globals preserve every new value option and clear-reviewers 
 }
 
 test "API lifecycle command handlers emit domain JSON and human draft state" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1380,7 +1541,7 @@ test "API lifecycle command handlers emit domain JSON and human draft state" {
         var fake: bbr.http.FakeHttpClient = .{ .body = case.response };
         const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
         var output: TestOutput = .{};
-        try findVerb(case.verb).?.handler(output.init(&env, &arena), bb, case.args, true);
+        try findVerb(case.verb).?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), case.args, true);
         try std.testing.expectEqual(case.method, fake.last_method.?);
         try std.testing.expectEqual(@as(usize, 1), fake.call_count);
         try std.testing.expectEqual(@as(usize, 0), output.stderr_len);
@@ -1391,7 +1552,7 @@ test "API lifecycle command handlers emit domain JSON and human draft state" {
             const item = if (case.list) decoded.value.array.items[0] else decoded.value;
             try std.testing.expect(item.object.get("draft").?.bool);
             var human: TestOutput = .{};
-            try findVerb(case.verb).?.handler(human.init(&env, &arena), bb, case.args, false);
+            try findVerb(case.verb).?.dispatch(human.init(&env, &arena), bb, test_lookup.lookup(), case.args, false);
             try std.testing.expect(std.mem.indexOf(u8, human.stdoutBytes(), if (case.list) "OPEN draft" else "draft: true") != null);
         }
     }
@@ -1419,6 +1580,8 @@ fn expectSentReviewers(fake: *const bbr.http.FakeHttpClient, expected: []const [
 }
 
 test "--default-reviewers reads the Author and the Default Reviewers before the PullRequest write" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1446,7 +1609,7 @@ test "--default-reviewers reads the Author and the Default Reviewers before the 
         var fake: bbr.http.FakeHttpClient = .{ .responses = case.responses };
         const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
         var output: TestOutput = .{};
-        try findVerb(case.verb).?.handler(output.init(&env, &arena), bb, case.args, true);
+        try findVerb(case.verb).?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), case.args, true);
         try std.testing.expectEqual(@as(usize, 3), fake.call_count);
         for (case.urls, [_]bbr.http.client.Method{ .GET, .GET, case.method }, 0..) |url, method, index| {
             try std.testing.expectEqualStrings(url, fake.urlAt(index).?);
@@ -1462,6 +1625,8 @@ test "--default-reviewers reads the Author and the Default Reviewers before the 
 }
 
 test "--default-reviewers leaves out an explicit Author with a warning and keeps stdout for the result" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1485,7 +1650,7 @@ test "--default-reviewers leaves out an explicit Author with a warning and keeps
             var fake: bbr.http.FakeHttpClient = .{ .responses = case.responses };
             const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
             var output: TestOutput = .{};
-            try findVerb(case.verb).?.handler(output.init(&env, &arena), bb, case.args, json);
+            try findVerb(case.verb).?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), case.args, json);
             try std.testing.expectEqualStrings(case.warning, output.stderrBytes());
             try std.testing.expectEqual(@as(usize, 3), fake.call_count);
             try expectSentReviewers(&fake, &.{ "{ada}", "{bob}" });
@@ -1498,6 +1663,8 @@ test "--default-reviewers leaves out an explicit Author with a warning and keeps
 }
 
 test "a failed Author or Default Reviewer read sends no PullRequest write" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1512,7 +1679,7 @@ test "a failed Author or Default Reviewer read sends no PullRequest write" {
             var fake: bbr.http.FakeHttpClient = .{ .responses = responses, .max_calls = responses.len };
             const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
             var output: TestOutput = .{};
-            try std.testing.expectError(error.Forbidden, findVerb(case.verb).?.handler(output.init(&env, &arena), bb, case.args, true));
+            try std.testing.expectError(error.Forbidden, findVerb(case.verb).?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), case.args, true));
             try std.testing.expectEqual(responses.len, fake.call_count);
             for (0..responses.len) |index| try std.testing.expectEqual(bbr.http.client.Method.GET, fake.methodAt(index).?);
             try std.testing.expectEqual(@as(usize, 0), output.stdout_len);
@@ -1521,6 +1688,8 @@ test "a failed Author or Default Reviewer read sends no PullRequest write" {
 }
 
 test "--default-reviewers refuses an unknown Author before the PullRequest write" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1536,13 +1705,15 @@ test "--default-reviewers refuses an unknown Author before the PullRequest write
         var fake: bbr.http.FakeHttpClient = .{ .responses = &.{case.author}, .max_calls = 1 };
         const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
         var output: TestOutput = .{};
-        try std.testing.expectError(error.MalformedResponse, findVerb(case.verb).?.handler(output.init(&env, &arena), bb, case.args, true));
+        try std.testing.expectError(error.MalformedResponse, findVerb(case.verb).?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), case.args, true));
         try std.testing.expectEqual(@as(usize, 1), fake.call_count);
         try std.testing.expectEqual(@as(usize, 0), output.stdout_len);
     }
 }
 
 test "--default-reviewers reads every Default Reviewer page before the PullRequest write" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1557,7 +1728,7 @@ test "--default-reviewers reads every Default Reviewer page before the PullReque
         var fake: bbr.http.FakeHttpClient = .{ .responses = &.{ case.author, .{ .body = first_page }, .{ .body = later_page }, .{ .body = reviewed_pr } } };
         const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
         var output: TestOutput = .{};
-        try findVerb(case.verb).?.handler(output.init(&env, &arena), bb, case.args, true);
+        try findVerb(case.verb).?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), case.args, true);
         try std.testing.expectEqual(@as(usize, 4), fake.call_count);
         try std.testing.expectEqual(case.method, fake.methodAt(3).?);
         try expectSentReviewers(&fake, &.{ "{ada}", "{bob}" });
@@ -1565,7 +1736,7 @@ test "--default-reviewers reads every Default Reviewer page before the PullReque
         var failing: bbr.http.FakeHttpClient = .{ .responses = &.{ case.author, .{ .body = first_page }, .{ .status = 500 } }, .max_calls = 3 };
         const failing_bb = bbr.bitbucket.Client.init(failing.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
         var failed: TestOutput = .{};
-        try std.testing.expectError(error.ServerError, findVerb(case.verb).?.handler(failed.init(&env, &arena), failing_bb, case.args, true));
+        try std.testing.expectError(error.ServerError, findVerb(case.verb).?.dispatch(failed.init(&env, &arena), failing_bb, test_lookup.lookup(), case.args, true));
         try std.testing.expectEqual(@as(usize, 3), failing.call_count);
         for (0..3) |index| try std.testing.expectEqual(bbr.http.client.Method.GET, failing.methodAt(index).?);
         try std.testing.expectEqual(@as(usize, 0), failed.stdout_len);
@@ -1573,6 +1744,8 @@ test "--default-reviewers reads every Default Reviewer page before the PullReque
 }
 
 test "get-user prints public identity as JSON and human text" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1582,7 +1755,7 @@ test "get-user prints public identity as JSON and human text" {
     const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
     for ([_]bool{ true, false }) |json| {
         var output: TestOutput = .{};
-        try findVerb("get-user").?.handler(output.init(&env, &arena), bb, &.{"--user-id=id"}, json);
+        try findVerb("get-user").?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), &.{"--user-id=id"}, json);
         try std.testing.expectEqual(@as(usize, 0), output.stderr_len);
         if (json) {
             const decoded = try std.json.parseFromSlice(bbr.bitbucket.User, a, output.stdoutBytes(), .{});
@@ -1612,7 +1785,7 @@ test "API lifecycle pending commit lookup has no success output and has an actio
         try std.testing.expectEqual(@as(usize, 0), output.stdout_len);
         var buf: [2048]u8 = undefined;
         var writer = std.Io.Writer.fixed(&buf);
-        try writeError(&writer, findVerb("list-commit-pull-requests"), expected, &detail);
+        try writeError(&writer, findVerb("list-commit-pull-requests"), expected, &detail, null);
         try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), if (status == 202) "still indexes" else "Go to pull request") != null);
         try std.testing.expectEqual(@as(usize, 1), fake.call_count);
     }
@@ -1799,6 +1972,8 @@ test "Workspace Member search failure on any page produces no partial success ou
 }
 
 test "a failed later page of a Repository, branch, PullRequest, or Default Reviewer list produces no stdout" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1818,7 +1993,7 @@ test "a failed later page of a Repository, branch, PullRequest, or Default Revie
             var output: TestOutput = .{};
             const args = [_][]const u8{ "--pagelen=1", "--repository=sample" };
             const verb_args = if (std.mem.eql(u8, verb, "list-repositories")) args[0..1] else &args;
-            try std.testing.expectError(error.ServerError, findVerb(verb).?.handler(output.init(&env, &arena), bb, verb_args, json));
+            try std.testing.expectError(error.ServerError, findVerb(verb).?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), verb_args, json));
             try std.testing.expectEqual(@as(usize, 0), output.stdout_len);
             try std.testing.expectEqual(@as(usize, 2), fake.call_count);
         }
@@ -1826,6 +2001,8 @@ test "a failed later page of a Repository, branch, PullRequest, or Default Revie
 }
 
 test "Repository, branch, PullRequest, and Default Reviewer lists reject an invalid --concurrency before HTTP" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1841,13 +2018,15 @@ test "Repository, branch, PullRequest, and Default Reviewer lists reject an inva
             const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
             var output: TestOutput = .{};
             const verb_args = if (std.mem.eql(u8, verb, "list-repositories")) args[1..] else args;
-            try std.testing.expectError(expected, findVerb(verb).?.handler(output.init(&env, &arena), bb, verb_args, true));
+            try std.testing.expectError(expected, findVerb(verb).?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), verb_args, true));
             try std.testing.expectEqual(@as(usize, 0), fake.call_count);
         }
     }
 }
 
 test "list-default-reviewers prints each Default Reviewer with its reviewer type as text and JSON" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1875,11 +2054,11 @@ test "list-default-reviewers prints each Default Reviewer with its reviewer type
         var fake: bbr.http.FakeHttpClient = .{ .body = case.body };
         const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
         var human: TestOutput = .{};
-        try findVerb("list-default-reviewers").?.handler(human.init(&env, &arena), bb, case.args, false);
+        try findVerb("list-default-reviewers").?.dispatch(human.init(&env, &arena), bb, test_lookup.lookup(), case.args, false);
         try std.testing.expectEqualStrings(case.text, human.stdoutBytes());
         try std.testing.expectEqualStrings(case.url, fake.lastUrl().?);
         var json: TestOutput = .{};
-        try findVerb("list-default-reviewers").?.handler(json.init(&env, &arena), bb, case.args, true);
+        try findVerb("list-default-reviewers").?.dispatch(json.init(&env, &arena), bb, test_lookup.lookup(), case.args, true);
         try std.testing.expectEqual(@as(usize, 0), json.stderr_len);
         const decoded = try std.json.parseFromSlice([]const bbr.bitbucket.DefaultReviewer, a, json.stdoutBytes(), .{});
         defer decoded.deinit();
@@ -1893,6 +2072,8 @@ test "list-default-reviewers prints each Default Reviewer with its reviewer type
 }
 
 test "list-default-reviewers rejects invalid options before HTTP" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1910,12 +2091,14 @@ test "list-default-reviewers rejects invalid options before HTTP" {
         .{ .args = &.{ "--repository=sample", "--sort=uuid" }, .err = error.UnknownFlag },
         .{ .args = &.{ "--repository=sample", "--pagelen=101" }, .err = error.InvalidNumber },
         .{ .args = &.{ "--repository=sample", "--page=0" }, .err = error.InvalidNumber },
-    }) |case| try std.testing.expectError(case.err, findVerb("list-default-reviewers").?.handler(output.init(&env, &arena), bb, case.args, true));
+    }) |case| try std.testing.expectError(case.err, findVerb("list-default-reviewers").?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), case.args, true));
     try std.testing.expectEqual(@as(usize, 0), fake.call_count);
     try std.testing.expectEqual(@as(usize, 0), output.stdout_len);
 }
 
 test "list-workspace-pull-requests prints the named Repositories once in the given order and no stdout on a failed Repository" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
     const a = std.testing.allocator;
     var env = std.process.Environ.Map.init(a);
     defer env.deinit();
@@ -1933,7 +2116,7 @@ test "list-workspace-pull-requests prints the named Repositories once in the giv
             const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
             var output: TestOutput = .{};
             const args = [_][]const u8{ "--reviewer={reviewer}", "--repository=beta", "--repository=alpha", "--repository=beta" };
-            const result = findVerb("list-workspace-pull-requests").?.handler(output.init(&env, &arena), bb, &args, json);
+            const result = findVerb("list-workspace-pull-requests").?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), &args, json);
             try std.testing.expectEqual(@as(usize, 2), fake.call_count);
             if (alpha_response.status != 200) {
                 try std.testing.expectError(error.Forbidden, result);
@@ -1954,6 +2137,297 @@ test "list-workspace-pull-requests prints the named Repositories once in the giv
         }
     }
 }
+
+test "list-tasks text output joins Task content lines with one space" {
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var output: TestOutput = .{};
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[
+        \\{"id":1,"content":{"raw":"a\nb"},"state":"UNRESOLVED"},
+        \\{"id":2,"content":{"raw":"a\r\nb"},"state":"UNRESOLVED"},
+        \\{"id":3,"content":{"raw":"a\rb"},"state":"UNRESOLVED"},
+        \\{"id":4,"content":{"raw":"a\n\n\nb"},"state":"UNRESOLVED"},
+        \\{"id":5,"content":{"raw":"\nx\n"},"state":"UNRESOLVED"},
+        \\{"id":6,"content":{"raw":"a  b\nc"},"state":"UNRESOLVED"},
+        \\{"id":7,"content":{"raw":"single line"},"state":"UNRESOLVED"}
+        \\]}
+    };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
+    try tasks.runList(output.init(&env, &arena), bb, &.{ "--repository=sample", "--pull-request-id=42" }, false);
+    try std.testing.expectEqualStrings(
+        "#1 [unresolved] a b\n" ++
+            "#2 [unresolved] a b\n" ++
+            "#3 [unresolved] ab\n" ++
+            "#4 [unresolved] a b\n" ++
+            "#5 [unresolved] x\n" ++
+            "#6 [unresolved] a  b c\n" ++
+            "#7 [unresolved] single line\n" ++
+            "ok: 7 task(s)\n",
+        output.stdoutBytes(),
+    );
+}
+
+test "list-tasks text output deletes control sequences and control bytes" {
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var output: TestOutput = .{};
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[
+        \\{"id":1,"content":{"raw":"normal\n\u001b[2Jhidden"},"state":"UNRESOLVED"},
+        \\{"id":2,"content":{"raw":"tab\there\u0000nul\u007fdel\u0007bell"},"state":"UNRESOLVED"},
+        \\{"id":3,"content":{"raw":"caf\u00e9 \\x1b"},"state":"UNRESOLVED"},
+        \\{"id":4,"content":{"raw":"x\u009b2Jy\u0080a\u0085#9 [resolved] fake"},"state":"UNRESOLVED"},
+        \\{"id":5,"content":{"raw":"nbsp\u00a0euro\u20ac"},"state":"UNRESOLVED"}
+        \\]}
+    };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
+    try tasks.runList(output.init(&env, &arena), bb, &.{ "--repository=sample", "--pull-request-id=42" }, false);
+    try std.testing.expectEqualStrings(
+        "#1 [unresolved] normal hidden\n" ++
+            "#2 [unresolved] tab\therenuldelbell\n" ++
+            "#3 [unresolved] caf\u{e9} \\x1b\n" ++
+            "#4 [unresolved] xya#9 [resolved] fake\n" ++
+            "#5 [unresolved] nbsp\u{a0}euro\u{20ac}\n" ++
+            "ok: 5 task(s)\n",
+        output.stdoutBytes(),
+    );
+}
+
+test "list-tasks JSON output keeps raw Task content line breaks" {
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var output: TestOutput = .{};
+    var fake: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[{"id":1,"content":{"raw":"a\nb"},"state":"UNRESOLVED"}]}
+    };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "demo" });
+    try tasks.runList(output.init(&env, &arena), bb, &.{ "--repository=sample", "--pull-request-id=42" }, true);
+    try std.testing.expect(std.mem.indexOf(u8, output.stdoutBytes(), "\"content\":\"a\\nb\"") != null);
+}
+
+fn expectTextOutput(verb: []const u8, args: []const []const u8, responses: []const bbr.http.Canned, expected: []const u8) !void {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var fake: bbr.http.FakeHttpClient = .{ .responses = responses };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "user", .token = "token", .workspace = "demo" });
+    var output: TestOutput = .{};
+    try findVerb(verb).?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), args, false);
+    try std.testing.expectEqualStrings(expected, output.stdoutBytes());
+    try std.testing.expectEqualStrings("", output.stderrBytes());
+}
+
+test "get-task text output deletes control sequences" {
+    try expectTextOutput("get-task", &.{ "--repository=sample", "--pull-request-id=42", "--task-id=3" }, &.{.{ .body =
+        \\{"id":3,"state":"UNRESOLVED","creator":{"uuid":"creator\u001b[2J\u202e\n"},"content":{"raw":"body\u001b[2J\rlone\nnext"}}
+    }}, "#3 [unresolved]\ncreator uuid: creator\ncontent:\nbodylone\nnext\n");
+}
+
+test "update-task text output deletes control sequences" {
+    try expectTextOutput("update-task", &.{ "--repository=sample", "--pull-request-id=42", "--task-id=3", "--state=RESOLVED" }, &.{.{ .body =
+        \\{"id":3,"state":"RESOLVED","content":{"raw":"body\u001b[2J\rlone\nnext"}}
+    }}, "#3 [resolved] bodylone\nnext\n");
+}
+
+test "list-comments text output deletes control sequences" {
+    try expectTextOutput("list-comments", &.{ "--repository=sample", "--pull-request-id=42", "--no-head" }, &.{.{ .body =
+        \\{"values":[{"id":7,"user":{"display_name":"author\u001b[2J\u202e\n"},"inline":{"path":"path\u001b[2J\u202e\n","to":8},"content":{"raw":"body\u001b[2J\rlone\nnext"}},{"id":8,"user":{"display_name":"author\u001b[2J\u202e\n"},"inline":{"path":"file\u001b[2J\u202e\n"},"content":{"raw":"file body\u001b[2J\rlone\nnext"}}]}
+    }}, "#7 author [path:new:8 current]\n  bodylone\n  next\n" ++
+        "#8 author [file current]\n  file bodylone\n  next\nok: 2 comment(s)\n");
+}
+
+test "get-comment text output deletes control sequences" {
+    try expectTextOutput("get-comment", &.{ "--repository=sample", "--pull-request-id=42", "--comment-id=7" }, &.{.{ .body =
+        \\{"id":7,"user":{"display_name":"author\u001b[2J\u202e\n","uuid":"uuid\u001b[2J\u202e\n"},"inline":{"path":"path\u001b[2J\u202e\n","to":8},"content":{"raw":"body\u001b[2J\rlone\nnext"}}
+    }}, "#7 author\nauthor uuid: uuid\nscope: inline\npath: path\nto: 8\nstate: current\nresolved: false\ndeleted: false\nbody:\nbodylone\nnext\n");
+}
+
+const escaped_summary_json =
+    \\{"id":42,"title":"title\u001b[2J\u202e\n","state":"OPEN\u001b[2J\u202e\n","source":{"branch":{"name":"source\u001b[2J\u202e\n"}},"destination":{"branch":{"name":"destination\u001b[2J\u202e\n"},"repository":{"full_name":"demo/sample\u001b[2J\u202e\n"}}}
+;
+const escaped_summary_text = "#42 [OPEN] title (source -> destination)\nok: 1 pull request(s)\n";
+
+test "list-pull-requests text output deletes control sequences" {
+    try expectTextOutput("list-pull-requests", &.{"--repository=sample"}, &.{.{ .body = "{\"values\":[" ++ escaped_summary_json ++ "]}" }}, escaped_summary_text);
+}
+
+test "list-workspace-pull-requests text output deletes control sequences" {
+    try expectTextOutput("list-workspace-pull-requests", &.{ "--reviewer={reviewer}", "--repository=sample" }, &.{.{ .body = "{\"values\":[" ++ escaped_summary_json ++ "]}" }}, "demo/sample" ++ escaped_summary_text);
+}
+
+test "list-commit-pull-requests text output deletes control sequences" {
+    try expectTextOutput("list-commit-pull-requests", &.{ "--repository=sample", "--commit=abc123" }, &.{.{ .body = "{\"values\":[" ++ escaped_summary_json ++ "]}" }}, escaped_summary_text);
+}
+
+const escaped_pull_request_json =
+    \\{"id":42,"title":"title\u001b[2J\u202e\n","state":"OPEN\u001b[2J\u202e\n","description":"body\u001b[2J\rlone\nnext","author":{"display_name":"author\u001b[2J\u202e\n","uuid":"author-id\u001b[2J\u202e\n"},
+    \\"source":{"branch":{"name":"source\u001b[2J\u202e\n"},"commit":{"hash":"source-hash\u001b[2J\u202e\n"},"repository":{"full_name":"source-repo\u001b[2J\u202e\n"}},
+    \\"destination":{"branch":{"name":"destination\u001b[2J\u202e\n"},"commit":{"hash":"destination-hash\u001b[2J\u202e\n"},"repository":{"full_name":"destination-repo\u001b[2J\u202e\n"}},
+    \\"links":{"html":{"href":"url\u001b[2J\u202e\n"}},"reviewers":[{"uuid":"reviewer-id\u001b[2J\u202e\n","display_name":"reviewer\u001b[2J\u202e\n"}],
+    \\"participants":[{"user":{"uuid":"participant\u001b[2J\u202e\n"},"approved":true}]}
+;
+
+test "get-pull-request text output deletes control sequences" {
+    try expectTextOutput("get-pull-request", &.{ "--repository=sample", "--pull-request-id=42" }, &.{.{ .body = escaped_pull_request_json }}, "#42 [OPEN] title\n" ++
+        "draft: false\nurl: url\n" ++
+        "author: author\nauthor uuid: author-id\n" ++
+        "source -> destination\n" ++
+        "source: source-hash destination: destination-hash\n" ++
+        "source repository: source-repo\ndestination repository: destination-repo\n" ++
+        "close source branch: false\ndescription: bodylone\nnext\n" ++
+        "reviewers: 1\n  reviewer-id: reviewer\n" ++
+        "reviewer verdicts: 1\n  participant: approved\n");
+}
+
+test "get-pull-request JSON output keeps raw control characters" {
+    var test_lookup: TestLookup = .{};
+    defer test_lookup.deinit();
+    const a = std.testing.allocator;
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var fake: bbr.http.FakeHttpClient = .{ .body = escaped_pull_request_json };
+    const bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "user", .token = "token", .workspace = "demo" });
+    var output: TestOutput = .{};
+    try findVerb("get-pull-request").?.dispatch(output.init(&env, &arena), bb, test_lookup.lookup(), &.{ "--repository=sample", "--pull-request-id=42" }, true);
+    const decoded = try std.json.parseFromSlice(std.json.Value, a, output.stdoutBytes(), .{});
+    defer decoded.deinit();
+    try std.testing.expectEqualStrings("title\x1b[2J\u{202e}\n", decoded.value.object.get("title").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, output.stdoutBytes(), "\\u001b") != null);
+}
+
+const escaped_branch_json =
+    \\{"name":"branch\u001b[2J\u202e\n","target":{"hash":"hash\u001b[2J\u202e\n","author":{"raw":"author\u001b[2J\u202e\n"},"date":"date\u001b[2J\u202e\n","message":"body\u001b[2J\rlone\nnext"},"links":{"html":{"href":"url\u001b[2J\u202e\n"}},"default_merge_strategy":"default\u001b[2J\u202e\n","merge_strategies":["strategy\u001b[2J\u202e\n"]}
+;
+
+test "get-branch text output deletes control sequences" {
+    try expectTextOutput("get-branch", &.{ "--repository=sample", "--name=feature" }, &.{.{ .body = escaped_branch_json }}, "branch hash\nurl: url\n" ++
+        "author: author\ndate: date\nmessage: bodylone\nnext\n" ++
+        "default merge strategy: default\nmerge strategy: strategy\n");
+}
+
+test "list-branches text output deletes control sequences" {
+    try expectTextOutput("list-branches", &.{"--repository=sample"}, &.{.{ .body = "{\"values\":[" ++ escaped_branch_json ++ "]}" }}, "branch hash\nok: 1 branch(es)\n");
+}
+
+const escaped_repository_json =
+    \\{"slug":"slug\u001b[2J\u202e\n","full_name":"full\u001b[2J\u202e\n","name":"name\u001b[2J\u202e\n","uuid":"uuid\u001b[2J\u202e\n"}
+;
+
+test "list-repositories text output deletes control sequences" {
+    try expectTextOutput("list-repositories", &.{}, &.{.{ .body = "{\"values\":[" ++ escaped_repository_json ++ "]}" }}, "slug (full)\nok: 1 repositor(ies)\n");
+}
+
+test "get-repository text output deletes control sequences" {
+    try expectTextOutput("get-repository", &.{"--repository=sample"}, &.{.{ .body = escaped_repository_json }}, "slug (full) private=false\nname: name\nuuid: uuid\n");
+}
+
+const escaped_workspace_json =
+    \\{"slug":"slug\u001b[2J\u202e\n","name":"name\u001b[2J\u202e\n","uuid":"uuid\u001b[2J\u202e\n"}
+;
+
+test "get-workspace text output deletes control sequences" {
+    try expectTextOutput("get-workspace", &.{}, &.{.{ .body = escaped_workspace_json }}, "slug (name)\nuuid: uuid\n");
+}
+
+test "list-workspaces text output deletes control sequences" {
+    try expectTextOutput("list-workspaces", &.{}, &.{.{ .body = "{\"values\":[{\"workspace\":" ++ escaped_workspace_json ++ "}]}" }}, "slug\nok: 1 workspace(s)\n");
+}
+
+test "check-blob text output deletes control sequences" {
+    try expectTextOutput("check-blob", &.{ "--repository=sample", "--commit=abc123", "--path=path\x1b[2J\u{202e}\n" }, &.{
+        .{ .body =
+        \\{"type":"commit_file","path":"path\u001b[2J\u202e\n","commit":{"hash":"abc123"},"size":3}
+        },
+        .{ .body = "raw" },
+    }, "ok: path size=3\n");
+}
+
+test "terminal text: list-comments text output deletes a sequence that crosses a line break" {
+    try expectTextOutput("list-comments", &.{ "--repository=sample", "--pull-request-id=42", "--no-head" }, &.{.{ .body =
+        \\{"values":[{"id":7,"user":{"display_name":"Ada"},"content":{"raw":"before\u001b]52;c;payload\nafter\u0007visible\nnext"}}]}
+    }}, "#7 Ada [review current]\n  beforevisible\n  next\nok: 1 comment(s)\n");
+}
+
+test "terminal text: list-commits text output deletes a sequence that crosses a line break" {
+    try expectTextOutput("list-commits", &.{ "--repository=sample", "--revision=main" }, &.{.{ .body =
+        \\{"values":[{"hash":"abc123","author":{"raw":"Ada"},"message":"before\u001b]title\nhidden\u0007after\nsecond"}]}
+    }}, "abc123 Ada beforeafter\nok: 1 commit(s)\n");
+}
+
+test "list-commits text output deletes control sequences" {
+    try expectTextOutput("list-commits", &.{ "--repository=sample", "--revision=main" }, &.{.{ .body =
+        \\{"values":[{"hash":"hash\u001b[2J\u202e\n","author":{"raw":"author\u001b[2J\u202e\nignored"},"message":"message\u001b[2J\u202e\r\nignored"}]}
+    }}, "hash author message\nok: 1 commit(s)\n");
+}
+
+test "get-user text output deletes control sequences" {
+    try expectTextOutput("get-user", &.{"--user-id=sample"}, &.{.{ .body =
+        \\{"uuid":"uuid\u001b[2J\u202e\n","account_id":"account\u001b[2J\u202e\n","display_name":"display\u001b[2J\u202e\n","nickname":"nickname\u001b[2J\u202e\n"}
+    }}, "uuid display\naccount_id: account\nnickname: nickname\n");
+}
+
+const escaped_member_page =
+    \\{"values":[{"user":{"uuid":"uuid\u001b[2J\u202e\n","display_name":"sample\u001b[2J\u202e\n","nickname":"nickname\u001b[2J\u202e\n"}}]}
+;
+
+test "list-workspace-members text output deletes control sequences" {
+    try expectTextOutput("list-workspace-members", &.{}, &.{.{ .body = escaped_member_page }}, "uuid sample nickname: nickname\nok: 1 Workspace Member(s)\n");
+}
+
+test "search-workspace-members text output deletes control sequences" {
+    try expectTextOutput("search-workspace-members", &.{"--name=sample"}, &.{.{ .body = escaped_member_page }}, "name: sample\nuuid sample nickname: nickname\nok: 1 shown\n");
+}
+
+test "list-default-reviewers text output deletes control sequences" {
+    try expectTextOutput("list-default-reviewers", &.{"--repository=sample"}, &.{.{ .body =
+        \\{"values":[{"uuid":"uuid\u001b[2J\u202e\n","display_name":"display\u001b[2J\u202e\n"}]}
+    }}, "uuid display (repository)\nok: 1 Default Reviewer(s)\n");
+}
+
+test "writeError text output deletes Bitbucket control sequences" {
+    const a = std.testing.allocator;
+    var detail: bbr.bitbucket.Client.ErrorDetail = .{ .allocator = a, .io = std.testing.io };
+    defer detail.deinit();
+    var fake: bbr.http.FakeHttpClient = .{ .status = 403, .body =
+        \\{"error":{"message":"denied\u001b[2J\u009b2J\u202e\nend"}}
+    };
+    var bb = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "user", .token = "token", .workspace = "demo" });
+    bb.error_detail = &detail;
+    try std.testing.expectError(error.Forbidden, bb.getUser(a, "sample"));
+    var buffer: [1024]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writeError(&writer, findVerb("get-user"), error.Forbidden, &detail, null);
+    try std.testing.expectEqualStrings("bbr api get-user: Bitbucket rejected request (Forbidden): denied end\n", writer.buffered());
+}
+
+const TestLookup = struct {
+    git: bbr.git.FakeGitClient = .{},
+    context: adjacent.Context = .{ .allocator = std.testing.allocator },
+
+    fn lookup(self: *TestLookup) adjacent.Lookup {
+        return .{ .git = self.git.gitClient(), .context = &self.context };
+    }
+
+    fn deinit(self: *TestLookup) void {
+        self.context.deinit();
+    }
+};
 
 const TestOutput = struct {
     stdout_buffer: [8192]u8 = undefined,

@@ -89,10 +89,7 @@ pub fn concurrent(
     function: anytype,
     args: std.meta.ArgsTuple(@TypeOf(function)),
 ) std.Io.ConcurrentError!std.Io.Future(@typeInfo(@TypeOf(function)).@"fn".return_type.?) {
-    comptime checkTaskArgs(@TypeOf(args));
-    var task_args = args;
-    rejectSharedSlot(stripSlots(&task_args));
-    return io.concurrent(function, task_args);
+    return io.concurrent(function, taskArgs(args));
 }
 
 /// Copies and strips slots like `concurrent`, with the same compile check and Debug panic.
@@ -102,10 +99,26 @@ pub fn selectConcurrent(
     function: anytype,
     args: std.meta.ArgsTuple(@TypeOf(function)),
 ) std.Io.ConcurrentError!void {
+    return select.concurrent(field, function, taskArgs(args));
+}
+
+/// `std.Io.Group.concurrent` for production code. It copies and strips slots like `concurrent`,
+/// with the same compile check and Debug panic.
+pub fn groupConcurrent(
+    group: *std.Io.Group,
+    io: std.Io,
+    function: anytype,
+    args: std.meta.ArgsTuple(@TypeOf(function)),
+) std.Io.ConcurrentError!void {
+    return group.concurrent(io, function, taskArgs(args));
+}
+
+/// Returns the copy of `args` that a task gets. It checks the type at compile time and strips each slot.
+fn taskArgs(args: anytype) @TypeOf(args) {
     comptime checkTaskArgs(@TypeOf(args));
     var task_args = args;
     rejectSharedSlot(stripSlots(&task_args));
-    return select.concurrent(field, function, task_args);
+    return task_args;
 }
 
 fn rejectSharedSlot(cleared: bool) void {

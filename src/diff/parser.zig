@@ -42,6 +42,7 @@ pub fn parse(allocator: std.mem.Allocator, raw: []const u8) ParseError!Diff {
     var binary_old_size: ?usize = null;
     var binary_block_count: usize = 0;
     var binary_expects_block = false;
+    var blob_ids: ?model.BlobIds = null;
     var hunks: std.ArrayList(Hunk) = .empty;
 
     // Accumulators for the hunk currently being built.
@@ -86,6 +87,7 @@ pub fn parse(allocator: std.mem.Allocator, raw: []const u8) ParseError!Diff {
                     .status = status,
                     .hunks = try hunks.toOwnedSlice(allocator),
                     .content = fileContent(status, binary, binary_old_size, binary_new_size, old_path_valid, new_path_valid),
+                    .blob_ids = blob_ids,
                 });
                 hunks = .empty;
             }
@@ -96,6 +98,7 @@ pub fn parse(allocator: std.mem.Allocator, raw: []const u8) ParseError!Diff {
             binary_old_size = null;
             binary_block_count = 0;
             binary_expects_block = false;
+            blob_ids = null;
             old_path_valid = true;
             new_path_valid = true;
             // Best-effort path guess from the `a/… b/…` operands; the `---`/`+++`
@@ -127,25 +130,43 @@ pub fn parse(allocator: std.mem.Allocator, raw: []const u8) ParseError!Diff {
                 status = .renamed;
                 continue;
             }
+            if (std.mem.startsWith(u8, line, "index ")) {
+                blob_ids = parseBlobIds(line["index ".len..]);
+                continue;
+            }
             if (std.mem.startsWith(u8, line, "--- ")) {
-                const parsed_path = try normalizeDiffPath(allocator, line["--- ".len..]);
+                const parsed_path = try normalizeDiffPath(allocator, line["--- ".len..], "a/");
                 old_path = parsed_path.path;
                 old_path_valid = parsed_path.valid;
                 if (std.mem.eql(u8, old_path, "/dev/null")) status = .added;
                 continue;
             }
             if (std.mem.startsWith(u8, line, "+++ ")) {
-                const parsed_path = try normalizeDiffPath(allocator, line["+++ ".len..]);
+                const parsed_path = try normalizeDiffPath(allocator, line["+++ ".len..], "b/");
                 new_path = parsed_path.path;
                 new_path_valid = parsed_path.valid;
                 if (std.mem.eql(u8, new_path, "/dev/null")) status = .removed;
                 continue;
             }
-            if (std.mem.eql(u8, line, "GIT binary patch") or
-                (std.mem.startsWith(u8, line, "Binary files ") and std.mem.endsWith(u8, line, " differ")))
-            {
+            if (std.mem.eql(u8, line, "GIT binary patch")) {
                 binary = true;
-                binary_expects_block = std.mem.eql(u8, line, "GIT binary patch");
+                binary_expects_block = true;
+                continue;
+            }
+            if (std.mem.startsWith(u8, line, "Binary files ") and std.mem.endsWith(u8, line, " differ")) {
+                binary = true;
+                binary_expects_block = false;
+                // This line is the only place a binary diff names paths that `diff --git` cannot split.
+                if (splitBinaryOperands(line["Binary files ".len .. line.len - " differ".len])) |operands| {
+                    const old = try normalizeDiffPath(allocator, operands.old, "a/");
+                    const new = try normalizeDiffPath(allocator, operands.new, "b/");
+                    old_path = old.path;
+                    old_path_valid = old.valid;
+                    new_path = new.path;
+                    new_path_valid = new.valid;
+                    if (std.mem.eql(u8, old_path, "/dev/null")) status = .added;
+                    if (std.mem.eql(u8, new_path, "/dev/null")) status = .removed;
+                }
                 continue;
             }
             if (binary and line.len == 0) {
@@ -213,6 +234,7 @@ pub fn parse(allocator: std.mem.Allocator, raw: []const u8) ParseError!Diff {
             },
             '\\' => {
                 // "\ No newline at end of file" — a marker, not a real line.
+                if (lines.items.len > 0) lines.items[lines.items.len - 1].no_newline_at_eof = true;
             },
             else => return ParseError.UnexpectedLine,
         }
@@ -236,10 +258,21 @@ pub fn parse(allocator: std.mem.Allocator, raw: []const u8) ParseError!Diff {
             .status = status,
             .hunks = try hunks.toOwnedSlice(allocator),
             .content = fileContent(status, binary, binary_old_size, binary_new_size, old_path_valid, new_path_valid),
+            .blob_ids = blob_ids,
         });
     }
 
     return .{ .files = try files.toOwnedSlice(allocator) };
+}
+
+/// Reads `<old>..<new>` and ignores an optional ` <mode>` after the ids.
+fn parseBlobIds(rest: []const u8) ?model.BlobIds {
+    const ids = rest[0 .. std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len];
+    const separator = std.mem.indexOf(u8, ids, "..") orelse return null;
+    const old = ids[0..separator];
+    const new = ids[separator + 2 ..];
+    if (old.len == 0 or new.len == 0) return null;
+    return .{ .old = old, .new = new };
 }
 
 fn fileContent(status: FileStatus, binary: bool, old_size: ?usize, new_size: ?usize, old_path_valid: bool, new_path_valid: bool) model.FileContent {
@@ -260,6 +293,25 @@ fn fileContent(status: FileStatus, binary: bool, old_size: ?usize, new_size: ?us
     else
         .{ .text = null };
     return .{ .old = old, .new = new };
+}
+
+const BinaryOperands = struct { old: []const u8, new: []const u8 };
+
+/// Split `<old> and <new>` from a `Binary files … differ` line. Null when the
+/// operands have an unexpected shape or more than one ` and ` separator fits.
+fn splitBinaryOperands(operands: []const u8) ?BinaryOperands {
+    var split: ?usize = null;
+    var index: usize = 0;
+    while (std.mem.findPos(u8, operands, index, " and ")) |at| : (index = at + 1) {
+        const rest = operands[at + " and ".len ..];
+        if (!std.mem.startsWith(u8, rest, "b/") and !std.mem.eql(u8, rest, "/dev/null") and !std.mem.startsWith(u8, rest, "\"")) continue;
+        if (split != null) return null;
+        split = at;
+    }
+    const at = split orelse return null;
+    const old = operands[0..at];
+    if (!std.mem.startsWith(u8, old, "a/") and !std.mem.eql(u8, old, "/dev/null") and !std.mem.startsWith(u8, old, "\"")) return null;
+    return .{ .old = old, .new = operands[at + " and ".len ..] };
 }
 
 const GitPaths = struct { old: []const u8, new: []const u8, old_valid: bool, new_valid: bool };
@@ -319,20 +371,18 @@ fn normalizePathOrOriginal(allocator: std.mem.Allocator, path: []const u8) std.m
     };
 }
 
-/// Strip the `a/` or `b/` prefix and drop a trailing tab-delimited timestamp
-/// (`git`/`diff -u` append `\t<date>` to `---`/`+++` lines). `/dev/null` passes
-/// through unchanged.
-fn stripDiffPath(rest: []const u8) []const u8 {
+/// Strip the side `prefix` (`a/` old, `b/` new) and drop a trailing tab-delimited
+/// timestamp (`git`/`diff -u` append `\t<date>` to `---`/`+++` lines). `/dev/null`
+/// passes through unchanged. Only one prefix goes, so `a/b/x` stays `b/x`.
+fn stripDiffPath(rest: []const u8, prefix: []const u8) []const u8 {
     var path = rest;
     if (std.mem.indexOfScalar(u8, path, '\t')) |t| path = path[0..t];
     if (std.mem.eql(u8, path, "/dev/null")) return path;
-    path = stripPrefix(path, "a/");
-    path = stripPrefix(path, "b/");
-    return path;
+    return stripPrefix(path, prefix);
 }
 
-fn normalizeDiffPath(allocator: std.mem.Allocator, rest: []const u8) std.mem.Allocator.Error!ParsedPath {
-    const stripped = stripDiffPath(rest);
+fn normalizeDiffPath(allocator: std.mem.Allocator, rest: []const u8, prefix: []const u8) std.mem.Allocator.Error!ParsedPath {
+    const stripped = stripDiffPath(rest, prefix);
     if (std.mem.eql(u8, stripped, "/dev/null")) return .{ .path = stripped, .valid = true };
     return normalizePathOrOriginal(allocator, stripped);
 }
@@ -629,6 +679,46 @@ test "\\ No newline marker does not create a line" {
     try testing.expectEqual(LineKind.added, lines_[1].kind);
 }
 
+test "M22 read a no newline marker flags the Line before it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+
+    const raw =
+        \\diff --git a/both.txt b/both.txt
+        \\--- a/both.txt
+        \\+++ b/both.txt
+        \\@@ -1,2 +1,2 @@
+        \\ keep
+        \\-a
+        \\\ No newline at end of file
+        \\+b
+        \\\ No newline at end of file
+        \\diff --git a/old.txt b/old.txt
+        \\--- a/old.txt
+        \\+++ b/old.txt
+        \\@@ -1 +1 @@
+        \\\ No newline at end of file
+        \\-a
+        \\\ No newline at end of file
+        \\+a
+        \\
+    ;
+
+    const diff = try parseInArena(&arena, raw);
+    const both = diff.files[0].hunks[0].lines;
+    try testing.expectEqual(@as(usize, 3), both.len);
+    try testing.expect(!both[0].no_newline_at_eof);
+    try testing.expect(both[1].no_newline_at_eof);
+    try testing.expect(both[2].no_newline_at_eof);
+
+    const old_only = diff.files[1].hunks[0].lines;
+    try testing.expectEqual(@as(usize, 2), old_only.len);
+    try testing.expectEqual(LineKind.removed, old_only[0].kind);
+    try testing.expect(old_only[0].no_newline_at_eof);
+    try testing.expectEqual(LineKind.added, old_only[1].kind);
+    try testing.expect(!old_only[1].no_newline_at_eof);
+}
+
 test "empty input yields no files" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -699,4 +789,139 @@ test "Git binary stubs classify present File sides without Lines" {
     try testing.expectEqual(@as(?usize, null), diff.files[4].content.new.?.binary);
     try testing.expectEqual(@as(?usize, 9), diff.files[5].content.old.?.binary);
     try testing.expectEqual(@as(?usize, null), diff.files[5].content.new.?.binary);
+}
+
+test "M22 read a Binary files line names binary File sides whose paths have a space" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const raw =
+        \\diff --git a/my logo.png b/my logo.png
+        \\index 1111111..2222222 100644
+        \\Binary files a/my logo.png and b/my logo.png differ
+        \\diff --git a/my logo.png b/my logo.png
+        \\new file mode 100644
+        \\index 0000000..3333333
+        \\Binary files /dev/null and b/my logo.png differ
+        \\diff --git a/my logo.png b/my logo.png
+        \\deleted file mode 100644
+        \\index 4444444..0000000
+        \\Binary files a/my logo.png and /dev/null differ
+        \\
+    ;
+
+    const diff = try parseInArena(&arena, raw);
+    try testing.expectEqual(@as(usize, 3), diff.files.len);
+    const modified = diff.files[0];
+    try testing.expectEqual(FileStatus.modified, modified.status);
+    try testing.expectEqualStrings("my logo.png", modified.old_path);
+    try testing.expectEqualStrings("my logo.png", modified.new_path);
+    try testing.expect(modified.content.old.? == .binary);
+    try testing.expect(modified.content.new.? == .binary);
+    try testing.expectEqualStrings("1111111", modified.blob_ids.?.old);
+    try testing.expectEqualStrings("2222222", modified.blob_ids.?.new);
+
+    const added = diff.files[1];
+    try testing.expectEqual(FileStatus.added, added.status);
+    try testing.expectEqualStrings("/dev/null", added.old_path);
+    try testing.expectEqualStrings("my logo.png", added.new_path);
+    try testing.expect(added.content.old == null);
+    try testing.expect(added.content.new.? == .binary);
+    try testing.expectEqualStrings("3333333", added.blob_ids.?.new);
+
+    const removed = diff.files[2];
+    try testing.expectEqual(FileStatus.removed, removed.status);
+    try testing.expectEqualStrings("my logo.png", removed.old_path);
+    try testing.expectEqualStrings("/dev/null", removed.new_path);
+    try testing.expect(removed.content.old.? == .binary);
+    try testing.expect(removed.content.new == null);
+}
+
+test "M22 read a File under a directory named b keeps that directory on both sides" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const raw =
+        \\diff --git a/b/logo.png b/b/logo.png
+        \\index 1111111..2222222 100644
+        \\Binary files a/b/logo.png and b/b/logo.png differ
+        \\diff --git a/b/main.zig b/b/main.zig
+        \\index 3333333..4444444 100644
+        \\--- a/b/main.zig
+        \\+++ b/b/main.zig
+        \\@@ -1 +1 @@
+        \\-old
+        \\+new
+        \\
+    ;
+
+    const diff = try parseInArena(&arena, raw);
+    try testing.expectEqual(@as(usize, 2), diff.files.len);
+    for (diff.files, [_][]const u8{ "b/logo.png", "b/main.zig" }) |file, path| {
+        try testing.expectEqual(FileStatus.modified, file.status);
+        try testing.expectEqualStrings(path, file.old_path);
+        try testing.expectEqualStrings(path, file.new_path);
+    }
+}
+
+test "M22 read an ambiguous Binary files line leaves the File sides unavailable" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const diff = try parseInArena(&arena,
+        \\diff --git a/x and b/y b/x and b/y
+        \\index 1111111..2222222 100644
+        \\Binary files a/x and b/y and b/x and b/y differ
+        \\
+    );
+    try testing.expect(diff.files[0].content.old.? == .unavailable);
+    try testing.expect(diff.files[0].content.new.? == .unavailable);
+}
+
+test "M22 read the parser reads short and full index blob ids with and without a trailing mode" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const full_old = "1111111111111111111111111111111111111111";
+    const full_new = "2222222222222222222222222222222222222222";
+    const raw =
+        \\diff --git a/short.bin b/short.bin
+        \\index 111abc..222def 100644
+        \\Binary files a/short.bin and b/short.bin differ
+        \\diff --git a/added.bin b/added.bin
+        \\new file mode 100644
+        \\index 000000..333aaa
+        \\Binary files /dev/null and b/added.bin differ
+        \\diff --git a/full.zig b/full.zig
+    ++ "\nindex " ++ full_old ++ ".." ++ full_new ++ " 100755\n" ++
+        \\--- a/full.zig
+        \\+++ b/full.zig
+        \\@@ -1 +1 @@
+        \\-old
+        \\+new
+        \\diff --git a/plain.zig b/plain.zig
+    ++ "\nindex " ++ full_old ++ ".." ++ full_new ++ "\n" ++
+        \\--- a/plain.zig
+        \\+++ b/plain.zig
+        \\@@ -1 +1 @@
+        \\-old
+        \\+new
+        \\diff --git a/none.bin b/none.bin
+        \\Binary files a/none.bin and b/none.bin differ
+        \\diff --git a/old.zig b/new.zig
+        \\similarity index 100%
+        \\rename from old.zig
+        \\rename to new.zig
+        \\
+    ;
+
+    const diff = try parseInArena(&arena, raw);
+    try testing.expectEqual(@as(usize, 6), diff.files.len);
+    try testing.expectEqualStrings("111abc", diff.files[0].blob_ids.?.old);
+    try testing.expectEqualStrings("222def", diff.files[0].blob_ids.?.new);
+    try testing.expectEqualStrings("000000", diff.files[1].blob_ids.?.old);
+    try testing.expectEqualStrings("333aaa", diff.files[1].blob_ids.?.new);
+    for (diff.files[2..4]) |file| {
+        try testing.expectEqualStrings(full_old, file.blob_ids.?.old);
+        try testing.expectEqualStrings(full_new, file.blob_ids.?.new);
+        try testing.expectEqual(@as(usize, 1), file.hunks.len);
+    }
+    try testing.expectEqual(@as(?model.BlobIds, null), diff.files[4].blob_ids);
+    try testing.expectEqual(@as(?model.BlobIds, null), diff.files[5].blob_ids);
 }
