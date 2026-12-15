@@ -1967,6 +1967,12 @@ fn queryEdits(driver: *Driver, recorder: *Recorder) !void {
 
 fn overlayReopen(driver: *Driver, recorder: *Recorder) !void {
     try driver.ensureReviewSearch();
+    // A reopened Overlay keeps its query. Rule 3 subtracts S6 from S4, so both measure the S4 query.
+    if (!std.mem.eql(u8, driver.ui().projection().review_search.?.query, driver.options.query)) {
+        try driver.send(.{ .key = .{ .codepoint = 'k', .mods = .{ .ctrl = true } } });
+        try driver.typeText(driver.options.query);
+        try driver.waitUntil(SearchComplete{});
+    }
     try driver.closeReviewSearch();
     var prng = std.Random.DefaultPrng.init(driver.options.seed);
     for (0..10) |_| try driver.randomJump(null, prng.random(), null);
@@ -3343,6 +3349,46 @@ test "M28 cache a random File Jump never targets the active File" {
     // A subset with only the active File has no target, so it records no sample.
     try driver.randomJump(&recorder, jumps.random(), &.{driver.activeFile().?});
     try testing.expectEqual(@as(usize, 40), recorder.samples.items.len);
+}
+
+test "M28 cache S6 reopens Review Search with the S4 query after S5 replaced it" {
+    const responses = fixtureResponses(matching_b);
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var transport: FakeTransport = .{ .client = fake.httpClient() };
+    var plain: bbr.highlight.PlainHighlighter = .{};
+    var clock: FakeClock = .{};
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var notes_text: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer notes_text.deinit();
+    var notes: Notes = .{ .io = testing.io, .writer = &notes_text.writer };
+    var window: RequestWindow = try .open(testing.io, tmp.dir, clock.clock(), &notes, 900);
+    defer window.deinit();
+    var prng: std.Random.DefaultPrng = .init(28);
+    var measuring: MeasuringHttpClient = .{ .io = testing.io, .inner = try transport.transport().open(), .clock = clock.clock(), .window = &window, .notes = &notes, .random = prng.random() };
+    defer measuring.deinit();
+    const env: Environment = .{
+        .gpa = testing.allocator,
+        .io = testing.io,
+        .clock = clock.clock(),
+        .transport = transport.transport(),
+        .credential = .{ .username = "u", .token = "t", .workspace = "ws" },
+        .highlighter = plain.highlighter(),
+        .bbr_version = "test",
+        .out = undefined,
+        .notes = undefined,
+        .random = prng.random(),
+    };
+    var driver: Driver = undefined;
+    try driver.init(env, fixture_options, &measuring, "repo", 7);
+    defer driver.deinit();
+    _ = try driver.start();
+    var recorder: Recorder = .{};
+    defer recorder.deinit(testing.allocator);
+    try queryEdits(&driver, &recorder);
+    try testing.expectEqualStrings(fixture_options.second_query, driver.ui().projection().review_search.?.query);
+    try overlayReopen(&driver, &recorder);
+    try testing.expectEqualStrings(fixture_options.query, driver.ui().projection().review_search.?.query);
 }
 
 /// Fails when a forbidden text is in `text`.

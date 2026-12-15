@@ -212,7 +212,7 @@ The random sequences use the seed 28, so each run uses the same Files.
 | S3 | Non-sequential navigation | 200 File Jumps through the File Finder to seeded random Files. | 200 File Jumps. |
 | S4 | First Review Search after a restart | Restart as S8 does, then open Review Search with the configured query. | First-result and complete-result latency. |
 | S5 | Query edits | In the open Overlay, add one character, remove it, then replace the query with a second query. | Three complete-result latencies. |
-| S6 | Overlay reopen | Close Review Search, do 10 seeded File Jumps, and open Review Search with the same query. | One complete-result latency. |
+| S6 | Overlay reopen | Restore the S4 query and wait for its complete result. Then close Review Search, do 10 seeded File Jumps, and open Review Search with the S4 query. | One complete-result latency. |
 | S7 | Session replacement | Run `refresh`, then do 20 seeded File Jumps to Files that the run admitted. Repeat three times. | 60 File Jumps. |
 | S8 | Process restart | Destroy the Presentation and the `StdHttpClient`, then create new ones and load the Session. Do the S7 File Jumps. Repeat three times. | 60 File Jumps and the Candidate Session time. |
 
