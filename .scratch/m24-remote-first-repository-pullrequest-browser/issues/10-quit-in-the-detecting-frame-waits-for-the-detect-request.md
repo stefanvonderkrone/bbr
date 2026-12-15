@@ -1,6 +1,6 @@
 # 10: Quit in the Detecting Frame waits for the detect request
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: none
 Spec: [M24 spec](../SPEC.md)
 
@@ -33,3 +33,16 @@ A `q` before the first request starts exits at once.
 4. Add a test that fails when `q` in the Detecting Frame waits for a held read-only request.
 
 ## Comments
+
+### Triage after the merge of main
+
+The cause is confirmed in the code.
+`Presentation.readyToExit` in `src/tui/presentation.zig` returns false while `issued_commands` holds any command.
+The run loop in `src/tui/app.zig` also waits until `futures` is empty.
+So `q` waits for an issued `detect_adjacent_pull_requests`, `list_browser_repositories`, or `list_browser_pull_requests` until its HTTP request ends.
+The test build lists these three targets in `readyToExit` on purpose, so the wait is the current design.
+
+Recommendation: follow-up, not a fix in the M24 PR.
+The fix must cancel the future of each read-only worker on shutdown and must still free the completion payload that a late worker posts.
+That changes the worker completion contract, so it is not a small change.
+The delay is bounded by the HTTP request and loses no data.

@@ -1,6 +1,6 @@
 # 11: A fast quit drops the Summary Cache save
 
-Status: needs-triage
+Status: needs-info
 Blocked by: none
 Spec: [M24 spec](../SPEC.md)
 
@@ -30,3 +30,19 @@ The first rows can show before the complete Repository list arrives, because the
 4. Add a test that fails when a `q` after a complete Repository list leaves no Summary Cache file.
 
 ## Comments
+
+### Triage after the merge of main
+
+The suspected cause does not explain the report.
+The Repository list arrives in one completion, because `loadRepositories` reads every page before it posts.
+So the first rows outside Git show only after the complete list.
+That completion queues `save_summary_cache`, and the run loop drains the commands after each event, before it reads the next key.
+The save is then issued, and `readyToExit` waits for every issued command.
+
+`requestShutdown` drops a save that is still queued, and `saveSummaryCache` skips a waiting save after shutdown.
+Both paths need a save that is not issued when `q` arrives.
+That happens only when a blocked command, such as a Buffer Search scan, sits at the head of the queue.
+
+Recommendation: needs-info.
+Repeat ticket 07 step C on the merged build with diagnostics on, and record whether a `save_summary_cache` command is issued.
+Fix only when the run shows which path drops the save.
