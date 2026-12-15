@@ -1,0 +1,29 @@
+Dockerfile	variable.parameter	bash	nvim=variable	bbr=constant	264	L13	RUN set -eux; \
+Dockerfile	punctuation.delimiter	bash	nvim=punctuation	bbr=unknown	79	L13	RUN set -eux; \
+Dockerfile	variable	bash	nvim=variable	bbr=property	169	L14	now="$(date '+%s')"; \
+Dockerfile	operator	bash	nvim=keyword	bbr=unknown	32	L14	now="$(date '+%s')"; \
+Dockerfile	punctuation.special	bash	nvim=punctuation	bbr=unknown	32	L14	now="$(date '+%s')"; \
+Dockerfile	string.regexp	bash	nvim=string	bbr=unknown	3	L15	arch="$(dpkg --print-architecture)"; arch="${arch##*-}"; \
+Dockerfile	punctuation.special	bash	nvim=punctuation	bbr=keyword	18	L17	case "$arch" in \
+Dockerfile	punctuation.bracket	bash	nvim=punctuation	bbr=unknown	18	L18	'amd64') \
+Dockerfile	number	bash	nvim=constant	bbr=unknown	6	L46	*) echo >&2 "error: unsupported architecture '$arch' (likely packaging update needed)"; exit 1 ;; \
+Dockerfile	variable.parameter	bash	nvim=variable	bbr=unknown	464	L49	wget -O go.tgz.asc "$url.asc"; \
+Dockerfile	constant	bash	nvim=constant	bbr=property	113	L54	GNUPGHOME="$(mktemp -d)"; export GNUPGHOME; \
+Dockerfile	function.call	bash	nvim=function	bbr=constant	11	L73	[ "$SOURCE_DATE_EPOCH" -lt "$now" ]; \
+Dockerfile	string.special.path	bash	nvim=string	bbr=unknown	20	L82	} >> /usr/local/go/go.env; \
+Makefile	variable.parameter	bash	nvim=variable	bbr=constant	383	L19	release_hdr := $(shell sh -c './mkreleasehdr.sh')
+Makefile	operator	make	nvim=keyword	bbr=unknown	15	L19	release_hdr := $(shell sh -c './mkreleasehdr.sh')
+Makefile	punctuation.bracket	bash	nvim=punctuation	bbr=unknown	34	L30	ifeq (clang,$(CLANG))
+Makefile	constant	bash	nvim=constant	bbr=property	1091	L31	ENABLE_LTO=-flto
+Makefile	operator	bash	nvim=keyword	bbr=unknown	153	L31	ENABLE_LTO=-flto
+Makefile	string	bash	nvim=string	bbr=unknown	458	L31	ENABLE_LTO=-flto
+Makefile	function.call	bash	nvim=function	bbr=constant	512	L33	ENABLE_LTO=-flto=auto -ffat-lto-objects
+Makefile	variable.parameter	bash	nvim=variable	bbr=unknown	1010	L78	PYTHON := $(shell which python3 || which python)
+Makefile	variable	bash	nvim=variable	bbr=property	36	L344	FINAL_CFLAGS+=-DUSE_OPENSSL=$(BUILD_YES) $(OPENSSL_CFLAGS) -DBUILD_TLS_MODULE=$(BUILD_NO)
+Makefile	string.special.path	bash	nvim=string	bbr=unknown	211	L431	-$(REDIS_CC) -MM $(ALL_SOURCES) > Makefile.dep 2> /dev/null || true
+Makefile	operator	bash	nvim=keyword	bbr=constant	1	L431	-$(REDIS_CC) -MM $(ALL_SOURCES) > Makefile.dep 2> /dev/null || true
+Makefile	punctuation.delimiter	bash	nvim=punctuation	bbr=unknown	5	L542	@(cd ..; ./runtest)
+README.md	variable.parameter	bash	nvim=variable	bbr=string	8	L465	zig build lib
+codevember-3.html	type	css	nvim=type	bbr=property	20	L20	.center {
+codevember-3.html	string	css	nvim=string	bbr=type	8	L22	width: 100%;
+main.rs	property	json	nvim=property	bbr=string	32	L461	"type": "summary",

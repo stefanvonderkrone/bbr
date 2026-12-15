@@ -1,0 +1,331 @@
+### tools/check_action_errors.py exit 0
+Only showErrorFor, clearError, and finishEvent write action_error, and only they, clearErrorExcept, and projection read it. Only dispatch and withErrorOrigin write event_origin. Only settleMaintenance, showMaintenanceError, and finishEvent use maintenance_failures. Each withErrorOrigin call in Presentation names an enum literal.
+
+### tools/check_agent_docs.py exit 0
+Agent documents and tracker metadata pass.
+
+### tools/check_benchmark_builds.py exit 0
+Benchmark executables use addBenchmark.
+
+### tools/check_benchmark_metrics.py exit 0
+Benchmarks measure cells with the terminal cell metrics.
+
+### tools/check_box_glyphs.py exit 0
+Only src/tui/view_paint.zig paints border corners and junctions.
+
+### tools/check_dependency_pins.py exit 0
+
+### tools/check_diagnostics.py exit 0
+Diagnostic bypass and SQLite result checks passed.
+
+### tools/check_doc_symbols.py exit 0
+Document code names match the Zig source.
+
+### tools/check_error_comparisons.py exit 0
+Production Zig does not compare error literals with == or !=.
+
+### tools/check_navigation_fields.py exit 0
+Only a Frame owner holds a Nav field.
+
+### tools/check_read_limits.py exit 0
+
+### tools/check_review_rules.py exit 0
+
+### tools/check_row_scans.py exit 0
+No new fileIndexForRow call inside a loop over all rows.
+
+### tools/check_scratch_paths.py exit 0
+
+### tools/check_search_index.py exit 0
+Only the functions in NEAREST map a search occurrence to the nearest index.
+
+### tools/check_stdio_writers.py exit 0
+Only src/stdout.zig makes a stdout writer, and every stderr writer streams.
+
+### tools/check_task_spawns.py exit 0
+Production tasks start through diagnostics.concurrent and diagnostics.selectConcurrent.
+
+### tools/check_test_reach.py exit 0
+
+### tools/check_tui_boundaries.py exit 0
+TUI direct imports, projection callers, hold callers, Line identities, and source scan starts pass.
+
+### tools/check_xdg_reads.py exit 0
+Only src/xdg.zig reads XDG_CONFIG_HOME, XDG_DATA_HOME, and XDG_STATE_HOME.
+
+### tests/api_auth_cli_test.py exit 0
+API auth CLI checks passed. Saved Profiles, overrides, flag values, errors, and help.
+
+### tests/auth_cli_test.py exit 0
+Auth CLI checks passed. Profile selection, overrides, piped refusal, strict --stdin, and terminal echo restoration.
+
+### tests/broken_pipe_cli_test.py exit 0
+bbr ends quietly with exit 0 when the reader of stdout is gone, fails login without a prompt, and still fails on other write errors.
+
+### tests/check_action_errors_test.py exit 0
+.....................
+----------------------------------------------------------------------
+Ran 21 tests in 0.017s
+
+OK
+
+### tests/check_agent_docs_test.py exit 0
+.....................
+----------------------------------------------------------------------
+Ran 21 tests in 0.033s
+
+OK
+
+### tests/check_benchmark_builds_test.py exit 0
+........
+----------------------------------------------------------------------
+Ran 8 tests in 0.167s
+
+OK
+
+### tests/check_benchmark_metrics_test.py exit 0
+........
+----------------------------------------------------------------------
+Ran 8 tests in 0.007s
+
+OK
+
+### tests/check_box_glyphs_test.py exit 0
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.041s
+
+OK
+
+### tests/check_cancellation_test.py exit 0
+....
+----------------------------------------------------------------------
+Ran 4 tests in 0.002s
+
+OK
+
+### tests/check_dependency_pins_test.py exit 0
+..
+----------------------------------------------------------------------
+Ran 2 tests in 0.214s
+
+OK
+
+### tests/check_diagnostics_test.py exit 0
+............................................................
+----------------------------------------------------------------------
+Ran 60 tests in 3.851s
+
+OK
+
+### tests/check_doc_symbols_test.py exit 0
+......
+----------------------------------------------------------------------
+Ran 6 tests in 0.027s
+
+OK
+
+### tests/check_error_comparisons_test.py exit 0
+........
+----------------------------------------------------------------------
+Ran 8 tests in 0.360s
+
+OK
+
+### tests/check_navigation_fields_test.py exit 0
+.........
+----------------------------------------------------------------------
+Ran 9 tests in 0.010s
+
+OK
+
+### tests/check_read_limits_test.py exit 0
+....
+----------------------------------------------------------------------
+Ran 4 tests in 0.173s
+
+OK
+
+### tests/check_review_rules_test.py exit 0
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.104s
+
+OK
+
+### tests/check_row_scans_test.py exit 0
+.......
+----------------------------------------------------------------------
+Ran 7 tests in 0.342s
+
+OK
+
+### tests/check_scratch_paths_test.py exit 0
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.045s
+
+OK
+
+### tests/check_search_index_test.py exit 0
+........
+----------------------------------------------------------------------
+Ran 8 tests in 0.352s
+
+OK
+
+### tests/check_stdio_writers_test.py exit 0
+...........
+----------------------------------------------------------------------
+Ran 11 tests in 0.008s
+
+OK
+
+### tests/check_task_spawns_test.py exit 0
+.............
+----------------------------------------------------------------------
+Ran 13 tests in 0.698s
+
+OK
+
+### tests/check_test_reach_test.py exit 0
+....
+----------------------------------------------------------------------
+Ran 4 tests in 0.115s
+
+OK
+
+### tests/check_tui_boundaries_test.py exit 1
+......F
+======================================================================
+FAIL: test_source_scan_start_rejects_allocation_and_staging (__main__.TuiBoundariesTest.test_source_scan_start_rejects_allocation_and_staging)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Volumes/Work/t3-code/zig-tui-pull-request-reviewer/tests/check_tui_boundaries_test.py", line 76, in test_source_scan_start_rejects_allocation_and_staging
+    self.assertIn("Do not allocate or stage a cache build here", found[0])
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'Do not allocate or stage a cache build here' not found in 'src/tui/presentation.zig:1: maybeQueueReviewSourceScan allocates or stages a cache build at source scan start. Retain the Session and take a ReadLease through ScanReviewSource.create. The scan must queue without an allocation failure.'
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.013s
+
+FAILED (failures=1)
+
+### tests/check_xdg_reads_test.py exit 0
+..
+----------------------------------------------------------------------
+Ran 2 tests in 0.003s
+
+OK
+
+### tests/completion_cli_test.py exit 0
+Completion CLI checks passed. Scripts, help, profiles, and errors.
+
+### tests/config_load_cli_test.py exit 0
+Configuration load CLI checks passed. Each runMain command names the failure and records it once.
+
+### tests/convert_drops_test.py exit 0
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.069s
+
+OK
+
+### tests/diagnostic_logging_ci_test.py exit 0
+Zu neuem Branch 'review' gewechselt
+Zu neuem Branch 'review' gewechselt
+Zu neuem Branch 'review' gewechselt
+PASS diagnostic logging palette. Evidence /Volumes/Work/t3-code/zig-tui-pull-request-reviewer/.scratch/verify-bbr/20261205-200958-b1fa39
+PASS diagnostic logging config. Evidence /Volumes/Work/t3-code/zig-tui-pull-request-reviewer/.scratch/verify-bbr/20261205-201002-e07891
+PASS diagnostic logging unavailable. Evidence /Volumes/Work/t3-code/zig-tui-pull-request-reviewer/.scratch/verify-bbr/20261205-201005-d9885f
+
+### tests/diagnostic_logging_cli_test.py exit 0
+Diagnostic CLI logging stays opt-in, private, safe, and independent of command output.
+
+### tests/diagnostic_types_test.py exit 0
+.
+----------------------------------------------------------------------
+Ran 1 test in 1.130s
+
+OK
+
+### tests/external_edit_ci_test.py exit 0
+Zu neuem Branch 'review' gewechselt
+PASS External Edit redraws after Neovim exits without more input
+PASS closing Composer clears its External Edit footer
+PASS later accepted External Edit shows its footer again
+Evidence /Volumes/Work/t3-code/zig-tui-pull-request-reviewer/.scratch/verify-bbr/20261205-201012-fa6d44
+
+### tests/git_launch_cli_test.py exit 0
+A missing git binary shows FileNotFound once.
+
+### tests/prepare_release_test.py exit 0
+.........
+----------------------------------------------------------------------
+Ran 9 tests in 2.984s
+
+OK
+
+### tests/publish_release_test.py exit 0
+.............................
+----------------------------------------------------------------------
+Ran 29 tests in 0.060s
+
+OK
+
+### tests/read_only_test.py exit 0
+....
+----------------------------------------------------------------------
+Ran 4 tests in 4.458s
+
+OK
+
+### tests/record_once_cli_test.py exit 0
+Record-once CLI checks passed. Each failure prints its message and has one diagnostic record.
+
+### tests/redirected_output_cli_test.py exit 0
+bbr appends stdout and stderr to a file at its current offset.
+
+### tests/reload_location_ci_test.py exit 0
+Zu neuem Branch 'review' gewechselt
+PASS reload retains the source Line after another File changes
+PASS a missing File keeps the existing reset behavior
+Evidence /Volumes/Work/t3-code/zig-tui-pull-request-reviewer/.scratch/verify-bbr/20261205-201030-d77ce5
+
+### tests/source_lines_test.py exit 0
+...........
+----------------------------------------------------------------------
+Ran 11 tests in 0.005s
+
+OK
+
+### tests/store_message_cli_test.py exit 0
+Store message CLI checks passed. Each store failure on bbr local prints its message and has one record.
+
+### tests/task_spawn_slots_test.py exit 0
+.......
+----------------------------------------------------------------------
+Ran 7 tests in 1.888s
+
+OK
+
+### tests/verify_bbr_control_test.py exit 0
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.005s
+
+OK
+
+### Retest tools/check_tui_boundaries.py exit 0
+TUI direct imports, projection callers, hold callers, Line identities, and source scan starts pass.
+
+### Retest tools/check_doc_symbols.py exit 0
+Document code names match the Zig source.
+
+### Retest tests/check_tui_boundaries_test.py exit 0
+.......
+----------------------------------------------------------------------
+Ran 7 tests in 0.019s
+
+OK
+

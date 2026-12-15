@@ -20,10 +20,11 @@ const api_cli = @import("api/cli.zig");
 const completion_cli = @import("completion.zig");
 const presentation = @import("tui/presentation.zig");
 const buffer_mod = @import("tui/buffer.zig");
+const grammar_delivery = @import("grammar_delivery").delivery;
+const grammar_library_delivery = @import("highlight/grammar_library_delivery.zig");
 
-/// Single-pass view over already-collected argv. Subcommand runners take
-/// `it: anytype` and call `it.next()`, so this keeps their call sites
-/// unchanged while the global `--profile` flag is filtered out up front.
+/// Single-pass view over already-collected argv, after the global `--profile`
+/// flag is filtered out. Subcommands read their arguments with `next()`.
 const ArgSlice = struct {
     args: []const []const u8,
     idx: usize = 0,
@@ -129,10 +130,7 @@ fn runMain(init: std.process.Init, snapshot: bbr.config_source.Snapshot, diagnos
         }
         if (std.mem.eql(u8, f, "local")) return localRun(init, gpa, &rest, snapshot, diagnostic.forContext(.session_load, .{}));
         if (std.mem.eql(u8, f, "external-edit-smoke")) {
-            if (!std.mem.eql(u8, init.environ_map.get("BBR_ALLOW_PTY_SMOKE") orelse "", "1")) {
-                std.debug.print("bbr: refusing PTY smoke without BBR_ALLOW_PTY_SMOKE=1\n", .{});
-                return;
-            }
+            try requireGate(init, diagnostic, "BBR_ALLOW_PTY_SMOKE", "PTY smoke", @src());
             try app.externalEditSmoke(init.io, gpa, init.environ_map);
             std.debug.print("ok: External Edit PTY handoff, redraw, and recreated input verified\n", .{});
             return;
@@ -147,69 +145,152 @@ fn runMain(init: std.process.Init, snapshot: bbr.config_source.Snapshot, diagnos
             exitFailure(diagnostic.forContext(.arguments, .{}), error.UnknownCommand, @src());
         }
         if (std.mem.eql(u8, f, "completion")) return completion_cli.run(init, gpa, &rest, diagnostic.forContext(.completion, .{}));
-        if (std.mem.eql(u8, f, "check-blobs")) {
-            var blob_owned = auth.resolve(gpa, init.io, init.environ_map, flag_profile) catch |err| {
-                _ = diagnostic.forContext(.auth, .{}).failure(.read, .{ .zig = err }, @src());
-                switch (err) {
-                    error.InvalidAuthFile => return,
-                    else => {
-                        std.debug.print("skipped: blob checker needs a login (`bbr auth login`) or BITBUCKET_USERNAME, BITBUCKET_TOKEN, and BITBUCKET_WORKSPACE\n", .{});
-                        return;
-                    },
-                }
-            };
-            defer blob_owned.deinit(gpa);
-            return checkBlobsRun(init, gpa, blob_owned.credential(), &rest, diagnostic);
-        }
+        // A live check refuses before it resolves a Credential, so a missing switch fails the same way with or without one.
+        if (std.mem.eql(u8, f, "check-acquisition")) try requireGate(init, diagnostic, "BBR_ALLOW_LIVE_ACQUISITION_GATE", "live acquisition gate", @src());
+        if (std.mem.eql(u8, f, "check-mutation") or std.mem.eql(u8, f, "check-verdict")) try requireGate(init, diagnostic, "BBR_ALLOW_LIVE_MUTATION", "destructive check", @src());
     }
 
-    var owned = auth.resolve(gpa, init.io, init.environ_map, flag_profile) catch |err| {
-        _ = diagnostic.forContext(.auth, .{}).failure(.read, .{ .zig = err }, @src());
-        switch (err) {
-            error.InvalidAuthFile => return,
-            else => {
-                std.debug.print("bbr: missing credential: {s}\nRun `bbr auth login` to save credentials, or set BITBUCKET_USERNAME, BITBUCKET_TOKEN, BITBUCKET_WORKSPACE.\n", .{
-                    @errorName(err),
-                });
-                return;
-            },
-        }
+    // Bad usage wins over a missing Credential, so a command parses its arguments first.
+    const command = try parseRemoteCommand(init.io, init.arena.allocator(), first, &rest, diagnostic);
+    var owned = auth.resolve(gpa, init.io, init.environ_map, flag_profile) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return credentialFailed(init.io, diagnostic, err, @src()),
     };
     defer owned.deinit(gpa);
     const cred = owned.credential();
 
-    if (first) |f| {
-        // Debug aids: dump raw comment JSON (no parsing).
-        if (std.mem.eql(u8, f, "raw-comments")) return rawComments(init, gpa, cred, &rest, diagnostic);
-        if (std.mem.eql(u8, f, "raw-comment")) return rawComment(init, gpa, cred, &rest, diagnostic);
-        // Live smoke test: fetch + print, no TUI (scriptable, exits non-zero on failure).
-        if (std.mem.eql(u8, f, "check")) return checkRun(init, gpa, cred, &rest, diagnostic);
-        if (std.mem.eql(u8, f, "check-acquisition")) return checkAcquisitionRun(init, gpa, cred, diagnostic);
-        if (std.mem.eql(u8, f, "check-mutation")) return checkMutationRun(init, gpa, cred, &rest, diagnostic);
-        if (std.mem.eql(u8, f, "check-verdict")) return checkVerdictRun(init, gpa, cred, &rest, diagnostic);
-        // Print startup resolution (branch/remote/PR list) without the TUI.
-        if (std.mem.eql(u8, f, "detect")) return detectRun(init, gpa, cred, &rest, diagnostic);
+    switch (command) {
+        .raw_comments => |pull_request| return rawComments(init, gpa, cred, pull_request, diagnostic),
+        .raw_comment => |arguments| return rawComment(init, gpa, cred, arguments, diagnostic),
+        .check => |pull_request| return checkRun(init, gpa, cred, pull_request, diagnostic),
+        .check_acquisition => |arguments| return checkAcquisitionRun(init, gpa, cred, arguments, diagnostic),
+        .check_mutation => |pull_request| return checkMutationRun(init, gpa, cred, pull_request, diagnostic),
+        .check_verdict => |pull_request| return checkVerdictRun(init, gpa, cred, pull_request, diagnostic),
+        .check_blobs => |arguments| return checkBlobsRun(init, gpa, cred, arguments, diagnostic),
+        .detect => |input| return detectRun(init, gpa, cred, input, diagnostic),
+        .open => |input| {
+            var loaded = config.loadSnapshot(gpa, snapshot) catch |err| return configLoadFailed(init.io, diagnostic, err, @src());
+            defer loaded.deinit(gpa);
+            switch (loaded) {
+                .ok => |*configuration| try openTui(init, gpa, cred, input, configuration, diagnostic),
+                .invalid => |failure| reportConfigFailure(diagnostic, failure),
+            }
+        },
     }
+}
 
-    // Build the startup input from the remaining args: a URL, an explicit
-    // `<repo> <id>`, a bare `<repo>` (detect within it), or nothing (detect all).
-    var input: bbr.startup.Input = .{};
-    if (first) |f| {
-        if (looksLikeUrl(f)) {
-            input = .{ .url = f };
-        } else if (rest.next()) |second| {
-            input = .{ .repo_slug = f, .id = std.fmt.parseInt(u64, second, 10) catch |err| return invalidUsage(diagnostic, err, @src()) };
-        } else {
-            input = .{ .repo_slug = f };
+const PullRequestArguments = struct { repo: []const u8, id: u64 };
+
+const BlobFixtureClass = enum { text, empty, binary, @"path-special", executable, link };
+
+const BlobFixture = struct {
+    class: BlobFixtureClass,
+    side: enum { old, new },
+    path: []const u8,
+    attributes: []const []const u8,
+    /// The attribute list as the user wrote it, or `-` for none.
+    expected_attributes: []const u8,
+};
+
+/// A command that reads the Credential, with arguments that are already valid.
+const RemoteCommand = union(enum) {
+    /// Debug aids: dump raw comment JSON (no parsing).
+    raw_comments: PullRequestArguments,
+    raw_comment: struct { pull_request: PullRequestArguments, comment_id: u64 },
+    /// Live smoke test: fetch + print, no TUI (scriptable, exits non-zero on failure).
+    check: PullRequestArguments,
+    check_acquisition: struct { repo: []const u8, ids: []const u64 },
+    check_mutation: PullRequestArguments,
+    check_verdict: PullRequestArguments,
+    check_blobs: struct { pull_request: PullRequestArguments, fixtures: []const BlobFixture },
+    /// Print startup resolution (branch/remote/PR list) without the TUI.
+    detect: bbr.startup.Input,
+    /// A URL, an explicit `<repo> <id>`, a bare `<repo>` (detect within it), or nothing (detect all).
+    open: bbr.startup.Input,
+};
+
+/// Parses the arguments of a command that reads the Credential. Bad usage, also an argument
+/// after the known ones, prints the usage text and fails the command.
+fn parseRemoteCommand(io: std.Io, arena: std.mem.Allocator, first: ?[]const u8, it: *ArgSlice, diagnostic: bbr.diagnostics.Handle) error{ Reported, OutOfMemory }!RemoteCommand {
+    const command = try parseRemoteArguments(io, arena, first, it, diagnostic);
+    if (it.next() != null) return invalidUsage(io, diagnostic, error.UnexpectedArgument, @src());
+    return command;
+}
+
+fn parseRemoteArguments(io: std.Io, arena: std.mem.Allocator, first: ?[]const u8, it: *ArgSlice, diagnostic: bbr.diagnostics.Handle) error{ Reported, OutOfMemory }!RemoteCommand {
+    const Name = enum { @"raw-comments", @"raw-comment", check, @"check-acquisition", @"check-mutation", @"check-verdict", @"check-blobs", detect };
+    const f = first orelse return .{ .open = .{} };
+    const name = std.meta.stringToEnum(Name, f) orelse {
+        if (looksLikeUrl(f)) return .{ .open = .{ .url = f } };
+        const second = it.next() orelse return .{ .open = .{ .repo_slug = f } };
+        return .{ .open = .{ .repo_slug = f, .id = try parseId(io, second, diagnostic) } };
+    };
+    return switch (name) {
+        .@"raw-comments" => .{ .raw_comments = try parsePullRequest(io, it, diagnostic) },
+        .@"raw-comment" => .{ .raw_comment = .{
+            .pull_request = try parsePullRequest(io, it, diagnostic),
+            .comment_id = try parseId(io, try nextArgument(io, it, diagnostic), diagnostic),
+        } },
+        .check => .{ .check = try parsePullRequest(io, it, diagnostic) },
+        .@"check-acquisition" => {
+            const repo = try nextArgument(io, it, diagnostic);
+            var ids: std.ArrayList(u64) = .empty;
+            while (it.next()) |id| try ids.append(arena, try parseId(io, id, diagnostic));
+            if (ids.items.len == 0) return invalidUsage(io, diagnostic, error.MissingRequired, @src());
+            return .{ .check_acquisition = .{ .repo = repo, .ids = ids.items } };
+        },
+        .@"check-mutation" => .{ .check_mutation = try parsePullRequest(io, it, diagnostic) },
+        .@"check-verdict" => .{ .check_verdict = try parsePullRequest(io, it, diagnostic) },
+        .@"check-blobs" => .{ .check_blobs = .{
+            .pull_request = try parsePullRequest(io, it, diagnostic),
+            .fixtures = try parseBlobFixtures(io, arena, it, diagnostic),
+        } },
+        .detect => .{ .detect = if (it.next()) |repo| .{ .repo_slug = repo } else .{} },
+    };
+}
+
+fn nextArgument(io: std.Io, it: *ArgSlice, diagnostic: bbr.diagnostics.Handle) error{Reported}![]const u8 {
+    return it.next() orelse invalidUsage(io, diagnostic, error.MissingRequired, @src());
+}
+
+fn parseId(io: std.Io, argument: []const u8, diagnostic: bbr.diagnostics.Handle) error{Reported}!u64 {
+    return std.fmt.parseInt(u64, argument, 10) catch |err| invalidUsage(io, diagnostic, err, @src());
+}
+
+fn parsePullRequest(io: std.Io, it: *ArgSlice, diagnostic: bbr.diagnostics.Handle) error{Reported}!PullRequestArguments {
+    const repo = try nextArgument(io, it, diagnostic);
+    return .{ .repo = repo, .id = try parseId(io, try nextArgument(io, it, diagnostic), diagnostic) };
+}
+
+/// Parses each `<class> <old|new> <path> <attrs|->` group of `check-blobs`.
+fn parseBlobFixtures(io: std.Io, arena: std.mem.Allocator, it: *ArgSlice, diagnostic: bbr.diagnostics.Handle) error{ Reported, OutOfMemory }![]const BlobFixture {
+    var fixtures: std.ArrayList(BlobFixture) = .empty;
+    var supplied: std.EnumSet(BlobFixtureClass) = .initEmpty();
+    while (it.next()) |class_name| {
+        const side_name = try nextArgument(io, it, diagnostic);
+        const path = try nextArgument(io, it, diagnostic);
+        const expected_attributes = try nextArgument(io, it, diagnostic);
+        const class = std.meta.stringToEnum(BlobFixtureClass, class_name) orelse return invalidUsage(io, diagnostic, error.UnknownBlobFixtureClass, @src());
+        if (supplied.contains(class)) return invalidUsage(io, diagnostic, error.DuplicateBlobFixtureClass, @src());
+        supplied.insert(class);
+        const side = std.meta.stringToEnum(@FieldType(BlobFixture, "side"), side_name) orelse return invalidUsage(io, diagnostic, error.InvalidBlobFixtureSide, @src());
+        var attributes: std.ArrayList([]const u8) = .empty;
+        if (!std.mem.eql(u8, expected_attributes, "-")) {
+            var values = std.mem.splitScalar(u8, expected_attributes, ',');
+            while (values.next()) |attribute| {
+                if (attribute.len == 0) return invalidUsage(io, diagnostic, error.InvalidBlobFixtureAttributes, @src());
+                try attributes.append(arena, attribute);
+            }
         }
+        try fixtures.append(arena, .{
+            .class = class,
+            .side = side,
+            .path = path,
+            .attributes = attributes.items,
+            .expected_attributes = expected_attributes,
+        });
     }
-
-    var loaded = config.loadSnapshot(gpa, snapshot) catch |err| return configLoadFailed(init.io, diagnostic, err, @src());
-    defer loaded.deinit(gpa);
-    switch (loaded) {
-        .ok => |*configuration| try openTui(init, gpa, cred, input, configuration, diagnostic),
-        .invalid => |failure| reportConfigFailure(diagnostic, failure),
-    }
+    return fixtures.items;
 }
 
 /// The boundary of `bbr grammar`: it prints and records each failure of the command once.
@@ -231,7 +312,7 @@ fn grammarCommand(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, d
     var interactive_digest: ?[32]u8 = null;
     if (needs_confirmation) {
         const path_index: usize = if (std.mem.eql(u8, args.items[0], "update")) 2 else 1;
-        if (args.items.len <= path_index) return invalidUsage(diagnostic, error.MissingRequired, @src());
+        if (args.items.len <= path_index) return invalidUsage(init.io, diagnostic, error.MissingRequired, @src());
         var previewed_digest: [32]u8 = undefined;
         try bbr.stdout.write(init.io, writeTrustQuestion, .{ gpa, init.io, args.items[path_index], &previewed_digest, diagnostic });
         var buffer: [16]u8 = undefined;
@@ -326,7 +407,9 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
         try grammar_data_store.validateOverrideNames(grammar_overrides);
         grammar_registry = try @import("highlight/user_grammar.zig").Registry.init(gpa, init.io, grammar_entries, grammar_overrides, grammar_cli.bbr_identity, diagnostic.forContext(.grammar, .{}));
     }
-    var tree_sitter_highlighter = try TreeSitterHighlighter.init(gpa, if (grammar_registry) |*registry| registry else null, diagnostic.forContext(.highlighting, .{}));
+    var libraries = if (grammar_delivery == .embedded) try grammar_library_delivery.init(gpa, a, init.io, init.environ_map, diagnostic) else {};
+    defer if (grammar_delivery == .embedded) libraries.deinit();
+    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, if (grammar_delivery == .embedded) &libraries else null, diagnostic.forContext(.highlighting, .{}));
     defer tree_sitter_highlighter.deinit();
 
     try app.run(.{
@@ -337,6 +420,7 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
         .bitbucket = bb,
         .repo = repo_buf[0..repo_len],
         .store = store.store(),
+        .file_reads = store.fileReadStore(),
         .theme = configuration.theme,
         .keymap = configuration.keymap.keymap(),
         .highlighter = tree_sitter_highlighter.highlighter(),
@@ -348,13 +432,14 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
         .mouse_vertical_scroll_rows = configuration.mouse_vertical_scroll_rows,
         .external_edit_max_bytes = configuration.external_edit_max_bytes,
         .submission_locks = os_locks.locks(),
+        .grammar_libraries = if (grammar_delivery == .embedded) &libraries else null,
     }, null, try presentation.OwnedReviewIdentity.init(cred.workspace, target.repo, target.id));
 }
 
 fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapshot: bbr.config_source.Snapshot, diagnostic: bbr.diagnostics.Handle) anyerror!void {
     const base_input = it.next();
     const source_input = it.next();
-    if (it.next() != null) return invalidUsage(diagnostic, error.UnexpectedArgument, @src());
+    if (it.next() != null) return invalidUsage(init.io, diagnostic, error.UnexpectedArgument, @src());
 
     var loaded = config.loadSnapshot(gpa, snapshot) catch |err| return configLoadFailed(init.io, diagnostic, err, @src());
     defer loaded.deinit(gpa);
@@ -440,7 +525,9 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
         try grammar_data_store.validateOverrideNames(grammar_overrides);
         grammar_registry = try @import("highlight/user_grammar.zig").Registry.init(gpa, init.io, grammar_entries, grammar_overrides, grammar_cli.bbr_identity, diagnostic.forContext(.grammar, .{}));
     }
-    var tree_sitter_highlighter = try TreeSitterHighlighter.init(gpa, if (grammar_registry) |*registry| registry else null, diagnostic.forContext(.highlighting, .{}));
+    var libraries = if (grammar_delivery == .embedded) try grammar_library_delivery.init(gpa, a, init.io, init.environ_map, diagnostic) else {};
+    defer if (grammar_delivery == .embedded) libraries.deinit();
+    var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, if (grammar_delivery == .embedded) &libraries else null, diagnostic.forContext(.highlighting, .{}));
     defer tree_sitter_highlighter.deinit();
     try app.run(.{
         .diagnostic = diagnostic,
@@ -449,6 +536,7 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
         .env_map = init.environ_map,
         .repo = "",
         .store = store.store(),
+        .file_reads = store.fileReadStore(),
         .theme = configuration.theme,
         .keymap = configuration.keymap.keymap(),
         .highlighter = tree_sitter_highlighter.highlighter(),
@@ -460,6 +548,7 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
         .mouse_vertical_scroll_rows = configuration.mouse_vertical_scroll_rows,
         .external_edit_max_bytes = configuration.external_edit_max_bytes,
         .online = false,
+        .grammar_libraries = if (grammar_delivery == .embedded) &libraries else null,
     }, null, key);
 }
 
@@ -473,18 +562,23 @@ fn openStore(gpa: std.mem.Allocator, io: std.Io, env_map: *std.process.Environ.M
             return s;
         } else |err| switch (err) {
             // The SQLite seam recorded the result code. The error name says nothing more.
-            error.Reported => std.debug.print("bbr: could not open {s}; drafts won't persist this session\n", .{path}),
+            error.Reported => std.debug.print("bbr: could not open {s}; " ++ not_persisted ++ "\n", .{path}),
             else => {
                 _ = diagnostic.forContext(.persistence, .{}).failure(.open, .{ .zig = err }, @src());
-                std.debug.print("bbr: could not open {s} ({s}); drafts won't persist this session\n", .{ path, @errorName(err) });
+                std.debug.print("bbr: could not open {s} ({s}); " ++ not_persisted ++ "\n", .{ path, @errorName(err) });
             },
         }
     } else |err| switch (err) {
-        error.NoStateHome => {},
-        else => _ = diagnostic.forContext(.persistence, .{}).failure(.prepare, .{ .zig = err }, @src()),
+        error.NoStateHome => std.debug.print("bbr: no state home resolves; " ++ not_persisted ++ "\n", .{}),
+        else => {
+            _ = diagnostic.forContext(.persistence, .{}).failure(.prepare, .{ .zig = err }, @src());
+            std.debug.print("bbr: could not prepare the state directory ({s}); " ++ not_persisted ++ "\n", .{@errorName(err)});
+        },
     }
     return memoryStore(diagnostic);
 }
+
+const not_persisted = "drafts and File read state won't persist this session";
 
 fn memoryStore(diagnostic: bbr.diagnostics.Handle) persist.SqliteStore {
     return persist.SqliteStore.openDiagnostic(":memory:", diagnostic.forContext(.persistence, .{})) catch |err| {
@@ -518,38 +612,31 @@ fn looksLikeUrl(s: []const u8) bool {
         std.mem.indexOf(u8, s, "bitbucket.org") != null;
 }
 
-fn rawComments(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const pr_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
-
+fn rawComments(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, pull_request: PullRequestArguments, diagnostic: bbr.diagnostics.Handle) !void {
     var client = bbr.http.StdHttpClient.init(gpa, init.io);
     defer client.deinit();
     try client.initDefaultProxies(init.arena.allocator(), init.environ_map);
     const bb = bbr.bitbucket.Client.init(client.httpClient(), cred).withDiagnostics(diagnostic);
 
-    const raw = try bb.getCommentsRaw(gpa, repo, pr_id);
+    const raw = try bb.getCommentsRaw(gpa, pull_request.repo, pull_request.id);
     defer gpa.free(raw);
     std.debug.print("{s}\n", .{raw});
 }
 
-fn rawComment(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const pr_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
-    const cid = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
-
+fn rawComment(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, arguments: @FieldType(RemoteCommand, "raw_comment"), diagnostic: bbr.diagnostics.Handle) !void {
     var client = bbr.http.StdHttpClient.init(gpa, init.io);
     defer client.deinit();
     try client.initDefaultProxies(init.arena.allocator(), init.environ_map);
     const bb = bbr.bitbucket.Client.init(client.httpClient(), cred).withDiagnostics(diagnostic);
 
-    const raw = try bb.getCommentRaw(gpa, repo, pr_id, cid);
+    const raw = try bb.getCommentRaw(gpa, arguments.pull_request.repo, arguments.pull_request.id, arguments.comment_id);
     defer gpa.free(raw);
     std.debug.print("{s}\n", .{raw});
 }
 
-fn checkRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
+fn checkRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, pull_request: PullRequestArguments, diagnostic: bbr.diagnostics.Handle) !void {
+    const repo = pull_request.repo;
+    const id = pull_request.id;
 
     var client = bbr.http.StdHttpClient.init(gpa, init.io);
     defer client.deinit();
@@ -595,21 +682,17 @@ fn checkRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.
     }
 }
 
-fn checkAcquisitionRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, diagnostic: bbr.diagnostics.Handle) !void {
-    if (!std.mem.eql(u8, init.environ_map.get("BBR_ALLOW_LIVE_ACQUISITION_GATE") orelse "", "1")) {
-        std.debug.print("bbr: refusing live acquisition gate without BBR_ALLOW_LIVE_ACQUISITION_GATE=1\n", .{});
-        return;
-    }
-    const ids = [_]u64{ 1856, 1726 };
-    for (ids) |id| {
+fn checkAcquisitionRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, arguments: @FieldType(RemoteCommand, "check_acquisition"), diagnostic: bbr.diagnostics.Handle) !void {
+    const repo = arguments.repo;
+    for (arguments.ids) |id| {
         var sequential: [10]u64 = undefined;
         var bounded: [10]u64 = undefined;
         var failures: usize = 0;
         var rate_limited: usize = 0;
         var max_connections: usize = 0;
         for (0..10) |sample_index| {
-            sequential[sample_index] = acquisitionSample(init, gpa, cred, id, false, &failures, &rate_limited, &max_connections, diagnostic);
-            bounded[sample_index] = acquisitionSample(init, gpa, cred, id, true, &failures, &rate_limited, &max_connections, diagnostic);
+            sequential[sample_index] = acquisitionSample(init, gpa, cred, repo, id, false, &failures, &rate_limited, &max_connections, diagnostic);
+            bounded[sample_index] = acquisitionSample(init, gpa, cred, repo, id, true, &failures, &rate_limited, &max_connections, diagnostic);
         }
         std.mem.sort(u64, &sequential, {}, std.sort.asc(u64));
         std.mem.sort(u64, &bounded, {}, std.sort.asc(u64));
@@ -623,14 +706,14 @@ fn checkAcquisitionRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr
     }
 }
 
-fn acquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, id: u64, bounded: bool, failures: *usize, rate_limited: *usize, max_connections: *usize, diagnostic: bbr.diagnostics.Handle) u64 {
-    return runAcquisitionSample(init, gpa, cred, id, bounded, failures, rate_limited, max_connections, diagnostic) catch |err| {
+fn acquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, repo: []const u8, id: u64, bounded: bool, failures: *usize, rate_limited: *usize, max_connections: *usize, diagnostic: bbr.diagnostics.Handle) u64 {
+    return runAcquisitionSample(init, gpa, cred, repo, id, bounded, failures, rate_limited, max_connections, diagnostic) catch |err| {
         _ = diagnostic.forContext(.session_load, .{}).failure(.execute, .{ .zig = err }, @src());
         return 0;
     };
 }
 
-fn runAcquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, id: u64, bounded: bool, failures: *usize, rate_limited: *usize, max_connections: *usize, diagnostic: bbr.diagnostics.Handle) !u64 {
+fn runAcquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, repo: []const u8, id: u64, bounded: bool, failures: *usize, rate_limited: *usize, max_connections: *usize, diagnostic: bbr.diagnostics.Handle) !u64 {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     var transport = bbr.http.StdHttpClient.init(std.heap.page_allocator, init.io);
@@ -640,9 +723,9 @@ fn runAcquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bb
     const bb = bbr.bitbucket.Client.init(transport.httpClient(), cred).withDiagnostics(diagnostic);
     const start = std.Io.Clock.awake.now(init.io);
     const loaded = if (bounded)
-        session.loadWith(init.io, std.heap.page_allocator, bb, "pr-webapp", id)
+        session.loadWith(init.io, std.heap.page_allocator, bb, repo, id)
     else
-        session.loadSequentialWith(std.heap.page_allocator, bb, "pr-webapp", id);
+        session.loadSequentialWith(std.heap.page_allocator, bb, repo, id);
     const candidate = loaded catch |err| {
         failures.* += 1;
         switch (err) {
@@ -656,14 +739,9 @@ fn runAcquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bb
     return @intCast(@divFloor(start.untilNow(init.io, .awake).toNanoseconds(), std.time.ns_per_ms));
 }
 
-fn checkMutationRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    if (!std.mem.eql(u8, init.environ_map.get("BBR_ALLOW_LIVE_MUTATION") orelse "", "1")) {
-        std.debug.print("bbr: refusing destructive check without BBR_ALLOW_LIVE_MUTATION=1\n", .{});
-        return;
-    }
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const pull_request_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
-    if (it.next() != null) return invalidUsage(diagnostic, error.UnexpectedArgument, @src());
+fn checkMutationRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, pull_request: PullRequestArguments, diagnostic: bbr.diagnostics.Handle) !void {
+    const repo = pull_request.repo;
+    const pull_request_id = pull_request.id;
 
     var client = bbr.http.StdHttpClient.init(gpa, init.io);
     defer client.deinit();
@@ -695,19 +773,11 @@ fn checkMutationRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bi
     std.debug.print("ok: created, fetched, body-updated, and deleted disposable Comment #{d}\n", .{comment_id});
 }
 
-fn checkVerdictRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    if (!std.mem.eql(u8, init.environ_map.get("BBR_ALLOW_LIVE_MUTATION") orelse "", "1")) {
-        std.debug.print("bbr: refusing destructive check without BBR_ALLOW_LIVE_MUTATION=1\n", .{});
-        return;
-    }
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const pull_request_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
-    if (it.next() != null) return invalidUsage(diagnostic, error.UnexpectedArgument, @src());
-
+fn checkVerdictRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, pull_request: PullRequestArguments, diagnostic: bbr.diagnostics.Handle) !void {
     var transport = bbr.http.StdHttpClient.init(gpa, init.io);
     defer transport.deinit();
     try transport.initDefaultProxies(init.arena.allocator(), init.environ_map);
-    try checkVerdict(init.io, gpa, bbr.bitbucket.Client.init(transport.httpClient(), cred).withDiagnostics(diagnostic), repo, pull_request_id, diagnostic);
+    try checkVerdict(init.io, gpa, bbr.bitbucket.Client.init(transport.httpClient(), cred).withDiagnostics(diagnostic), pull_request.repo, pull_request.id, diagnostic);
 }
 
 fn checkVerdict(io: std.Io, gpa: std.mem.Allocator, bb: bbr.bitbucket.Client, repo: []const u8, pull_request_id: u64, diagnostic: bbr.diagnostics.Handle) !void {
@@ -772,53 +842,31 @@ fn verdictChangeSucceeded(result: bbr.bitbucket.ReviewerVerdictChangeResult) boo
     };
 }
 
-fn checkBlobsRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
-    const repo = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-    const pull_request_id = std.fmt.parseInt(u64, it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src()), 10) catch |err| return invalidUsage(diagnostic, err, @src());
-    const fixture_classes = [_][]const u8{ "text", "empty", "binary", "path-special", "executable", "link" };
-    var checked: [fixture_classes.len]bool = @splat(false);
-
+fn checkBlobsRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, arguments: @FieldType(RemoteCommand, "check_blobs"), diagnostic: bbr.diagnostics.Handle) !void {
+    const repo = arguments.pull_request.repo;
     var client = bbr.http.StdHttpClient.init(gpa, init.io);
     defer client.deinit();
     try client.initDefaultProxies(init.arena.allocator(), init.environ_map);
     const bb = bbr.bitbucket.Client.init(client.httpClient(), cred).withDiagnostics(diagnostic);
-    const pull_request = try bb.getPullRequest(gpa, repo, pull_request_id);
+    const pull_request = try bb.getPullRequest(gpa, repo, arguments.pull_request.id);
     defer bbr.bitbucket.deinitPullRequest(gpa, pull_request);
 
-    while (it.next()) |class| {
-        const side = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-        const path = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-        const expected_attributes = it.next() orelse return invalidUsage(diagnostic, error.MissingRequired, @src());
-        const class_index = for (fixture_classes, 0..) |known, index| {
-            if (std.mem.eql(u8, known, class)) break index;
-        } else return error.UnknownBlobFixtureClass;
-        if (checked[class_index]) return error.DuplicateBlobFixtureClass;
-        checked[class_index] = true;
-
-        const commit = if (std.mem.eql(u8, side, "old"))
-            pull_request.destination_commit
-        else if (std.mem.eql(u8, side, "new"))
-            pull_request.source_commit
-        else
-            return error.InvalidBlobFixtureSide;
-        var attributes: std.ArrayList([]const u8) = .empty;
-        defer attributes.deinit(gpa);
-        if (!std.mem.eql(u8, expected_attributes, "-")) {
-            var values = std.mem.splitScalar(u8, expected_attributes, ',');
-            while (values.next()) |attribute| {
-                if (attribute.len == 0) return error.InvalidBlobFixtureAttributes;
-                try attributes.append(gpa, attribute);
-            }
-        }
-        const raw_len = try bb.checkFileBlob(gpa, repo, commit, path, attributes.items);
-        if (std.mem.eql(u8, class, "empty") and raw_len != 0) return error.BlobExpectedEmpty;
+    var supplied: std.EnumSet(BlobFixtureClass) = .initEmpty();
+    for (arguments.fixtures) |fixture| {
+        supplied.insert(fixture.class);
+        const commit = switch (fixture.side) {
+            .old => pull_request.destination_commit,
+            .new => pull_request.source_commit,
+        };
+        const raw_len = try bb.checkFileBlob(gpa, repo, commit, fixture.path, fixture.attributes);
+        if (fixture.class == .empty and raw_len != 0) return error.BlobExpectedEmpty;
         std.debug.print("ok: {s} {s} {s} commit={s} type=commit_file size={d} attributes={s} raw={d}\n", .{
-            class, side, path, commit, raw_len, expected_attributes, raw_len,
+            @tagName(fixture.class), @tagName(fixture.side), fixture.path, commit, raw_len, fixture.expected_attributes, raw_len,
         });
     }
 
-    for (fixture_classes, checked) |class, present| {
-        if (!present) std.debug.print("skipped: blob fixture class {s} was not supplied\n", .{class});
+    for (std.enums.values(BlobFixtureClass)) |class| {
+        if (!supplied.contains(class)) std.debug.print("skipped: blob fixture class {s} was not supplied\n", .{@tagName(class)});
     }
 }
 
@@ -865,13 +913,10 @@ fn verifyLiveCommentDeleted(
 
 /// `detect [<repo>]`: run startup resolution and print the outcome, no TUI. A
 /// scriptable way to verify the GitClient + list pipeline against live data.
-fn detectRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, it: anytype, diagnostic: bbr.diagnostics.Handle) !void {
+fn detectRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, input: bbr.startup.Input, diagnostic: bbr.diagnostics.Handle) !void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-
-    var input: bbr.startup.Input = .{};
-    if (it.next()) |repo| input = .{ .repo_slug = repo };
 
     var git = bbr.git.ShellGitClient.init(gpa, init.io);
     git.diagnostic = diagnostic;
@@ -1333,9 +1378,30 @@ fn exitFailure(diagnostic: bbr.diagnostics.Handle, cause: anyerror, comptime sou
     std.process.exit(1);
 }
 
-fn invalidUsage(diagnostic: bbr.diagnostics.Handle, cause: anyerror, comptime source: std.builtin.SourceLocation) void {
-    _ = diagnostic.forContext(.arguments, .{}).failure(.decode, .{ .zig = cause }, source);
-    usage();
+/// Records the bad argument once, prints the usage text, and fails the command, so it exits with status 1.
+fn invalidUsage(io: std.Io, diagnostic: bbr.diagnostics.Handle, cause: anyerror, comptime source: std.builtin.SourceLocation) error{Reported} {
+    return bbr.cli_failure.fail(io, diagnostic.forContext(.arguments, .{}), .decode, .{ .zig = cause }, source, std.Io.Writer.writeAll, .{usage_text});
+}
+
+/// Refuses a live or interactive check whose `BBR_ALLOW_*` switch is not 1. It records the
+/// refusal once and fails the command, so a script that forgot the switch sees status 1.
+fn requireGate(init: std.process.Init, diagnostic: bbr.diagnostics.Handle, comptime variable: []const u8, comptime what: []const u8, comptime source: std.builtin.SourceLocation) error{Reported}!void {
+    if (std.mem.eql(u8, init.environ_map.get(variable) orelse "", "1")) return;
+    return bbr.cli_failure.fail(init.io, diagnostic.forContext(.arguments, .{}), .validate, .{ .zig = error.LiveGateClosed }, source, std.Io.Writer.print, .{ "bbr: refusing " ++ what ++ " without " ++ variable ++ "=1\n", .{} });
+}
+
+/// Fails a command whose Credential did not resolve, so it exits with status 1.
+/// `auth.load` already printed where an invalid auth file is wrong.
+fn credentialFailed(io: std.Io, diagnostic: bbr.diagnostics.Handle, cause: anyerror, comptime source: std.builtin.SourceLocation) error{Reported} {
+    const auth_diagnostic = diagnostic.forContext(.auth, .{});
+    return switch (cause) {
+        error.MissingUsername, error.MissingToken, error.MissingWorkspace => bbr.cli_failure.fail(io, auth_diagnostic, .read, .{ .zig = cause }, source, std.Io.Writer.print, .{
+            "bbr: missing credential: {s}\nRun `bbr auth login` to save credentials, or set BITBUCKET_USERNAME, BITBUCKET_TOKEN, BITBUCKET_WORKSPACE.\n",
+            .{@errorName(cause)},
+        }),
+        error.InvalidAuthFile => bbr.cli_failure.fail(io, auth_diagnostic, .read, .{ .zig = cause }, source, std.Io.Writer.writeAll, .{""}),
+        else => bbr.cli_failure.fail(io, auth_diagnostic, .read, .{ .zig = cause }, source, std.Io.Writer.print, .{ "bbr: cannot read the credential: {s}\n", .{@errorName(cause)} }),
+    };
 }
 
 fn configLoadFailed(io: std.Io, diagnostic: bbr.diagnostics.Handle, cause: anyerror, comptime source: std.builtin.SourceLocation) error{Reported} {
@@ -1347,39 +1413,38 @@ fn reportConfigFailure(diagnostic: bbr.diagnostics.Handle, failure: config.Failu
     failure.report();
 }
 
-fn usage() void {
-    std.debug.print(
-        \\usage:
-        \\  bbr                              auto-detect the PR for the current branch
-        \\  bbr [--profile <name>] <pr-url>  open a pasted Bitbucket PR URL
-        \\  bbr [--profile <name>] <repo-slug>  detect the current branch's PR in <repo>
-        \\  bbr [--profile <name>] <repo-slug> <pr-id>  open a specific PR in the TUI
-        \\  bbr auth login [profile] [--email E] [--workspace W] [--stdin]
-        \\  bbr auth status [profile]       prove the Credential live (never prints the token)
-        \\  bbr auth logout [profile|--all] remove saved credentials (idempotent)
-        \\  bbr local [base-ref] [source-ref] review committed local Git changes
-        \\  bbr check <repo-slug> <pr-id>    live smoke check (fetch + print, no TUI)
-        \\  bbr check-blobs <repo> <pr-id> [<class> <old|new> <path> <attrs|->]...
-        \\  bbr check-acquisition             opt-in Candidate Session acquisition gate
-        \\  bbr check-mutation <repo> <pr-id> destructive live Comment lifecycle check
-        \\  bbr check-verdict <repo> <pr-id>  destructive live Reviewer Verdict check
-        \\  bbr external-edit-smoke          interactive PTY External Edit check
-        \\  bbr demo                         open the TUI with synthetic data (no network)
-        \\  bbr grammar <command> ...        manage trusted local UserGrammars
-        \\  bbr api [--workspace SLUG] [--json] VERB [options]
-        \\  bbr api --help                   list all verbs (no credentials needed)
-        \\  bbr api VERB --help              options for one verb
-        \\  bbr completion (bash|zsh|fish)   print a shell completion script (no credentials needed)
-        \\  bbr completion --list-profiles   saved Profile names, one per line (for completion scripts)
-        \\
-        \\Credentials come from `$XDG_DATA_HOME/bbr/auth.toml` (see `bbr auth login`).
-        \\Pending reviews persist in `$XDG_STATE_HOME/bbr/pending.db`.
-        \\Each XDG base falls back under $HOME when unset, empty, or relative.
-        \\`--profile <name>` (or BBR_PROFILE) selects a saved profile.
-        \\BITBUCKET_USERNAME, BITBUCKET_TOKEN, BITBUCKET_WORKSPACE override the file per field.
-        \\
-    , .{});
-}
+const usage_text =
+    \\usage:
+    \\  bbr                              auto-detect the PR for the current branch
+    \\  bbr [--profile <name>] <pr-url>  open a pasted Bitbucket PR URL
+    \\  bbr [--profile <name>] <repo-slug>  detect the current branch's PR in <repo>
+    \\  bbr [--profile <name>] <repo-slug> <pr-id>  open a specific PR in the TUI
+    \\  bbr auth login [profile] [--email E] [--workspace W] [--stdin]
+    \\  bbr auth status [profile]       prove the Credential live (never prints the token)
+    \\  bbr auth logout [profile|--all] remove saved credentials (idempotent)
+    \\  bbr local [base-ref] [source-ref] review committed local Git changes
+    \\  bbr check <repo-slug> <pr-id>    live smoke check (fetch + print, no TUI)
+    \\  bbr check-blobs <repo> <pr-id> [<class> <old|new> <path> <attrs|->]...
+    \\  bbr check-acquisition <repo> <pr-id>... opt-in Candidate Session acquisition gate
+    \\  bbr check-mutation <repo> <pr-id> destructive live Comment lifecycle check
+    \\  bbr check-verdict <repo> <pr-id>  destructive live Reviewer Verdict check
+    \\  bbr external-edit-smoke          interactive PTY External Edit check
+    \\  bbr demo                         open the TUI with synthetic data (no network)
+    \\  bbr grammar <command> ...        manage trusted local UserGrammars
+    \\  bbr grammar status               inspect BuiltInGrammar GrammarLibraries
+    \\  bbr api [--workspace SLUG] [--json] VERB [options]
+    \\  bbr api --help                   list all verbs (no credentials needed)
+    \\  bbr api VERB --help              options for one verb
+    \\  bbr completion (bash|zsh|fish)   print a shell completion script (no credentials needed)
+    \\  bbr completion --list-profiles   saved Profile names, one per line (for completion scripts)
+    \\
+    \\Credentials come from `$XDG_DATA_HOME/bbr/auth.toml` (see `bbr auth login`).
+    \\Pending reviews persist in `$XDG_STATE_HOME/bbr/pending.db`.
+    \\Each XDG base falls back under $HOME when unset, empty, or relative.
+    \\`--profile <name>` (or BBR_PROFILE) selects a saved profile.
+    \\BITBUCKET_USERNAME, BITBUCKET_TOKEN, BITBUCKET_WORKSPACE override the file per field.
+    \\
+;
 
 /// First line of a string (up to the first newline). Borrows the input.
 fn firstLine(s: []const u8) []const u8 {
@@ -1402,8 +1467,8 @@ const demo_diff =
     \\--- a/README.md
     \\+++ b/README.md
     \\@@ -1,2 +1,2 @@
-    \\-# webapp
-    \\+# pr-webapp
+    \\-# demo
+    \\+# sample
     \\ A small demo service.
     \\
 ;
@@ -1466,6 +1531,7 @@ fn demoRun(io: std.Io, gpa: std.mem.Allocator, env_map: *std.process.Environ.Map
         .env_map = env_map,
         .repo = "",
         .store = store.store(),
+        .file_reads = store.fileReadStore(),
         .theme = configuration.theme,
         .keymap = configuration.keymap.keymap(),
         .highlighter = plain_highlighter.highlighter(),
@@ -1520,20 +1586,28 @@ test {
     _ = @import("api/pullrequests.zig");
     _ = @import("api/comments.zig");
     _ = @import("api/tasks.zig");
+    _ = @import("api/snapshots.zig");
     _ = @import("api/files.zig");
     _ = @import("api/commits.zig");
     _ = @import("api/branches.zig");
     _ = @import("api/users.zig");
     _ = @import("highlight/tree_sitter_highlighter.zig");
+    _ = @import("highlight/query_predicates.zig");
+    _ = @import("highlight/grammar_match.zig");
+    _ = @import("highlight/grammar_library_table.zig");
+    _ = @import("highlight/xz_stored_stream.zig");
     _ = @import("highlight_record_once_test.zig");
     _ = @import("highlight/query_regex.zig");
     _ = @import("highlight/user_grammar.zig");
     _ = @import("highlight/grammar_cli.zig");
     _ = @import("tui/app.zig");
+    _ = @import("tui/emoji.zig");
+    _ = @import("tui/code_highlighting.zig");
     _ = @import("tui/config.zig");
     _ = @import("tui/comment_overview.zig");
     _ = @import("tui/review_body.zig");
     _ = @import("tui/review_card.zig");
+    _ = @import("tui/scroll_marks.zig");
     _ = @import("tui/search.zig");
     _ = @import("persist/sqlite_store.zig");
 }

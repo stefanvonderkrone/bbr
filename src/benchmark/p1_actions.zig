@@ -15,7 +15,7 @@ pub const ReviewBodiesContext = struct {
 pub fn reviewBodies(allocator: std.mem.Allocator, context: *const ReviewBodiesContext) !u64 {
     var hash = std.hash.Wyhash.init(0);
     for (0..context.count) |_| {
-        const body = try tui.review_body.ReviewBody.parse(allocator, context.body);
+        const body = try tui.review_body.ReviewBody.parse(allocator, try tui.terminal_text.sanitize(allocator, context.body));
         hash.update(std.mem.asBytes(&body.blocks.len));
         for (body.blocks) |block| hash.update(std.mem.asBytes(&block.source));
     }
@@ -59,6 +59,7 @@ pub fn wholeFile(allocator: std.mem.Allocator, scratch_allocator: std.mem.Alloca
         .whole_file = true,
         .blobs = context.blobs,
         .scratch_allocator = scratch_allocator,
+        .cell_metrics = tui.terminal_cell_metrics,
     });
 }
 
@@ -118,6 +119,7 @@ pub fn visualRowsChecksum(rows: []const tui.frame.VisualRow) u64 {
 pub const FileTreeContext = struct {
     diff: bbr.diff.Diff,
     tallies: []const tui.buffer.FileTally,
+    reads: []const tui.file_tree.FileReadEntry,
 };
 
 pub fn fileTree(allocator: std.mem.Allocator, context: *const FileTreeContext) !tui.file_tree.Projection {
@@ -125,6 +127,7 @@ pub fn fileTree(allocator: std.mem.Allocator, context: *const FileTreeContext) !
         allocator,
         context.diff,
         context.tallies,
+        context.reads,
         &.{},
         null,
         40,

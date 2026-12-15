@@ -2,6 +2,7 @@
 //! mechanics and the coherent review state the renderer projects (ADR-0012).
 
 const std = @import("std");
+const terminal_text = @import("terminal_text.zig");
 const builtin = @import("builtin");
 const bbr = @import("bbr");
 const session_mod = @import("session.zig");
@@ -16,9 +17,12 @@ const list_overlay_mod = @import("list_overlay.zig");
 const ListOverlay = list_overlay_mod.ListOverlay;
 const ThemeId = @import("theme_id.zig").ThemeId;
 const frame_mod = @import("frame.zig");
+const view_mod = @import("view.zig");
 const KeyLists = @import("key_lists.zig").KeyLists;
 const file_tree = frame_mod.file_tree;
+const FileReadEntry = file_tree.FileReadEntry;
 const buffer_mod = @import("buffer.zig");
+const scroll_marks = @import("scroll_marks.zig");
 const search = @import("search.zig");
 const review_card = @import("review_card.zig");
 const code_highlighting = @import("code_highlighting.zig");
@@ -61,6 +65,8 @@ fn keptOverviewSelection(
     }
     return records[listing.entries[listing.entries.len - 1].record].owner;
 }
+const BuiltInGrammar = @import("../highlight/grammar_match.zig").BuiltInGrammar;
+const grammar_libraries = @import("../highlight/grammar_libraries.zig");
 
 test "M23 highlighting Suggestions inherit authored inline context after LocalReview rename" {
     const Resolver = struct {
@@ -145,7 +151,7 @@ test "M23 highlighting RemoteReview outdated Reply Suggestions use authored cont
                 try testing.expect(job != null);
                 try testing.expectEqualStrings("before.js", job.?.path);
                 try testing.expectEqualStrings(if (kind == 0) "const reply = 1;\n" else "const draft = 2;\n", job.?.content);
-                var highlighter = try @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, null, .{});
+                var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
                 defer highlighter.deinit();
                 try state.dispatch(.{ .code_highlight_completed = job.?.execute(highlighter.highlighter()) });
                 try testing.expect(state.projection().review_search.?.code_highlights[kind].spans.len > 0);
@@ -564,7 +570,7 @@ test "M23 highlighting uses real GrammarMatch shebang fallback and retains autho
     defer store.deinit();
     var state = try codeTestPresentation(testing.allocator, store.store(), &.{"> ```python extra\n> #!/bin/bash\n> echo hi\n> ```"}, 0, 40);
     defer state.deinit();
-    var highlighter = try @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, null, .{});
+    var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
     defer highlighter.deinit();
     const before = state.projection().review.?.frame;
     const job = state.takeCommand().?.highlight_code;
@@ -588,6 +594,45 @@ test "M23 highlighting uses real GrammarMatch shebang fallback and retains autho
     }
     try testing.expectEqual(spans, state.projection().review.?.frame.code_highlights[0].spans.ptr);
     try testing.expect(state.takeCommand() == null);
+}
+
+test "M27 grammar a fenced zig block in a ReviewBody gets Zig Spans" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try codeTestPresentation(testing.allocator, store.store(), &.{"```zig\nconst x = \"y\"; // why\n```"}, 0, 40);
+    defer state.deinit();
+    var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
+    defer highlighter.deinit();
+    const job = state.takeCommand().?.highlight_code;
+    try testing.expectEqualStrings("review.zig", job.path);
+    try state.dispatch(.{ .code_highlight_completed = job.execute(highlighter.highlighter()) });
+    const highlights = state.projection().review.?.frame.code_highlights;
+    try testing.expectEqual(@as(usize, 1), highlights.len);
+    var roles: std.EnumSet(bbr.highlight.CaptureRole) = .initEmpty();
+    for (highlights[0].spans) |span| roles.insert(span.capture.role);
+    for ([_]bbr.highlight.CaptureRole{ .keyword, .string, .comment }) |role| try testing.expect(roles.contains(role));
+}
+
+test "M27 injection a fenced html block in a ReviewBody gets HTML and injected JavaScript Spans" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try codeTestPresentation(testing.allocator, store.store(), &.{"```html\n<p>x</p><script>let n = 1;</script>\n```"}, 0, 40);
+    defer state.deinit();
+    var highlighter = @import("../highlight/tree_sitter_highlighter.zig").TreeSitterHighlighter.init(testing.allocator, testing.io, null, null, .{});
+    defer highlighter.deinit();
+    const job = state.takeCommand().?.highlight_code;
+    try testing.expectEqualStrings("review.html", job.path);
+    try state.dispatch(.{ .code_highlight_completed = job.execute(highlighter.highlighter()) });
+    const highlights = state.projection().review.?.frame.code_highlights;
+    try testing.expectEqual(@as(usize, 1), highlights.len);
+    var tag_at_p = false;
+    var keyword_at_let = false;
+    for (highlights[0].spans) |span| {
+        if (span.source.start == 9 and span.source.end == 10 and span.capture.role == .tag) tag_at_p = true;
+        if (span.source.start == 24 and span.source.end == 27 and span.capture.role == .keyword) keyword_at_let = true;
+    }
+    try testing.expect(tag_at_p);
+    try testing.expect(keyword_at_let);
 }
 
 test "M23 highlighting skips offscreen work and accepts started work after the card leaves" {
@@ -964,6 +1009,8 @@ pub const OwnedRemoteReviewIdentity = struct {
 
 pub const Dependencies = struct {
     reviews: bbr.review.PendingReviewStore,
+    /// Null means every File stays unread and a toggle reports `file_read_save_failed`.
+    file_reads: ?bbr.review.FileReadStore = null,
     anchor_resolver: ?bbr.review.AnchorResolver = null,
     scope_resolver: ?bbr.review.ScopeResolver = null,
     submission_locks: ?bbr.review.SubmissionLocks = null,
@@ -982,6 +1029,9 @@ pub const Dependencies = struct {
     configured_theme: ThemeId = .system,
     /// False for the demo: choosing a Theme applies it to this process only.
     persist_theme: bool = true,
+    /// The store folders that the status message of a failed GrammarLibrary names. Null in a
+    /// `linked` build, which has no loader.
+    grammar_message_folders: ?grammar_libraries.MessageFolders = null,
 };
 
 pub const InitialReview = struct {
@@ -991,6 +1041,9 @@ pub const InitialReview = struct {
 
 pub const Boot = struct {
     diagnostic_state: bbr.diagnostic.State = .off,
+    /// The BuiltInGrammars whose GrammarLibrary is ready at startup. A `linked` build has every
+    /// parser, so its set is full.
+    ready_grammars: bbr.highlight.GrammarSet = .initFull(),
     initial: ?InitialReview = null,
     viewport_rows: usize = 1,
     geometry: ?frame_mod.Geometry = null,
@@ -1047,8 +1100,22 @@ pub const SessionLoadOutcome = union(enum) {
     failed: anyerror,
 };
 
+/// Proof that the worker boundary recorded the `evidence` of a completion.
+/// Only `sealRecordedFailure` in `presentation_runtime.zig` makes one, after
+/// `recordFailures` recorded the evidence. Zig has no private fields, so
+/// review catches a token that other code builds by hand.
+pub const RecordedFailure = struct {
+    seal: Seal,
+
+    /// Not zero and not the `undefined` byte, so a safe build catches a
+    /// zeroed or `undefined` token in `showWorkerFailure`.
+    const Seal = enum(u8) { sealed = 0x5a, _ };
+};
+
 pub const SessionLoaded = struct {
     evidence: ?bbr.diagnostic.Failure = null,
+    /// Set by `recordFailures` when it records `evidence`.
+    worker_record: ?RecordedFailure = null,
     command_id: CommandId = 0,
     intent: LoadIntent,
     outcome: SessionLoadOutcome,
@@ -1071,6 +1138,7 @@ pub const OwnedInput = union(enum) {
     delete_confirmation: DeleteConfirmationInput,
     ensure_focused_enrichment,
     file_enrichment_completed: FileEnrichmentCompleted,
+    grammar_library: GrammarLibraryEvent,
     code_highlight_completed: code_highlighting.Completed,
     post_draft_completed: PostDraftCompleted,
     post_draft_launch_failed: PostDraftLaunchFailed,
@@ -1116,7 +1184,7 @@ pub const OwnedInput = union(enum) {
             // so a resize must not clear the message.
             .resize_viewport, .resize => .buffer,
             .session_loaded, .session_prepared => .reconciliation,
-            .ensure_focused_enrichment, .file_enrichment_completed => .file_enrichment,
+            .ensure_focused_enrichment, .file_enrichment_completed, .grammar_library => .file_enrichment,
             .post_draft_completed,
             .post_draft_launch_failed,
             .submission_wait_completed,
@@ -1302,8 +1370,16 @@ pub const FileEnrichmentFailure = enum {
     out_of_memory,
 };
 
+/// The readiness event of a GrammarLibrary.
+pub const GrammarLibraryEvent = struct {
+    grammar: BuiltInGrammar,
+    outcome: grammar_libraries.Outcome,
+};
+
 pub const FileEnrichmentCompleted = struct {
     evidence: ?bbr.diagnostic.Failure = null,
+    /// Set by `recordFailures` when it records `evidence`.
+    worker_record: ?RecordedFailure = null,
     command_id: CommandId = 0,
     work_id: WorkId,
     session_epoch: SessionEpoch,
@@ -1511,6 +1587,13 @@ pub const EnrichFile = struct {
     status: bbr.diff.FileStatus,
     content: bbr.diff.FileContent = .{ .old = .{ .text = null }, .new = .{ .text = null } },
     max_file_bytes: usize,
+    /// Set for a re-highlight: the stored sides that it highlights again. It never fetches.
+    rehighlight: ?file_enrichment.RehighlightSource = null,
+
+    pub fn deinit(self: *EnrichFile) void {
+        if (self.rehighlight) |*source| source.release();
+        self.rehighlight = null;
+    }
 
     pub fn repository(self: *const EnrichFile) []const u8 {
         return switch (self.source) {
@@ -1536,6 +1619,26 @@ pub const EnrichFile = struct {
         };
     }
 };
+
+/// Runs a re-highlight request on a worker. It highlights the retained authored bytes with a
+/// `passive` request and never fetches.
+pub fn executeRehighlight(allocator: Allocator, command: *EnrichFile, highlighter: bbr.highlight.Highlighter, diagnostic: bbr.diagnostics.Handle) OwnedInput {
+    const source = &command.rehighlight.?;
+    defer command.deinit();
+    var evidence: ?bbr.diagnostic.Failure = null;
+    const outcome: FileEnrichmentOutcome = if (file_enrichment.rehighlight(allocator, highlighter.withRequestKind(.passive), source, command.old_path.slice(), command.new_path.slice(), diagnostic)) |result| .{ .completed = result } else |err| failed: {
+        evidence = bbr.diagnostic.Failure.capture(.file_enrichment, .execute, .{ .command_id = command.command_id, .session_epoch = command.session_epoch, .file_index = command.file_index }, .{ .zig = err }, @src());
+        break :failed .{ .failed = .out_of_memory };
+    };
+    return .{ .file_enrichment_completed = .{
+        .evidence = evidence,
+        .command_id = command.command_id,
+        .work_id = command.work_id,
+        .session_epoch = command.session_epoch,
+        .file_index = command.file_index,
+        .outcome = outcome,
+    } };
+}
 
 pub const EnrichmentSource = union(enum) {
     remote: BoundedText(256),
@@ -1672,7 +1775,8 @@ pub const OwnedCommand = union(enum) {
             .scan_buffer_search => |*command| command.deinit(),
             .build_buffer_disclosure => |command| command.destroy(),
             .scan_review_source => |*command| command.deinit(),
-            .load_session, .enrich_file, .change_reviewer_verdict, .wait_submission, .check_recovery, .list_pull_requests, .persist_theme, .set_diagnostics, .report_diagnostic => {},
+            .enrich_file => |*command| command.deinit(),
+            .load_session, .change_reviewer_verdict, .wait_submission, .check_recovery, .list_pull_requests, .persist_theme, .set_diagnostics, .report_diagnostic => {},
         }
         self.* = undefined;
     }
@@ -2816,6 +2920,7 @@ const DisclosureInputs = struct {
     drafts: []const bbr.review.Draft = &.{},
     scopes: []const bbr.review.ScopeProjectionEntry = &.{},
     collapsed_directories: []const []const u8 = &.{},
+    file_reads: []const FileReadEntry = &.{},
     content_owner: ?*DisclosureInputs = null,
     blobs: []const bbr.diff.FileBlob = &.{},
     highlights: []const bbr.highlight.FileHighlights = &.{},
@@ -2824,7 +2929,7 @@ const DisclosureInputs = struct {
     leased: usize = 0,
 
     fn create(published: *Published) !*DisclosureInputs {
-        const self = try clone(std.heap.page_allocator, published.review.drafts.items, published.scope_projection.items, published.collapsed_directories.items, published.session.enrichment.projection());
+        const self = try clone(std.heap.page_allocator, published.review.drafts.items, published.scope_projection.items, published.collapsed_directories.items, published.file_reads.entries, published.session.enrichment.projection());
         errdefer self.release();
         self.leases = try self.arena.allocator().alloc(file_enrichment.ReadLease, published.session.enrichment.len());
         for (self.leases) |*lease| {
@@ -2834,7 +2939,7 @@ const DisclosureInputs = struct {
         return self;
     }
 
-    fn clone(backing: Allocator, drafts: []const bbr.review.Draft, scopes: []const bbr.review.ScopeProjectionEntry, directories: []const []const u8, enrichment: file_enrichment.Projection) !*DisclosureInputs {
+    fn clone(backing: Allocator, drafts: []const bbr.review.Draft, scopes: []const bbr.review.ScopeProjectionEntry, directories: []const []const u8, file_reads: []const FileReadEntry, enrichment: file_enrichment.Projection) !*DisclosureInputs {
         const self = try backing.create(DisclosureInputs);
         self.* = .{ .arena = std.heap.ArenaAllocator.init(backing) };
         errdefer self.release();
@@ -2850,6 +2955,7 @@ const DisclosureInputs = struct {
         const paths = try a.alloc([]const u8, directories.len);
         for (directories, paths) |path, *copy| copy.* = try a.dupe(u8, path);
         self.collapsed_directories = paths;
+        self.file_reads = try a.dupe(FileReadEntry, file_reads);
         self.blobs = try a.dupe(bbr.diff.FileBlob, enrichment.blobs);
         self.highlights = try a.dupe(bbr.highlight.FileHighlights, enrichment.highlights);
         self.content_statuses = try a.dupe(bbr.diff.FileContent, enrichment.content_statuses);
@@ -2860,7 +2966,7 @@ const DisclosureInputs = struct {
         _ = self.references.fetchAdd(1, .acq_rel);
     }
 
-    fn withDirectories(self: *DisclosureInputs, directories: []const []const u8) !*DisclosureInputs {
+    fn withFileTree(self: *DisclosureInputs, directories: []const []const u8, file_reads: []const FileReadEntry) !*DisclosureInputs {
         const backing = self.arena.child_allocator;
         const copy = try backing.create(DisclosureInputs);
         // Retain the content owner directly. Repeated Directory changes must not
@@ -2882,6 +2988,7 @@ const DisclosureInputs = struct {
         const paths = try a.alloc([]const u8, directories.len);
         for (directories, paths) |path, *item| item.* = try a.dupe(u8, path);
         copy.collapsed_directories = paths;
+        copy.file_reads = try a.dupe(FileReadEntry, file_reads);
         return copy;
     }
 
@@ -3017,6 +3124,7 @@ pub const DisclosureBuild = struct {
     scopes: []const bbr.review.ScopeProjectionEntry = &.{},
     disclosures: []const buffer_mod.DisclosureKey = &.{},
     collapsed_directories: []const []const u8 = &.{},
+    file_reads: []const FileReadEntry = &.{},
     wanted_cursor: ?file_tree.Identity = null,
     tree_scroll: usize = 0,
     /// The Main Pane at create. A job publishes only while it still shows.
@@ -3085,6 +3193,7 @@ pub const DisclosureBuild = struct {
     built_plans: ?*buffer_mod.SideBySidePlans = null,
     buffer: buffer_mod.Buffer = undefined,
     visual_rows: []const frame_mod.VisualRow = &.{},
+    row_marks: []const scroll_marks.RowMark = &.{},
     projection: ?*SearchProjection = null,
     ranges: ?[]frame_mod.ProjectedSourceRange = null,
     navigation_rows: ?[]SearchNavigationRow = null,
@@ -3142,6 +3251,7 @@ pub const DisclosureBuild = struct {
         job.drafts = job.inputs.drafts;
         job.scopes = job.inputs.scopes;
         job.collapsed_directories = job.inputs.collapsed_directories;
+        job.file_reads = job.inputs.file_reads;
         job.tree_scroll = published.tree.scroll;
         job.active_file = if (published.session.diff.files.len == 0) null else published.isolated_file orelse published.buffer.fileIndexForRow(published.cursorBufferIndex());
         job.source_active_file = job.active_file;
@@ -3260,9 +3370,15 @@ pub const DisclosureBuild = struct {
                 .content_statuses = self.content_statuses,
             };
             if (self.kind == .enrichment) {
+                // Admission keeps a lease on each batch File until the batch ends.
+                for (self.enrichments.items) |enriched| self.cache_entries[enriched.index].leases += 1;
                 for (self.enrichments.items) |*enriched| {
                     if (enriched.hold) self.cache_entries[enriched.index].leases += 1;
                     file_enrichment.previewAdmission(enriched.index, &enriched.result, self.cache_policy, self.cache_focused, self.cache_entries, projection);
+                }
+                for (self.enrichments.items) |enriched| {
+                    self.cache_entries[enriched.index].leases -= 1;
+                    file_enrichment.previewCacheEnforcement(self.cache_policy, self.cache_focused, self.cache_entries, projection);
                 }
             } else {
                 file_enrichment.previewCacheEnforcement(self.cache_policy, self.cache_focused, self.cache_entries, projection);
@@ -3278,7 +3394,7 @@ pub const DisclosureBuild = struct {
             }
         }
         if (self.kind == .enrichment or self.kind == .cache_update or self.kind == .draft_save or self.kind == .draft_mutation) {
-            const inputs = try DisclosureInputs.clone(self.arena.child_allocator, self.drafts, self.scopes, self.collapsed_directories, .{
+            const inputs = try DisclosureInputs.clone(self.arena.child_allocator, self.drafts, self.scopes, self.collapsed_directories, self.file_reads, .{
                 .blobs = self.blobs,
                 .highlights = self.highlights,
                 .content_statuses = self.content_statuses,
@@ -3299,6 +3415,7 @@ pub const DisclosureBuild = struct {
                 self.drafts = inputs.drafts;
                 self.scopes = inputs.scopes;
                 self.collapsed_directories = inputs.collapsed_directories;
+                self.file_reads = inputs.file_reads;
                 self.blobs = inputs.blobs;
                 self.highlights = inputs.highlights;
                 self.content_statuses = inputs.content_statuses;
@@ -3364,10 +3481,11 @@ pub const DisclosureBuild = struct {
             .layout = self.preferences.layout,
             .width = frame_mod.paneRects(self.geometry).diff_content.width,
         });
+        self.row_marks = try scroll_marks.rowMarks(a, self.buffer, self.visual_rows);
         if (self.version_restoration) |target| self.version_destination = versionNavigationDestination(self.session, self.buffer, self.visual_rows, target, self.preferences.selected_version);
         if (self.deletion_origin) |origin| self.surviving_row = survivingRowAfterDeletion(origin.deletion_rows, self.deleted_ids);
         const panes = frame_mod.paneRects(self.geometry);
-        self.tree = try file_tree.build(a, self.session.diff, self.buffer.file_tallies, self.collapsed_directories, self.active_file, panes.sidebar_content.width, panes.sidebar_content.height, self.wanted_cursor, self.tree_scroll, self.cell_metrics, hasRootEntry(self.kind.publishedPane() orelse self.main_pane));
+        self.tree = try file_tree.build(a, self.session.diff, self.buffer.file_tallies, self.file_reads, self.collapsed_directories, self.active_file, panes.sidebar_content.width, panes.sidebar_content.height, self.wanted_cursor, self.tree_scroll, self.cell_metrics, hasRootEntry(self.kind.publishedPane() orelse self.main_pane));
         self.projection = try SearchProjection.create(self.buffer, self.visual_rows, .{
             .session = self.session,
             .drafts = self.drafts,
@@ -3877,6 +3995,8 @@ pub const Projection = struct {
     buffer_search: ?BufferSearchProjection,
     review_search: ?ReviewSearchProjection,
     clipboard_status: ?ClipboardStatus,
+    /// The status message of the last failed GrammarLibrary, filtered for the terminal.
+    grammar_failure_message: ?[]const u8,
     fatal_error: ?FatalError,
     shutting_down: bool,
 };
@@ -3915,6 +4035,8 @@ pub const ReviewSearchProjection = struct {
     geometry: frame_mod.ReviewSearchGeometry,
     source_preview: ?file_enrichment.FileView = null,
     files: []const bbr.diff.File = &.{},
+    /// The rows of the list, from `Published.reviewSearchListTotal`.
+    list_total: usize,
     content_statuses: []const bbr.diff.FileContent = &.{},
     highlight_statuses: []const bbr.highlight.FileHighlightStatus = &.{},
     status_preview: ?file_enrichment.FileView = null,
@@ -4007,6 +4129,8 @@ pub const ActionAvailability = struct {
     suggestion_refusal: ?SuggestionRefusal = null,
     selection: bool = true,
     buffer_search: bool = true,
+    /// False when the focused Pane names no File, such as a DiffPane row outside every File.
+    file_read_target: bool = true,
     /// null means the ReviewCard under the cursor is editable.
     edit_refusal: ?MutationRefusal = .no_review_item,
     /// null means the ReviewCard under the cursor — or, while re-anchor is
@@ -4047,6 +4171,7 @@ pub const ActionAvailability = struct {
             .yank => self.yank_refusal == null,
             .toggle_select => self.selection,
             .open_buffer_search => self.buffer_search,
+            .toggle_file_read => self.file_read_target,
             .edit_review_item => self.edit_refusal == null,
             .reanchor_review_item => self.reanchor_refusal == null,
             .delete_review_item => self.delete_refusal == null,
@@ -4252,6 +4377,9 @@ pub const ActionError = enum {
     theme_not_saved_invalid_config,
     theme_not_saved_unreadable,
     persistence_failed,
+    file_read_save_failed,
+    file_read_load_failed,
+    file_read_unverifiable,
     submission_already_active,
     submission_launch_failed,
     submission_owned_elsewhere,
@@ -4367,8 +4495,30 @@ const BufferSearchState = struct {
     accepted_navigation_rows: ?[]SearchNavigationRow = null,
     saved_disclosures: ?*DisclosureKeys = null,
     input: ?BufferSearchInput = null,
+    /// The latest `.restore` build. The build drops when the input opens
+    /// before it lands, so the input restores its disclosures instead.
+    restore: ?Restore = null,
+
+    const Restore = struct { request_id: u64, target: *DisclosureKeys, search: ?*DisclosureKeys };
+
+    fn noteRestore(self: *BufferSearchState, job: *const DisclosureBuild) void {
+        self.dropRestore();
+        self.restore = .{
+            .request_id = job.request_id,
+            .target = job.target.base.retain(),
+            .search = if (job.restore_search_disclosures) |keys| keys.retain() else null,
+        };
+    }
+
+    fn dropRestore(self: *BufferSearchState) void {
+        const restore = self.restore orelse return;
+        restore.target.release();
+        if (restore.search) |keys| keys.release();
+        self.restore = null;
+    }
 
     fn deinit(self: *BufferSearchState, allocator: Allocator) void {
+        self.dropRestore();
         if (self.input) |*input| input.deinit(allocator);
         if (self.accepted_query) |*query| query.deinit(allocator);
         if (self.accepted_batch) |*batch| batch.deinit(allocator);
@@ -4535,9 +4685,10 @@ const ReviewSearchState = struct {
         if (self.source_scans) |scans| @memset(scans, .unscanned);
     }
 
-    fn projection(self: *const ReviewSearchState, geometry: frame_mod.Geometry) ?ReviewSearchProjection {
+    fn projection(self: *const ReviewSearchState, geometry: frame_mod.Geometry, list_total: usize) ?ReviewSearchProjection {
         if (!self.open) return null;
         return .{
+            .list_total = list_total,
             .query = if (self.query) |query| query.query.text else "",
             .occurrences = if (self.pending) &.{} else if (self.batch) |batch| batch.occurrences else &.{},
             .results = if (self.pending) &.{} else self.results orelse &.{},
@@ -4552,22 +4703,53 @@ const ReviewSearchState = struct {
     }
 };
 
+/// Review Search is done with a File when it holds its final text and Spans.
+fn settledForReviewSearch(published: *const Published, index: usize) bool {
+    const enrichment = &published.session.enrichment;
+    return enrichment.isTerminal(index) and !awaitsRehighlight(published, index);
+}
+
+fn awaitsRehighlight(published: *const Published, index: usize) bool {
+    const enrichment = &published.session.enrichment;
+    return enrichment.enrichmentNeed(index) == .rehighlight or enrichment.rehighlightInFlight(index);
+}
+
+/// Ends the request of a queued command that never reached its worker.
+fn endQueuedEnrichment(published: *Published, command: *const EnrichFile) void {
+    if (command.rehighlight != null)
+        published.session.enrichment.endRehighlight(command.file_index)
+    else
+        published.session.enrichment.resetLoading(command.file_index);
+}
+
 /// Returns true if the release cancels the pending reading location.
 fn releaseEnrichments(published: *Published, enrichments: []const EnrichedFile) bool {
     const restoring_location = published.pending_review_location != null;
     for (enrichments) |enriched| {
+        if (enriched.result.rehighlight != null) {
+            published.session.enrichment.endRehighlight(enriched.index);
+            continue;
+        }
         published.cancelReviewLocationForFile(enriched.index);
         published.session.enrichment.resetLoading(enriched.index);
     }
     return restoring_location and published.pending_review_location == null;
 }
 
+const Admission = enum {
+    admit,
+    refuse,
+    /// A re-highlight read a side that Storage no longer holds, after an eviction or a Refresh.
+    stale,
+};
+
 /// The Storage takes a result once, and a build takes one result for each File.
-fn admissible(published: *const Published, job: *const DisclosureBuild, enriched: *const EnrichedFile) bool {
-    published.session.enrichment.checkAdmission(enriched.index, &enriched.result) catch |err| switch (err) {
-        error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange => return false,
+fn admissible(published: *const Published, job: *const DisclosureBuild, enriched: *const EnrichedFile) Admission {
+    published.session.enrichment.checkAdmission(enriched.index, &enriched.result) catch |err| return switch (err) {
+        error.Stale => .stale,
+        error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange => .refuse,
     };
-    return job.enrichedFile(enriched.index).? == enriched;
+    return if (job.enrichedFile(enriched.index).? == enriched) .admit else .refuse;
 }
 
 /// Review Search holds the cache lease of each File it acquires for a query
@@ -4600,6 +4782,61 @@ fn activeNumber(index: ?usize) ?usize {
 }
 
 const BufferTransactionError = error{ BufferBuildFailed, SearchFailed, OutOfMemory };
+const FileReadToggleError = error{ FileUnverifiable, FileReadStoreMissing, Reported, OutOfMemory };
+
+const FileReadState = struct {
+    entries: []FileReadEntry,
+    /// A failed receipt load. Every File stays unread, and Presentation records it when it publishes.
+    load_failure: ?bbr.diagnostic.Failure = null,
+};
+
+/// Reads File Read Receipts and never writes them. A File is read only when a
+/// receipt has its canonical path and its current fingerprint. The store holds
+/// one receipt per path, so a path that two Files share has no fingerprint.
+fn loadFileReads(
+    allocator: Allocator,
+    scratch_backing: Allocator,
+    store: ?bbr.review.FileReadStore,
+    identity: bbr.review.ReviewIdentity,
+    diff: bbr.diff.Diff,
+    raw_lines: *const session_mod.RawLines,
+) error{OutOfMemory}!FileReadState {
+    const Authored = struct {
+        raw_lines: *const session_mod.RawLines,
+        pub fn text(self: @This(), line: *const bbr.diff.Line) []const u8 {
+            return self.raw_lines.get(line) orelse line.text;
+        }
+    };
+    var scratch = std.heap.ArenaAllocator.init(scratch_backing);
+    defer scratch.deinit();
+    var shared: std.StringHashMapUnmanaged(bool) = .empty;
+    try shared.ensureTotalCapacity(scratch.allocator(), @intCast(diff.files.len));
+    for (diff.files) |file| {
+        const slot = shared.getOrPutAssumeCapacity(file.displayPath());
+        slot.value_ptr.* = slot.found_existing;
+    }
+    const entries = try allocator.alloc(FileReadEntry, diff.files.len);
+    for (entries, diff.files) |*entry, file| entry.* = .{
+        .fingerprint = if (shared.get(file.displayPath()).?) null else bbr.review.file_read.fingerprintAuthored(file, Authored{ .raw_lines = raw_lines }),
+    };
+    const reads = store orelse return .{ .entries = entries };
+    const receipts = reads.load(scratch.allocator(), identity) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{
+            .entries = entries,
+            .load_failure = bbr.diagnostic.Failure.capture(.persistence, .read, .{}, .{ .zig = err }, @src()),
+        },
+    };
+    var by_path: std.StringHashMapUnmanaged(bbr.review.FileReviewFingerprint) = .empty;
+    try by_path.ensureTotalCapacity(scratch.allocator(), @intCast(receipts.len));
+    for (receipts) |receipt| by_path.putAssumeCapacity(receipt.path, receipt.fingerprint);
+    for (entries, diff.files) |*entry, file| {
+        const current = entry.fingerprint orelse continue;
+        const stored = by_path.get(file.displayPath()) orelse continue;
+        entry.read = stored.eql(current);
+    }
+    return .{ .entries = entries };
+}
 const SaveDraftError = BufferTransactionError || error{ Reported, AnchorRangeTooLong, InvalidDraftScope };
 
 pub const ReplacementError = enum {
@@ -4615,6 +4852,7 @@ const Published = struct {
         published: *Published,
         buffer: buffer_mod.Buffer,
         visual_rows: []const frame_mod.VisualRow,
+        row_marks: []const scroll_marks.RowMark,
         search_projection: *SearchProjection,
         disclosure_inputs: *DisclosureInputs,
         disclosure_keys: *DisclosureKeys,
@@ -4658,6 +4896,7 @@ const Published = struct {
             self.published.buffers.commit();
             self.published.buffer = self.buffer;
             self.published.visual_rows = self.visual_rows;
+            self.published.row_marks = self.row_marks;
             self.published.search_projection.release();
             self.published.search_projection = self.search_projection;
             self.published.disclosure_inputs.release();
@@ -4727,6 +4966,8 @@ const Published = struct {
     review_arena: std.heap.ArenaAllocator,
     review: bbr.review.PendingReview,
     scope_projection: std.ArrayList(bbr.review.ScopeProjectionEntry),
+    /// Index-aligned with `session.diff.files`, in `review_arena`.
+    file_reads: FileReadState,
     emphasis_cache: buffer_mod.EmphasisCache,
     buffers: ArenaRing(2),
     trees: ArenaRing(2),
@@ -4735,6 +4976,7 @@ const Published = struct {
     buffer: buffer_mod.Buffer,
     visual_rows: []const frame_mod.VisualRow,
     search_projection: *SearchProjection,
+    row_marks: []const scroll_marks.RowMark = &.{},
     disclosure_inputs: *DisclosureInputs,
     disclosure_inputs_current: bool = true,
     disclosure_keys: *DisclosureKeys,
@@ -4793,6 +5035,7 @@ const Published = struct {
     fn create(
         allocator: Allocator,
         store: bbr.review.PendingReviewStore,
+        file_reads: ?bbr.review.FileReadStore,
         anchor_resolver: ?bbr.review.AnchorResolver,
         scope_resolver: ?bbr.review.ScopeResolver,
         key: OwnedReviewIdentity,
@@ -4804,7 +5047,7 @@ const Published = struct {
         cell_metrics: frame_mod.CellMetrics,
         comments_collapsed_rows: usize,
     ) !*Published {
-        const candidate = try createInputs(allocator, store, anchor_resolver, scope_resolver, key, epoch, session, geometry, preferences, cache_policy, cell_metrics, comments_collapsed_rows);
+        const candidate = try createInputs(allocator, store, file_reads, anchor_resolver, scope_resolver, key, epoch, session, geometry, preferences, cache_policy, cell_metrics, comments_collapsed_rows);
         errdefer candidate.destroyInputs();
         try candidate.finishCreate(preferences, null);
         return candidate;
@@ -4813,6 +5056,7 @@ const Published = struct {
     fn createInputs(
         allocator: Allocator,
         store: bbr.review.PendingReviewStore,
+        file_reads: ?bbr.review.FileReadStore,
         anchor_resolver: ?bbr.review.AnchorResolver,
         scope_resolver: ?bbr.review.ScopeResolver,
         key: OwnedReviewIdentity,
@@ -4865,6 +5109,7 @@ const Published = struct {
                 .unavailable;
             try published.scope_projection.append(published.review_arena.allocator(), .{ .temp_id = draft.local_id, .resolution = resolution });
         }
+        published.file_reads = try loadFileReads(published.review_arena.allocator(), allocator, file_reads, published.key.identity(), session.diff, &session.raw_lines);
         published.buffers = ArenaRing(2).init(allocator);
         published.trees = ArenaRing(2).init(allocator);
         errdefer published.trees.deinit();
@@ -5003,11 +5248,13 @@ const Published = struct {
             break;
         }
         errdefer published.search_projection.release();
+        published.row_marks = try scroll_marks.rowMarks(buffer_allocator, published.buffer, published.visual_rows);
         const panes = frame_mod.paneRects(geometry);
         published.tree = try file_tree.build(
             buffer_allocator,
             session.diff,
             published.buffer.file_tallies,
+            published.file_reads.entries,
             published.collapsed_directories.items,
             if (session.diff.files.len == 0) null else 0,
             panes.sidebar_content.width,
@@ -5084,6 +5331,14 @@ const Published = struct {
         };
     }
 
+    /// The rows of the Review Search list: the shown results, or the Files
+    /// while no result shows. Paint, the wheel, and hit testing all use it.
+    fn reviewSearchListTotal(self: *const Published) usize {
+        const state = &self.review_search;
+        const results = if (state.pending) 0 else if (state.results) |results| results.len else 0;
+        return if (results > 0) results else self.session.diff.files.len;
+    }
+
     fn resolveNavigation(self: *const Published, anchor: frame_mod.NavigationAnchor) Nav {
         return anchor.resolve(self.visual_rows, self.geometry, self.search_projection.navigation);
     }
@@ -5097,6 +5352,7 @@ const Published = struct {
             .geometry = self.geometry,
             .panes = frame_mod.paneRects(self.geometry),
             .visual_rows = self.visual_rows,
+            .row_marks = self.row_marks,
             .buffer = self.buffer,
             .navigation = self.navigation,
             .file_tree = self.tree,
@@ -5128,7 +5384,6 @@ const Published = struct {
                 .buffer => self.buffer_search.currentRanges(),
                 .review => if (self.review_search.pending) &.{} else self.review_search.ranges orelse &.{},
             },
-            .search_ranges_sorted = true,
             .buffer_search_active = if (self.active_search == .buffer) self.buffer_search.currentActive() else null,
             .buffer_search_ranges = self.active_search == .buffer,
         };
@@ -5416,6 +5671,7 @@ const Published = struct {
             .layout = preferences.layout,
             .width = frame_mod.paneRects(geometry).diff_content.width,
         });
+        const row_marks = try scroll_marks.rowMarks(allocator, candidate, visual_rows);
         const search_projection = try SearchProjection.create(candidate, visual_rows, .{
             .session = self.session,
             .drafts = self.review.drafts.items,
@@ -5430,6 +5686,7 @@ const Published = struct {
             allocator,
             self.session.diff,
             candidate.file_tallies,
+            self.file_reads.entries,
             self.collapsed_directories.items,
             active_file,
             panes.sidebar_content.width,
@@ -5533,6 +5790,7 @@ const Published = struct {
             .published = self,
             .buffer = candidate,
             .visual_rows = visual_rows,
+            .row_marks = row_marks,
             .search_projection = search_projection,
             .disclosure_inputs = disclosure_inputs,
             .disclosure_keys = disclosure_keys,
@@ -5605,17 +5863,17 @@ const Published = struct {
         var order: usize = 0;
         for (self.session.threads) |thread| {
             if (!thread.root.deleted) {
-                const body = try review_card.ReviewBody.parseWithMentions(allocator, thread.root.body, self.session.mention_names);
+                const body = try review_card.ReviewBody.parseWithMentions(allocator, try terminal_text.sanitize(allocator, thread.root.body), self.session.mention_names);
                 try search.appendReviewBodyCandidates(allocator, body, .{ .comment = thread.root.id }, self.epoch, &order, &candidates);
             }
             for (thread.replies) |reply| {
                 if (reply.deleted) continue;
-                const body = try review_card.ReviewBody.parseWithMentions(allocator, reply.body, self.session.mention_names);
+                const body = try review_card.ReviewBody.parseWithMentions(allocator, try terminal_text.sanitize(allocator, reply.body), self.session.mention_names);
                 try search.appendReviewBodyCandidates(allocator, body, .{ .comment = reply.id }, self.epoch, &order, &candidates);
             }
         }
         for (self.review.drafts.items) |draft| {
-            const body = try review_card.ReviewBody.parseWithMentions(allocator, draft.body, self.session.mention_names);
+            const body = try review_card.ReviewBody.parseWithMentions(allocator, try terminal_text.sanitize(allocator, draft.body), self.session.mention_names);
             try search.appendReviewBodyCandidates(allocator, body, .{ .draft = draft.local_id }, self.epoch, &order, &candidates);
         }
         return BufferSearchCorpus.create(candidates.items);
@@ -5758,6 +6016,13 @@ const Published = struct {
     fn activeFile(self: *const Published) ?usize {
         if (self.session.diff.files.len == 0) return null;
         return self.isolated_file orelse self.buffer.fileIndexForRow(self.cursorBufferIndex());
+    }
+
+    /// The File of the Sidebar cursor entry in the Sidebar, else the active File.
+    fn focusedFile(self: *const Published) ?usize {
+        if (self.focus == .diff) return self.activeFile();
+        const entry = self.sidebarEntry() orelse return null;
+        return if (entry.identity == .file) entry.identity.file else null;
     }
 
     fn cancelReviewLocationForFile(self: *Published, index: usize) void {
@@ -5972,24 +6237,64 @@ const Published = struct {
         return self.tree.entries[self.tree.cursor];
     }
 
-    /// Builds the File Tree for `main_pane` into the next tree arena. The
-    /// caller commits or aborts `trees`.
-    fn stageFileTree(self: *Published, main_pane: MainPane, wanted_cursor: ?file_tree.Identity) !file_tree.Projection {
+    fn rebuildFileTree(self: *Published) !void {
+        const staged = try self.stageFileTree(self.main_pane, self.cursorIdentity(), self.file_reads.entries);
+        staged.publish(self);
+    }
+
+    const StagedFileTree = struct {
+        tree: file_tree.Projection,
+        inputs: *DisclosureInputs,
+
+        fn discard(self: StagedFileTree, published: *Published) void {
+            self.inputs.release();
+            published.trees.abort();
+        }
+
+        fn publish(self: StagedFileTree, published: *Published) void {
+            published.trees.commit();
+            published.tree = self.tree;
+            published.disclosure_inputs.release();
+            published.disclosure_inputs = self.inputs;
+            published.frame_revision += 1;
+        }
+    };
+
+    fn cursorIdentity(self: *const Published) ?file_tree.Identity {
+        return if (self.sidebarEntry()) |entry| entry.identity else null;
+    }
+
+    /// The new File Tree for `main_pane` and the Frame inputs of a later
+    /// worker build. In-flight builds see other inputs and retry, so they
+    /// cannot publish an older tree.
+    fn stageFileTree(self: *Published, main_pane: MainPane, wanted_cursor: ?file_tree.Identity, file_reads: []const FileReadEntry) !StagedFileTree {
         const a = self.trees.begin();
         errdefer self.trees.abort();
         const panes = frame_mod.paneRects(self.geometry);
-        return file_tree.build(a, self.session.diff, self.buffer.file_tallies, self.collapsed_directories.items, self.activeFile(), panes.sidebar_content.width, panes.sidebar_content.height, wanted_cursor, self.tree.scroll, self.cell_metrics, hasRootEntry(main_pane));
+        const tree = try file_tree.build(a, self.session.diff, self.buffer.file_tallies, file_reads, self.collapsed_directories.items, self.activeFile(), panes.sidebar_content.width, panes.sidebar_content.height, wanted_cursor, self.tree.scroll, self.cell_metrics, hasRootEntry(main_pane));
+        return .{ .tree = tree, .inputs = try self.disclosure_inputs.withFileTree(self.collapsed_directories.items, file_reads) };
     }
 
-    fn rebuildFileTree(self: *Published) !void {
-        const tree = try self.stageFileTree(self.main_pane, if (self.sidebarEntry()) |entry| entry.identity else null);
-        errdefer self.trees.abort();
-        const inputs = try self.disclosure_inputs.withDirectories(self.collapsed_directories.items);
-        self.trees.commit();
-        self.tree = tree;
-        self.disclosure_inputs.release();
-        self.disclosure_inputs = inputs;
-        self.frame_revision += 1;
+    /// Stages the File Tree, persists the receipt change, and then publishes
+    /// through an infallible step. A failure leaves the previous Frame.
+    fn toggleFileRead(self: *Published, store: ?bbr.review.FileReadStore, file_index: usize) FileReadToggleError!void {
+        const entry = self.file_reads.entries[file_index];
+        const value = entry.fingerprint orelse return error.FileUnverifiable;
+        const reads = store orelse return error.FileReadStoreMissing;
+        const staged_reads = try self.allocator.dupe(FileReadEntry, self.file_reads.entries);
+        defer self.allocator.free(staged_reads);
+        staged_reads[file_index].read = !entry.read;
+        const staged = try self.stageFileTree(self.main_pane, self.cursorIdentity(), staged_reads);
+        const identity = self.key.identity();
+        const path = self.session.diff.files[file_index].displayPath();
+        const persisted = if (entry.read) reads.delete(identity, path) else reads.put(identity, path, value);
+        persisted catch |err| {
+            staged.discard(self);
+            self.diagnostic_failure = bbr.diagnostic.Failure.capture(.persistence, .write, .{ .session_epoch = self.epoch, .file_index = file_index }, .{ .zig = err }, @src());
+            return error.Reported;
+        };
+        self.file_reads.entries[file_index].read = !entry.read;
+        staged.publish(self);
     }
 
     fn sidebarVertical(self: *Published, direction: i2) void {
@@ -6197,6 +6502,7 @@ const IssuedEnrichment = struct {
     session_epoch: SessionEpoch,
     file_index: usize,
     speculative: bool,
+    rehighlight: bool,
 };
 
 const VersionRestoration = struct {
@@ -7078,6 +7384,10 @@ pub const Presentation = struct {
     queued_source_scan: ?ScanReviewSource = null,
     issued_commands: std.ArrayList(IssuedCommand) = .empty,
     code_work: ?code_highlighting.Identity = null,
+    /// A code Highlighting attempt failed before its worker ran or in its worker. The schedule
+    /// pass retries a block that awaits a ready Grammar only after the next input, so a failure
+    /// that repeats at once cannot keep the App in its command drain.
+    code_retry_held: bool = false,
     outstanding_loads: usize = 0,
     outstanding_picker_loads: usize = 0,
     issued_enrichments: std.ArrayList(IssuedEnrichment) = .empty,
@@ -7136,10 +7446,28 @@ pub const Presentation = struct {
     mouse_press: ?MousePress = null,
     last_review_click: ?struct { index: usize, time_ns: ?i96 } = null,
     version_restoration: ?VersionRestoration = null,
+    scroll_drag: ?ScrollDrag = null,
+    /// Every BuiltInGrammar that is ready in this process. Each published Session gets a copy.
+    ready_grammars: bbr.highlight.GrammarSet = .initFull(),
+    /// The last Failure of each Grammar that a status message showed. A repeated Failure shows no
+    /// second message.
+    shown_grammar_failures: std.EnumArray(BuiltInGrammar, ?grammar_libraries.Failure) = .initFill(null),
+    /// Empty when no message shows.
+    grammar_failure_message: std.ArrayList(u8) = .empty,
 
     const MousePress = struct {
         revision: frame_mod.Revision,
         target: frame_mod.HitTarget,
+    };
+
+    /// A Scroll Drag. `grab` is the pressed track cell minus `thumb.first`.
+    /// `epoch` is null when the drag starts without a published Session.
+    const ScrollDrag = struct {
+        bar: frame_mod.ScrollBar,
+        grab: u16,
+        /// The pointer row of the last press or drag event.
+        row: u16,
+        epoch: ?SessionEpoch,
     };
 
     pub fn init(allocator: Allocator, dependencies: Dependencies, boot: Boot) !Presentation {
@@ -7153,6 +7481,7 @@ pub const Presentation = struct {
             .geometry = geometry,
             .configured_theme = dependencies.configured_theme,
             .diagnostic_state = boot.diagnostic_state,
+            .ready_grammars = boot.ready_grammars,
         };
         errdefer self.deinit();
         if (boot.initial) |initial| {
@@ -7161,6 +7490,7 @@ pub const Presentation = struct {
             self.published = try Published.create(
                 allocator,
                 dependencies.reviews,
+                dependencies.file_reads,
                 dependencies.anchor_resolver,
                 dependencies.scope_resolver,
                 initial.key,
@@ -7175,12 +7505,18 @@ pub const Presentation = struct {
                 dependencies.cell_metrics,
                 dependencies.comments_collapsed_rows,
             );
+            initial.session.enrichment.ready_grammars = self.ready_grammars;
             if (initial.session.authenticated_account_uuid) |uuid|
                 self.authenticated_account_uuid = BoundedText(256).init(uuid) catch |err| switch (err) {
                     error.ValueTooLong => null,
                 };
             if (initial.session.authenticated_account_unauthorized) self.authenticated_account_uuid = null;
+            if (self.published.?.file_reads.load_failure) |failure|
+                // The Session load owns the read-state store, so a reconciliation completion clears this error.
+                // A later recovery claim failure replaces it, because that concerns a Durable Operation.
+                self.withErrorOrigin(.reconciliation, showFileReadLoadFailure, .{ &self, failure });
         }
+        // Recovery belongs to Submission, so its completion must clear its error.
         self.withErrorOrigin(.submission, discoverRecovery, .{&self});
         return self;
     }
@@ -7200,12 +7536,14 @@ pub const Presentation = struct {
         self.issued_enrichments.deinit(self.allocator);
         self.recovery_participants.deinit(self.allocator);
         self.composer_footer.deinit(self.allocator);
+        self.grammar_failure_message.deinit(self.allocator);
         self.* = undefined;
     }
 
     /// The sole mutation entry point. Candidate construction consumes a loaded
     /// Session whether it commits, fails, or proves stale.
     pub fn dispatch(self: *Presentation, input: OwnedInput) !void {
+        self.code_retry_held = false;
         const outer_origin = self.event_origin;
         self.event_origin = input.errorOrigin();
         defer self.event_origin = outer_origin;
@@ -7239,11 +7577,12 @@ pub const Presentation = struct {
         // change. Keep a press across rollback; a committed replacement
         // invalidates it below when the new Session becomes published.
         const version_action = input == .action and (input.action == .select_old_version or input.action == .select_new_version);
-        if (input != .mouse and input != .session_loaded and input != .session_prepared and input != .ensure_focused_enrichment and input != .code_highlight_completed and !version_action) {
+        if (input != .mouse and input != .session_loaded and input != .session_prepared and input != .ensure_focused_enrichment and input != .code_highlight_completed and input != .grammar_library and !version_action) {
             self.mouse_press = null;
             self.last_review_click = null;
             self.interaction_revision +%= 1;
         }
+        if (input == .key or input == .action) self.scroll_drag = null;
         switch (input) {
             .choose_pull_request => |key| if (!self.shutdown_requested) try self.choosePullRequest(key),
             .diagnostics_changed => |changed| {
@@ -7272,6 +7611,7 @@ pub const Presentation = struct {
                 self.ensureFocusedEnrichment();
             },
             .file_enrichment_completed => |completed| self.acceptFileEnrichment(completed),
+            .grammar_library => |event| self.acceptGrammarLibrary(event),
             .code_highlight_completed => |completed| self.acceptCodeHighlight(completed),
             .post_draft_completed => |completed| self.acceptPostDraft(completed),
             .post_draft_launch_failed => |failed| self.acceptPostDraftLaunchFailure(failed),
@@ -7374,6 +7714,7 @@ pub const Presentation = struct {
                 .session_epoch = enrich.session_epoch,
                 .file_index = enrich.file_index,
                 .speculative = enrich.speculative,
+                .rehighlight = enrich.rehighlight != null,
             }),
             .post_draft => |post| if (self.durable_submission) |durable| {
                 if (durable.operation_id == post.operation_id and durable.current_temp_id == post.draft.local_id and durable.phase == .post_queued)
@@ -7461,6 +7802,13 @@ pub const Presentation = struct {
         defer self.event_origin = outer;
         defer if (outer == null) self.finishEvent();
         return @call(.auto, work, args);
+    }
+
+    /// Shows that the read-state store did not load. The Session load owns
+    /// the store, so the error has the origin of the load.
+    fn showFileReadLoadFailure(self: *Presentation, failure: bbr.diagnostic.Failure) void {
+        self.showError(.file_read_load_failed);
+        self.reportEvidence(failure);
     }
 
     fn reportFailure(self: *Presentation, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase, err: anyerror, comptime source: std.builtin.SourceLocation) void {
@@ -7566,7 +7914,7 @@ pub const Presentation = struct {
             .action_error_key = if (self.action_error) |shown| shown.key else null,
             .buffer_search = if (self.published) |published| if (published.active_search == .buffer) published.buffer_search.projection() else null else null,
             .review_search = if (self.published) |published| blk: {
-                var search_view = published.review_search.projection(self.geometry) orelse break :blk null;
+                var search_view = published.review_search.projection(self.geometry, published.reviewSearchListTotal()) orelse break :blk null;
                 search_view.cell_metrics = published.cell_metrics;
                 search_view.code_highlights = published.code_highlighting.views.items;
                 search_view.files = published.session.diff.files;
@@ -7579,6 +7927,7 @@ pub const Presentation = struct {
                 break :blk search_view;
             } else null,
             .clipboard_status = self.clipboard_status,
+            .grammar_failure_message = if (self.grammar_failure_message.items.len > 0) self.grammar_failure_message.items else null,
             .fatal_error = self.fatal_error,
             .shutting_down = self.shutdown_requested,
         };
@@ -7620,7 +7969,8 @@ pub const Presentation = struct {
     }
 
     fn overlayTarget(self: *const Presentation) ?frame_mod.OverlayTarget {
-        if (self.help != null or self.unknown_resolution != null or self.delete_confirmation != null or self.visibleSubmissionOverlay())
+        if (self.help) |*help| return frame_mod.helpOverlayTarget(self.geometry, help.view().layout());
+        if (self.unknown_resolution != null or self.delete_confirmation != null or self.visibleSubmissionOverlay())
             return frame_mod.screenOverlayTarget(self.geometry);
         if (self.list_overlay) |*overlay| {
             var target = frame_mod.listOverlayTarget(self.geometry, overlay.box()) orelse return null;
@@ -7631,7 +7981,14 @@ pub const Presentation = struct {
         if (self.published) |published| if (published.composer != null) return frame_mod.screenOverlayTarget(self.geometry);
         if (self.published) |published| if (published.review_search.open) {
             const geometry = frame_mod.reviewSearchGeometry(self.geometry) orelse return null;
-            return .{ .kind = .review_search, .rect = geometry.rect, .review_search = geometry, .row_count = if (published.review_search.pending) 0 else if (published.review_search.batch) |batch| batch.occurrences.len else 0, .scroll = published.review_search.list_scroll };
+            return .{
+                .kind = .review_search,
+                .rect = geometry.rect,
+                .review_search = geometry,
+                .row_count = if (published.review_search.pending) 0 else if (published.review_search.batch) |batch| batch.occurrences.len else 0,
+                .list_total = published.reviewSearchListTotal(),
+                .scroll = published.review_search.list_scroll,
+            };
         };
         return null;
     }
@@ -7653,23 +8010,36 @@ pub const Presentation = struct {
     fn applyMouse(self: *Presentation, mouse: MouseInput) void {
         if (self.published) |published| if (published.buffer_search.input != null) {
             self.mouse_press = null;
+            self.scroll_drag = null;
             return;
         };
         if (!self.dependencies.mouse_enabled) {
             self.mouse_press = null;
+            self.scroll_drag = null;
             return;
+        }
+        if (self.scroll_drag) |drag| {
+            self.scroll_drag = null;
+            if (mouse.button == .left and mouse.type == .drag) {
+                const active_before = self.activeFile();
+                self.dragScrollBar(drag, mouse.row);
+                return self.revealChangedActiveFile(active_before);
+            }
+            if (mouse.button == .left and mouse.type == .release) return;
         }
         if (mouse.modified or mouse.type == .motion or mouse.type == .drag) {
             self.mouse_press = null;
             return;
         }
-        const active_before = if (self.published) |published| published.activeFile() else null;
-        defer if (self.published) |published| if (published.focus == .diff and active_before != published.activeFile()) self.revealActiveFile(published);
         switch (mouse.button) {
             .wheel_up, .wheel_down => {
                 self.mouse_press = null;
                 self.last_review_click = null;
-                if (mouse.type == .press) self.applyMouseWheel(mouse, mouse.button == .wheel_down);
+                if (mouse.type == .press) {
+                    const active_before = self.activeFile();
+                    self.applyMouseWheel(mouse, mouse.button == .wheel_down);
+                    self.revealChangedActiveFile(active_before);
+                }
             },
             .left => switch (mouse.type) {
                 .press => {
@@ -7678,6 +8048,12 @@ pub const Presentation = struct {
                         self.mouse_press = null;
                         return;
                     };
+                    if (target == .scroll_bar) {
+                        self.mouse_press = null;
+                        const active_before = self.activeFile();
+                        self.pressScrollBar(frame, target.scroll_bar);
+                        return self.revealChangedActiveFile(active_before);
+                    }
                     self.mouse_press = .{ .revision = frame.revision, .target = target };
                 },
                 .release => {
@@ -7687,7 +8063,9 @@ pub const Presentation = struct {
                     if (pressed.revision != frame.revision) return;
                     const target = frame_mod.hitTest(frame, mouse.col, mouse.row) orelse return;
                     if (!std.meta.eql(pressed.target, target)) return;
+                    const active_before = self.activeFile();
                     self.activateMouseTarget(target, mouse.time_ns);
+                    if (!mouseTargetRunsAction(target)) self.revealChangedActiveFile(active_before);
                 },
                 .motion, .drag => unreachable,
             },
@@ -7702,6 +8080,86 @@ pub const Presentation = struct {
             },
             .middle, .right, .unsupported => self.mouse_press = null,
         }
+    }
+
+    /// A press on the thumb grabs it. A press off the thumb first centers the
+    /// visible rows on the pressed cell, so the thumb then covers that cell.
+    /// A press on the mark of an off-screen Outdated section centers its row,
+    /// also on the thumb.
+    fn pressScrollBar(self: *Presentation, frame: frame_mod.Projection, hit: frame_mod.ScrollBarHit) void {
+        const state = frame_mod.scrollTarget(frame, hit.bar) orelse return;
+        self.last_review_click = null;
+        self.version_restoration = null;
+        var thumb = state.thumb().?;
+        const extent = state.track.height;
+        const section = if (hit.bar == .diff_pane)
+            scroll_marks.outdatedSectionRow(extent, state.total, frame.row_marks, if (frame.buffer_search_ranges) frame.search_ranges else &.{}, hit.cell)
+        else
+            null;
+        const visible = if (section) |row| row >= state.offset and row < state.offset + extent else true;
+        if (!visible or hit.cell < thumb.first or hit.cell >= thumb.first + thumb.len) {
+            const row = section orelse view_mod.cellFirstRow(extent, state.total, hit.cell);
+            self.scrollBarTo(hit.bar, state, @min(row -| extent / 2, state.total - extent));
+            thumb = (frame_mod.scrollTarget(self.frameProjection(), hit.bar) orelse return).thumb().?;
+        }
+        self.scroll_drag = .{ .bar = hit.bar, .grab = hit.cell - thumb.first, .row = state.track.y + hit.cell, .epoch = self.publishedEpoch() };
+    }
+
+    /// The pointer row sets the thumb position, whatever the column and also
+    /// past the track ends. Each event reads the current Frame, so a content
+    /// change or a resize applies at once. A drag that stays on the row of the
+    /// last event keeps the offset, because a thumb cell holds many offsets and
+    /// the pointer did not move along the track. On the last track cell it
+    /// still shows the last row, which a press there can leave hidden.
+    fn dragScrollBar(self: *Presentation, drag: ScrollDrag, pointer_row: u16) void {
+        if (self.publishedEpoch() != drag.epoch) return;
+        const state = frame_mod.scrollTarget(self.frameProjection(), drag.bar) orelse return;
+        self.scroll_drag = drag;
+        self.scroll_drag.?.row = pointer_row;
+        const pointer = @as(i32, pointer_row) - state.track.y;
+        if (pointer_row == drag.row and pointer + 1 < state.track.height) return;
+        self.scrollBarTo(drag.bar, state, view_mod.dragOffset(state.track.height, state.total, pointer, drag.grab));
+    }
+
+    fn publishedEpoch(self: *const Presentation) ?SessionEpoch {
+        return if (self.published) |published| published.epoch else null;
+    }
+
+    fn scrollBarTo(self: *Presentation, bar: frame_mod.ScrollBar, state: frame_mod.ScrollState, offset: usize) void {
+        if (offset == state.offset) return;
+        const delta = @as(isize, @intCast(offset)) - @as(isize, @intCast(state.offset));
+        self.version_restoration = null;
+        switch (bar) {
+            .sidebar => self.scrollPane(self.published orelse return, .sidebar, delta),
+            .diff_pane => self.scrollPane(self.published orelse return, .diff, delta),
+            // The listing moves under the selection, as a DiffPane scroll keeps the Line.
+            .comment_overview_entries => (self.published orelse return).overview.scroll = offset,
+            .review_search_list => (self.published orelse return).review_search.list_scroll = offset,
+            .help => (if (self.help) |*help| help else return).setScroll(offset),
+        }
+        self.interaction_revision +%= 1;
+    }
+
+    fn activeFile(self: *const Presentation) ?usize {
+        return if (self.published) |published| published.activeFile() else null;
+    }
+
+    /// Reveals the active File when a mouse event changed it outside an
+    /// Action. An Action reveals the File itself when it ends, so a second
+    /// reveal would run in the same event.
+    fn revealChangedActiveFile(self: *Presentation, active_before: ?usize) void {
+        const published = self.published orelse return;
+        if (published.focus == .diff and active_before != published.activeFile()) self.revealActiveFile(published);
+    }
+
+    /// Whether `activateMouseTarget` changes the active File only through
+    /// `applyAction`, which reveals the File. A `diff_row` moves the cursor
+    /// before its Action runs, so the mouse event reveals it.
+    fn mouseTargetRunsAction(target: frame_mod.HitTarget) bool {
+        return switch (target) {
+            .select_old_version, .select_new_version, .sidebar_entry, .overview_entry => true,
+            .sidebar, .diff, .diff_row, .list_entry, .review_search_entry, .review_search_list, .review_search_preview, .scroll_bar => false,
+        };
     }
 
     fn activateMouseTarget(self: *Presentation, target: frame_mod.HitTarget, time_ns: ?i96) void {
@@ -7728,7 +8186,7 @@ pub const Presentation = struct {
                     self.last_review_click = .{ .index = index, .time_ns = time_ns };
                 }
             },
-            .review_search_list, .review_search_preview => return,
+            .review_search_list, .review_search_preview, .scroll_bar => return,
             .sidebar => {
                 const published = self.published orelse return;
                 self.focusPane(published, .sidebar);
@@ -7763,6 +8221,7 @@ pub const Presentation = struct {
                 clampSelectionAtUnavailableRow(published, previous_cursor, self.preferences.scope);
                 if (published.navigation.cursor != previous_cursor) self.clearBufferSearchActive(published) catch |err| {
                     published.navigation.jumpTo(previous_cursor);
+                    self.reportFailure(.buffer_search, .execute, err, @src());
                     self.showError(normalizeActionError(err));
                     return;
                 };
@@ -7785,10 +8244,8 @@ pub const Presentation = struct {
             .review_search_entry, .review_search_list => {
                 const published = self.published orelse return;
                 const state = &published.review_search;
-                const matches = if (state.batch) |batch| batch.occurrences.len else 0;
-                const total = if (matches == 0) published.session.diff.files.len else matches;
                 const viewport = (frame_mod.reviewSearchGeometry(self.geometry) orelse return).list.height;
-                const max_scroll = total -| viewport;
+                const max_scroll = published.reviewSearchListTotal() -| viewport;
                 state.list_scroll = if (down) @min(state.list_scroll +| rows, max_scroll) else state.list_scroll -| rows;
             },
             .review_search_preview => {
@@ -7820,6 +8277,11 @@ pub const Presentation = struct {
                 self.scrollPane(published, .sidebar, if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
             },
             .diff_row => {
+                const published = self.published orelse return;
+                self.scrollPane(published, .diff, if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
+            },
+            .scroll_bar => |hit| {
+                if (hit.bar != .diff_pane or !self.frameProjection().panes.mark_column.contains(mouse.col, mouse.row)) return;
                 const published = self.published orelse return;
                 self.scrollPane(published, .diff, if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
             },
@@ -7896,10 +8358,7 @@ pub const Presentation = struct {
             return;
         };
         if (notice.current_temp_id != null) self.commands.ensureUnusedCapacity(self.allocator, 1) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.submission, .admission, err, @src()),
         };
         var lock = (locks.tryAcquire(notice.key.storeKey()) catch |err| {
             self.reportFailure(.submission_lock, .open, err, @src());
@@ -7990,11 +8449,19 @@ pub const Presentation = struct {
             }
         }
         result.completion = if (clean) .clean else .partial;
+        // The remap needs the run ids. A failed allocation must come before
+        // the Submission completes, so it changes no state.
+        const remap: ?*Published = blk: {
+            if (result.completion != .clean) break :blk null;
+            const published = self.published orelse break :blk null;
+            break :blk if (OwnedReviewIdentity.eql(published.key, notice.key)) published else null;
+        };
+        const run_ids: []bbr.review.TempId = if (remap == null) &.{} else arena.allocator().alloc(bbr.review.TempId, run.items.len) catch |err| switch (err) {
+            error.OutOfMemory => return self.failAction(.submission, .prepare, err, @src()),
+        };
+        for (run_ids, 0..) |*id, index| id.* = run.items[index].temp_id;
         const tree = SubmissionTree.createPersisted(self.allocator, notice.key, notice.operation_id, &review, run.items, result.completion) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.submission, .prepare, err, @src()),
             error.DraftNotFound => {
                 self.reportFailure(.recovery_check, .prepare, err, @src());
                 self.showError(.recovery_claim_failed);
@@ -8012,16 +8479,7 @@ pub const Presentation = struct {
         self.recovery = null;
         self.submission_result = result;
         self.clearError();
-        if (result.completion == .clean) if (self.published) |published| if (OwnedReviewIdentity.eql(published.key, notice.key)) {
-            const run_ids = arena.allocator().alloc(bbr.review.TempId, run.items.len) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
-            };
-            for (run.items, run_ids) |item, *id| id.* = item.temp_id;
-            published.remapPostedReplies(run_ids, &review);
-        };
+        if (remap) |published| published.remapPostedReplies(run_ids, &review);
     }
 
     fn queueRecoveryCheck(self: *Presentation, durable: *DurableSubmission) void {
@@ -8144,6 +8602,7 @@ pub const Presentation = struct {
             .suggestion_refusal = if (self.preferences.scope == .whole) wholeFileSuggestionRefusal(published) else if (source) null else .no_source,
             .selection = published.navigation.hasSelection() or canStartSelection(self.preferences.scope, published.cursorRow()),
             .buffer_search = !published.navigation.hasSelection(),
+            .file_read_target = published.focusedFile() != null,
             .edit_refusal = self.editRefusal(published),
             .reanchor_refusal = self.reanchorRefusal(published),
             .delete_refusal = self.deleteRefusal(published),
@@ -8373,10 +8832,7 @@ pub const Presentation = struct {
             return;
         };
         const durable = self.allocator.create(DurableCommentDelete) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.mutation, .prepare, err, @src()),
         };
         durable.* = .{
             .allocator = self.allocator,
@@ -8387,8 +8843,7 @@ pub const Presentation = struct {
         const command = DeleteComment.create(self.allocator, published.key, comment_id) catch |err| switch (err) {
             error.OutOfMemory => {
                 durable.destroy();
-                self.showError(.out_of_memory);
-                return;
+                return self.failAction(.mutation, .prepare, err, @src());
             },
         };
         self.delete_confirmation = null;
@@ -8482,13 +8937,11 @@ pub const Presentation = struct {
         // source; a RemoteReview invents no snapshot.
         const snapshot = if (published.key.isRemote()) null else captureAnchorSnapshot(
             published.review_arena.allocator(),
+            published.session,
             published.session.diff.files[candidate.file_index],
             candidate.lines.items(),
         ) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.mutation, .prepare, err, @src()),
         };
         self.queueDraftMutation(published, .{ .temp_id = capture.temp_id, .change = .{ .reanchor = .{ .anchor = candidate.anchor, .snapshot = snapshot } } }, null) catch |err| {
             self.reportFailure(.mutation, .prepare, err, @src());
@@ -8579,7 +9032,7 @@ pub const Presentation = struct {
             },
             .buffer_search_input => {
                 if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.cancelBufferSearch();
-                if (key.matches(keymap_mod.special.enter, .{})) return self.acceptBufferSearch();
+                if (key.matches(keymap_mod.special.enter, .{})) return self.submitBufferSearch();
                 if (key.matches(keymap_mod.special.backspace, .{})) return try self.editBufferSearch(.backspace);
                 if (key.matches('w', .{ .ctrl = true })) return try self.editBufferSearch(.delete_word);
                 if (key.matches('u', .{ .ctrl = true })) return try self.editBufferSearch(.delete_all);
@@ -8602,6 +9055,7 @@ pub const Presentation = struct {
                 if (key.matches(keymap_mod.special.escape, .{}) or key.matches('c', .{ .ctrl = true })) return self.closeReviewSearch();
                 if (key.matches(keymap_mod.special.backspace, .{})) return self.editReviewSearch(.backspace);
                 if (key.matches('w', .{ .ctrl = true })) return self.editReviewSearch(.delete_word);
+                if (key.matches('u', .{ .ctrl = true })) return self.editReviewSearch(.delete_all);
                 if (key.matches('k', .{ .ctrl = true })) return self.editReviewSearch(.delete_all);
                 switch (self.resolver.feed(self.dependencies.keymap, .review_search, key)) {
                     .action => |action| return self.applyAction(action),
@@ -8910,9 +9364,7 @@ pub const Presentation = struct {
         }
         const desired = published.pending_view;
         self.queueViewBuild(published, if (desired) |value| value.preferences else self.preferences, if (desired) |value| value.isolated_file else published.isolated_file, geometry, .center) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-            },
+            error.OutOfMemory => self.failAction(.buffer_build, .admission, err, @src()),
         };
     }
 
@@ -8937,6 +9389,7 @@ pub const Presentation = struct {
             else => {},
         };
         self.clipboard_status = null;
+        self.grammar_failure_message.clearRetainingCapacity();
         if (keymap_mod.isMotion(action) or action == .next_file or action == .prev_file or action == .focus_file or
             action == .focus_next_pane or action == .isolate or action == .cycle_scope or action == .open_file_finder or
             action == .scroll_row_up or action == .scroll_row_down)
@@ -8945,7 +9398,7 @@ pub const Presentation = struct {
             if (self.published) |published| published.pending_review_location = null;
         }
         if (action == .select_old_version or action == .select_new_version or action == .toggle_layout or
-            action == .open_buffer_search or action == .open_review_search or action == .next_search_occurrence or action == .previous_search_occurrence)
+            action == .open_buffer_search or action == .clear_buffer_search or action == .open_review_search or action == .next_search_occurrence or action == .previous_search_occurrence)
             if (self.published) |published| {
                 published.pending_review_location = null;
             };
@@ -8976,6 +9429,7 @@ pub const Presentation = struct {
                 .yank => yankRefusalError(availability.yank_refusal, selected_version),
                 .toggle_select => .source_action_unavailable,
                 .open_buffer_search => .buffer_search_selection_active,
+                .toggle_file_read => .target_action_unavailable,
                 .edit_review_item => mutationRefusalError(availability.edit_refusal),
                 .reanchor_review_item => mutationRefusalError(availability.reanchor_refusal),
                 .delete_review_item => mutationRefusalError(availability.delete_refusal),
@@ -8994,10 +9448,7 @@ pub const Presentation = struct {
         if (action == .toggle_diagnostic_logging) {
             if (self.diagnostic_pending) return;
             self.commands.append(self.allocator, .{ .set_diagnostics = .{ .enabled = self.diagnostic_state != .on } }) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.diagnostics, .admission, err, @src()),
             };
             self.diagnostic_pending = true;
             return;
@@ -9099,6 +9550,33 @@ pub const Presentation = struct {
                 }
             },
             .open_buffer_search => self.openBufferSearch(),
+            .clear_buffer_search => {
+                if (published.buffer_search.accepted_query) |*query| query.deinit(self.allocator);
+                if (published.buffer_search.accepted_batch) |*batch| batch.deinit(self.allocator);
+                if (published.buffer_search.accepted_ranges) |ranges| std.heap.page_allocator.free(ranges);
+                if (published.buffer_search.accepted_navigation_rows) |rows| std.heap.page_allocator.free(rows);
+                published.buffer_search.accepted_query = null;
+                published.buffer_search.accepted_batch = null;
+                published.buffer_search.accepted_ranges = null;
+                published.buffer_search.accepted_navigation_rows = null;
+                published.buffer_search.active = null;
+                published.buffer_search.status_visible = true;
+                published.search_generation = if (published.search_generation == std.math.maxInt(u64)) 1 else published.search_generation + 1;
+                published.frame_revision += 1;
+                self.clearError();
+                if (published.buffer_search.saved_disclosures) |baseline| {
+                    if (!sameDisclosures(published.expanded_disclosures.items, baseline.items())) {
+                        _ = self.queueAcceptedDisclosure(published, .{ .base = baseline }, null, .restore, null) catch |err| switch (err) {
+                            error.OutOfMemory => {
+                                self.failDroppedInput(err, @src());
+                            },
+                        };
+                    } else {
+                        baseline.release();
+                        published.buffer_search.saved_disclosures = null;
+                    }
+                }
+            },
             .open_review_search => self.openReviewSearch(),
             .next_review_search_occurrence => self.moveReviewSearch(1),
             .previous_review_search_occurrence => self.moveReviewSearch(-1),
@@ -9137,6 +9615,14 @@ pub const Presentation = struct {
             .toggle_overview_drafts => self.changeOverview(published, .drafts_only),
             .toggle_overview_mine => self.changeOverview(published, .mine_only),
             .toggle_overview_order => self.changeOverview(published, .order),
+            .toggle_file_read => published.toggleFileRead(self.dependencies.file_reads, published.focusedFile().?) catch |err| switch (err) {
+                error.FileUnverifiable => self.showError(.file_read_unverifiable),
+                error.FileReadStoreMissing, error.Reported => self.showError(.file_read_save_failed),
+                error.OutOfMemory => {
+                    self.reportFailure(.persistence, .prepare, err, @src());
+                    self.showError(.out_of_memory);
+                },
+            },
             .review_comment => self.openComposer(published, .{ .kind = .comment, .label = "New comment", .scope = .review }),
             .file_comment => self.openFileComposer(published),
             .reply => self.openReplyComposer(published),
@@ -9177,29 +9663,21 @@ pub const Presentation = struct {
         self.cancelQueuedViewBuild(published);
         if (state.corpus == null) {
             const corpus = published.reviewSearchCorpus() catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.reportFailure(.review_search, .prepare, err, @src());
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
             state.corpus = corpus;
             state.candidate_count = corpus.candidates.len;
         }
         if (state.source_scans == null) {
             state.source_scans = self.allocator.alloc(SourceScan, published.session.diff.files.len) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
             @memset(state.source_scans.?, .unscanned);
             state.acquired = self.allocator.alloc(bool, published.session.diff.files.len) catch |err| switch (err) {
                 error.OutOfMemory => {
                     self.allocator.free(state.source_scans.?);
                     state.source_scans = null;
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.reviewSearchAllocationFailed(err, @src());
                 },
             };
             state.held = self.allocator.alloc(bool, published.session.diff.files.len) catch |err| switch (err) {
@@ -9208,8 +9686,7 @@ pub const Presentation = struct {
                     self.allocator.free(state.source_scans.?);
                     state.acquired = null;
                     state.source_scans = null;
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.reviewSearchAllocationFailed(err, @src());
                 },
             };
             @memset(state.held.?, false);
@@ -9221,8 +9698,7 @@ pub const Presentation = struct {
                     state.held = null;
                     state.acquired = null;
                     state.source_scans = null;
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.reviewSearchAllocationFailed(err, @src());
                 },
             };
             @memset(state.source_candidates.?, 0);
@@ -9243,6 +9719,7 @@ pub const Presentation = struct {
             // The query must not show over the results of another query
             // without the pending mark, also when its scan cannot queue.
             state.pending = true;
+            // A successful Review Search retry must clear only a Review Search error.
             self.withErrorOrigin(.review_search, retryReviewSearchQuery, .{self});
         }
         self.pumpReviewSearchAcquisition(published);
@@ -9306,10 +9783,7 @@ pub const Presentation = struct {
         const state = &((self.published orelse return).review_search);
         const current = if (state.query) |query| query.query.text else "";
         const joined = self.allocator.alloc(u8, current.len + text.len) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
         };
         defer self.allocator.free(joined);
         @memcpy(joined[0..current.len], current);
@@ -9365,6 +9839,8 @@ pub const Presentation = struct {
             state.needs_scan = false;
             state.previous_selection = null;
             state.pending = false;
+            const list_height = if (frame_mod.reviewSearchGeometry(self.geometry)) |geometry| geometry.list.height else 0;
+            state.list_scroll = @min(state.list_scroll, published.reviewSearchListTotal() -| list_height);
             state.clearSource(self.allocator);
             self.releaseReviewSearchHolds(published);
             state.request_id +%= 1;
@@ -9454,7 +9930,7 @@ pub const Presentation = struct {
         state.clearSource(self.allocator);
         holdReviewSearchFiles(published);
         if (state.acquired) |acquired| for (acquired, 0..) |*done, index| {
-            if (published.session.enrichment.needsEnrichment(index)) done.* = false;
+            if (published.session.enrichment.enrichmentNeed(index) != .none) done.* = false;
         };
         self.pumpReviewSearchAcquisition(published);
         self.maybeQueueReviewSourceScan(published);
@@ -9464,9 +9940,9 @@ pub const Presentation = struct {
         var index: usize = 0;
         while (index < self.commands.items.len) {
             if (self.commands.items[index] == .enrich_file and self.commands.items[index].enrich_file.search_acquisition) {
-                const file_index = self.commands.items[index].enrich_file.file_index;
-                _ = self.commands.orderedRemove(index);
-                published.session.enrichment.resetLoading(file_index);
+                var removed = self.commands.orderedRemove(index);
+                endQueuedEnrichment(published, &removed.enrich_file);
+                removed.deinit();
             } else index += 1;
         }
     }
@@ -9476,8 +9952,9 @@ pub const Presentation = struct {
         while (index < self.commands.items.len) {
             const queued = self.commands.items[index];
             if (queued == .enrich_file and queued.enrich_file.speculative and queued.enrich_file.session_epoch == published.epoch) {
-                _ = self.commands.orderedRemove(index);
-                published.session.enrichment.resetLoading(queued.enrich_file.file_index);
+                var removed = self.commands.orderedRemove(index);
+                endQueuedEnrichment(published, &removed.enrich_file);
+                removed.deinit();
             } else index += 1;
         }
     }
@@ -9498,31 +9975,35 @@ pub const Presentation = struct {
         while (active < 8) {
             const opening = reviewSearchOpeningFile(&published.review_search);
             var next: ?usize = if (opening) |index|
-                if (!acquired[index] and published.session.enrichment.needsEnrichment(index)) index else null
+                if (!acquired[index] and published.session.enrichment.enrichmentNeed(index) != .none) index else null
             else
                 null;
             if (next != null) {
+                // This acquisition serves Review Search, so its success keeps errors of other paths.
                 if (!self.withErrorOrigin(.review_search, queueMaintenanceFileEnrichment, .{ self, published, next.? })) {
                     published.review_search.opening_source = false;
                     break;
                 }
-                if (published.session.enrichment.needsEnrichment(next.?)) break;
+                if (published.session.enrichment.enrichmentNeed(next.?) != .none) break;
                 active += 1;
                 continue;
             }
             for (published.session.diff.files, 0..) |file, index| {
                 if (acquired[index]) continue;
-                if (published.session.enrichment.isTerminal(index)) {
-                    acquired[index] = true;
-                    continue;
+                switch (published.session.enrichment.enrichmentNeed(index)) {
+                    .none => {
+                        acquired[index] = settledForReviewSearch(published, index);
+                        continue;
+                    },
+                    .enrich, .rehighlight => {},
                 }
-                if (!published.session.enrichment.needsEnrichment(index)) continue;
                 if (next == null or std.mem.order(u8, file.displayPath(), published.session.diff.files[next.?].displayPath()) == .lt) next = index;
             }
             if (next == null) break;
+            // This acquisition serves Review Search, so its success keeps errors of other paths.
             if (!self.withErrorOrigin(.review_search, queueMaintenanceFileEnrichment, .{ self, published, next.? })) break;
             // A refused path does not consume a slot; stop instead of looping.
-            if (published.session.enrichment.needsEnrichment(next.?)) break;
+            if (published.session.enrichment.enrichmentNeed(next.?) != .none) break;
             active += 1;
         }
     }
@@ -9625,7 +10106,13 @@ pub const Presentation = struct {
 
     /// No later check retries this input, so its failure replaces the shown message.
     fn failDroppedInput(self: *Presentation, err: anyerror, comptime source: std.builtin.SourceLocation) void {
-        self.reportFailure(.completion, .admission, err, source);
+        self.failAction(.completion, .admission, err, source);
+    }
+
+    /// An Action failed to allocate. No later check does it again, so its
+    /// failure has one record and replaces the shown message.
+    fn failAction(self: *Presentation, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase, err: anyerror, comptime source: std.builtin.SourceLocation) void {
+        self.reportFailure(operation, phase, err, source);
         self.showError(.out_of_memory);
     }
 
@@ -9790,8 +10277,7 @@ pub const Presentation = struct {
         const height = (frame_mod.reviewSearchGeometry(self.geometry) orelse return).list.height;
         if (height == 0) return;
         const matches = if (state.pending) 0 else if (state.batch) |batch| batch.occurrences.len else 0;
-        const total = if (matches > 0) matches else published.session.diff.files.len;
-        const max_scroll = total -| height;
+        const max_scroll = published.reviewSearchListTotal() -| height;
         const step = @max(@as(usize, 1), height / 2);
         state.list_scroll = if (delta > 0) @min(state.list_scroll +| step, max_scroll) else state.list_scroll -| step;
         if (matches > 0) {
@@ -9893,6 +10379,7 @@ pub const Presentation = struct {
         };
         const results = self.allocator.alloc(ReviewSearchResult, batch.occurrences.len) catch |err| switch (err) {
             error.OutOfMemory => {
+                self.reportFailure(.review_search, .prepare, err, @src());
                 batch.deinit(self.allocator);
                 std.heap.page_allocator.free(ranges);
                 self.rollbackReviewSearchQuery(published);
@@ -9911,7 +10398,7 @@ pub const Presentation = struct {
         state.selected = selected;
         state.previous_selection = null;
         state.pending = false;
-        state.list_scroll = @min(state.list_scroll, (if (batch.occurrences.len > 0) batch.occurrences.len else published.session.diff.files.len) -| 1);
+        state.list_scroll = @min(state.list_scroll, published.reviewSearchListTotal() -| 1);
         if (state.rollback_query) |old| old.release();
         state.rollback_query = null;
         if (selected) |index| {
@@ -10083,8 +10570,7 @@ pub const Presentation = struct {
     }
 
     fn reviewSearchAllocationFailed(self: *Presentation, err: anyerror, comptime source: std.builtin.SourceLocation) void {
-        self.reportFailure(.review_search, .prepare, err, source);
-        self.showError(.out_of_memory);
+        self.failAction(.review_search, .prepare, err, source);
     }
 
     fn openBufferSearch(self: *Presentation) void {
@@ -10093,20 +10579,23 @@ pub const Presentation = struct {
         self.cancelQueuedViewBuild(published);
         const corpus = published.search_corpus orelse return;
         corpus.retain();
-        const saved_expanded = (published.review_search.saved_disclosures orelse published.disclosure_keys).retain();
-        const saved_search = if (published.buffer_search.saved_disclosures) |keys|
+        const restore = if (published.buffer_search.restore) |pending|
+            if (pending.request_id == published.search_generation and published.review_search.saved_disclosures == null) pending else null
+        else
+            null;
+        const saved_expanded = (published.review_search.saved_disclosures orelse if (restore) |pending| pending.target else published.disclosure_keys).retain();
+        const saved_search = if (if (restore) |pending| pending.search else published.buffer_search.saved_disclosures) |keys|
             keys.retain()
         else
             null;
-        const restoring = published.review_search.saved_disclosures != null;
+        const restoring = published.review_search.saved_disclosures != null or restore != null;
         if (restoring) {
             self.queueBufferSearchOpening(published, saved_expanded) catch |err| switch (err) {
                 error.OutOfMemory => {
                     corpus.release();
                     saved_expanded.release();
                     if (saved_search) |keys| keys.release();
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.failAction(.buffer_search, .admission, err, @src());
                 },
             };
         }
@@ -10143,15 +10632,13 @@ pub const Presentation = struct {
         const input_disclosures = published.buffer_search.input.?.saved_expanded_disclosures;
         if (!sameDisclosures(published.expanded_disclosures.items, input_disclosures.items())) {
             const job = self.queueAcceptedDisclosure(published, .{ .base = input_disclosures }, published.buffer_search.active, .restore, null) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.buffer_search, .admission, err, @src()),
             };
             job.restore_navigation = start;
             job.clear_review_disclosures = published.buffer_search.input.?.restoring_review_disclosures;
             if (published.buffer_search.input.?.saved_search_disclosures) |saved| {
                 job.restore_search_disclosures = saved.retain();
+                published.buffer_search.noteRestore(job);
             }
             self.discardQueuedBufferSearchScans(job);
             var input = published.buffer_search.input.?;
@@ -10177,14 +10664,11 @@ pub const Presentation = struct {
         published.frame_revision += 1;
     }
 
-    fn acceptBufferSearch(self: *Presentation) void {
+    fn submitBufferSearch(self: *Presentation) void {
         const published = self.published orelse return;
         if (published.buffer_search.input) |*input| if (input.restoring_review_disclosures and !input.pending) {
             self.queueBufferSearchOpening(published, input.saved_expanded_disclosures) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.buffer_search, .admission, err, @src()),
             };
             input.pending = true;
         };
@@ -10243,10 +10727,7 @@ pub const Presentation = struct {
         const input = &(published.buffer_search.input orelse return);
         const current = if (input.query) |query| query.text else "";
         const joined = self.allocator.alloc(u8, current.len + text.len) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.buffer_search, .prepare, err, @src()),
         };
         defer self.allocator.free(joined);
         @memcpy(joined[0..current.len], current);
@@ -10270,19 +10751,21 @@ pub const Presentation = struct {
         const published = self.published orelse return;
         const input = &(published.buffer_search.input orelse return);
         if (input.restoring_review_disclosures) {
-            var query: ?search.Query = if (text.len == 0) null else search.Query.init(self.allocator, text) catch |err| {
-                self.showError(switch (err) {
-                    error.TooLong => .buffer_search_query_too_long,
-                    error.OutOfMemory => .out_of_memory,
-                    else => .buffer_search_invalid_query,
-                });
-                return;
+            var query: ?search.Query = if (text.len == 0) null else search.Query.init(self.allocator, text) catch |err| switch (err) {
+                error.OutOfMemory => return self.failAction(.buffer_search, .prepare, err, @src()),
+                error.TooLong => {
+                    self.showError(.buffer_search_query_too_long);
+                    return;
+                },
+                error.InvalidUtf8, error.Nul, error.LineEnding => {
+                    self.showError(.buffer_search_invalid_query);
+                    return;
+                },
             };
             if (!input.pending) self.queueBufferSearchOpening(published, input.saved_expanded_disclosures) catch |err| switch (err) {
                 error.OutOfMemory => {
                     if (query) |*owned| owned.deinit(self.allocator);
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.failAction(.buffer_search, .admission, err, @src());
                 },
             };
             if (input.query) |*old| old.deinit(self.allocator);
@@ -10317,6 +10800,7 @@ pub const Presentation = struct {
                 input.ranges = old_ranges;
                 input.navigation_rows = old_navigation_rows;
                 input.active = old_active;
+                self.reportFailure(.buffer_search, .admission, err, @src());
                 self.showError(normalizeActionError(err));
                 return;
             };
@@ -10505,7 +10989,7 @@ pub const Presentation = struct {
         completed.navigation_rows = null;
         if (active == null) self.showError(.buffer_search_no_matches) else self.clearError();
         published.frame_revision += 1;
-        if ((published.buffer_search.input orelse return).accept_when_ready) self.acceptBufferSearch();
+        if ((published.buffer_search.input orelse return).accept_when_ready) self.submitBufferSearch();
     }
 
     /// Ends a pending scan of the input without a batch. Like a scan without
@@ -10540,7 +11024,7 @@ pub const Presentation = struct {
         const input = &published.buffer_search.input.?;
         input.failPendingScan(self.allocator);
         published.frame_revision += 1;
-        if (input.accept_when_ready and !input.restoring_review_disclosures) self.acceptBufferSearch();
+        if (input.accept_when_ready and !input.restoring_review_disclosures) self.submitBufferSearch();
     }
 
     fn queueBufferDisclosure(self: *Presentation, published: *Published, batch: ?search.Batch, active: ?usize, request_id: u64, navigation_rows: ?[]SearchNavigationRow) !?*DisclosureBuild {
@@ -10643,6 +11127,7 @@ pub const Presentation = struct {
         published.search_projection = job.projection.?;
         published.buffer = job.buffer;
         published.visual_rows = job.visual_rows;
+        published.row_marks = job.row_marks;
         published.tree = job.tree;
         published.selected_version = job.preferences.selected_version;
         published.navigation = frame_mod.restoreNavigationIndexed(previous, job.visual_rows, job.geometry, job.projection.?.navigation);
@@ -10684,7 +11169,7 @@ pub const Presentation = struct {
         if (job.result_error) |err| {
             self.showError(err);
         } else if (job.destination_active == null) self.showError(.buffer_search_no_matches) else self.clearError();
-        if (input.accept_when_ready) self.acceptBufferSearch();
+        if (input.accept_when_ready) self.submitBufferSearch();
     }
 
     /// A stale restore of a failed scan queues the restore again, because a
@@ -10872,19 +11357,25 @@ pub const Presentation = struct {
                 return;
             };
         }
-        for (job.enrichments.items) |*enriched| if (!admissible(published, job, enriched)) return self.refuseEnrichments(published, job);
+        for (job.enrichments.items) |*enriched| if (admissible(published, job, enriched) == .stale) return self.dropStaleRehighlights(published, job);
+        for (job.enrichments.items) |*enriched| if (admissible(published, job, enriched) != .admit) return self.refuseEnrichments(published, job);
+        // A batch File keeps a lease until every admission of the batch ends, so an admission
+        // cannot evict a File whose re-highlight comes later in the batch. The worker preview
+        // does the same.
+        for (job.enrichments.items) |enriched| published.session.enrichment.holdAdmission(enriched.index);
         for (job.enrichments.items) |*enriched| {
             if (enriched.hold) {
                 published.session.enrichment.hold(enriched.index);
                 published.review_search.held.?[enriched.index] = true;
             }
-            // Each admission enforces the cache budget on the Storage that
-            // the previous admission left, as the worker preview did.
             published.session.enrichment.commitCacheUpdate();
             _ = published.session.enrichment.stageAdmission(enriched.index, &enriched.result) catch |err| switch (err) {
-                error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange => unreachable,
+                error.AlreadyAdmitted, error.AlreadyTransferred, error.FileOutOfRange, error.Stale => unreachable,
             };
+            // A re-highlight result still holds the replaced sides.
+            enriched.result.deinit();
         }
+        for (job.enrichments.items) |enriched| _ = published.session.enrichment.finishLease(enriched.index);
         if (job.kind == .cache_update) {
             if (!job.cache_focused.isEmpty()) published.session.enrichment.focusAdmitted(job.cache_focused);
             published.session.enrichment.stageCacheVictims(job.cache_victims);
@@ -10907,6 +11398,7 @@ pub const Presentation = struct {
         published.search_projection = job.projection.?;
         published.buffer = job.buffer;
         published.visual_rows = job.visual_rows;
+        published.row_marks = job.row_marks;
         published.tree = job.tree;
         if (job.kind.publishedPane()) |pane| published.showMainPane(pane);
         published.navigation = switch (job.navigation_policy) {
@@ -11070,7 +11562,9 @@ pub const Presentation = struct {
             published.session.enrichment.commitCacheUpdate();
             for (job.enrichments.items) |enriched| {
                 countFileCandidates(&published.review_search, enriched.index, published.session.enrichment.file(enriched.index));
-                if (published.review_search.acquired) |acquired| acquired[enriched.index] = true;
+                self.queueRehighlightAfterAdmission(published, enriched);
+                // An evicted File stays acquired, as before, so Review Search never loops on it.
+                if (published.review_search.acquired) |acquired| acquired[enriched.index] = !awaitsRehighlight(published, enriched.index);
             }
             self.pumpReviewSearchAcquisition(published);
             self.maybeQueueReviewSourceScan(published);
@@ -11307,9 +11801,31 @@ pub const Presentation = struct {
         while (index > 0) {
             index -= 1;
             const enriched = &job.enrichments.items[index];
-            if (admissible(published, job, enriched)) self.queueEnrichments(published, enriched[0..1], .front) else enriched.result.deinit();
+            if (admissible(published, job, enriched) == .admit) {
+                self.queueEnrichments(published, enriched[0..1], .front);
+                continue;
+            }
+            if (enriched.result.rehighlight != null) published.session.enrichment.endRehighlight(enriched.index);
+            enriched.result.deinit();
         }
         job.enrichments = .empty;
+    }
+
+    /// The worker previewed a re-highlight over sides that Storage no longer holds, so the
+    /// Frame of the build is wrong. The stale re-highlights end with no message, and the other
+    /// results go to a new build.
+    fn dropStaleRehighlights(self: *Presentation, published: *Published, job: *DisclosureBuild) void {
+        var index = job.enrichments.items.len;
+        while (index > 0) {
+            index -= 1;
+            const enriched = &job.enrichments.items[index];
+            if (admissible(published, job, enriched) == .stale) {
+                published.session.enrichment.endRehighlight(enriched.index);
+                enriched.result.deinit();
+            } else self.queueEnrichments(published, enriched[0..1], .front);
+        }
+        job.enrichments = .empty;
+        if (self.queuedEnrichmentBuild(published.epoch) == null) self.queueEnrichments(published, &.{}, .front);
     }
 
     /// The worker built the saved Reply's Frame and disclosure inputs before
@@ -11438,6 +11954,7 @@ pub const Presentation = struct {
         published.search_projection = job.projection.?;
         published.buffer = job.buffer;
         published.visual_rows = job.visual_rows;
+        published.row_marks = job.row_marks;
         published.tree = job.tree;
         published.navigation = if (job.restore_navigation) |start|
             start.resolve(job.visual_rows, job.geometry, job.projection.?.navigation)
@@ -11463,6 +11980,7 @@ pub const Presentation = struct {
         if (job.kind == .restore or job.kind == .clear_input and job.clear_saved_disclosures) {
             if (published.buffer_search.saved_disclosures) |baseline| baseline.release();
             published.buffer_search.saved_disclosures = restored_search;
+            published.buffer_search.dropRestore();
         }
         if (review_saved) |keys| {
             if (published.review_search.saved_disclosures) |old| old.release();
@@ -11497,10 +12015,10 @@ pub const Presentation = struct {
                 self.retryStaleBufferDisclosure(published);
             } else {
                 input.pending = false;
-                if (input.accept_when_ready) self.acceptBufferSearch();
+                if (input.accept_when_ready) self.submitBufferSearch();
             }
         }
-        if (job.kind == .clear_input and published.buffer_search.input.?.accept_when_ready) self.acceptBufferSearch();
+        if (job.kind == .clear_input and published.buffer_search.input.?.accept_when_ready) self.submitBufferSearch();
     }
 
     fn retryAcceptedDisclosure(self: *Presentation, published: *Published, job: *const DisclosureBuild) void {
@@ -11536,6 +12054,7 @@ pub const Presentation = struct {
         if (job.kind == .clear_input) published.buffer_search.input.?.request_id = replacement.request_id;
         if (job.restore_search_disclosures) |keys| {
             replacement.restore_search_disclosures = keys.retain();
+            if (job.kind == .restore) published.buffer_search.noteRestore(replacement);
         }
         if (job.review_saved_disclosures) |keys| {
             replacement.review_saved_disclosures = keys.retain();
@@ -11643,9 +12162,7 @@ pub const Presentation = struct {
         const target: DisclosureTarget = .{ .base = published.buffer_search.saved_disclosures orelse published.disclosure_keys, .add = required };
         if (!target.matchesKeys(published.disclosure_keys)) {
             _ = self.queueAcceptedDisclosure(published, target, index, if (required.len == 0) .restore else .accepted, status) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                },
+                error.OutOfMemory => self.failAction(.buffer_search, .admission, err, @src()),
             };
             return;
         }
@@ -11680,6 +12197,7 @@ pub const Presentation = struct {
         published.search_generation = request_id;
         job.kind = kind;
         job.result_error = result_error;
+        if (kind == .restore) published.buffer_search.noteRestore(job);
         self.commands.appendAssumeCapacity(.{ .build_buffer_disclosure = job });
         return job;
     }
@@ -11725,23 +12243,23 @@ pub const Presentation = struct {
             state.clear(cleared);
             state.selected = owner;
         }
-        const tree = published.stageFileTree(.comment_overview, state.file_tree_filter orelse .root) catch |err| switch (err) {
+        const staged_tree = published.stageFileTree(.comment_overview, state.file_tree_filter orelse .root, published.file_reads.entries) catch |err| switch (err) {
             error.OutOfMemory => {
                 if (staged != null) published.overview_indexes.abort();
                 self.failOverviewBuild(err, @src());
                 return null;
             },
         };
+        const tree = staged_tree.tree;
         state.apply(.{ .file_tree_filter = tree.entries[tree.cursor].identity });
         published.publishOverview(staged, state) catch |err| switch (err) {
             error.OutOfMemory => {
-                published.trees.abort();
+                staged_tree.discard(published);
                 self.failOverviewBuild(err, @src());
                 return null;
             },
         };
-        published.trees.commit();
-        published.tree = tree;
+        staged_tree.publish(published);
         published.showMainPane(.comment_overview);
         cancelOverviewDestination(published);
         return cleared;
@@ -11802,9 +12320,8 @@ pub const Presentation = struct {
     /// A failure keeps the Main Pane and writes no record.
     fn showDiffPane(self: *Presentation, published: *Published) error{OutOfMemory}!void {
         if (published.main_pane == .diff_pane) return;
-        const tree = try published.stageFileTree(.diff_pane, if (published.sidebarEntry()) |entry| entry.identity else null);
-        published.trees.commit();
-        published.tree = tree;
+        const staged = try published.stageFileTree(.diff_pane, published.cursorIdentity(), published.file_reads.entries);
+        staged.publish(published);
         published.showMainPane(.diff_pane);
         self.revealActiveFile(published);
     }
@@ -11875,14 +12392,12 @@ pub const Presentation = struct {
         const entry = published.sidebarEntry() orelse return;
         if (entry.identity == .directory and entry.expanded) {
             published.collapseDirectory(entry.identity.directory) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.file_tree, .prepare, err, @src()),
             };
             published.rebuildFileTree() catch |err| {
                 const path = published.collapsed_directories.pop().?;
                 published.allocator.free(path);
+                self.reportFailure(.file_tree, .prepare, err, @src());
                 self.showError(normalizeActionError(err));
             };
             return;
@@ -11898,6 +12413,7 @@ pub const Presentation = struct {
             const removed = published.takeCollapsedDirectory(entry.identity.directory) orelse return;
             published.rebuildFileTree() catch |err| {
                 published.collapsed_directories.appendAssumeCapacity(removed);
+                self.reportFailure(.file_tree, .prepare, err, @src());
                 self.showError(normalizeActionError(err));
                 return;
             };
@@ -11920,33 +12436,38 @@ pub const Presentation = struct {
             .file => |file_index| {
                 self.focusPane(published, .diff);
                 switch (published.main_pane) {
-                    .diff_pane => self.focusFile(published, file_index),
+                    .diff_pane => _ = self.focusFile(published, file_index),
                     .comment_overview => {},
                 }
             },
         }
     }
 
-    fn focusFile(self: *Presentation, published: *Published, file_index: usize) void {
-        if (file_index >= published.session.diff.files.len) return;
+    /// Moves the cursor to the header of a File, or queues the view build
+    /// that does. It does not reveal the File in the File Tree, because the
+    /// Action or the mouse event of the caller reveals the active File when
+    /// it changed and the DiffPane has focus. A second reveal here would run
+    /// in the same event. Returns whether the cursor is on the File now.
+    fn focusFile(self: *Presentation, published: *Published, file_index: usize) bool {
+        if (file_index >= published.session.diff.files.len) return false;
         var candidate = if (published.pending_view) |desired| desired.preferences else self.preferences;
         candidate.selected_version = fileVersion(published.session.diff.files[file_index], candidate.selected_version);
         const isolated = (if (published.pending_view) |desired| desired.isolated_file else published.isolated_file) != null;
         if (isolated or candidate.selected_version != published.selected_version or published.pending_view != null) {
             self.queueViewBuild(published, candidate, if (isolated) file_index else null, if (published.pending_view) |desired| desired.geometry else published.geometry, .file_header) catch |err| switch (err) {
                 error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
+                    self.failAction(.buffer_build, .admission, err, @src());
+                    return false;
                 },
             };
             published.pending_view.?.navigation_file = file_index;
             const view = self.queuedViewBuild().?;
             view.navigation_file = file_index;
             view.active_file = file_index;
-            return;
+            return false;
         }
         published.jumpToFileHeader(file_index);
-        self.revealActiveFile(published);
+        return true;
     }
 
     fn revealActiveFile(self: *Presentation, published: *Published) void {
@@ -11976,10 +12497,7 @@ pub const Presentation = struct {
         var removed: std.ArrayList([]const u8) = .empty;
         defer removed.deinit(published.allocator);
         removed.ensureTotalCapacity(published.allocator, published.collapsed_directories.items.len) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.file_tree, .prepare, err, @src()),
         };
         var collapsed_index = published.collapsed_directories.items.len;
         while (collapsed_index > 0) {
@@ -11990,6 +12508,7 @@ pub const Presentation = struct {
         }
         published.rebuildFileTree() catch |err| {
             published.collapsed_directories.appendSliceAssumeCapacity(removed.items);
+            self.reportFailure(.file_tree, .prepare, err, @src());
             self.showError(normalizeActionError(err));
             return;
         };
@@ -12026,10 +12545,7 @@ pub const Presentation = struct {
         }
         if (published.pending_draft_mutation != null) return;
         self.queueDraftMutation(published, .{ .temp_id = temp_id, .change = .unpublished }, null) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.mutation, .prepare, err, @src()),
         };
         self.clearError();
     }
@@ -12514,10 +13030,7 @@ pub const Presentation = struct {
             return;
         };
         const command = durable.retryPost(self.allocator) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.submission, .prepare, err, @src()),
             error.DraftNotFound => {
                 self.reportFailure(.submission, .prepare, err, @src());
                 self.showErrorFor(.persistence_failed, .init(durable.key));
@@ -12676,8 +13189,7 @@ pub const Presentation = struct {
                 const command = PostDraft.create(self.allocator, durable.key, draft.*, post) catch |err| switch (err) {
                     error.OutOfMemory => {
                         durable.phase = .recovery_check_paused;
-                        self.showError(.out_of_memory);
-                        return;
+                        return self.failAction(.submission, .prepare, err, @src());
                     },
                 };
                 command.operation_id = durable.operation_id;
@@ -12761,17 +13273,26 @@ pub const Presentation = struct {
             return;
         };
         switch (durable.machine.advance()) {
-            .post => |post| {
-                const draft = durable.review.getConst(post.temp_id) orelse return;
-                const command = PostDraft.create(self.allocator, durable.key, draft.*, post) catch |err| switch (err) {
-                    error.OutOfMemory => {
-                        self.showError(.out_of_memory);
-                        return;
-                    },
+            // A check that is not decided waits before the next POST of the
+            // same Draft. So a POST here is of the next Draft, and the check
+            // decided `temp_id`. Its outcome persists first, as after a POST.
+            .post => |next| {
+                const outcome = decidedOutcome(durable, temp_id);
+                if (outcome == .posted) durable.posted_any = true;
+                durable.pending_persistence = .{
+                    .transition = .{ .temp_id = temp_id, .state = outcome.draftState() },
+                    .outcome = outcome,
+                    .next = next,
                 };
-                command.operation_id = durable.operation_id;
-                durable.phase = .post_queued;
-                self.commands.appendAssumeCapacity(.{ .post_draft = command });
+                durable.phase = .persistence_paused;
+                const progress = durable.retryPersistence(self.allocator, self.dependencies.reviews) catch |err| {
+                    self.reportFailure(.submission, .write, err, @src());
+                    self.publishDurableCheckpoint(durable);
+                    self.syncSubmissionTree(durable);
+                    self.showErrorFor(.persistence_failed, .init(durable.key));
+                    return;
+                };
+                self.publishSubmissionProgress(durable, progress);
                 self.clearError();
             },
             .check => {
@@ -12789,6 +13310,7 @@ pub const Presentation = struct {
                 durable.phase = .wait_retry_paused;
                 self.dependencies.reviews.checkpointSubmissionRetry(durable.operation_id, durable.key.storeKey(), wait.temp_id, wait.checkpoint) catch |err| {
                     self.reportFailure(.submission, .write, err, @src());
+                    self.syncSubmissionTree(durable);
                     self.showErrorFor(.persistence_failed, .init(durable.key));
                     return;
                 };
@@ -12797,14 +13319,11 @@ pub const Presentation = struct {
                 self.commands.appendAssumeCapacity(.{ .wait_submission = command });
                 self.clearError();
             },
+            // The last result can be a skipped Reply or a local Draft, so the
+            // outcome comes from the Draft that the check decided.
             .done => {
-                const result = durable.machine.results[durable.machine.idx - 1].?;
-                const outcome: bbr.review.SubmissionOutcome = switch (result.status) {
-                    .posted => .{ .posted = result.id.? },
-                    .outcome_unknown => .outcome_unknown,
-                    .failed => .{ .failed = result.reason.? },
-                    .skipped => return,
-                };
+                const outcome = decidedOutcome(durable, temp_id);
+                if (outcome == .posted) durable.posted_any = true;
                 durable.pending_persistence = .{
                     .transition = .{ .temp_id = temp_id, .state = outcome.draftState() },
                     .outcome = outcome,
@@ -12813,6 +13332,8 @@ pub const Presentation = struct {
                 durable.phase = .persistence_paused;
                 const progress = durable.retryPersistence(self.allocator, self.dependencies.reviews) catch |err| {
                     self.reportFailure(.submission, .write, err, @src());
+                    self.publishDurableCheckpoint(durable);
+                    self.syncSubmissionTree(durable);
                     self.showErrorFor(.persistence_failed, .init(durable.key));
                     return;
                 };
@@ -12820,6 +13341,22 @@ pub const Presentation = struct {
             },
             .aborted => unreachable,
         }
+    }
+
+    /// The outcome that the machine decided for `temp_id`. Only a decided
+    /// Draft asks for it, and a checked Draft is never skipped.
+    fn decidedOutcome(durable: *const DurableSubmission, temp_id: bbr.review.TempId) bbr.review.SubmissionOutcome {
+        for (durable.machine.results) |maybe| {
+            const result = maybe orelse continue;
+            if (result.temp_id != temp_id) continue;
+            return switch (result.status) {
+                .posted => .{ .posted = result.id.? },
+                .outcome_unknown => .outcome_unknown,
+                .failed => .{ .failed = result.reason.? },
+                .skipped => unreachable,
+            };
+        }
+        unreachable;
     }
 
     fn persistDuplicateResolution(self: *Presentation, durable: *DurableSubmission) void {
@@ -13020,8 +13557,7 @@ pub const Presentation = struct {
             published.composer.?.seed(comment.body) catch |err| switch (err) {
                 error.OutOfMemory => {
                     published.composer = null;
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.failAction(.composer, .prepare, err, @src());
                 },
             };
             self.clearError();
@@ -13050,8 +13586,7 @@ pub const Presentation = struct {
         published.composer.?.seed(draft.editableBody()) catch |err| switch (err) {
             error.OutOfMemory => {
                 published.composer = null;
-                self.showError(.out_of_memory);
-                return;
+                return self.failAction(.composer, .prepare, err, @src());
             },
         };
         self.clearError();
@@ -13093,17 +13628,15 @@ pub const Presentation = struct {
         var lines: std.ArrayList(*const bbr.diff.Line) = .empty;
         if (published.navigation.selection()) |selection| {
             collectSelectedLines(published, selection[0], selection[1], &lines, allocator) catch |err| switch (err) {
-                error.NonContiguous, error.OutOfMemory => {
+                error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
+                error.NonContiguous => {
                     self.showError(.invalid_selection);
                     return;
                 },
             };
         } else if (lineAtVisualRow(published.buffer, published.cursorVisualRow().?)) |line| {
             lines.append(allocator, line) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
             };
         }
         const span = spanFromLines(lines.items, kind == .suggestion, wholeFileAnchorVersion(self.preferences, published)) catch |err| {
@@ -13119,20 +13652,14 @@ pub const Presentation = struct {
         const authored_commit = if (old_side) published.session.header.base_commit else published.session.header.source_commit;
         const anchor: bbr.review.Anchor = .{
             .path = allocator.dupe(u8, path) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
             },
             .from = span.from,
             .to = span.to,
             .start_from = span.start_from,
             .start_to = span.start_to,
             .commit = allocator.dupe(u8, authored_commit) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
             },
         };
         const noun = if (kind == .suggestion) "Suggest on" else "Comment on";
@@ -13142,16 +13669,10 @@ pub const Presentation = struct {
             std.fmt.allocPrint(allocator, "{s} {s}:{d}-{d}", .{ noun, path, first, bottom })
         else
             std.fmt.allocPrint(allocator, "{s} {s}:{d}", .{ noun, path, bottom })) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
         };
-        const snapshot = if (!published.key.isRemote()) captureAnchorSnapshot(allocator, file, lines.items) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+        const snapshot = if (!published.key.isRemote()) captureAnchorSnapshot(allocator, published.session, file, lines.items) catch |err| switch (err) {
+            error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
         } else null;
         published.composer = Composer.init(allocator, .{
             .kind = kind,
@@ -13166,23 +13687,20 @@ pub const Presentation = struct {
                 if (index > 0) seed.append(allocator, '\n') catch |err| switch (err) {
                     error.OutOfMemory => {
                         published.composer = null;
-                        self.showError(.out_of_memory);
-                        return;
+                        return self.failAction(.composer, .prepare, err, @src());
                     },
                 };
-                seed.appendSlice(allocator, line.text) catch |err| switch (err) {
+                seed.appendSlice(allocator, published.session.rawText(line)) catch |err| switch (err) {
                     error.OutOfMemory => {
                         published.composer = null;
-                        self.showError(.out_of_memory);
-                        return;
+                        return self.failAction(.composer, .prepare, err, @src());
                     },
                 };
             }
             published.composer.?.seed(seed.items) catch |err| switch (err) {
                 error.OutOfMemory => {
                     published.composer = null;
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.failAction(.composer, .prepare, err, @src());
                 },
             };
         }
@@ -13365,7 +13883,7 @@ pub const Presentation = struct {
         while (index < storage.bodies.items.len) {
             const body = storage.bodies.items[index];
             const source = codeBodySource(published, body.owner);
-            if (source == null or !std.mem.eql(u8, source.?, body.parsed.source) or !code_highlighting.samePath(body.suggestion_path, suggestionPath(published, body.owner))) {
+            if (source == null or !std.mem.eql(u8, source.?, body.parsed.text.raw) or !code_highlighting.samePath(body.suggestion_path, suggestionPath(published, body.owner))) {
                 storage.remove(index);
                 continue;
             }
@@ -13382,8 +13900,8 @@ pub const Presentation = struct {
             var arena = std.heap.ArenaAllocator.init(self.allocator);
             defer arena.deinit();
             const geometry = frame_mod.reviewSearchGeometry(self.geometry) orelse return;
-            const comment: bbr.review.Comment = .{ .id = if (body.owner == .comment) body.owner.comment else 0, .author = "", .body = body.parsed.source };
-            const draft: bbr.review.Draft = .{ .local_id = if (body.owner == .draft) body.owner.draft else 0, .kind = .comment, .body = body.parsed.source };
+            const comment: bbr.review.Comment = .{ .id = if (body.owner == .comment) body.owner.comment else 0, .author = "", .body = body.parsed.text.raw };
+            const draft: bbr.review.Draft = .{ .local_id = if (body.owner == .draft) body.owner.draft else 0, .kind = .comment, .body = body.parsed.text.raw };
             const rows = review_card.projectPreview(arena.allocator(), body.parsed, .{
                 .owner = body.owner,
                 .source = if (body.owner == .draft) .{ .draft = &draft } else .{ .comment = &comment },
@@ -13403,7 +13921,7 @@ pub const Presentation = struct {
     }
 
     fn codePreviewBody(self: *Presentation, published: *Published) ?*code_highlighting.Body {
-        const view = published.review_search.projection(self.geometry) orelse return null;
+        const view = published.review_search.projection(self.geometry, published.reviewSearchListTotal()) orelse return null;
         const selected = view.selected orelse return null;
         if (selected >= view.results.len) return null;
         const occurrence = view.results[selected].occurrence;
@@ -13420,6 +13938,9 @@ pub const Presentation = struct {
 
     fn scheduleCodeHighlight(self: *Presentation) void {
         const published = self.published orelse return;
+        // Retries each block whose result awaits a ready Grammar: a block that ran during the
+        // readiness event, or whose re-highlight failed.
+        if (!self.code_retry_held) _ = published.code_highlighting.rehighlight(self.ready_grammars);
         self.refreshCodeVisibility();
         if (self.codePreviewBody(published)) |body| if (self.scheduleCodeBody(published, body, true)) return;
         for (codeViewportRows(published)) |visual| {
@@ -13430,6 +13951,7 @@ pub const Presentation = struct {
 
     fn scheduleCodeBody(self: *Presentation, published: *Published, body: *code_highlighting.Body, preview_only: bool) bool {
         while (body.nextEligible(self.allocator, self.dependencies.highlight_max_file_bytes, preview_only) catch |err| {
+            self.code_retry_held = true;
             self.reportFailure(.highlighting, .prepare, err, @src());
             return false;
         }) |eligible| {
@@ -13439,17 +13961,19 @@ pub const Presentation = struct {
                 .session_epoch = published.epoch,
                 .owner = body.owner,
                 .block = eligible.ordinal,
-                .body_hash = std.hash.Wyhash.hash(0, body.parsed.source),
+                .body_hash = std.hash.Wyhash.hash(0, body.parsed.text.raw),
                 .context_hash = std.hash.Wyhash.hash(0, eligible.path),
             };
             const command = code_highlighting.Analyze.create(std.heap.page_allocator, identity, eligible.block, eligible.path) catch |err| {
-                state.state = .failed;
+                state.endAttempt();
+                self.code_retry_held = true;
                 self.reportFailure(.highlighting, .prepare, err, @src());
                 continue;
             };
             self.commands.append(self.allocator, .{ .highlight_code = command }) catch |err| {
                 command.destroy();
-                state.state = .failed;
+                state.endAttempt();
+                self.code_retry_held = true;
                 self.reportFailure(.highlighting, .admission, err, @src());
                 continue;
             };
@@ -13473,13 +13997,16 @@ pub const Presentation = struct {
         const source = codeBodySource(published, completed.identity.owner) orelse return;
         if (std.hash.Wyhash.hash(0, source) != completed.identity.body_hash) return;
         for (published.code_highlighting.bodies.items) |body| {
-            if (!std.meta.eql(body.owner, completed.identity.owner) or !std.mem.eql(u8, body.parsed.source, source)) continue;
+            if (!std.meta.eql(body.owner, completed.identity.owner) or !std.mem.eql(u8, body.parsed.text.raw, source)) continue;
             if (!code_highlighting.samePath(body.suggestion_path, suggestionPath(published, body.owner))) return;
             if (completed.identity.block >= body.blocks.len) return;
             const state = &body.blocks[completed.identity.block];
             if (state.state != .running or state.context_hash != completed.identity.context_hash) return;
-            state.state = .failed;
-            if (completed.failure != null) return;
+            state.endAttempt();
+            if (completed.failure != null) {
+                self.code_retry_held = true;
+                return;
+            }
             const result = completed.result orelse return;
             if (published.code_highlighting.admit(self.allocator, body, completed.identity.block, result) catch |err| {
                 self.reportFailure(.highlighting, .admission, err, @src());
@@ -13528,30 +14055,42 @@ pub const Presentation = struct {
         enrichment.focusAdmitted(range.focused);
         if (published.review_search.open) return;
         if (active) |file_index| {
-            if (enrichment.needsEnrichment(file_index)) {
-                _ = self.queueMaintenanceFileEnrichment(published, file_index);
-                return;
+            switch (enrichment.enrichmentNeed(file_index)) {
+                .enrich => {
+                    _ = self.queueMaintenanceFileEnrichment(published, file_index);
+                    return;
+                },
+                // The File already shows its text, so the other Files need not wait.
+                .rehighlight => _ = self.queueMaintenanceFileEnrichment(published, file_index),
+                .none => {},
             }
             if (!enrichment.isTerminal(file_index)) return;
         }
         // Speculative work fails silently. A File that fails to queue stays
         // pending, and a later check queues it again.
         for (range.visible.first..range.visible.end) |file_index| {
-            if (enrichment.needsEnrichment(file_index)) self.queueFileEnrichment(published, file_index, true) catch |err| switch (err) {
+            self.queueSpeculativeEnrichment(published, file_index) catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
         }
         var above = range.visible.first;
         while (above > range.focused.first) {
             above -= 1;
-            if (enrichment.needsEnrichment(above)) self.queueFileEnrichment(published, above, true) catch |err| switch (err) {
+            self.queueSpeculativeEnrichment(published, above) catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
         }
         for (range.visible.end..range.focused.end) |file_index| {
-            if (enrichment.needsEnrichment(file_index)) self.queueFileEnrichment(published, file_index, true) catch |err| switch (err) {
+            self.queueSpeculativeEnrichment(published, file_index) catch |err| switch (err) {
                 error.OutOfMemory => return,
             };
+        }
+    }
+
+    fn queueSpeculativeEnrichment(self: *Presentation, published: *Published, file_index: usize) !void {
+        switch (published.session.enrichment.enrichmentNeed(file_index)) {
+            .enrich, .rehighlight => try self.queueFileEnrichment(published, file_index, true),
+            .none => {},
         }
     }
 
@@ -13592,10 +14131,12 @@ pub const Presentation = struct {
     fn queueFileEnrichment(self: *Presentation, published: *Published, file_index: usize, speculative: bool) !void {
         if (speculative and published.review_search.open) return;
         if (speculative and self.speculativeEnrichments() >= max_speculative_enrichments) return;
+        const need = published.session.enrichment.enrichmentNeed(file_index);
+        if (need == .none) return;
 
         const file = published.session.diff.files[file_index];
         const work_id = self.next_work_id + 1;
-        const command: EnrichFile = .{
+        var command: EnrichFile = .{
             .work_id = work_id,
             .session_epoch = published.epoch,
             .file_index = file_index,
@@ -13646,19 +14187,87 @@ pub const Presentation = struct {
             self.allocator,
             self.issued_enrichments.items.len + queued_enrichments + 1,
         );
+        try self.commands.ensureUnusedCapacity(self.allocator, 1);
+        switch (need) {
+            .enrich => published.session.enrichment.markLoading(file_index),
+            .rehighlight => command.rehighlight = published.session.enrichment.startRehighlight(file_index),
+            .none => unreachable,
+        }
         if (speculative) {
-            try self.commands.append(self.allocator, .{ .enrich_file = command });
+            self.commands.appendAssumeCapacity(.{ .enrich_file = command });
         } else {
             var insert_at = self.commands.items.len;
             for (self.commands.items, 0..) |queued, index| if (queued == .enrich_file and queued.enrich_file.speculative) {
                 insert_at = index;
                 break;
             };
-            try self.commands.insert(self.allocator, insert_at, .{ .enrich_file = command });
+            self.commands.insertAssumeCapacity(insert_at, .{ .enrich_file = command });
         }
         self.next_work_id = work_id;
-        published.session.enrichment.markLoading(file_index);
-        if (!speculative) self.clearError();
+        // A re-highlight follows a readiness event, not a reviewer input.
+        if (!speculative and need == .enrich) self.clearError();
+    }
+
+    /// A readiness event can arrive after the worker highlighted the File and before Storage
+    /// admitted it. The admitted result then awaits a Grammar that is ready.
+    fn queueRehighlightAfterAdmission(self: *Presentation, published: *Published, enriched: EnrichedFile) void {
+        if (published.session.enrichment.enrichmentNeed(enriched.index) != .rehighlight) return;
+        self.queueFileEnrichment(published, enriched.index, enriched.speculative and !published.review_search.open) catch |err| switch (err) {
+            // A later readiness event or focus check queues it again.
+            error.OutOfMemory => {},
+        };
+    }
+
+    /// The readiness event of a GrammarLibrary. A `ready` event highlights again each File and
+    /// each code block that awaited the Grammar.
+    fn acceptGrammarLibrary(self: *Presentation, event: GrammarLibraryEvent) void {
+        switch (event.outcome) {
+            .ready => {},
+            // The next highlight that needs the Grammar starts the next attempt.
+            .failed => |failure| return self.showGrammarFailure(event.grammar, failure),
+        }
+        const grammar = @intFromEnum(event.grammar);
+        if (self.ready_grammars.isSet(grammar)) return;
+        self.ready_grammars.set(grammar);
+        if (self.shutdown_requested) return;
+        const published = self.published orelse return;
+        const enrichment = &published.session.enrichment;
+        enrichment.ready_grammars = self.ready_grammars;
+        if (published.code_highlighting.rehighlight(self.ready_grammars)) published.frame_revision += 1;
+        if (published.review_search.acquired) |acquired| for (acquired, 0..) |*done, index| {
+            if (enrichment.enrichmentNeed(index) == .rehighlight) done.* = false;
+        };
+        self.ensureFocusedRange(published);
+        self.pumpReviewSearchAcquisition(published);
+    }
+
+    /// Shows the status message of a failed GrammarLibrary once per Failure, so repeated
+    /// attempts from many Files give one message.
+    fn showGrammarFailure(self: *Presentation, grammar: BuiltInGrammar, failure: grammar_libraries.Failure) void {
+        if (self.shown_grammar_failures.get(grammar)) |shown| if (shown.eql(failure)) return;
+        const folders = self.dependencies.grammar_message_folders orelse return;
+        var raw: std.Io.Writer.Allocating = .init(self.allocator);
+        defer raw.deinit();
+        var message: std.Io.Writer.Allocating = .fromArrayList(self.allocator, &self.grammar_failure_message);
+        message.clearRetainingCapacity();
+        const written = written: {
+            folders.writeFailureMessage(&raw.writer, grammar, failure) catch |err| switch (err) {
+                error.WriteFailed => break :written false,
+            };
+            // A `dlerror` text can hold any byte of a path.
+            bbr.terminal_text.writeLine(raw.written(), &message.writer) catch |err| switch (err) {
+                error.WriteFailed => break :written false,
+            };
+            break :written true;
+        };
+        self.grammar_failure_message = message.toArrayList();
+        if (!written) {
+            // The next failed event of this Grammar shows it again.
+            self.grammar_failure_message.clearRetainingCapacity();
+            return;
+        }
+        self.shown_grammar_failures.set(grammar, failure);
+        self.status_revision +%= 1;
     }
 
     /// Queues a File Enrichment that no input asked for. The File stays
@@ -13734,25 +14343,35 @@ pub const Presentation = struct {
         switch (completed.outcome) {
             .failed => |failure| if (applies) {
                 const current = published.?;
-                current.cancelReviewLocationForFile(completed.file_index);
-                current.session.enrichment.resetLoading(completed.file_index);
-                if (issued.speculative) return;
-                switch (failure) {
-                    .launch_failed => self.showError(.file_enrichment_launch_failed),
-                    .out_of_memory => {
-                        if (current.review_search.open) {
-                            if (reviewSearchOpeningFile(&current.review_search) == completed.file_index)
-                                current.review_search.opening_source = false;
-                            self.showError(.out_of_memory);
-                        } else {
-                            self.requestShutdown();
-                            self.fatal_error = .file_enrichment_out_of_memory;
-                        }
-                    },
-                }
-                if (current.review_search.opening_source and reviewSearchOpeningFile(&current.review_search) == completed.file_index) {
-                    current.review_search.opening_source = false;
-                    self.showError(.source_action_unavailable);
+                // A re-highlight is background work. The File keeps its text, and the next
+                // readiness event or focus check queues it again.
+                if (issued.rehighlight) {
+                    current.session.enrichment.endRehighlight(completed.file_index);
+                } else {
+                    current.cancelReviewLocationForFile(completed.file_index);
+                    current.session.enrichment.resetLoading(completed.file_index);
+                    if (issued.speculative) return;
+                    switch (failure) {
+                        .launch_failed => self.showError(.file_enrichment_launch_failed),
+                        .out_of_memory => {
+                            if (current.review_search.open) {
+                                if (reviewSearchOpeningFile(&current.review_search) == completed.file_index)
+                                    current.review_search.opening_source = false;
+                                if (completed.worker_record) |recorded|
+                                    self.showWorkerFailure(recorded, .{ .action = .out_of_memory })
+                                else
+                                    self.failAction(.file_enrichment, .execute, error.OutOfMemory, @src());
+                            } else {
+                                if (completed.worker_record == null) self.reportFailure(.file_enrichment, .execute, error.OutOfMemory, @src());
+                                self.requestShutdown();
+                                self.fatal_error = .file_enrichment_out_of_memory;
+                            }
+                        },
+                    }
+                    if (current.review_search.opening_source and reviewSearchOpeningFile(&current.review_search) == completed.file_index) {
+                        current.review_search.opening_source = false;
+                        self.showError(.source_action_unavailable);
+                    }
                 }
             },
             .completed => |result_value| {
@@ -13782,10 +14401,7 @@ pub const Presentation = struct {
             return;
         };
         const job = DisclosureBuild.create(published, self.preferences, .{ .base = published.disclosure_keys }, published.search_generation) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.buffer_build, .admission, err, @src()),
         };
         job.kind = .draft_save;
         job.new_draft = published.prepareDraft(self.dependencies.reviews, job.arena.allocator(), composer.toNewDraft()) catch |err| {
@@ -13838,10 +14454,7 @@ pub const Presentation = struct {
         }
         const draft = published.review.getConst(temp_id).?;
         const body = bbr.review.storedBody(published.composer_arena.allocator(), draft.kind, composer.body()) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.composer, .prepare, err, @src()),
         };
         if (std.mem.eql(u8, draft.body, body)) {
             composer.deinit();
@@ -13878,10 +14491,7 @@ pub const Presentation = struct {
             return;
         };
         const durable = self.allocator.create(DurableCommentEdit) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.mutation, .prepare, err, @src()),
         };
         durable.* = .{
             .allocator = self.allocator,
@@ -13891,16 +14501,14 @@ pub const Presentation = struct {
             .body = self.allocator.dupe(u8, body) catch |err| switch (err) {
                 error.OutOfMemory => {
                     self.allocator.destroy(durable);
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.failAction(.mutation, .prepare, err, @src());
                 },
             },
         };
         const command = UpdateComment.create(self.allocator, published.key, comment_id, body) catch |err| switch (err) {
             error.OutOfMemory => {
                 durable.destroy();
-                self.showError(.out_of_memory);
-                return;
+                return self.failAction(.mutation, .prepare, err, @src());
             },
         };
         published.composer.?.deinit();
@@ -13914,9 +14522,7 @@ pub const Presentation = struct {
 
     fn publishPreferences(self: *Presentation, published: *Published, candidate: Preferences) void {
         self.queueViewBuild(published, candidate, if (published.pending_view) |desired| desired.isolated_file else published.isolated_file, if (published.pending_view) |desired| desired.geometry else published.geometry, .restore) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-            },
+            error.OutOfMemory => self.failAction(.buffer_build, .admission, err, @src()),
         };
     }
 
@@ -13951,9 +14557,7 @@ pub const Presentation = struct {
         const previous = if (published.pending_view) |desired| desired.isolated_file else published.isolated_file;
         const candidate = if (previous) |_| null else published.buffer.fileIndexForRow(published.cursorBufferIndex());
         self.queueViewBuild(published, if (published.pending_view) |desired| desired.preferences else self.preferences, candidate, if (published.pending_view) |desired| desired.geometry else published.geometry, if (previous != null) .file_header else .reset) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-            },
+            error.OutOfMemory => self.failAction(.buffer_build, .admission, err, @src()),
         };
     }
 
@@ -13978,14 +14582,16 @@ pub const Presentation = struct {
                 current - 1
             else
                 return;
-            self.focusFile(published, candidate);
+            _ = self.focusFile(published, candidate);
             return;
         }
         const row = if (direction > 0)
             nextFileHeaderRow(published.buffer, published.cursorBufferIndex())
         else
             previousFileHeaderRow(published.buffer, published.cursorBufferIndex());
-        if (row) |target| if (published.buffer.fileIndexForRow(target)) |file_index| self.focusFile(published, file_index);
+        const target = row orelse return;
+        const file_index = published.buffer.fileIndexForRow(target) orelse return;
+        _ = self.focusFile(published, file_index);
     }
 
     fn toggleDisclosure(self: *Presentation, published: *Published) void {
@@ -14025,18 +14631,14 @@ pub const Presentation = struct {
         };
         if (target.remove == null) target.add.append(key);
         const job = self.queueAcceptedDisclosure(published, target, null, .general, null) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.buffer_build, .admission, err, @src()),
         };
         if (saved) |keys| {
             job.review_saved_disclosures = DisclosureKeys.create(keys) catch |err| switch (err) {
                 error.OutOfMemory => {
                     var queued = self.commands.pop().?;
                     queued.deinit();
-                    self.showError(.out_of_memory);
-                    return;
+                    return self.failAction(.buffer_build, .admission, err, @src());
                 },
             };
         }
@@ -14098,9 +14700,7 @@ pub const Presentation = struct {
     fn yank(self: *Presentation, published: *Published, count: usize) void {
         if (published.navigation.selection()) |selection| {
             self.yankSelection(published, selection) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                },
+                error.OutOfMemory => self.failAction(.clipboard, .prepare, err, @src()),
             };
             return;
         }
@@ -14132,10 +14732,7 @@ pub const Presentation = struct {
                 break;
             };
             if (!duplicate) candidates.append(self.allocator, candidate) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.clipboard, .prepare, err, @src()),
             };
         }
         if (candidates.items.len == 0) {
@@ -14148,16 +14745,10 @@ pub const Presentation = struct {
         defer bytes.deinit(self.allocator);
         for (candidates.items, 0..) |candidate, index| {
             if (index > 0) bytes.append(self.allocator, '\n') catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+                error.OutOfMemory => return self.failAction(.clipboard, .prepare, err, @src()),
             };
-            bytes.appendSlice(self.allocator, candidate.line.text) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    self.showError(.out_of_memory);
-                    return;
-                },
+            bytes.appendSlice(self.allocator, published.session.rawText(candidate.line)) catch |err| switch (err) {
+                error.OutOfMemory => return self.failAction(.clipboard, .prepare, err, @src()),
             };
         }
         self.queueClipboard(published, bytes.items);
@@ -14175,7 +14766,7 @@ pub const Presentation = struct {
             switch (row) {
                 .source => |source| try appendYankContribution(self.allocator, &contributions, &seen, .{
                     .key = .{ .source = .{ .file = source.file, .number = source.candidate.number } },
-                    .text = source.candidate.line.text,
+                    .text = published.session.rawText(source.candidate.line),
                 }),
                 .label => |label| try appendYankContribution(self.allocator, &contributions, &seen, .{
                     .key = .{ .label = label.key },
@@ -14185,7 +14776,7 @@ pub const Presentation = struct {
                     var lines = CardYankLines.init(card, &line_cache);
                     while (lines.next()) |range| try appendYankContribution(self.allocator, &contributions, &seen, .{
                         .key = .{ .body = .{ .owner = card.owner, .start = range.start } },
-                        .text = card.source.body()[range.start..range.end],
+                        .text = card.body.raw[card.body.toSource(range.start)..card.body.toSource(range.end)],
                     });
                 },
             }
@@ -14208,24 +14799,18 @@ pub const Presentation = struct {
 
     fn queueClipboard(self: *Presentation, published: *Published, text: []const u8) void {
         const command = self.allocator.create(ClipboardCopy) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.clipboard, .prepare, err, @src()),
         };
         const owned = self.allocator.dupe(u8, text) catch |err| switch (err) {
             error.OutOfMemory => {
                 self.allocator.destroy(command);
-                self.showError(.out_of_memory);
-                return;
+                return self.failAction(.clipboard, .prepare, err, @src());
             },
         };
         command.* = .{ .allocator = self.allocator, .text = owned };
         self.commands.append(self.allocator, .{ .copy_clipboard = command }) catch |err| {
-            self.reportFailure(.clipboard, .admission, err, @src());
             command.destroy();
-            self.showError(.out_of_memory);
-            return;
+            return self.failAction(.clipboard, .admission, err, @src());
         };
         published.navigation.clearMark();
         self.clearError();
@@ -14263,7 +14848,9 @@ pub const Presentation = struct {
             .file => |index| if (self.published) |published| {
                 self.showDiffPane(published) catch |err| return self.failDroppedInput(err, @src());
                 published.focus = .diff;
-                self.focusFile(published, index);
+                // No Action runs here, so the File Finder reveals its File
+                // itself, also when the File was active before.
+                if (self.focusFile(published, index)) self.revealActiveFile(published);
             },
             // The palette listed its rows for the Pane context at open. A view
             // build can move the cursor to another context before Enter.
@@ -14390,10 +14977,7 @@ pub const Presentation = struct {
     fn queueRefresh(self: *Presentation, key: OwnedReviewIdentity) void {
         const intent = self.next_intent + 1;
         self.commands.ensureTotalCapacity(self.allocator, self.commands.items.len + 1) catch |err| switch (err) {
-            error.OutOfMemory => {
-                self.showError(.out_of_memory);
-                return;
-            },
+            error.OutOfMemory => return self.failAction(.session_load, .admission, err, @src()),
         };
         self.removeQueuedSessionLoads();
         self.commands.appendAssumeCapacity(.{ .load_session = .{ .intent = intent, .key = key, .cause = .refresh } });
@@ -14456,11 +15040,16 @@ pub const Presentation = struct {
                         durable.destroy();
                     }
                 };
-                self.failReplacement(replacement, switch (err) {
-                    error.OutOfMemory => .out_of_memory,
-                    error.Timeout => .session_load_timed_out,
-                    else => .session_load_failed,
-                });
+                switch (err) {
+                    error.OutOfMemory => if (completed.worker_record) |recorded|
+                        self.showWorkerFailure(recorded, .{ .replacement = .{ .replacement = replacement, .err = .out_of_memory } })
+                    else {
+                        self.reportFailure(.session_load, .execute, err, @src());
+                        self.failReplacement(replacement, .out_of_memory);
+                    },
+                    error.Timeout => self.failReplacement(replacement, .session_load_timed_out),
+                    else => self.failReplacement(replacement, .session_load_failed),
+                }
             },
             .loaded => |session| {
                 self.queueCandidateSession(session, replacement.intent, replacement.key) catch |err| {
@@ -14471,6 +15060,23 @@ pub const Presentation = struct {
                     });
                 };
             },
+        }
+    }
+
+    /// A message of a worker failure, and where it shows.
+    const WorkerFailure = union(enum) {
+        action: ActionError,
+        replacement: struct { replacement: Replacement, err: ReplacementError },
+    };
+
+    /// Shows a worker failure that `recordFailures` in
+    /// `presentation_runtime.zig` recorded at the worker boundary, so it
+    /// writes no second record. `recorded` proves the record.
+    fn showWorkerFailure(self: *Presentation, recorded: RecordedFailure, failure: WorkerFailure) void {
+        std.debug.assert(recorded.seal == .sealed);
+        switch (failure) {
+            .action => |err| self.showError(err),
+            .replacement => |shown| self.failReplacement(shown.replacement, shown.err),
         }
     }
 
@@ -14506,6 +15112,7 @@ pub const Presentation = struct {
         const candidate = try Published.createInputs(
             allocator,
             self.dependencies.reviews,
+            self.dependencies.file_reads,
             self.dependencies.anchor_resolver,
             self.dependencies.scope_resolver,
             key,
@@ -14574,11 +15181,17 @@ pub const Presentation = struct {
         }
         var disclosures: std.ArrayList(buffer_mod.DisclosureKey) = .empty;
         disclosures.appendSlice(self.allocator, candidate.disclosure_keys.items()) catch |err| switch (err) {
-            error.OutOfMemory => return self.failReplacement(replacement, .out_of_memory),
+            error.OutOfMemory => {
+                self.reportFailure(.session_load, .prepare, err, @src());
+                return self.failReplacement(replacement, .out_of_memory);
+            },
         };
         defer disclosures.deinit(self.allocator);
         const owned_location = if (location) |target| target.clone(candidate.review_arena.allocator()) catch |err| switch (err) {
-            error.OutOfMemory => return self.failReplacement(replacement, .out_of_memory),
+            error.OutOfMemory => {
+                self.reportFailure(.session_load, .prepare, err, @src());
+                return self.failReplacement(replacement, .out_of_memory);
+            },
         } else null;
         candidate.expanded_disclosures = disclosures;
         disclosures = .empty;
@@ -14593,6 +15206,7 @@ pub const Presentation = struct {
         if (candidate.activeFile()) |index| candidate.session.enrichment.focus(.single(index));
         candidate.epoch = self.next_session_epoch + 1;
         candidate.allocator = self.allocator;
+        candidate.session.enrichment.ready_grammars = self.ready_grammars;
         job.candidate = null;
         if (self.list_overlay) |*overlay| if (overlay.closesOnReplacement()) self.closeListOverlay();
         self.published = candidate;
@@ -14629,6 +15243,7 @@ pub const Presentation = struct {
         self.replacement = null;
         self.replacement_error = null;
         self.clearError();
+        if (candidate.file_reads.load_failure) |failure| self.showFileReadLoadFailure(failure);
         if (replacement.cause == .reconciliation) if (self.durable_comment_edit) |durable| {
             if (OwnedReviewIdentity.eql(durable.key, replacement.key)) {
                 self.durable_comment_edit = null;
@@ -14732,7 +15347,7 @@ fn staleSubtreeEligible(published: *const Published, selected: bbr.review.TempId
     };
 }
 
-fn captureAnchorSnapshot(allocator: Allocator, file: bbr.diff.File, selected: []const *const bbr.diff.Line) !?bbr.review.AnchorSnapshot {
+fn captureAnchorSnapshot(allocator: Allocator, session: *const Session, file: bbr.diff.File, selected: []const *const bbr.diff.Line) !?bbr.review.AnchorSnapshot {
     if (selected.len == 0) return null;
     for (file.hunks) |hunk| {
         var first: ?usize = null;
@@ -14747,9 +15362,9 @@ fn captureAnchorSnapshot(allocator: Allocator, file: bbr.diff.File, selected: []
         const start = first.? -| 3;
         const end = @min(hunk.lines.len, last.? + 4);
         var text: std.ArrayList(u8) = .empty;
-        for (hunk.lines[start..end], 0..) |line, index| {
+        for (hunk.lines[start..end], 0..) |*line, index| {
             if (index > 0) try text.append(allocator, '\n');
-            try text.appendSlice(allocator, line.text);
+            try text.appendSlice(allocator, session.rawText(line));
         }
         return .{
             .text = try text.toOwnedSlice(allocator),
@@ -15620,7 +16235,7 @@ fn yankRefusal(published: *const Published) ?YankRefusal {
         const row = published.visual_rows[index];
         if (selectionYankRow(published, row)) |content| switch (content) {
             .source => |source| {
-                if (source.candidate.line.text.len > 0) return null;
+                if (published.session.rawText(source.candidate.line).len > 0) return null;
                 if (empty_source) |existing| {
                     if (existing.file != source.file or existing.number != source.candidate.number) return null;
                 }
@@ -15688,7 +16303,7 @@ const CardYankLines = struct {
     last_definition: ?review_card.SourceRange = null,
 
     fn init(card: review_card.ReviewCardRow, cache: *CardYankLineCache) CardYankLines {
-        const raw = card.source.body();
+        const raw = card.body.visible;
         var start = raw.len;
         var end: usize = 0;
         for (card.segments) |segment| {
@@ -15714,7 +16329,7 @@ const CardYankLines = struct {
     }
 
     fn next(self: *CardYankLines) ?review_card.SourceRange {
-        const raw = self.card.source.body();
+        const raw = self.card.body.visible;
         if (self.end > 0 and self.fence_index == 0) {
             self.fence_index = 1;
             if (self.card.fences) |fences| return fences[0];
@@ -16356,12 +16971,20 @@ fn versionContentPending(published: *const Published, file_index: usize, selecte
 
 fn versionNeedsEnrichment(published: *const Published, layout: Layout, selected: SelectedVersion, file_index: usize) bool {
     if (file_index >= published.session.enrichment.len()) return false;
-    if (layout == .side_by_side) return published.session.enrichment.needsEnrichment(file_index);
     const status = published.session.enrichment.status(file_index);
-    return (if (selected == .old) status.old else status.new) == .pending;
+    return switch (published.session.enrichment.enrichmentNeed(file_index)) {
+        .none => false,
+        // The focus check queues it. A version switch needs no fetch, so it must not fail on it.
+        .rehighlight => false,
+        .enrich => layout == .side_by_side or (if (selected == .old) status.old else status.new) == .pending,
+    };
 }
 
 const testing = std.testing;
+
+test {
+    _ = @import("rehighlight_test.zig");
+}
 
 fn testSession(backing: std.mem.Allocator, id: u64, marker: u8) !*session_mod.Session {
     const s = try session_mod.create(backing);
@@ -16686,7 +17309,7 @@ fn benchmarkInitialSession(allocator: Allocator, io: std.Io, store: bbr.review.P
     for (0..9) |sample| {
         session.retain();
         var start = std.Io.Clock.awake.now(io);
-        const candidate = try Published.create(allocator, store, null, null, key, 1, session, .{ .cols = 100, .rows = 30 }, .{}, .{}, .bytes, 8);
+        const candidate = try Published.create(allocator, store, null, null, null, key, 1, session, .{ .cols = 100, .rows = 30 }, .{}, .{}, .bytes, 8);
         times[0][sample] = @intCast(start.untilNow(io, .awake).toNanoseconds());
         if (candidate.visual_rows.len == 0 or candidate.search_corpus.?.candidates.len == 0) return error.MissingInitialFrame;
         const expected_rows = candidate.visual_rows.len;
@@ -17353,7 +17976,7 @@ fn benchmarkCacheFrames(presentation: *Presentation, io: std.Io, body: []const u
         // Restore cache content and the complete Frame outside the timed stages.
         storage.configureCache(.{ .max_retained_bytes = 0 });
         for (published.session.diff.files, 0..) |file, index| {
-            if (storage.needsEnrichment(index)) {
+            if (storage.enrichmentNeed(index) == .enrich) {
                 var result = try file_enrichment.enrich(std.heap.page_allocator, client, plain.highlighter(), .{
                     .repo = "repo",
                     .status = file.status,
@@ -17984,7 +18607,7 @@ fn startTestViewChange(presentation: *Presentation, change: TestViewChange) !voi
         .version => try presentation.dispatch(.{ .action = .select_old_version }),
         .isolate => try presentation.dispatch(.{ .action = .isolate }),
         .movement => try presentation.dispatch(.{ .action = .next_file }),
-        .focus => presentation.focusFile(presentation.published.?, 1),
+        .focus => _ = presentation.focusFile(presentation.published.?, 1),
         .width => try presentation.dispatch(.{ .resize = .{ .cols = 72, .rows = 12 } }),
     }
 }
@@ -18721,7 +19344,7 @@ test "M21 kernel File-header navigation matches row order at boundaries and insi
     defer store.deinit();
     var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
         .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testTwoFileSession(testing.allocator, 1) },
-        .geometry = .{ .cols = 43, .rows = 12 },
+        .geometry = .{ .cols = 44, .rows = 12 },
     });
     defer presentation.deinit();
     const published = presentation.published.?;
@@ -19282,7 +19905,7 @@ test "M21 authored Review Search waits for an issued Buffer Search scan" {
     try testing.expect(next.scan_buffer_search.mode == .fuzzy);
 }
 
-test "M21 authored ctrl-d and ctrl-u move selection with the result list without changing Query" {
+test "M21 authored ctrl-d and PageUp scroll Results while ctrl-u and ctrl-k clear the Query" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
     const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
@@ -19308,7 +19931,7 @@ test "M21 authored ctrl-d and ctrl-u move selection with the result list without
     try testing.expectEqual(step, down.list_scroll);
     try testing.expectEqualStrings("needle", down.query);
     try testing.expectEqual(@as(?usize, step), down.selected);
-    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.page_up } });
     const up = presentation.projection().review_search.?;
     try testing.expectEqual(@as(usize, 0), up.list_scroll);
     try testing.expectEqualStrings("needle", up.query);
@@ -19317,13 +19940,21 @@ test "M21 authored ctrl-d and ctrl-u move selection with the result list without
     const bottom = presentation.projection().review_search.?;
     try testing.expectEqual(bottom.results.len - bottom.geometry.list.height, bottom.list_scroll);
     try testing.expectEqual(@as(?usize, bottom.results.len - 1), bottom.selected);
-    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.page_up } });
     const above = presentation.projection().review_search.?;
     try testing.expect(above.selected.? >= above.list_scroll);
     try testing.expect(above.selected.? < above.list_scroll + above.geometry.list.height);
+    try testing.expectEqualStrings("needle", above.query);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    try testing.expectEqualStrings("", presentation.projection().review_search.?.query);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'n', .text = "needle" } });
+    try completeBufferSearchScan(&presentation);
+    try testing.expectEqualStrings("needle", presentation.projection().review_search.?.query);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'k', .mods = .{ .ctrl = true } } });
+    try testing.expectEqualStrings("", presentation.projection().review_search.?.query);
 }
 
-test "M21 authored ctrl-d scrolls File states before the Query has matches" {
+test "M21 authored ctrl-d and PageUp scroll File states before the Query has matches" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
     var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
@@ -19336,7 +19967,7 @@ test "M21 authored ctrl-d scrolls File states before the Query has matches" {
     const scrolled = presentation.projection().review_search.?;
     try testing.expect(scrolled.list_scroll > 0);
     try testing.expectEqualStrings("", scrolled.query);
-    try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.page_up } });
     try testing.expectEqual(@as(usize, 0), presentation.projection().review_search.?.list_scroll);
 }
 
@@ -19941,6 +20572,103 @@ test "M21 kernel Buffer Search previews accepts traverses and cancels atomically
     try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
     try testing.expectEqualStrings("new", presentation.projection().buffer_search.?.query);
     try testing.expectEqual(accepted_cursor, presentation.projection().review.?.navigation.cursor);
+}
+
+test "M21 kernel g slash clears accepted Buffer Search highlights marks and traversal" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 2 }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDisclosureSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 100, .rows = 12 },
+    });
+    defer presentation.deinit();
+    const collapsed_rows = presentation.projection().review.?.buffer.rows.len;
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "eight" } });
+    try completeBufferSearchScan(&presentation);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const before = presentation.projection().review.?.frame;
+    try testing.expect(before.search_ranges.len > 0);
+    try testing.expect(before.buffer.rows.len > collapsed_rows);
+    const marks_before = try scroll_marks.project(testing.allocator, 1, before.visual_rows.len, before.row_marks, before.search_ranges);
+    defer testing.allocator.free(marks_before);
+    try testing.expectEqual(@as(?view_mod.ScrollMark, .buffer_search_hit), marks_before[0]);
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'g' } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+    _ = try completeTestDisclosureBuilds(&presentation);
+    const after = presentation.projection().review.?.frame;
+    try testing.expectEqual(@as(usize, 0), after.search_ranges.len);
+    try testing.expectEqual(collapsed_rows, after.buffer.rows.len);
+    try testing.expect(presentation.projection().buffer_search == null);
+    const marks_after = try scroll_marks.project(testing.allocator, 1, after.visual_rows.len, after.row_marks, if (after.buffer_search_ranges) after.search_ranges else &.{});
+    defer testing.allocator.free(marks_after);
+    for (marks_after) |mark| try testing.expect(mark != .buffer_search_hit);
+    const cursor = presentation.projection().review.?.navigation.cursor;
+    for ([_]u21{ 'n', 'N' }) |key| {
+        try presentation.dispatch(.{ .key = .{ .codepoint = key } });
+        try testing.expectEqual(cursor, presentation.projection().review.?.navigation.cursor);
+        try testing.expect(presentation.projection().buffer_search == null);
+    }
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "eight" } });
+    try completeBufferSearchScan(&presentation);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testing.expect(presentation.projection().review.?.frame.search_ranges.len > 0);
+
+    try presentation.dispatch(.{ .key = test_ctrl_p });
+    try testType(&presentation, "Clear Buffer Search");
+    const titles = try testPaletteTitles(&presentation);
+    defer testing.allocator.free(titles);
+    try testing.expectEqualStrings("Clear Buffer Search", titles[0]);
+    try presentation.dispatch(.{ .key = test_enter });
+    _ = try completeTestDisclosureBuilds(&presentation);
+    try testing.expect(presentation.projection().list_overlay == null);
+    try testing.expect(presentation.projection().buffer_search == null);
+    try testing.expectEqual(@as(usize, 0), presentation.projection().review.?.frame.search_ranges.len);
+    try testing.expectEqual(collapsed_rows, presentation.projection().review.?.buffer.rows.len);
+}
+
+test "M21 kernel g slash and a motion restore disclosures when slash opens before the restore lands" {
+    for ([_][2]bool{ .{ false, false }, .{ false, true }, .{ true, false }, .{ true, true } }) |case| {
+        const motion, const typed = case;
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 2 }, .{
+            .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDisclosureSession(testing.allocator, 1) },
+            .geometry = .{ .cols = 100, .rows = 12 },
+        });
+        defer presentation.deinit();
+        const collapsed_rows = presentation.projection().review.?.buffer.rows.len;
+
+        try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+        try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "eight" } });
+        try completeBufferSearchScan(&presentation);
+        try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+        try testing.expect(presentation.projection().review.?.buffer.rows.len > collapsed_rows);
+
+        if (motion) {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'j' } });
+        } else {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'g' } });
+            try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+        }
+        const restore = presentation.takeCommand().?.build_buffer_disclosure;
+        try presentation.dispatch(.{ .key = .{ .codepoint = '/' } });
+        restore.build();
+        try presentation.dispatch(.{ .buffer_disclosure_built = restore });
+        _ = try completeTestDisclosureBuilds(&presentation);
+        if (typed) {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'z', .text = "zzz" } });
+            try completeBufferSearchScan(&presentation);
+        }
+        try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
+        _ = try completeTestDisclosureBuilds(&presentation);
+        try testing.expectEqual(motion, presentation.projection().buffer_search != null);
+        try testing.expectEqual(collapsed_rows, presentation.projection().review.?.buffer.rows.len);
+    }
 }
 
 test "M21 kernel Escape hides accepted Buffer Search status until traversal" {
@@ -21832,7 +22560,7 @@ const PersistenceTestHighlighter = struct {
 
     const vtable: bbr.highlight.Highlighter.VTable = .{ .highlight = highlight };
 
-    fn highlight(_: *anyopaque, allocator: Allocator, _: Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle) anyerror!bbr.highlight.HighlightResult {
+    fn highlight(_: *anyopaque, allocator: Allocator, _: Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, _: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
         const spans = try allocator.alloc(bbr.highlight.Span, 1);
         spans[0] = .{
             .line = 1,
@@ -23243,7 +23971,7 @@ test "mention display survives reprojection and both searches while yank keeps a
         @constCast(session.threads[0].root).body = raw;
         const review_body = @import("review_body.zig");
         const mention_names = try session.arena.allocator().create(review_body.MentionNames);
-        mention_names.* = try review_body.MentionNames.init(&[_]review_body.MentionName{.{ "id", "@Stefan von der Krone" }}, session.arena.allocator());
+        mention_names.* = try review_body.MentionNames.init(&[_]review_body.MentionName{.{ "id", "@Ada von der Lovelace" }}, session.arena.allocator());
         session.mention_names = mention_names;
         var state = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 0 }, .{
             .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
@@ -23271,14 +23999,14 @@ test "mention display survives reprojection and both searches while yank keeps a
                     try testing.expect(std.mem.indexOf(u8, segment.text, "data-emoji") == null);
                 }
             }
-            try testing.expectEqualStrings("@Stefan von der Krone", label.items);
+            try testing.expectEqualStrings("@Ada von der Lovelace", label.items);
             try testing.expectEqual(@as(usize, 1), emoji_count);
             const buffer_corpus = try published.bufferSearchCorpus(state.preferences, null);
             defer buffer_corpus.release();
             const review_corpus = try published.reviewSearchCorpus();
             defer review_corpus.release();
             for ([_]*BufferSearchCorpus{ buffer_corpus, review_corpus }) |corpus| {
-                for ([_][]const u8{ "Stefan", "@{id}", "pray", "🙏" }) |text| {
+                for ([_][]const u8{ "Ada", "@{id}", "pray", "🙏" }) |text| {
                     var query = try search.Query.init(testing.allocator, text);
                     defer query.deinit(testing.allocator);
                     var batch = try search.scan(testing.allocator, query, corpus.candidates, if (corpus == buffer_corpus) .literal else .fuzzy);
@@ -23555,7 +24283,7 @@ test "M23 emoji search navigates exact authored owners and keeps counts and raw 
             for (card.segments) |segment| if (segment.atomic) {
                 found = true;
                 try testing.expectEqualStrings("👩🏻‍💻", segment.text);
-                try testing.expectEqualStrings(compound, raw[segment.source.start..segment.source.end]);
+                try testing.expectEqualStrings(compound, card.body.visible[segment.source.start..segment.source.end]);
             };
             try testing.expect(found);
             try presentation.dispatch(.{ .action = .toggle_select });
@@ -23575,7 +24303,10 @@ test "M23 emoji search navigates exact authored owners and keeps counts and raw 
         const result = presentation.projection().review_search.?.results[0];
         try testing.expectEqual(@as(u32, 4), result.occurrence.location.review_body.logical_line);
         try testing.expectEqual(@as(usize, 1), result.occurrence.column);
-        try testing.expectEqualStrings(":mask: :white_check_mark:", raw[result.occurrence.ranges[0].start..result.occurrence.ranges[0].end]);
+        // Review Search ranges are offsets in the visible text, which has no CR.
+        const text = try terminal_text.sanitize(testing.allocator, raw);
+        defer text.deinit(testing.allocator);
+        try testing.expectEqualStrings(":mask: :white_check_mark:", text.visible[result.occurrence.ranges[0].start..result.occurrence.ranges[0].end]);
         try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
         try completeDisclosureBuild(&presentation);
         const review = presentation.projection().review.?;
@@ -23709,7 +24440,7 @@ test "M23 links search navigates reference uses across resize and disclosure as 
         try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = raw, .scope = .{ .file = .{ .path = "a.zig", .source_commit = "source" } }, .target = if (local) .local else .bitbucket });
         var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 1 }, .{
             .initial = .{ .key = key, .session = if (local) try testLocalSession(testing.allocator) else try testSession(testing.allocator, 1, 'a') },
-            .geometry = .{ .cols = 40, .rows = 20 },
+            .geometry = .{ .cols = 41, .rows = 20 },
         });
         defer presentation.deinit();
         if (layout == .side_by_side) try dispatchView(&presentation, .{ .action = .toggle_layout });
@@ -24197,8 +24928,10 @@ test "M23 literal yank selected code adds existing fences without unselected lin
         if (layout == .side_by_side) try dispatchView(&presentation, .{ .action = .toggle_layout });
         var first: ?usize = null;
         var last: ?usize = null;
-        const content = std.mem.indexOf(u8, example.raw, "\tfirst").?;
-        const content_end = if (example.second) std.mem.indexOf(u8, example.raw, "third").? else content + "\tfirst  ".len;
+        const text = try terminal_text.sanitize(testing.allocator, example.raw);
+        defer text.deinit(testing.allocator);
+        const content = std.mem.indexOf(u8, text.visible, "\tfirst").?;
+        const content_end = if (example.second) std.mem.indexOf(u8, text.visible, "third").? else content + "\tfirst  ".len;
         for (presentation.projection().review.?.frame.visual_rows, 0..) |visual, index| {
             const row = presentation.projection().review.?.buffer.rows[visual.buffer_index];
             if (row != .comment or row.comment.source_range.start < content or row.comment.source_range.start >= content_end) continue;
@@ -26948,8 +27681,7 @@ test "M21 kernel a failed restore of a failed Buffer Search scan shows the build
     try presentation.dispatch(.{ .buffer_disclosure_built = restore });
     try testing.expectEqual(@as(?ActionError, .buffer_build_failed), presentation.projection().action_error);
     try testing.expect(!presentation.published.?.buffer_search.input.?.pending);
-    // The rule in docs/rules/tui-state.md: without its restore, the view
-    // keeps the disclosures of the previous preview.
+    // Without its restore, the view keeps the disclosures of the previous preview.
     try testing.expectEqual(preview, presentation.projection().review.?.buffer.rows.len);
     try testing.expect(presentation.takeCommand() == null);
 }
@@ -27171,8 +27903,7 @@ test "M21 kernel an Enter key during a failed Buffer Search query clear opens th
                 try testing.expectEqual(occurrence_row, presentation.published.?.navigation.cursor);
                 try testing.expectEqual(@as(?ActionError, .buffer_search_hit_bottom), presentation.projection().action_error);
             },
-            // The rule in docs/rules/tui-state.md: when the build of the
-            // occurrence cannot queue, the view keeps the preview.
+            // When the build of the occurrence cannot queue, the view keeps the preview.
             .queue_retry => {
                 try testing.expect(presentation.takeCommand() == null);
                 try testing.expectEqual(preview_rows, presentation.projection().review.?.buffer.rows.len);
@@ -28457,7 +29188,7 @@ fn checkCandidatePreparationAllocations(allocator: Allocator) !void {
     defer store.deinit();
     const key = try OwnedReviewIdentity.init("workspace", "repo", 2);
     try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "retained body" });
-    const candidate = try Published.createInputs(allocator, store.store(), null, null, key, 1, try testDisclosureSession(allocator, 2), .{ .cols = 45, .rows = 12 }, .{}, .{}, .bytes, 2);
+    const candidate = try Published.createInputs(allocator, store.store(), null, null, null, key, 1, try testDisclosureSession(allocator, 2), .{ .cols = 45, .rows = 12 }, .{}, .{}, .bytes, 2);
     var job: PrepareSession = .{ .allocator = allocator, .intent = 1, .preferences = .{}, .review_revision = 0, .candidate = candidate };
     defer if (job.ready) candidate.destroy() else candidate.destroyInputs();
     job.build();
@@ -31477,7 +32208,7 @@ test "File Enrichment takes the visible Files top to bottom, then the overscan F
     try expected.append(testing.allocator, range.visible.first - 1);
     for (range.visible.end..range.focused.end) |file_index| try expected.append(testing.allocator, file_index);
     try expectSpeculativeOrder(&presentation, expected.items);
-    try testing.expect(published.session.enrichment.needsEnrichment(range.focused.first - 1));
+    try testing.expectEqual(file_enrichment.EnrichmentNeed.enrich, published.session.enrichment.enrichmentNeed(range.focused.first - 1));
 }
 
 test "an isolated File is the whole Enrichment Range" {
@@ -31625,7 +32356,7 @@ test "a speculative queueing failure stays silent and leaves the File pending" {
     try presentation.dispatch(.ensure_focused_enrichment);
     failing.fail_index = std.math.maxInt(usize);
     try testing.expect(presentation.projection().action_error == null);
-    try testing.expect(presentation.published.?.session.enrichment.needsEnrichment(1));
+    try testing.expectEqual(file_enrichment.EnrichmentNeed.enrich, presentation.published.?.session.enrichment.enrichmentNeed(1));
     const retry = try takeTestEnrichment(&presentation);
     try testing.expectEqual(@as(usize, 1), retry.file_index);
     try testing.expect(retry.speculative);
@@ -31647,6 +32378,7 @@ test "speculative reads of a replaced Session count against the speculative limi
         .session_epoch = stale_epoch,
         .file_index = index,
         .speculative = true,
+        .rehighlight = false,
     });
     try expectNoTestEnrichment(&presentation);
 }
@@ -31970,7 +32702,7 @@ const TestNoopHighlighter = struct {
 
     const vtable: bbr.highlight.Highlighter.VTable = .{ .highlight = highlight };
 
-    fn highlight(_: *anyopaque, _: Allocator, _: Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle) anyerror!bbr.highlight.HighlightResult {
+    fn highlight(_: *anyopaque, _: Allocator, _: Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, _: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
         return .{ .spans = &.{} };
     }
 };
@@ -32691,6 +33423,1084 @@ fn expectCompletionAllocationRecord(presentation: *Presentation) !void {
     try testing.expectEqual(bbr.diagnostic.Phase.admission, failure.phase);
     try testing.expectEqual(error.OutOfMemory, failure.cause.zig);
     try testing.expect(presentation.takeCommand() == null);
+}
+
+const ActionRecord = struct {
+    operation: bbr.diagnostic.Operation,
+    phase: bbr.diagnostic.Phase,
+};
+
+/// Fails each allocation of an Action in turn, in a fresh Presentation,
+/// until the Action runs without a failure or `Case.done` is true. Each
+/// failure must show `out_of_memory`, one of `Case.messages`, or what
+/// `Case.showsFailure` checks, and have exactly one record of
+/// `error.OutOfMemory`. With `Case.quiet_fallbacks`, a failure that shows
+/// nothing must also record nothing. Returns the record of each failure in
+/// order.
+fn sweepActionAllocations(comptime Case: type, records: []ActionRecord) ![]ActionRecord {
+    var count: usize = 0;
+    var offset: usize = 0;
+    while (true) : (offset += 1) {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+        defer locks.deinit();
+        var failing = testing.FailingAllocator.init(testing.allocator, .{});
+        var presentation = if (@hasDecl(Case, "initWithLocks"))
+            try Case.initWithLocks(failing.allocator(), &store, locks.locks())
+        else
+            try Case.init(failing.allocator(), &store);
+        defer presentation.deinit();
+        try Case.setup(&presentation);
+        try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+        if (@hasDecl(Case, "empty_queue")) {
+            presentation.commands.deinit(presentation.allocator);
+            presentation.commands = .empty;
+        }
+        failing.fail_index = failing.alloc_index + offset;
+        try Case.run(&presentation);
+        failing.fail_index = std.math.maxInt(usize);
+        if (!failing.has_induced_failure or (@hasDecl(Case, "done") and Case.done(&presentation))) break;
+        if (@hasDecl(Case, "quiet_fallbacks") and presentation.projection().action_error == null) {
+            try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+            continue;
+        }
+        if (@hasDecl(Case, "showsFailure")) {
+            try testing.expect(Case.showsFailure(&presentation));
+        } else {
+            const shown = presentation.projection().action_error orelse return error.TestExpectedMessage;
+            if (@hasDecl(Case, "messages")) try testing.expect(std.mem.indexOfScalar(ActionError, Case.messages, shown) != null) else try testing.expectEqual(ActionError.out_of_memory, shown);
+        }
+        const command = presentation.takeCommand() orelse return error.TestExpectedRecord;
+        try testing.expect(command == .report_diagnostic);
+        try testing.expectEqual(error.OutOfMemory, command.report_diagnostic.cause.zig);
+        try testing.expect(presentation.takeCommand() == null);
+        records[count] = .{ .operation = command.report_diagnostic.operation, .phase = command.report_diagnostic.phase };
+        count += 1;
+    }
+    try testing.expect(count > 0);
+    return records[0..count];
+}
+
+/// Each allocation failure of the Action of `Case` has one record of
+/// `operation` and `phase`.
+fn expectActionAllocationRecords(comptime Case: type, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase) !void {
+    var buffer: [64]ActionRecord = undefined;
+    try expectActionRecords(try sweepActionAllocations(Case, &buffer), operation, phase);
+}
+
+/// Each allocation failure of the Action of `Case` has one record, and one
+/// of the failures has the record of `operation` and `phase`.
+fn expectActionAllocationRecord(comptime Case: type, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase) !void {
+    var buffer: [64]ActionRecord = undefined;
+    const records = try sweepActionAllocations(Case, &buffer);
+    for (records) |record| {
+        if (record.operation == operation and record.phase == phase) return;
+    }
+    return error.TestExpectedRecord;
+}
+
+fn expectActionRecords(records: []const ActionRecord, operation: bbr.diagnostic.Operation, phase: bbr.diagnostic.Phase) !void {
+    for (records) |record| try testing.expectEqual(ActionRecord{ .operation = operation, .phase = phase }, record);
+}
+
+/// The mutation reserves its command slot first, so the first allocation
+/// failure of an empty queue is a command admission. Each later failure is
+/// in the preparation of the mutation.
+fn expectMutationAllocationRecords(comptime Case: type) !void {
+    var buffer: [64]ActionRecord = undefined;
+    const records = try sweepActionAllocations(Case, &buffer);
+    try expectActionRecords(records[0..1], .completion, .admission);
+    try testing.expect(records.len > 1);
+    try expectActionRecords(records[1..], .mutation, .prepare);
+}
+
+/// Each allocation failure of the clipboard copy of `Case` has one record.
+/// The copy prepares its text and then queues the command, so only the
+/// last failure is in the admission phase.
+fn expectClipboardAllocationRecords(comptime Case: type) !void {
+    var buffer: [64]ActionRecord = undefined;
+    const records = try sweepActionAllocations(Case, &buffer);
+    try expectActionRecords(records[0 .. records.len - 1], .clipboard, .prepare);
+    try expectActionRecords(records[records.len - 1 ..], .clipboard, .admission);
+}
+
+fn initActionRecordTest(allocator: Allocator, store: *bbr.review.InMemoryStore, session: *session_mod.Session, comments_collapsed_rows: usize, geometry: frame_mod.Geometry) !Presentation {
+    return Presentation.init(allocator, .{ .reviews = store.store(), .comments_collapsed_rows = comments_collapsed_rows }, .{
+        .diagnostic_state = .on,
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
+        .geometry = geometry,
+    });
+}
+
+fn cursorToTestSourceRow(presentation: *Presentation) !void {
+    for (presentation.projection().review.?.frame.visual_rows, 0..) |row, index| if (row.yank_candidates.new != null)
+        return moveToRow(presentation, index);
+    return error.TestExpectedSourceRow;
+}
+
+test "diagnostics an inline Composer allocation failure records the composer preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testSession(testing.allocator, 1, 'a'), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            for (presentation.projection().review.?.buffer.rows, 0..) |row, index| switch (row) {
+                .line => |line| if (line.line.new_no != 0) return moveToRow(presentation, index),
+                else => {},
+            };
+            return error.TestExpectedAddedLine;
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .suggest });
+        }
+    }, .composer, .prepare);
+}
+
+fn testLocalTwoLineSession() !*session_mod.Session {
+    const session = try testLocalSession(testing.allocator);
+    errdefer session.destroy();
+    session.diff = try bbr.diff.parse(session.arena.allocator(), "diff --git a/a.zig b/a.zig\n--- a/a.zig\n+++ b/a.zig\n@@ -1 +1,2 @@\n-old\n+new\n+next\n");
+    return session;
+}
+
+test "diagnostics a local inline Composer allocation failure over a Selection records the composer preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return Presentation.init(allocator, .{ .reviews = store.store() }, .{
+                .diagnostic_state = .on,
+                .initial = .{ .key = try OwnedReviewIdentity.initLocal(1, "main", "feature"), .session = try testLocalTwoLineSession() },
+                .geometry = .{ .cols = 100, .rows = 40 },
+            });
+        }
+        fn setup(presentation: *Presentation) !void {
+            const rows = presentation.projection().review.?.buffer.rows;
+            for (rows[0 .. rows.len - 1], rows[1..], 0..) |row, next, index| {
+                if (row != .line or next != .line or row.line.line.new_no == 0 or next.line.line.new_no == 0) continue;
+                try moveToRow(presentation, index);
+                try presentation.dispatch(.{ .action = .toggle_select });
+                try presentation.dispatch(.{ .action = .down });
+                return;
+            }
+            return error.TestExpectedTwoNewLines;
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .suggest });
+        }
+    }, .composer, .prepare);
+}
+
+test "diagnostics a Review Search opening allocation failure records the Review Search preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testManyFileSession(testing.allocator, 1, 4), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .open_review_search });
+        }
+        fn done(presentation: *Presentation) bool {
+            return presentation.projection().review_search != null;
+        }
+    }, .review_search, .prepare);
+}
+
+test "diagnostics a yank allocation failure records the clipboard preparation or queue once" {
+    inline for ([_]bool{ false, true }) |selected| try expectClipboardAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToTestSourceRow(presentation);
+            if (selected) try presentation.dispatch(.{ .action = .toggle_select }) else try presentation.dispatch(.{ .push_count_digit = 3 });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .yank });
+        }
+    });
+}
+
+test "diagnostics a published Comment edit allocation failure records the mutation preparation once" {
+    try expectMutationAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testCommentSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToCommentCard(presentation, 99);
+            try presentation.dispatch(.{ .action = .edit_review_item });
+            try presentation.dispatch(.{ .composer = .{ .insert = try TextChunk.init(" edited") } });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .composer = .save });
+        }
+    });
+}
+
+test "diagnostics a published Comment delete allocation failure records the mutation preparation once" {
+    try expectMutationAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testCommentThreadSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToCommentCard(presentation, 99);
+            try presentation.dispatch(.{ .action = .delete_review_item });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .delete_confirmation = .confirm });
+        }
+    });
+}
+
+test "diagnostics a File Tree allocation failure records the File Tree preparation once" {
+    for ([_]bool{ false, true }) |reveal| {
+        const Cases = struct {
+            fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+                const session = try testDirectorySession(testing.allocator, 1);
+                @constCast(session.diff.files)[0].old_path = "src/nested/a.zig";
+                @constCast(session.diff.files)[0].new_path = "src/nested/a.zig";
+                return initActionRecordTest(allocator, store, session, 9, .{ .cols = 80, .rows = 8 });
+            }
+            fn collapseAll(presentation: *Presentation) !void {
+                try presentation.dispatch(.{ .action = .focus_next_pane });
+                for (0..4) |_| try presentation.dispatch(.{ .action = .left });
+                try testing.expectEqual(@as(usize, 1), presentation.projection().review.?.frame.file_tree.entries.len);
+            }
+        };
+        if (reveal) try expectActionAllocationRecords(struct {
+            const init = Cases.init;
+            fn setup(presentation: *Presentation) !void {
+                try Cases.collapseAll(presentation);
+                try presentation.dispatch(.{ .action = .focus_next_pane });
+                try presentation.dispatch(.{ .action = .open_file_finder });
+                try presentation.dispatch(.{ .key = .{ .codepoint = 'n', .text = "nested" } });
+            }
+            fn run(presentation: *Presentation) !void {
+                try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+            }
+        }, .file_tree, .prepare) else try expectActionAllocationRecords(struct {
+            const init = Cases.init;
+            fn setup(presentation: *Presentation) !void {
+                try Cases.collapseAll(presentation);
+                try presentation.dispatch(.{ .action = .right });
+            }
+            fn run(presentation: *Presentation) !void {
+                try presentation.dispatch(.{ .action = .left });
+            }
+        }, .file_tree, .prepare);
+    }
+}
+
+test "diagnostics a disclosure toggle allocation failure records the build admission once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 2, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try moveToRow(presentation, findDisclosureRow(presentation.projection().review.?.buffer.rows, .{ .resolved_thread = 1 }).?);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .toggle_disclosure });
+        }
+    }, .buffer_build, .admission);
+}
+
+test "diagnostics a disclosure toggle allocation failure over Review Search disclosures records each step once" {
+    var buffer: [64]ActionRecord = undefined;
+    const records = try sweepActionAllocations(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 2, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try revealTemporaryReviewFold(presentation);
+            try moveToRow(presentation, findDisclosureRow(presentation.projection().review.?.buffer.rows, .{ .resolved_thread = 1 }).?);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .toggle_disclosure });
+        }
+    }, &buffer);
+    // The toggle updates the saved Review Search disclosures first. Then it
+    // queues the build.
+    const admitted = for (records, 0..) |record, index| {
+        if (record.operation == .buffer_build) break index;
+    } else return error.TestExpectedAdmission;
+    try testing.expect(admitted > 0);
+    try expectActionRecords(records[0..admitted], .review_search, .prepare);
+    try expectActionRecords(records[admitted..], .buffer_build, .admission);
+}
+
+test "diagnostics a Buffer Search query allocation failure after a failed opening build records the query and the build queue once" {
+    var buffer: [64]ActionRecord = undefined;
+    const records = try sweepActionAllocations(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try revealTemporaryReviewFold(presentation);
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+            const job = presentation.takeCommand().?.build_buffer_disclosure;
+            job.failed = true;
+            try presentation.dispatch(.{ .buffer_disclosure_built = job });
+            const input = presentation.published.?.buffer_search.input.?;
+            try testing.expect(input.restoring_review_disclosures and !input.pending);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'x', .text = "x" } });
+        }
+    }, &buffer);
+    // The query edit prepares the query first. Then it queues the opening
+    // build again.
+    const admitted = for (records, 0..) |record, index| {
+        if (record.phase == .admission) break index;
+    } else return error.TestExpectedAdmission;
+    try testing.expect(admitted > 0);
+    try expectActionRecords(records[0..admitted], .buffer_search, .prepare);
+    try expectActionRecords(records[admitted..], .buffer_search, .admission);
+}
+
+test "diagnostics a Buffer Search query clear allocation failure records the Buffer Search admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 2, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try moveToRow(presentation, findDisclosureRow(presentation.projection().review.?.buffer.rows, .{ .resolved_thread = 1 }).?);
+            try presentation.dispatch(.{ .action = .toggle_disclosure });
+            try completeDisclosureBuild(presentation);
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "eight" } });
+            try completeBufferSearchScan(presentation);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'u', .mods = .{ .ctrl = true } } });
+        }
+    }, .buffer_search, .admission);
+}
+
+test "diagnostics a Buffer Search query allocation failure while Review Search disclosures restore records the query preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try revealTemporaryReviewFold(presentation);
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+            try testing.expect(presentation.published.?.buffer_search.input.?.restoring_review_disclosures);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'x', .text = "x" } });
+        }
+    }, .buffer_search, .prepare);
+}
+
+fn clickTestPoint(presentation: *Presentation, col: u16, row: u16) !void {
+    try presentation.dispatch(.{ .mouse = .{ .col = col, .row = row, .button = .left, .type = .press } });
+    try presentation.dispatch(.{ .mouse = .{ .col = col, .row = row, .button = .left, .type = .release } });
+}
+
+/// Isolates the first File, so a move to another File queues a view build.
+fn isolateTestFirstFile(presentation: *Presentation) !void {
+    try presentation.dispatch(.{ .action = .isolate });
+    try completeDisclosureBuild(presentation);
+    try testing.expectEqual(@as(?usize, 0), presentation.published.?.isolated_file);
+}
+
+test "diagnostics a next_file allocation failure in the File Tree reveal writes one record" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            const session = try testDirectorySession(testing.allocator, 1);
+            @constCast(session.diff.files)[0].old_path = "src/nested/a.zig";
+            @constCast(session.diff.files)[0].new_path = "src/nested/a.zig";
+            return initActionRecordTest(allocator, store, session, 9, .{ .cols = 80, .rows = 8 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .focus_next_pane });
+            for (0..4) |_| try presentation.dispatch(.{ .action = .left });
+            try presentation.dispatch(.{ .action = .focus_next_pane });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .next_file });
+        }
+    }, .file_tree, .prepare);
+}
+
+test "diagnostics a Sidebar File click allocation failure writes one record" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try isolateTestFirstFile(presentation);
+        }
+        fn run(presentation: *Presentation) !void {
+            const frame = presentation.projection().review.?.frame;
+            for (frame.file_tree.entries, 0..) |entry, index| if (entry.identity == .file and entry.identity.file == 1)
+                return clickTestPoint(presentation, frame.panes.sidebar_content.x + 1, frame.panes.sidebar_content.y + @as(u16, @intCast(index - frame.file_tree.scroll)));
+            return error.TestExpectedSidebarFile;
+        }
+    }, .buffer_build, .admission);
+}
+
+test "diagnostics an isolated next_file allocation failure records the view build admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try isolateTestFirstFile(presentation);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .next_file });
+        }
+    }, .buffer_build, .admission);
+}
+
+test "diagnostics an isolation allocation failure records the view build admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .isolate });
+        }
+    }, .buffer_build, .admission);
+}
+
+test "diagnostics a diagnostic logging toggle allocation failure records the command admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .toggle_diagnostic_logging });
+        }
+    }, .diagnostics, .admission);
+}
+
+test "diagnostics a File Tree expand allocation failure records the File Tree preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDirectorySession(testing.allocator, 1), 9, .{ .cols = 80, .rows = 8 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .focus_next_pane });
+            for (0..4) |_| try presentation.dispatch(.{ .action = .left });
+            try testing.expectEqual(@as(usize, 1), presentation.projection().review.?.frame.file_tree.entries.len);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .right });
+        }
+    }, .file_tree, .prepare);
+}
+
+test "diagnostics a published Comment edit opening allocation failure records the composer preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testCommentSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToCommentCard(presentation, 99);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .edit_review_item });
+        }
+    }, .composer, .prepare);
+}
+
+test "diagnostics a Draft edit opening allocation failure records the composer preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+            try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .scope = .review, .body = "draft body" });
+            return initActionRecordTest(allocator, store, try testCommentSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToDraftCard(presentation, 1);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .edit_review_item });
+        }
+    }, .composer, .prepare);
+}
+
+test "diagnostics a local re-anchor allocation failure records the mutation preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            const key = try OwnedReviewIdentity.initLocal(1, "main", "feature");
+            try store.store().put(key.storeKey(), .{
+                .local_id = 1,
+                .target = .local,
+                .kind = .comment,
+                .scope = .{ .@"inline" = .{ .path = "wide.zig", .to = 1, .commit = "source" } },
+                .body = "this belongs elsewhere",
+            });
+            return Presentation.init(allocator, .{ .reviews = store.store() }, .{
+                .diagnostic_state = .on,
+                .initial = .{ .key = key, .session = try testWideSession(testing.allocator, 1) },
+                .geometry = .{ .cols = 100, .rows = 40 },
+            });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToDraftCard(presentation, 1);
+            try presentation.dispatch(.{ .action = .reanchor_review_item });
+            try selectSource(presentation, .new, 5, 7);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .reanchor = .accept });
+        }
+    }, .mutation, .prepare);
+}
+
+test "diagnostics a Review Search query allocation failure records the query preparation first" {
+    var buffer: [64]ActionRecord = undefined;
+    const records = try sweepActionAllocations(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testManyFileSession(testing.allocator, 1, 4), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .open_review_search });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'n', .text = "n" } });
+        }
+    }, &buffer);
+    // The join of the query text is the first allocation. A later failure
+    // drops the query edit, so `failDroppedInput` records it.
+    try expectActionRecords(records[0..1], .review_search, .prepare);
+    for (records[1..]) |record| if (record.operation != .review_search) try testing.expectEqual(ActionRecord{ .operation = .completion, .phase = .admission }, record);
+}
+
+test "diagnostics a Buffer Search opening allocation failure over Review Search disclosures records the build admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try revealTemporaryReviewFold(presentation);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+        }
+        fn done(presentation: *Presentation) bool {
+            return presentation.published.?.buffer_search.input != null;
+        }
+    }, .buffer_search, .admission);
+}
+
+test "diagnostics a Buffer Search cancel allocation failure records the restore admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 2, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try moveToRow(presentation, findDisclosureRow(presentation.projection().review.?.buffer.rows, .{ .resolved_thread = 1 }).?);
+            try presentation.dispatch(.{ .action = .toggle_disclosure });
+            try completeDisclosureBuild(presentation);
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+            try replaceTestBufferSearchQuery(presentation, "eigh");
+            try completeBufferSearchScan(presentation);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
+        }
+    }, .buffer_search, .admission);
+}
+
+test "diagnostics a diff row click allocation failure records the Buffer Search restore once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 2, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+            try replaceTestBufferSearchQuery(presentation, "eight");
+            try completeBufferSearchScan(presentation);
+            try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+            const published = presentation.published.?;
+            try testing.expect(published.buffer_search.active != null and published.buffer_search.saved_disclosures != null);
+            try testing.expect(!sameDisclosures(published.expanded_disclosures.items, published.buffer_search.saved_disclosures.?.items()));
+            try testing.expect(published.navigation.cursor != 0);
+        }
+        fn run(presentation: *Presentation) !void {
+            const panes = presentation.projection().review.?.frame.panes;
+            try clickTestPoint(presentation, panes.diff_content.x + 4, panes.diff_content.y);
+        }
+    }, .buffer_search, .execute);
+}
+
+test "diagnostics a Buffer Search occurrence allocation failure records the disclosure admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 2, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'c', .text = "c" } });
+            try completeBufferSearchScan(presentation);
+            try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+            try presentation.dispatch(.{ .key = .{ .codepoint = '4', .text = "4" } });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'n' } });
+        }
+    }, .buffer_search, .admission);
+}
+
+test "diagnostics a Sidebar File click reveals the File once like the focus_file Action" {
+    var revisions: [2]u64 = undefined;
+    for ([_]bool{ false, true }, &revisions) |mouse, *revision| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try initActionRecordTest(testing.allocator, &store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        defer presentation.deinit();
+        try presentation.dispatch(.{ .action = .focus_next_pane });
+        const frame = presentation.projection().review.?.frame;
+        const index = for (frame.file_tree.entries, 0..) |entry, index| {
+            if (entry.identity == .file and entry.identity.file == 1) break index;
+        } else return error.TestExpectedSidebarFile;
+        const before = presentation.published.?.frame_revision;
+        if (mouse) {
+            try clickTestPoint(&presentation, frame.panes.sidebar_content.x + 1, frame.panes.sidebar_content.y + @as(u16, @intCast(index - frame.file_tree.scroll)));
+        } else {
+            presentation.published.?.tree.cursor = index;
+            try presentation.dispatch(.{ .action = .focus_file });
+        }
+        try testing.expectEqual(@as(?usize, 1), presentation.published.?.activeFile());
+        try testing.expect(presentation.projection().review.?.frame.file_tree.entries[index].active);
+        // Each reveal of the active File adds one Frame revision.
+        revision.* = presentation.published.?.frame_revision - before;
+    }
+    try testing.expectEqual(revisions[0], revisions[1]);
+}
+
+test "diagnostics a refresh allocation failure records the Session load admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .refresh });
+        }
+    }, .session_load, .admission);
+}
+
+test "diagnostics a Layout change allocation failure records the view build admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .toggle_layout });
+        }
+    }, .buffer_build, .admission);
+}
+
+test "diagnostics a resize allocation failure records the view build admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .resize = .{ .cols = 80, .rows = 40 } });
+        }
+    }, .buffer_build, .admission);
+}
+
+test "diagnostics a Draft save that cannot copy its inputs records the build admission once" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try initActionRecordTest(testing.allocator, &store, try testSession(testing.allocator, 1, 'a'), 9, .{ .cols = 100, .rows = 40 });
+    defer presentation.deinit();
+    for (presentation.projection().review.?.buffer.rows, 0..) |row, index| switch (row) {
+        .line => |line| if (line.line.new_no != 0) break try moveToRow(&presentation, index),
+        else => {},
+    } else return error.TestExpectedAddedLine;
+    try presentation.dispatch(.{ .action = .inline_comment });
+    try presentation.dispatch(.{ .composer = .{ .insert = try TextChunk.init("body") } });
+    // `DisclosureBuild.create` refuses stale inputs with `error.OutOfMemory`.
+    presentation.published.?.disclosure_inputs_current = false;
+    try presentation.dispatch(.{ .composer = .save });
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    const command = presentation.takeCommand() orelse return error.TestExpectedRecord;
+    try testing.expectEqual(ActionRecord{ .operation = .buffer_build, .phase = .admission }, ActionRecord{ .operation = command.report_diagnostic.operation, .phase = command.report_diagnostic.phase });
+    try testing.expect(presentation.takeCommand() == null);
+}
+
+test "diagnostics a Draft edit save allocation failure records the mutation preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+            try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .scope = .review, .body = "draft body" });
+            return initActionRecordTest(allocator, store, try testCommentSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToDraftCard(presentation, 1);
+            try presentation.dispatch(.{ .action = .edit_review_item });
+            try presentation.dispatch(.{ .composer = .{ .insert = try TextChunk.init(" edited") } });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .composer = .save });
+        }
+    }, .mutation, .prepare);
+}
+
+test "diagnostics an unpublished resolution allocation failure records the mutation preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+            try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "unknown", .state = .outcome_unknown });
+            return initActionRecordTest(allocator, store, try testSession(testing.allocator, 1, 'a'), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try cursorToDraftCard(presentation, 1);
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .resolve_unpublished });
+        }
+    }, .mutation, .prepare);
+}
+
+test "diagnostics a recovery claim allocation failure records the Submission admission among one record for each failure" {
+    try expectActionAllocationRecord(struct {
+        const messages: []const ActionError = &.{ .out_of_memory, .recovery_claim_failed };
+        const empty_queue = {};
+        fn initWithLocks(allocator: Allocator, store: *bbr.review.InMemoryStore, locks: bbr.review.SubmissionLocks) !Presentation {
+            const key = try OwnedReviewIdentity.init("workspace", "repo", 7);
+            try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "root" });
+            try store.store().put(key.storeKey(), .{ .local_id = 2, .kind = .comment, .body = "reply", .parent = .{ .draft = 1 } });
+            const operation_id = try store.store().beginSubmission(key.storeKey(), "old-head", &.{ .{ .temp_id = 1, .parent = null }, .{ .temp_id = 2, .parent = .{ .draft = 1 } } });
+            try store.store().checkpointSubmission(operation_id, key.storeKey(), 1, .{ .posted = 900 }, 2);
+            return Presentation.init(allocator, .{ .reviews = store.store(), .submission_locks = locks }, .{ .diagnostic_state = .on, .viewport_rows = 8 });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .recover_submission });
+        }
+    }, .submission, .admission);
+}
+
+test "diagnostics a terminal recovery allocation failure records the Submission preparation among one record for each failure" {
+    try expectActionAllocationRecord(struct {
+        const messages: []const ActionError = &.{ .out_of_memory, .recovery_claim_failed };
+        fn initWithLocks(allocator: Allocator, store: *bbr.review.InMemoryStore, locks: bbr.review.SubmissionLocks) !Presentation {
+            const key = try OwnedReviewIdentity.init("workspace", "repo", 7);
+            try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "posted" });
+            const operation_id = try store.store().beginSubmission(key.storeKey(), "head", &.{.{ .temp_id = 1, .parent = null }});
+            try store.store().checkpointSubmission(operation_id, key.storeKey(), 1, .{ .posted = 900 }, null);
+            return Presentation.init(allocator, .{ .reviews = store.store(), .submission_locks = locks }, .{
+                .diagnostic_state = .on,
+                .initial = .{ .key = key, .session = try testSession(testing.allocator, 7, 'a') },
+                .viewport_rows = 8,
+            });
+        }
+        fn setup(_: *Presentation) !void {}
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .recover_submission });
+        }
+        fn done(presentation: *Presentation) bool {
+            return presentation.projection().recovery == null;
+        }
+    }, .submission, .prepare);
+}
+
+test "diagnostics a POST launch retry allocation failure records the Submission preparation once" {
+    try expectActionAllocationRecords(struct {
+        fn initWithLocks(allocator: Allocator, store: *bbr.review.InMemoryStore, locks: bbr.review.SubmissionLocks) !Presentation {
+            const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+            try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "retry launch" });
+            return Presentation.init(allocator, .{ .reviews = store.store(), .submission_locks = locks }, .{
+                .diagnostic_state = .on,
+                .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+                .viewport_rows = 8,
+            });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .submit });
+            var first = presentation.takeCommand().?;
+            const operation_id = first.post_draft.operation_id;
+            first.deinit();
+            try presentation.dispatch(.{ .post_draft_launch_failed = .{ .operation_id = operation_id, .temp_id = 1 } });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .action = .submit });
+        }
+    }, .submission, .prepare);
+}
+
+/// A diagnostics Sink in a temporary state home. A test counts the records
+/// that the worker boundary writes through it.
+const TestRecordFile = struct {
+    tmp: std.testing.TmpDir,
+    env: std.process.Environ.Map,
+    sink: bbr.diagnostics.Sink,
+
+    fn init(self: *TestRecordFile) !void {
+        self.tmp = testing.tmpDir(.{});
+        errdefer self.tmp.cleanup();
+        const home = try self.tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+        defer testing.allocator.free(home);
+        self.env = std.process.Environ.Map.init(testing.allocator);
+        errdefer self.env.deinit();
+        try self.env.put("XDG_STATE_HOME", home);
+        self.sink = bbr.diagnostics.Sink.init(testing.allocator, testing.io, &self.env);
+        try testing.expect(self.sink.setEnabled(true) == .on);
+    }
+
+    fn deinit(self: *TestRecordFile) void {
+        self.sink.deinit();
+        self.env.deinit();
+        self.tmp.cleanup();
+    }
+
+    /// Ends the log and returns its number of records.
+    fn records(self: *TestRecordFile) !usize {
+        _ = self.sink.setEnabled(false);
+        var dir = try self.tmp.dir.openDir(testing.io, "bbr/diagnostics", .{ .iterate = true });
+        defer dir.close(testing.io);
+        var iterator = dir.iterate();
+        const entry = (try iterator.next(testing.io)).?;
+        const bytes = try dir.readFileAlloc(testing.io, entry.name, testing.allocator, .limited(8192));
+        defer testing.allocator.free(bytes);
+        // The first line is the header of the log.
+        return std.mem.count(u8, std.mem.trimEnd(u8, bytes, "\n"), "\n");
+    }
+};
+
+fn takeTestFileEnrichment(presentation: *Presentation) !EnrichFile {
+    var taken = while (presentation.takeCommand()) |next| {
+        var command = next;
+        if (command == .enrich_file and !command.enrich_file.speculative) break command;
+        command.deinit();
+    } else return error.TestExpectedEnrichment;
+    defer taken.deinit();
+    return taken.enrich_file;
+}
+
+fn testFailedEnrichment(enrich: EnrichFile, outcome: FileEnrichmentOutcome) OwnedInput {
+    return .{ .file_enrichment_completed = .{
+        .evidence = bbr.diagnostic.Failure.capture(.file_enrichment, .execute, .{}, .{ .zig = error.OutOfMemory }, @src()),
+        .command_id = enrich.command_id,
+        .work_id = enrich.work_id,
+        .session_epoch = enrich.session_epoch,
+        .file_index = enrich.file_index,
+        .outcome = outcome,
+    } };
+}
+
+test "diagnostics a failed File Enrichment from the worker boundary shows out_of_memory with exactly one record" {
+    var records: TestRecordFile = undefined;
+    try records.init();
+    defer records.deinit();
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try openTestReviewSourceSearchWith(&store, testing.allocator, 2, .{ .diagnostic_state = .on });
+    defer presentation.deinit();
+    const enrich = try takeTestFileEnrichment(&presentation);
+    const recorded = @import("presentation_runtime.zig").recordFailures(records.sink.handle(.file_enrichment, .{}), testFailedEnrichment(enrich, .{ .failed = .out_of_memory }));
+    try testing.expect(recorded.file_enrichment_completed.worker_record != null);
+    try presentation.dispatch(recorded);
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+    try testing.expectEqual(@as(usize, 1), try records.records());
+}
+
+test "diagnostics a failed File Enrichment without a worker record has its one record from Presentation" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try openTestReviewSourceSearchWith(&store, testing.allocator, 2, .{ .diagnostic_state = .on });
+    defer presentation.deinit();
+    const enrich = try takeTestFileEnrichment(&presentation);
+    try presentation.dispatch(testFailedEnrichment(enrich, .{ .failed = .out_of_memory }));
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+}
+
+/// A local review with diagnostics on and a queued File Enrichment of its
+/// active File. Review Search is closed, so an out_of_memory ends the review.
+fn initTestFatalEnrichment(store: *bbr.review.InMemoryStore) !Presentation {
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .diagnostic_state = .on,
+        .initial = .{ .key = try OwnedReviewIdentity.initLocal(42, "refs/remotes/origin/main", "refs/heads/feature"), .session = try testLocalSession(testing.allocator) },
+        .viewport_rows = 8,
+    });
+    errdefer presentation.deinit();
+    try presentation.dispatch(.ensure_focused_enrichment);
+    return presentation;
+}
+
+test "diagnostics a fatal File Enrichment failure from the worker boundary has exactly one record" {
+    var records: TestRecordFile = undefined;
+    try records.init();
+    defer records.deinit();
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try initTestFatalEnrichment(&store);
+    defer presentation.deinit();
+    const enrich = presentation.takeCommand().?.enrich_file;
+    try presentation.dispatch(@import("presentation_runtime.zig").recordFailures(records.sink.handle(.file_enrichment, .{}), testFailedEnrichment(enrich, .{ .failed = .out_of_memory })));
+    try testing.expectEqual(FatalError.file_enrichment_out_of_memory, presentation.projection().fatal_error.?);
+    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+    try testing.expectEqual(@as(usize, 1), try records.records());
+}
+
+test "diagnostics a fatal File Enrichment failure without a worker record has its one record from Presentation" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try initTestFatalEnrichment(&store);
+    defer presentation.deinit();
+    const enrich = presentation.takeCommand().?.enrich_file;
+    try presentation.dispatch(testFailedEnrichment(enrich, .{ .failed = .out_of_memory }));
+    try testing.expectEqual(FatalError.file_enrichment_out_of_memory, presentation.projection().fatal_error.?);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+}
+
+fn testFailedSessionLoad(presentation: *Presentation) !OwnedInput {
+    try presentation.dispatch(.{ .action = .refresh });
+    const load = presentation.takeCommand().?.load_session;
+    return .{ .session_loaded = .{
+        .evidence = bbr.diagnostic.Failure.capture(.session_load, .execute, .{}, .{ .zig = error.OutOfMemory }, @src()),
+        .command_id = load.command_id,
+        .intent = load.intent,
+        .outcome = .{ .failed = error.OutOfMemory },
+    } };
+}
+
+test "diagnostics a failed Session load from the worker boundary shows out_of_memory with exactly one record" {
+    var records: TestRecordFile = undefined;
+    try records.init();
+    defer records.deinit();
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try initActionRecordTest(testing.allocator, &store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+    defer presentation.deinit();
+    const recorded = @import("presentation_runtime.zig").recordFailures(records.sink.handle(.session_load, .{}), try testFailedSessionLoad(&presentation));
+    try testing.expect(recorded.session_loaded.worker_record != null);
+    try presentation.dispatch(recorded);
+    try testing.expectEqual(@as(?ReplacementError, .out_of_memory), presentation.projection().replacement_error);
+    try testing.expectEqual(@as(usize, 0), drainTestCommands(&presentation));
+    try testing.expectEqual(@as(usize, 1), try records.records());
+}
+
+test "diagnostics a failed Session load without a worker record has its one record from Presentation" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try initActionRecordTest(testing.allocator, &store, try testTwoFileSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+    defer presentation.deinit();
+    try presentation.dispatch(try testFailedSessionLoad(&presentation));
+    try testing.expectEqual(@as(?ReplacementError, .out_of_memory), presentation.projection().replacement_error);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+}
+
+test "diagnostics a Buffer Search submit allocation failure after a failed opening build records the build admission once" {
+    try expectActionAllocationRecords(struct {
+        const empty_queue = {};
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 9, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try revealTemporaryReviewFold(presentation);
+            try presentation.dispatch(.{ .action = .open_buffer_search });
+            const job = presentation.takeCommand().?.build_buffer_disclosure;
+            job.failed = true;
+            try presentation.dispatch(.{ .buffer_disclosure_built = job });
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+        }
+    }, .buffer_search, .admission);
+}
+
+test "diagnostics a Review Search result allocation failure records the Review Search preparation once" {
+    try expectActionAllocationRecords(struct {
+        // `refreshCodeVisibility` drops a failed preview projection and shows nothing.
+        const quiet_fallbacks = {};
+        var scanned: BufferSearchScanned = undefined;
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return openTestReviewSourceSearchWith(store, allocator, 2, .{ .diagnostic_state = .on });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "e" } });
+            while (presentation.takeCommand()) |next| {
+                var command = next;
+                switch (command) {
+                    .build_buffer_disclosure => |build| {
+                        build.build();
+                        try presentation.dispatch(.{ .buffer_disclosure_built = build });
+                    },
+                    .scan_buffer_search => |*scan| {
+                        defer command.deinit();
+                        scanned = executeBufferSearchScan(testing.allocator, scan);
+                        try testing.expect(presentation.published.?.review_search.pending);
+                        return;
+                    },
+                    else => command.deinit(),
+                }
+            }
+            return error.TestExpectedScan;
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .buffer_search_scanned = scanned });
+        }
+    }, .review_search, .prepare);
+}
+
+test "diagnostics a prepared Session allocation failure records the Session preparation once" {
+    try expectActionAllocationRecords(struct {
+        var job: *PrepareSession = undefined;
+        fn init(allocator: Allocator, store: *bbr.review.InMemoryStore) !Presentation {
+            return initActionRecordTest(allocator, store, try testDisclosureSession(testing.allocator, 1), 2, .{ .cols = 100, .rows = 40 });
+        }
+        fn setup(presentation: *Presentation) !void {
+            try moveToRow(presentation, findDisclosureRow(presentation.projection().review.?.buffer.rows, .{ .resolved_thread = 1 }).?);
+            try presentation.dispatch(.{ .action = .toggle_disclosure });
+            try completeDisclosureBuild(presentation);
+            try presentation.dispatch(.{ .action = .down });
+            try presentation.dispatch(.{ .action = .down });
+            try presentation.dispatch(.{ .action = .refresh });
+            const load = presentation.takeCommand().?.load_session;
+            try presentation.dispatch(.{ .session_loaded = .{ .command_id = load.command_id, .intent = load.intent, .outcome = .{ .loaded = try testDisclosureSession(testing.allocator, 1) } } });
+            while (presentation.takeCommand()) |next| {
+                var command = next;
+                if (command == .prepare_session) {
+                    job = command.prepare_session;
+                    job.build();
+                    // A review location inside the expanded Thread makes the
+                    // candidate copy its disclosures.
+                    try testing.expect(job.candidate.?.disclosure_keys.items().len > 0);
+                    return;
+                }
+                command.deinit();
+            }
+            return error.TestExpectedCandidate;
+        }
+        fn run(presentation: *Presentation) !void {
+            try presentation.dispatch(.{ .session_prepared = job });
+        }
+        fn showsFailure(presentation: *Presentation) bool {
+            return presentation.projection().replacement_error == .out_of_memory;
+        }
+    }, .session_load, .prepare);
 }
 
 test "M21 kernel dropped Selected Version enrichment retries and restores the reading location" {
@@ -33875,7 +35685,7 @@ test "M21 kernel a failed enrichment rebuild keeps a shown message and reports o
 
         for (batch[0..2]) |command| {
             try testing.expect(presentation.published.?.session.enrichment.file(command.file_index).new == .pending);
-            try testing.expect(presentation.published.?.session.enrichment.needsEnrichment(command.file_index));
+            try testing.expectEqual(file_enrichment.EnrichmentNeed.enrich, presentation.published.?.session.enrichment.enrichmentNeed(command.file_index));
         }
         if (message_shown)
             try testing.expectEqual(@as(?ActionError, .action_refused), presentation.projection().action_error)
@@ -33907,7 +35717,7 @@ test "Review recovery a refused speculative enrichment build shows no action err
     try testing.expect(!worker.failed);
     // Inject a duplicate File to exercise admission refusal.
     worker.enrichments.items[1].index = worker.enrichments.items[0].index;
-    try testing.expect(!admissible(presentation.published.?, worker, &worker.enrichments.items[1]));
+    try testing.expectEqual(Admission.refuse, admissible(presentation.published.?, worker, &worker.enrichments.items[1]));
     const before = presentation.projection().review.?.buffer.rows.ptr;
     try presentation.dispatch(.{ .buffer_disclosure_built = worker });
 
@@ -37977,6 +39787,189 @@ test "a paused POST retry with a missing Draft reports an invalid Submission" {
     try testing.expectEqual(error.InvalidSubmissionState, failure.cause.zig);
 }
 
+test "Review recovery a found Duplicate guard persists its Draft before the next POST completes the Submission" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "first" });
+    try store.store().put(key.storeKey(), .{ .local_id = 2, .kind = .comment, .body = "second" });
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = store.store(),
+        .submission_locks = locks.locks(),
+    }, .{
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .viewport_rows = 8,
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .submit });
+    var first = presentation.takeCommand().?;
+    const operation_id = first.post_draft.operation_id;
+    const first_temp_id = first.post_draft.draft.local_id;
+    first.deinit();
+    try presentation.dispatch(.{ .post_draft_completed = .{ .operation_id = operation_id, .temp_id = first_temp_id, .outcome = .ambiguous } });
+    var check = presentation.takeCommand().?;
+    try testing.expect(check == .find_duplicate);
+    check.deinit();
+    try presentation.dispatch(.{ .duplicate_checked = .{ .operation_id = operation_id, .temp_id = first_temp_id, .outcome = .{ .found = 900 } } });
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var second = presentation.takeCommand().?;
+    const second_temp_id = second.post_draft.draft.local_id;
+    try testing.expectEqual(@as(?bbr.review.TempId, second_temp_id), (try store.store().activeSubmission(arena.allocator())).?.current_temp_id);
+    try testing.expect(second_temp_id != first_temp_id);
+    second.deinit();
+    try presentation.dispatch(.{ .post_draft_completed = .{ .operation_id = operation_id, .temp_id = second_temp_id, .outcome = .{ .posted = 901 } } });
+
+    try testing.expect(presentation.projection().submission == null);
+    try testing.expectEqual(@as(usize, 2), presentation.projection().submission_result.?.posted);
+    try testing.expect((try store.store().activeSubmission(arena.allocator())) == null);
+}
+
+test "Review recovery a policy check that ends the Submission with a skipped Reply completes it" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "root" });
+    try store.store().put(key.storeKey(), .{ .local_id = 2, .kind = .comment, .body = "reply", .parent = .{ .draft = 1 } });
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = store.store(),
+        .submission_locks = locks.locks(),
+    }, .{
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .viewport_rows = 8,
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .submit });
+    var first = presentation.takeCommand().?;
+    const operation_id = first.post_draft.operation_id;
+    try testing.expectEqual(@as(bbr.review.TempId, 1), first.post_draft.draft.local_id);
+    first.deinit();
+    try presentation.dispatch(.{ .post_draft_completed = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .ambiguous } });
+    var check = presentation.takeCommand().?;
+    try testing.expect(check == .find_duplicate);
+    check.deinit();
+    try presentation.dispatch(.{ .duplicate_checked = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .{ .rejected = error.NotFound } } });
+
+    try testing.expect(presentation.projection().submission == null);
+    const result = presentation.projection().submission_result.?;
+    try testing.expectEqual(@as(usize, 1), result.outcome_unknown);
+    try testing.expectEqual(@as(usize, 1), result.skipped);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expect((try store.store().activeSubmission(arena.allocator())) == null);
+}
+
+var test_checkpoint_submission: ?*const fn (ptr: *anyopaque, operation_id: bbr.review.OperationId, key: bbr.review.RemoteReviewIdentity, completed_temp_id: bbr.review.TempId, outcome: bbr.review.SubmissionOutcome, next_temp_id: ?bbr.review.TempId) anyerror!void = null;
+var test_checkpoint_failures: usize = 0;
+
+fn failTestCheckpointOnce(ptr: *anyopaque, operation_id: bbr.review.OperationId, key: bbr.review.RemoteReviewIdentity, completed_temp_id: bbr.review.TempId, outcome: bbr.review.SubmissionOutcome, next_temp_id: ?bbr.review.TempId) anyerror!void {
+    if (test_checkpoint_failures > 0) {
+        test_checkpoint_failures -= 1;
+        return error.DiskFull;
+    }
+    return test_checkpoint_submission.?(ptr, operation_id, key, completed_temp_id, outcome, next_temp_id);
+}
+
+test "Review recovery a policy check whose checkpoint fails pauses and a submit resumes the next POST" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "first" });
+    try store.store().put(key.storeKey(), .{ .local_id = 2, .kind = .comment, .body = "second" });
+    var vtable = store.store().vtable.*;
+    test_checkpoint_submission = vtable.checkpoint_submission;
+    defer test_checkpoint_submission = null;
+    vtable.checkpoint_submission = failTestCheckpointOnce;
+    var reviews = store.store();
+    reviews.vtable = &vtable;
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = reviews,
+        .submission_locks = locks.locks(),
+    }, .{
+        .diagnostic_state = .on,
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .viewport_rows = 8,
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .submit });
+    var first = presentation.takeCommand().?;
+    const operation_id = first.post_draft.operation_id;
+    first.deinit();
+    try presentation.dispatch(.{ .post_draft_completed = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .ambiguous } });
+    var check = presentation.takeCommand().?;
+    check.deinit();
+    test_checkpoint_failures = 1;
+    try presentation.dispatch(.{ .duplicate_checked = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .{ .found = 900 } } });
+    try testing.expectEqual(@as(?ActionError, .persistence_failed), presentation.projection().action_error);
+    // The tree shows the decided outcome, as after a failed POST checkpoint.
+    try testing.expectEqual(SubmissionItemState.posted, presentation.projection().submission_tree.?.items[0].state);
+    try testing.expectEqual(@as(usize, 1), drainTestCommands(&presentation));
+
+    try presentation.dispatch(.{ .action = .submit });
+    var second = presentation.takeCommand().?;
+    defer second.deinit();
+    try testing.expectEqual(@as(bbr.review.TempId, 2), second.post_draft.draft.local_id);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(@as(?bbr.review.TempId, 2), (try store.store().activeSubmission(arena.allocator())).?.current_temp_id);
+}
+
+var test_complete_submission: ?*const fn (ptr: *anyopaque, operation_id: bbr.review.OperationId, key: bbr.review.RemoteReviewIdentity, completion: bbr.review.SubmissionCompletion) anyerror!void = null;
+var test_completion_failures: usize = 0;
+
+fn failTestCompletionOnce(ptr: *anyopaque, operation_id: bbr.review.OperationId, key: bbr.review.RemoteReviewIdentity, completion: bbr.review.SubmissionCompletion) anyerror!void {
+    if (test_completion_failures > 0) {
+        test_completion_failures -= 1;
+        return error.DiskFull;
+    }
+    return test_complete_submission.?(ptr, operation_id, key, completion);
+}
+
+test "Review recovery a policy check whose completion fails publishes the checkpointed Draft" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var locks = bbr.review.InMemorySubmissionLocks.init(testing.allocator);
+    defer locks.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .body = "only" });
+    var vtable = store.store().vtable.*;
+    test_complete_submission = vtable.complete_submission;
+    defer test_complete_submission = null;
+    vtable.complete_submission = failTestCompletionOnce;
+    var reviews = store.store();
+    reviews.vtable = &vtable;
+    var presentation = try Presentation.init(testing.allocator, .{
+        .reviews = reviews,
+        .submission_locks = locks.locks(),
+    }, .{
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .viewport_rows = 8,
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .submit });
+    var first = presentation.takeCommand().?;
+    const operation_id = first.post_draft.operation_id;
+    first.deinit();
+    try presentation.dispatch(.{ .post_draft_completed = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .ambiguous } });
+    var check = presentation.takeCommand().?;
+    check.deinit();
+    test_completion_failures = 1;
+    try presentation.dispatch(.{ .duplicate_checked = .{ .operation_id = operation_id, .temp_id = 1, .outcome = .{ .found = 900 } } });
+
+    try testing.expectEqual(@as(?ActionError, .persistence_failed), presentation.projection().action_error);
+    try testing.expect(presentation.published.?.review.getConst(1).?.state == .posted);
+    try presentation.dispatch(.{ .action = .submit });
+    try testing.expect(presentation.projection().submission == null);
+    try testing.expectEqual(@as(usize, 1), presentation.projection().submission_result.?.posted);
+}
+
 test "POST launch failure pauses without reporting a remote outcome and submit retries" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
@@ -38452,7 +40445,7 @@ test "M29 overview g o from the Sidebar of the Comment Overview changes nothing"
     defer presentation.deinit();
     try presentation.dispatch(.{ .action = .show_comment_overview });
     try presentation.dispatch(.{ .action = .down });
-    try presentation.dispatch(.{ .key = .{ .codepoint = vaxis_tab } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
     try typeOverviewKey(&presentation, "j");
     const before = presentation.projection().review.?.frame;
     const overview_before = before.overview.state.*;
@@ -38475,7 +40468,7 @@ test "M29 overview g d from the Sidebar of the DiffPane changes nothing, and g o
     defer store.deinit();
     var presentation = try testOverviewTreePresentation(&store);
     defer presentation.deinit();
-    try presentation.dispatch(.{ .key = .{ .codepoint = vaxis_tab } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
     try typeOverviewKey(&presentation, "j");
     const before = presentation.projection().review.?.frame;
     const revision = presentation.projection().revision.frame;
@@ -38530,18 +40523,16 @@ test "M29 overview Tab moves focus between the Sidebar and the Comment Overview"
     var presentation = try testOverviewPresentation(&store, 2);
     defer presentation.deinit();
     try presentation.dispatch(.{ .action = .show_comment_overview });
-    try presentation.dispatch(.{ .key = .{ .codepoint = vaxis_tab } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
     try testing.expectEqual(frame_mod.PaneFocus.sidebar, presentation.projection().review.?.frame.focus);
     try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
-    try presentation.dispatch(.{ .key = .{ .codepoint = vaxis_tab } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
     try testing.expectEqual(frame_mod.PaneFocus.diff, presentation.projection().review.?.frame.focus);
     try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
     try presentation.dispatch(.{ .key = .{ .codepoint = 'g' } });
     try presentation.dispatch(.{ .key = .{ .codepoint = 'd' } });
     try testing.expectEqual(MainPane.diff_pane, presentation.projection().review.?.frame.main_pane);
 }
-
-const vaxis_tab = @import("vaxis").Key.tab;
 
 test "M29 overview a Review-level Draft saved from the Comment Overview appears and the selection keeps its Owner" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
@@ -38623,7 +40614,7 @@ test "M29 overview a Draft linked to its fetched Comment leaves the listing" {
     defer presentation.deinit();
     try cursorToDraftCard(&presentation, 1);
     try presentation.dispatch(.{ .action = .show_comment_overview });
-    try presentation.dispatch(.{ .key = .{ .codepoint = vaxis_tab } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
     try presentation.dispatch(.{ .key = .{ .codepoint = 'j', .text = "j" } });
     try expectFileTreeCursor(&presentation, .{ .file = 0 });
     try testOverviewOwners(&presentation, &.{ .{ .comment = 99 }, .{ .draft = 1 } });
@@ -38810,6 +40801,65 @@ fn testOverviewJumpSession(backing: std.mem.Allocator, id: u64) !*session_mod.Se
         .{ .id = 11, .author = "Cy", .body = "gone", .state = .outdated, .scope = .{ .@"inline" = .{ .path = "gone.txt", .to = 1 } } },
     };
     s.threads = try bbr.review.buildThreads(a, try a.dupe(bbr.review.Comment, &comments));
+    try s.initializeEnrichment();
+    return s;
+}
+
+const m30_scroll_diff =
+    \\diff --git a/src/long.zig b/src/long.zig
+    \\--- a/src/long.zig
+    \\+++ b/src/long.zig
+    \\@@ -1,22 +1,30 @@
+    \\-a
+    \\+A
+    \\ c1
+    \\ c2
+    \\ c3
+    \\ c4
+    \\ c5
+    \\ c6
+    \\ c7
+    \\ c8
+    \\ c9
+    \\ c10
+    \\ c11
+    \\ c12
+    \\ c13
+    \\ c14
+    \\ c15
+    \\ c16
+    \\ c17
+    \\ c18
+    \\ c19
+    \\ c20
+    \\-b
+    \\+B
+    \\+n1
+    \\+n2
+    \\+n3
+    \\+n4
+    \\+n5
+    \\+n6
+    \\+n7
+    \\+n8
+    \\diff --git a/src/x/one.zig b/src/x/one.zig
+    \\--- a/src/x/one.zig
+    \\+++ b/src/x/one.zig
+    \\@@ -1 +1 @@
+    \\-old one
+    \\+new one
+    \\diff --git a/src/y/two.zig b/src/y/two.zig
+    \\--- a/src/y/two.zig
+    \\+++ b/src/y/two.zig
+    \\@@ -1 +1 @@
+    \\-old two
+    \\+new two
+;
+
+fn testScrollBarSession(backing: std.mem.Allocator, id: u64, raw: []const u8) !*session_mod.Session {
+    const s = try testSession(backing, id, 's');
+    errdefer s.destroy();
+    s.diff = try bbr.diff.parse(s.arena.allocator(), raw);
     try s.initializeEnrichment();
     return s;
 }
@@ -39737,7 +41787,7 @@ test "M29 overview the root entry takes the Sidebar Motions and the Submission A
     });
     defer presentation.deinit();
     try presentation.dispatch(.{ .action = .show_comment_overview });
-    try presentation.dispatch(.{ .key = .{ .codepoint = vaxis_tab } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
     try expectFileTreeCursor(&presentation, .root);
     const tree = presentation.projection().review.?.frame.file_tree;
     try testing.expect(tree.viewport < tree.entries.len);
@@ -39780,7 +41830,7 @@ test "M29 overview the File Tree cursor stays on the File Tree Filter" {
     for (0..3) |_| try presentation.dispatch(.{ .action = .down });
     try expectFileTreeCursor(&presentation, .{ .file = 1 });
 
-    for (0..2) |_| try presentation.dispatch(.{ .key = .{ .codepoint = vaxis_tab } });
+    for (0..2) |_| try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.tab } });
     try testing.expectEqual(frame_mod.PaneFocus.sidebar, presentation.projection().review.?.frame.focus);
     try expectFileTreeCursor(&presentation, .{ .file = 1 });
     try testOverviewOwners(&presentation, &.{.{ .comment = 3 }});
@@ -40234,6 +42284,2400 @@ test "M29 overview a Review-level result from an earlier Session Epoch does noth
     try testing.expect(presentation.projection().review_search != null);
     try testing.expectEqual(MainPane.diff_pane, presentation.projection().review.?.frame.main_pane);
     try testing.expectEqual(revision, presentation.projection().revision.frame);
+    try testing.expect(presentation.projection().action_error == null);
+}
+
+const m22_two_files =
+    \\diff --git a/a.zig b/a.zig
+    \\--- a/a.zig
+    \\+++ b/a.zig
+    \\@@ -1 +1 @@
+    \\-old a
+    \\+new a
+    \\diff --git a/b.zig b/b.zig
+    \\--- a/b.zig
+    \\+++ b/b.zig
+    \\@@ -1 +1 @@
+    \\-old b
+    \\+new b
+    \\
+;
+
+fn testFileReadSession(backing: std.mem.Allocator, id: u64, raw: []const u8) !*session_mod.Session {
+    const s = try testTwoFileSession(backing, id);
+    errdefer s.destroy();
+    s.diff = try bbr.diff.parse(s.arena.allocator(), try s.arena.allocator().dupe(u8, raw));
+    try s.initializeEnrichment();
+    return s;
+}
+
+/// Each Pane track is as tall as its content and its viewport, the offset
+/// stays in range, and the DiffPane thumb covers the cursor row.
+fn expectScrollBarNumbers(frame: frame_mod.Projection) !void {
+    const diff = frame_mod.scrollState(frame, .diff_pane).?;
+    try testing.expectEqual(frame.panes.diff_content.height, diff.track.height);
+    if (diff.track.height > 0) try testing.expectEqual(@as(usize, diff.track.height), frame.navigation.viewport);
+    try testing.expect(diff.offset <= diff.total -| diff.track.height);
+    const sidebar = frame_mod.scrollState(frame, .sidebar).?;
+    try testing.expectEqual(frame.panes.sidebar_content.height, sidebar.track.height);
+    try testing.expectEqual(@as(usize, sidebar.track.height), frame.file_tree.viewport);
+    try testing.expect(sidebar.offset <= sidebar.total -| sidebar.track.height);
+    const thumb = diff.thumb() orelse return;
+    const cursor = frame.navigation.cursor;
+    if (cursor < diff.offset or cursor >= diff.offset + diff.track.height) return;
+    const cell = view_mod.trackCell(diff.track.height, diff.total, cursor);
+    try testing.expect(cell >= thumb.first and cell < thumb.first + thumb.len);
+}
+
+fn m30VisualIndexOf(frame: frame_mod.Projection, comptime kind: enum { fold, added_n3 }) ?usize {
+    for (frame.visual_rows, 0..) |visual, index| switch (kind) {
+        .fold => {
+            const row = frame.buffer.rows[visual.buffer_index];
+            if (row == .disclosure and row.disclosure.kind == .fold and !row.disclosure.expanded) return index;
+        },
+        .added_n3 => if (visual.yank_candidates.new) |line| if (std.mem.eql(u8, line.text, "n3")) return index,
+    };
+    return null;
+}
+
+test "M30 scrollbar a closed Fold counts one row and opening it grows the total under the cursor" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testScrollBarSession(testing.allocator, 1, m30_scroll_diff) },
+        .geometry = .{ .cols = 100, .rows = 8 },
+    });
+    defer presentation.deinit();
+    const closed = presentation.projection().review.?.frame;
+    const fold = m30VisualIndexOf(closed, .fold) orelse return error.MissingFold;
+    presentation.published.?.navigation.jumpTo(fold);
+    const before = presentation.projection().review.?.frame;
+    try expectScrollBarNumbers(before);
+    const closed_thumb = frame_mod.scrollState(before, .diff_pane).?.thumb().?;
+    try presentation.dispatch(.{ .action = .toggle_disclosure });
+    try completeDisclosureBuild(&presentation);
+    const opened = presentation.projection().review.?.frame;
+    try expectScrollBarNumbers(opened);
+    try testing.expect(m30VisualIndexOf(opened, .fold) == null);
+    try testing.expect(opened.visual_rows.len > before.visual_rows.len);
+    try testing.expect(frame_mod.scrollState(opened, .diff_pane).?.thumb().?.len < closed_thumb.len);
+    try testing.expectEqual(before.navigation.cursor, opened.navigation.cursor);
+    try testing.expectEqual(before.navigation.cursor - before.navigation.scroll, opened.navigation.cursor - opened.navigation.scroll);
+}
+
+test "M30 scrollbar a width change that rewraps the rows changes the total at once" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const raw = "diff --git a/w.zig b/w.zig\n--- a/w.zig\n+++ b/w.zig\n@@ -0,0 +1,8 @@\n" ++
+        ("+alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron\n" ** 8);
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testScrollBarSession(testing.allocator, 1, raw) },
+        .geometry = .{ .cols = 160, .rows = 8 },
+    });
+    defer presentation.deinit();
+    const wide = presentation.projection().review.?.frame;
+    try expectScrollBarNumbers(wide);
+    try presentation.dispatch(.{ .resize = .{ .cols = 70, .rows = 8 } });
+    try expectScrollBarNumbers(presentation.projection().review.?.frame);
+    try completeDisclosureBuild(&presentation);
+    const narrow = presentation.projection().review.?.frame;
+    try expectScrollBarNumbers(narrow);
+    try testing.expect(narrow.visual_rows.len > wide.visual_rows.len);
+    try testing.expectEqual(narrow.visual_rows.len, frame_mod.scrollState(narrow, .diff_pane).?.total);
+}
+
+test "M30 scrollbar a Layout switch counts the paired rows and keeps the cursor row" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testScrollBarSession(testing.allocator, 1, m30_scroll_diff) },
+        .geometry = .{ .cols = 120, .rows = 8 },
+    });
+    defer presentation.deinit();
+    presentation.published.?.navigation.jumpTo(m30VisualIndexOf(presentation.projection().review.?.frame, .added_n3).?);
+    const unified = presentation.projection().review.?.frame;
+    const line = unified.visual_rows[unified.navigation.cursor].yank_candidates.new.?;
+    try dispatchView(&presentation, .{ .action = .toggle_layout });
+    const side = presentation.projection().review.?.frame;
+    try testing.expectEqual(buffer_mod.Layout.side_by_side, side.buffer.layout);
+    try expectScrollBarNumbers(side);
+    try testing.expect(side.visual_rows.len < unified.visual_rows.len);
+    try testing.expectEqual(line, side.visual_rows[side.navigation.cursor].yank_candidates.new.?);
+    try dispatchView(&presentation, .{ .action = .toggle_layout });
+    const back = presentation.projection().review.?.frame;
+    try expectScrollBarNumbers(back);
+    try testing.expectEqual(unified.visual_rows.len, back.visual_rows.len);
+    try testing.expectEqual(line, back.visual_rows[back.navigation.cursor].yank_candidates.new.?);
+}
+
+test "M30 scrollbar an isolated File counts only its rows and ending the isolation restores the total" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testScrollBarSession(testing.allocator, 1, m30_scroll_diff) },
+        .geometry = .{ .cols = 100, .rows = 8 },
+    });
+    defer presentation.deinit();
+    const whole = presentation.projection().review.?.frame;
+    presentation.published.?.navigation.jumpTo(m30VisualIndexOf(whole, .added_n3).?);
+    try dispatchView(&presentation, .{ .action = .isolate });
+    const isolated = presentation.projection().review.?;
+    try testing.expectEqual(@as(?usize, 0), isolated.isolated_file);
+    try expectScrollBarNumbers(isolated.frame);
+    try testing.expect(isolated.frame.visual_rows.len < whole.visual_rows.len);
+    for (isolated.frame.visual_rows) |visual| if (isolated.frame.buffer.fileIndexForRow(visual.buffer_index)) |file|
+        try testing.expectEqual(@as(usize, 0), file);
+    try dispatchView(&presentation, .{ .action = .isolate });
+    const restored = presentation.projection().review.?;
+    try testing.expectEqual(@as(?usize, null), restored.isolated_file);
+    try expectScrollBarNumbers(restored.frame);
+    try testing.expectEqual(whole.visual_rows.len, restored.frame.visual_rows.len);
+}
+
+test "M30 scrollbar a collapse near the end of the File Tree clamps the scroll to the last cell" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var raw: std.ArrayList(u8) = .empty;
+    defer raw.deinit(testing.allocator);
+    for ("abcde") |dir| for (0..2) |index| try raw.print(
+        testing.allocator,
+        "diff --git a/{c}/f{d}.zig b/{c}/f{d}.zig\n--- a/{c}/f{d}.zig\n+++ b/{c}/f{d}.zig\n@@ -1 +1 @@\n-old\n+new\n",
+        .{ dir, index, dir, index, dir, index, dir, index },
+    );
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testScrollBarSession(testing.allocator, 1, raw.items) },
+        .geometry = .{ .cols = 100, .rows = 8 },
+    });
+    defer presentation.deinit();
+    const expanded = presentation.projection().review.?.frame;
+    try testing.expectEqual(@as(usize, 15), expanded.file_tree.entries.len);
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    for (0..expanded.file_tree.entries.len) |_| try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .action = .up });
+    try presentation.dispatch(.{ .action = .up });
+    const bottom = presentation.projection().review.?.frame;
+    try testing.expect(bottom.file_tree.entries[bottom.file_tree.cursor].identity == .directory);
+    try testing.expectEqual(bottom.file_tree.entries.len - bottom.file_tree.viewport, bottom.file_tree.scroll);
+    try presentation.dispatch(.{ .action = .toggle_directory });
+    const collapsed = presentation.projection().review.?.frame;
+    try expectScrollBarNumbers(collapsed);
+    try testing.expectEqual(@as(usize, 13), collapsed.file_tree.entries.len);
+    try testing.expectEqual(collapsed.file_tree.entries.len - collapsed.file_tree.viewport, collapsed.file_tree.scroll);
+    const state = frame_mod.scrollState(collapsed, .sidebar).?;
+    const thumb = state.thumb().?;
+    try testing.expectEqual(state.track.height, thumb.first + thumb.len);
+}
+
+test "M30 scrollbar each track is as tall as Nav.viewport after every resize" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testScrollBarSession(testing.allocator, 1, m30_scroll_diff) },
+        .geometry = .{ .cols = 80, .rows = 8 },
+    });
+    defer presentation.deinit();
+    presentation.published.?.navigation.jumpTo(m30VisualIndexOf(presentation.projection().review.?.frame, .added_n3).?);
+    for ([_]frame_mod.Geometry{
+        .{ .cols = 80, .rows = 7 },   .{ .cols = 80, .rows = 6 },  .{ .cols = 40, .rows = 4 },  .{ .cols = 30, .rows = 3 },
+        .{ .cols = 200, .rows = 60 }, .{ .cols = 120, .rows = 9 }, .{ .cols = 120, .rows = 5 }, .{ .cols = 5, .rows = 3 },
+    }) |geometry| {
+        try dispatchView(&presentation, .{ .resize = geometry });
+        const frame = presentation.projection().review.?.frame;
+        try testing.expectEqualDeep(geometry, frame.geometry);
+        try expectScrollBarNumbers(frame);
+    }
+}
+
+test "M30 scrollbar the next Frame has the new total after each content change" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+
+    var disclosure = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 2 }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDisclosureSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 100, .rows = 8 },
+    });
+    defer disclosure.deinit();
+    const collapsed = disclosure.projection().review.?.frame;
+    const row = findDisclosureRow(collapsed.buffer.rows, .{ .resolved_thread = 1 }).?;
+    disclosure.published.?.navigation.jumpTo(disclosure.published.?.visualIndexForBufferIndex(row).?);
+    try disclosure.dispatch(.{ .action = .toggle_disclosure });
+    try completeDisclosureBuild(&disclosure);
+    const expanded = disclosure.projection().review.?.frame;
+    try expectScrollBarNumbers(expanded);
+    try testing.expect(expanded.visual_rows.len > collapsed.visual_rows.len);
+
+    try disclosure.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 2) });
+    const load = disclosure.takeCommand().?.load_session;
+    try dispatchSessionLoadForTest(&disclosure, .{ .session_loaded = .{ .intent = load.intent, .outcome = .{ .loaded = try testScrollBarSession(testing.allocator, 2, m30_scroll_diff) } } });
+    const replaced = disclosure.projection().review.?.frame;
+    try expectScrollBarNumbers(replaced);
+    try testing.expect(replaced.visual_rows.len != expanded.visual_rows.len);
+    try testing.expectEqual(@as(usize, 0), frame_mod.scrollState(replaced, .diff_pane).?.offset);
+
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 3);
+    var drafts = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = key, .session = try testScrollBarSession(testing.allocator, 3, m30_scroll_diff) },
+        .geometry = .{ .cols = 100, .rows = 8 },
+    });
+    defer drafts.deinit();
+    const without = drafts.projection().review.?.frame;
+    try drafts.dispatch(.{ .action = .review_comment });
+    try drafts.dispatch(.{ .composer = .{ .insert = try TextChunk.init("new Draft") } });
+    try drafts.dispatch(.{ .composer = .save });
+    try completeDisclosureBuild(&drafts);
+    const with = drafts.projection().review.?.frame;
+    try testing.expectEqual(@as(usize, 1), drafts.projection().review.?.drafts.len);
+    try expectScrollBarNumbers(with);
+    try testing.expect(with.visual_rows.len > without.visual_rows.len);
+
+    var enriched = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 4), .session = try testSession(testing.allocator, 4, 'a') },
+        .geometry = .{ .cols = 100, .rows = 6 },
+    });
+    defer enriched.deinit();
+    try dispatchView(&enriched, .{ .action = .cycle_scope });
+    try dispatchView(&enriched, .{ .action = .cycle_scope });
+    const pending = enriched.projection().review.?.frame;
+    try enriched.dispatch(.ensure_focused_enrichment);
+    const command = enriched.takeCommand().?.enrich_file;
+    const responses = [_]bbr.http.Canned{
+        .{ .status = 200, .body = "p1\np2\np3\np4\np5\np6\nold\ns1\ns2\ns3\ns4\ns5\ns6\n" },
+        .{ .status = 200, .body = "p1\np2\np3\np4\np5\np6\nnew\ns1\ns2\ns3\ns4\ns5\ns6\n" },
+    };
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    const client = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "workspace" });
+    var highlighter = TestNoopHighlighter{};
+    const result = try @import("file_enrichment.zig").enrich(testing.allocator, client, highlighter.highlighter(), command.request());
+    try enriched.dispatch(.{ .file_enrichment_completed = .{
+        .work_id = command.work_id,
+        .session_epoch = command.session_epoch,
+        .file_index = command.file_index,
+        .outcome = .{ .completed = result },
+    } });
+    try completeDisclosureBuild(&enriched);
+    const whole_file = enriched.projection().review.?.frame;
+    try expectScrollBarNumbers(whole_file);
+    try testing.expect(whole_file.visual_rows.len > pending.visual_rows.len);
+    try testing.expect(frame_mod.scrollState(whole_file, .diff_pane).?.thumb() != null);
+}
+
+test "M30 scrollbar an empty Buffer and the loading state have no thumb" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var loading = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{ .geometry = .{ .cols = 80, .rows = 10 } });
+    defer loading.deinit();
+    const boot = loading.frameProjection();
+    try testing.expect(frame_mod.scrollState(boot, .diff_pane).?.thumb() == null);
+    try testing.expect(frame_mod.scrollState(boot, .sidebar).?.thumb() == null);
+
+    var empty = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testScrollBarSession(testing.allocator, 1, "") },
+        .geometry = .{ .cols = 80, .rows = 4 },
+    });
+    defer empty.deinit();
+    const frame = empty.projection().review.?.frame;
+    try expectScrollBarNumbers(frame);
+    try testing.expectEqual(@as(usize, 0), frame.file_tree.entries.len);
+    try testing.expect(frame_mod.scrollState(frame, .diff_pane).?.thumb() == null);
+    try testing.expect(frame_mod.scrollState(frame, .sidebar).?.thumb() == null);
+}
+
+test "M30 scrollbar paint, the wheel, and hit testing share the Review Search list total while results are pending" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .mouse_vertical_scroll_rows = 50 }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDisclosureSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 45, .rows = 9 },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .open_review_search });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "e" } });
+    try completeBufferSearchScan(&presentation);
+    const settled = presentation.projection();
+    const results = settled.review_search.?.results.len;
+    const files = presentation.published.?.session.diff.files.len;
+    try testing.expect(results > settled.review_search.?.geometry.list.height);
+    try testing.expect(files < results);
+    try expectReviewSearchListTotal(&presentation, results);
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'e', .text = "e" } });
+    try testing.expect(presentation.projection().review_search.?.pending);
+    try expectReviewSearchListTotal(&presentation, files);
+    const list = presentation.projection().review_search.?.geometry.list;
+    try presentation.dispatch(.{ .mouse = .{ .col = list.x, .row = list.y, .button = .wheel_down, .type = .press } });
+    const scrolled = presentation.projection().review_search.?;
+    try testing.expectEqual(files -| list.height, scrolled.list_scroll);
+    try expectReviewSearchListTotal(&presentation, files);
+}
+
+test "M30 scrollbar a cleared Review Search query keeps the File list in view" {
+    for ([_]u8{ 'u', 'k' }) |clear| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try m30ReviewSearchState(&store, .{ .cols = 100, .rows = 24 }, false);
+        defer presentation.deinit();
+        const files = presentation.published.?.session.diff.files.len;
+        const list = presentation.projection().review_search.?.geometry.list;
+        while (presentation.projection().review_search.?.list_scroll < files) {
+            try testing.expect(presentation.projection().review_search.?.list_scroll + list.height < presentation.projection().review_search.?.list_total);
+            try presentation.dispatch(.{ .mouse = .{ .col = list.x, .row = list.y, .button = .wheel_down, .type = .press } });
+        }
+        try presentation.dispatch(.{ .key = .{ .codepoint = clear, .mods = .{ .ctrl = true } } });
+        const cleared = presentation.projection().review_search.?;
+        try testing.expectEqual(@as(usize, 0), cleared.results.len);
+        try expectReviewSearchListTotal(&presentation, files);
+        try testing.expectEqual(files - list.height, cleared.list_scroll);
+    }
+}
+
+fn expectReviewSearchListTotal(presentation: *const Presentation, total: usize) !void {
+    const projection = presentation.projection();
+    try testing.expectEqual(total, projection.review_search.?.list_total);
+    const frame = projection.review.?.frame;
+    try testing.expectEqual(total, frame.overlay.?.list_total);
+    const state = frame_mod.scrollState(frame, .review_search_list).?;
+    try testing.expectEqual(total, state.total);
+    try testing.expectEqual(projection.review_search.?.list_scroll, state.offset);
+    try testing.expectEqual(projection.review_search.?.geometry.list.height, state.track.height);
+}
+
+fn m30ManyFilesSession(id: u64) !*session_mod.Session {
+    const s = try testSession(testing.allocator, id, 's');
+    errdefer s.destroy();
+    const a = s.arena.allocator();
+    var raw: std.ArrayList(u8) = .empty;
+    for (0..30) |file| try raw.print(a, "diff --git a/f{d}.zig b/f{d}.zig\n--- a/f{d}.zig\n+++ b/f{d}.zig\n@@ -0,0 +1,3 @@\n+one\n+two\n+three\n", .{ file, file, file, file });
+    s.diff = try bbr.diff.parse(a, raw.items);
+    try s.initializeEnrichment();
+    return s;
+}
+
+fn testLocalFileReadSession(backing: std.mem.Allocator, source_commit: []const u8, raw: []const u8) !*session_mod.Session {
+    const s = try testLocalSession(backing);
+    errdefer s.destroy();
+    const a = s.arena.allocator();
+    s.header.source_commit = try a.dupe(u8, source_commit);
+    s.diff = try bbr.diff.parse(a, try a.dupe(u8, raw));
+    try s.initializeEnrichment();
+    return s;
+}
+
+fn m30DragState(store: *bbr.review.InMemoryStore, mouse_enabled: bool) !Presentation {
+    return Presentation.init(testing.allocator, .{ .reviews = store.store(), .mouse_enabled = mouse_enabled }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try m30ManyFilesSession(1) },
+        .geometry = .{ .cols = 100, .rows = 12 },
+    });
+}
+
+fn m30Left(presentation: *Presentation, col: u16, row: u16, kind: MouseType) !void {
+    try presentation.dispatch(.{ .mouse = .{ .col = col, .row = row, .button = .left, .type = kind } });
+}
+
+fn m30Scroll(presentation: *const Presentation, bar: frame_mod.ScrollBar) frame_mod.ScrollState {
+    return frame_mod.scrollState(presentation.frameProjection(), bar).?;
+}
+
+const m30_pane_bars = [_]frame_mod.ScrollBar{ .sidebar, .diff_pane };
+
+test "M30 scrollbar a press and a drag on a mark column cell scroll as on the track cell beside it" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var column = try m30DragState(&store, true);
+    defer column.deinit();
+    var track = try m30DragState(&store, true);
+    defer track.deinit();
+    const panes = column.frameProjection().panes;
+    const row = panes.diff_track.y + panes.diff_track.height / 2;
+    try m30Left(&column, panes.mark_column.x, row, .press);
+    try m30Left(&track, panes.diff_track.x, row, .press);
+    try testing.expectEqual(m30Scroll(&track, .diff_pane).offset, m30Scroll(&column, .diff_pane).offset);
+    for ([_]u16{ row + 1, panes.diff_track.y, panes.diff_track.y + panes.diff_track.height - 1 }) |drag_row| {
+        try m30Left(&column, panes.mark_column.x, drag_row, .drag);
+        try m30Left(&track, panes.diff_track.x, drag_row, .drag);
+        try testing.expectEqual(m30Scroll(&track, .diff_pane).offset, m30Scroll(&column, .diff_pane).offset);
+    }
+}
+
+test "M30 scrollbar the wheel scrolls over the mark column but not over the track" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30DragState(&store, true);
+    defer presentation.deinit();
+    const panes = presentation.frameProjection().panes;
+    try presentation.dispatch(.{ .mouse = .{ .col = panes.diff_track.x, .row = panes.diff_track.y, .button = .wheel_down, .type = .press } });
+    try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, .diff_pane).offset);
+    try presentation.dispatch(.{ .mouse = .{ .col = panes.mark_column.x, .row = panes.diff_track.y, .button = .wheel_down, .type = .press } });
+    try testing.expect(m30Scroll(&presentation, .diff_pane).offset > 0);
+}
+
+test "M30 scrollbar a press on an Outdated Scroll Mark shows its row and keeps the section closed" {
+    for ([_]bool{ false, true }) |in_column| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        const session = try testScrollBarSession(testing.allocator, 1, m30_scroll_diff);
+        const a = session.arena.allocator();
+        const comments = try a.alloc(bbr.review.Comment, 1);
+        comments[0] = .{ .id = 1, .author = "Ada", .body = "stale", .state = .outdated, .anchor = .{ .path = "src/long.zig", .from = 99 } };
+        session.threads = try bbr.review.buildThreads(a, comments);
+        var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .mouse_enabled = true }, .{
+            .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
+            .geometry = .{ .cols = 100, .rows = 12 },
+        });
+        defer presentation.deinit();
+        const before = presentation.projection().review.?.frame;
+        const key: buffer_mod.DisclosureKey = .{ .outdated_file = &session.diff.files[0] };
+        const buffer_row = findDisclosureRow(before.buffer.rows, key).?;
+        const row = presentation.published.?.visualIndexForBufferIndex(buffer_row).?;
+        const scroll = m30Scroll(&presentation, .diff_pane);
+        const cell = view_mod.trackCell(scroll.track.height, scroll.total, row);
+        const marks = try scroll_marks.project(testing.allocator, scroll.track.height, scroll.total, before.row_marks, &.{});
+        defer testing.allocator.free(marks);
+        try testing.expectEqual(@as(?view_mod.ScrollMark, .unresolved_thread), marks[cell]);
+        try testing.expect(row >= scroll.offset + scroll.track.height);
+        try testing.expect(view_mod.cellFirstRow(scroll.track.height, scroll.total, cell + 1) -
+            view_mod.cellFirstRow(scroll.track.height, scroll.total, cell) <= scroll.track.height);
+
+        const col = if (in_column) before.panes.mark_column.x else scroll.track.x;
+        try m30Left(&presentation, col, scroll.track.y + cell, .press);
+        try m30Left(&presentation, col, scroll.track.y + cell, .release);
+        const after = presentation.projection().review.?.frame;
+        try testing.expect(row >= after.navigation.scroll and row < after.navigation.scroll + after.navigation.viewport);
+        try testing.expectEqualDeep(before.buffer.rows, after.buffer.rows);
+        try testing.expect(!after.buffer.rows[buffer_row].disclosure.expanded);
+        try testing.expect(presentation.takeCommand() == null);
+    }
+}
+
+test "M30 scrollbar a press on an Outdated Scroll Mark in a crowded cell shows its row on and off the thumb" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var raw_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer raw_arena.deinit();
+    var raw: std.ArrayList(u8) = .empty;
+    const ra = raw_arena.allocator();
+    for ([_][]const u8{ "a.zig", "b.zig" }) |path| {
+        try raw.print(ra, "diff --git a/{s} b/{s}\nnew file mode 100644\n--- /dev/null\n+++ b/{s}\n@@ -0,0 +1,300 @@\n", .{ path, path, path });
+        for (0..300) |line| try raw.print(ra, "+line {d}\n", .{line});
+    }
+    const session = try testScrollBarSession(testing.allocator, 1, raw.items);
+    const a = session.arena.allocator();
+    const comments = try a.alloc(bbr.review.Comment, 1);
+    comments[0] = .{ .id = 1, .author = "Ada", .body = "stale", .state = .outdated, .anchor = .{ .path = "a.zig", .to = 999 } };
+    session.threads = try bbr.review.buildThreads(a, comments);
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .mouse_enabled = true }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
+        .geometry = .{ .cols = 100, .rows = 12 },
+    });
+    defer presentation.deinit();
+    const before = presentation.projection().review.?.frame;
+    const key: buffer_mod.DisclosureKey = .{ .outdated_file = &session.diff.files[0] };
+    const buffer_row = findDisclosureRow(before.buffer.rows, key).?;
+    const row = presentation.published.?.visualIndexForBufferIndex(buffer_row).?;
+    const scroll = m30Scroll(&presentation, .diff_pane);
+    const extent = scroll.track.height;
+    const cell = view_mod.trackCell(extent, scroll.total, row);
+    const cell_first = view_mod.cellFirstRow(extent, scroll.total, cell);
+    try testing.expect(view_mod.cellFirstRow(extent, scroll.total, cell + 1) - cell_first > 2);
+    try testing.expect(row >= cell_first + extent);
+    const marks = try scroll_marks.project(testing.allocator, extent, scroll.total, before.row_marks, &.{});
+    defer testing.allocator.free(marks);
+    try testing.expectEqual(@as(?view_mod.ScrollMark, .unresolved_thread), marks[cell]);
+
+    try m30Left(&presentation, scroll.track.x, scroll.track.y + cell, .press);
+    try m30Left(&presentation, scroll.track.x, scroll.track.y + cell, .release);
+    var after = presentation.projection().review.?.frame;
+    try testing.expect(row >= after.navigation.scroll and row < after.navigation.scroll + after.navigation.viewport);
+    try testing.expect(!after.buffer.rows[buffer_row].disclosure.expanded);
+
+    presentation.scrollBarTo(.diff_pane, m30Scroll(&presentation, .diff_pane), cell_first);
+    const on_thumb = m30Scroll(&presentation, .diff_pane);
+    const thumb = on_thumb.thumb().?;
+    try testing.expect(cell >= thumb.first and cell < thumb.first + thumb.len);
+    try testing.expect(row >= on_thumb.offset + extent);
+    try m30Left(&presentation, scroll.track.x, scroll.track.y + cell, .press);
+    try m30Left(&presentation, scroll.track.x, scroll.track.y + cell, .release);
+    after = presentation.projection().review.?.frame;
+    try testing.expect(row >= after.navigation.scroll and row < after.navigation.scroll + after.navigation.viewport);
+    try testing.expectEqualDeep(before.buffer.rows, after.buffer.rows);
+    try testing.expect(!after.buffer.rows[buffer_row].disclosure.expanded);
+    try testing.expect(presentation.takeCommand() == null);
+}
+
+test "M30 scrollbar a press on the thumb keeps the scroll and a press off the thumb jumps under the pointer" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    for (m30_pane_bars) |bar| {
+        var presentation = try m30DragState(&store, true);
+        defer presentation.deinit();
+        const before = m30Scroll(&presentation, bar);
+        const track = before.track;
+        const thumb = before.thumb().?;
+        try testing.expectEqual(@as(u16, 0), thumb.first);
+        try m30Left(&presentation, track.x, track.y + thumb.len - 1, .press);
+        try testing.expectEqual(before.offset, m30Scroll(&presentation, bar).offset);
+        try testing.expectEqual(thumb.len - 1, presentation.scroll_drag.?.grab);
+        try m30Left(&presentation, track.x, track.y + thumb.len - 1, .release);
+        try testing.expect(presentation.scroll_drag == null);
+
+        for ([_]u16{ track.height - 1, track.height / 2 + 1, thumb.len }) |cell| {
+            try m30Left(&presentation, track.x, track.y + cell, .press);
+            const jumped = m30Scroll(&presentation, bar);
+            const covering = jumped.thumb().?;
+            try testing.expect(cell >= covering.first and cell < covering.first + covering.len);
+            try testing.expectEqual(cell - covering.first, presentation.scroll_drag.?.grab);
+            try m30Left(&presentation, track.x, track.y + cell, .release);
+        }
+        try testing.expect(m30Scroll(&presentation, bar).offset != before.offset);
+        try testing.expectEqual(frame_mod.PaneFocus.diff, presentation.projection().review.?.frame.focus);
+    }
+}
+
+test "M30 scrollbar a Scroll Drag follows the pointer outside the track and past its ends" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    for (m30_pane_bars) |bar| {
+        var presentation = try m30DragState(&store, true);
+        defer presentation.deinit();
+        const start = m30Scroll(&presentation, bar);
+        const track = start.track;
+        const panes = presentation.frameProjection().panes;
+        const other_col = if (bar == .sidebar) panes.diff_content.x + 5 else panes.sidebar_content.x + 2;
+        const status_row = presentation.geometry.rows - 1;
+        const grab = start.thumb().?.len - 1;
+        try m30Left(&presentation, track.x, track.y + grab, .press);
+        try testing.expectEqual(start.offset, m30Scroll(&presentation, bar).offset);
+
+        const bottom_first = view_mod.thumb(track.height, start.total, start.total - track.height).?.first;
+        for (0..bottom_first + 1) |index| {
+            const cell: u16 = @intCast(index);
+            try m30Left(&presentation, other_col, track.y + grab + cell, .drag);
+            try testing.expectEqual(cell, m30Scroll(&presentation, bar).thumb().?.first);
+        }
+
+        try m30Left(&presentation, 0, status_row, .drag);
+        try testing.expectEqual(start.total - track.height, m30Scroll(&presentation, bar).offset);
+        try m30Left(&presentation, track.x, track.y + grab + 1, .drag);
+        try testing.expectEqual(@as(u16, 1), m30Scroll(&presentation, bar).thumb().?.first);
+        try m30Left(&presentation, other_col, 0, .drag);
+        try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, bar).offset);
+        try presentation.dispatch(.{ .mouse = .{ .col = track.x, .row = status_row, .button = .left, .type = .drag, .modified = true } });
+        try testing.expectEqual(start.total - track.height, m30Scroll(&presentation, bar).offset);
+
+        try m30Left(&presentation, other_col, track.y + 3, .release);
+        try testing.expect(presentation.scroll_drag == null);
+        try m30Left(&presentation, track.x, track.y, .drag);
+        try testing.expectEqual(start.total - track.height, m30Scroll(&presentation, bar).offset);
+        if (bar == .sidebar) try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, .diff_pane).offset);
+    }
+}
+
+/// Drags the one-cell thumb of `bar` from its cell to the last track cell,
+/// where one cell holds more rows than the track has cells.
+fn m30DragOneCellThumbToLastCell(presentation: *Presentation, bar: frame_mod.ScrollBar) !void {
+    const start = m30Scroll(presentation, bar);
+    const track = start.track;
+    const thumb = start.thumb().?;
+    try testing.expectEqual(@as(u16, 1), thumb.len);
+    try testing.expect(start.total >= @as(usize, track.height) * track.height + track.height);
+    try m30Left(presentation, track.x, track.y + thumb.first, .press);
+    try m30Left(presentation, track.x, track.y + track.height - 1, .drag);
+    const end = m30Scroll(presentation, bar);
+    try testing.expectEqual(start.total - track.height, end.offset);
+    try testing.expectEqual(track.height - 1, end.thumb().?.first);
+    try m30Left(presentation, track.x, track.y + track.height - 1, .release);
+}
+
+test "M30 scrollbar a drag of a one-cell thumb to the last track cell shows the last row on every scroll bar" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    for (m30_pane_bars) |bar| {
+        var presentation = try m30DragState(&store, true);
+        defer presentation.deinit();
+        try presentation.dispatch(.{ .resize = .{ .cols = 100, .rows = 7 } });
+        try m30DragOneCellThumbToLastCell(&presentation, bar);
+    }
+    {
+        var presentation = try m30ReviewSearchState(&store, .{ .cols = 100, .rows = 11 }, false);
+        defer presentation.deinit();
+        try m30DragOneCellThumbToLastCell(&presentation, .review_search_list);
+    }
+    {
+        var presentation = try m30DragState(&store, true);
+        defer presentation.deinit();
+        try presentation.dispatch(.{ .resize = .{ .cols = 100, .rows = 7 } });
+        try presentation.dispatch(.{ .action = .help });
+        try m30DragOneCellThumbToLastCell(&presentation, .help);
+    }
+}
+
+/// Presses the last track cell of `bar` off the thumb and drags on that cell.
+fn m30PressAndDragOnLastCell(presentation: *Presentation, bar: frame_mod.ScrollBar) !void {
+    const start = m30Scroll(presentation, bar);
+    const track = start.track;
+    try testing.expect(start.thumb().?.first + start.thumb().?.len < track.height);
+    try m30Left(presentation, track.x, track.y + track.height - 1, .press);
+    try m30Left(presentation, track.x, track.y + track.height - 1, .drag);
+    try testing.expectEqual(start.total - track.height, m30Scroll(presentation, bar).offset);
+    try m30Left(presentation, track.x, track.y + track.height - 1, .release);
+}
+
+test "M30 scrollbar a press and a drag on the last track cell show the last row on every scroll bar" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    for ([_]u16{ 7, 9, 12, 20 }) |rows| {
+        for (m30_pane_bars) |bar| {
+            var presentation = try m30DragState(&store, true);
+            defer presentation.deinit();
+            try presentation.dispatch(.{ .resize = .{ .cols = 100, .rows = rows } });
+            try m30PressAndDragOnLastCell(&presentation, bar);
+        }
+        {
+            var presentation = try m30DragState(&store, true);
+            defer presentation.deinit();
+            try presentation.dispatch(.{ .resize = .{ .cols = 100, .rows = rows } });
+            try presentation.dispatch(.{ .action = .help });
+            try m30PressAndDragOnLastCell(&presentation, .help);
+        }
+    }
+    for ([_]u16{ 11, 14, 24 }) |rows| {
+        var presentation = try m30ReviewSearchState(&store, .{ .cols = 100, .rows = rows }, false);
+        defer presentation.deinit();
+        try m30PressAndDragOnLastCell(&presentation, .review_search_list);
+    }
+}
+
+test "M30 scrollbar key input and a Session replacement end a Scroll Drag" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30DragState(&store, true);
+    defer presentation.deinit();
+    const track = m30Scroll(&presentation, .diff_pane).track;
+    const bottom = presentation.geometry.rows - 1;
+
+    try m30Left(&presentation, track.x, track.y, .press);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'j', .text = "j" } });
+    try testing.expect(presentation.scroll_drag == null);
+    try testing.expectEqual(@as(usize, 1), presentation.projection().review.?.navigation.cursor);
+    try m30Left(&presentation, track.x, bottom, .drag);
+    try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, .diff_pane).offset);
+
+    try m30Left(&presentation, track.x, track.y, .press);
+    try presentation.dispatch(.{ .action = .down });
+    try m30Left(&presentation, track.x, bottom, .drag);
+    try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, .diff_pane).offset);
+
+    try m30Left(&presentation, track.x, track.y, .press);
+    try testing.expect(presentation.scroll_drag != null);
+    try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 2) });
+    const load = presentation.takeCommand().?.load_session;
+    try dispatchSessionLoadForTest(&presentation, .{ .session_loaded = .{ .intent = load.intent, .outcome = .{ .loaded = try m30ManyFilesSession(2) } } });
+    try testing.expect(m30Scroll(&presentation, .diff_pane).thumb() != null);
+    try m30Left(&presentation, track.x, bottom, .drag);
+    try testing.expect(presentation.scroll_drag == null);
+    try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, .diff_pane).offset);
+}
+
+test "M30 scrollbar a release activates nothing and a motion, a wheel, or another press ends a Scroll Drag" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30DragState(&store, true);
+    defer presentation.deinit();
+    const frame = presentation.frameProjection();
+    const track = frame.panes.diff_track;
+    const content = frame.panes.diff_content;
+    const bottom = presentation.geometry.rows - 1;
+
+    try m30Left(&presentation, track.x, track.y, .press);
+    try m30Left(&presentation, content.x, content.y + 3, .release);
+    try testing.expectEqual(@as(usize, 0), presentation.projection().review.?.navigation.cursor);
+    try testing.expect(presentation.scroll_drag == null);
+
+    try m30Left(&presentation, track.x, track.y, .press);
+    try presentation.dispatch(.{ .mouse = .{ .col = content.x, .row = content.y, .button = .unsupported, .type = .motion } });
+    try m30Left(&presentation, track.x, bottom, .drag);
+    try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, .diff_pane).offset);
+
+    try m30Left(&presentation, track.x, track.y, .press);
+    try presentation.dispatch(.{ .mouse = .{ .col = content.x, .row = content.y, .button = .wheel_down, .type = .press } });
+    try testing.expectEqual(@as(usize, 3), m30Scroll(&presentation, .diff_pane).offset);
+    try m30Left(&presentation, track.x, bottom, .drag);
+    try testing.expectEqual(@as(usize, 3), m30Scroll(&presentation, .diff_pane).offset);
+
+    try m30Left(&presentation, track.x, m30Scroll(&presentation, .diff_pane).thumb().?.first + track.y, .press);
+    try presentation.dispatch(.{ .mouse = .{ .col = content.x, .row = content.y + 1, .button = .right, .type = .press } });
+    try testing.expect(presentation.scroll_drag == null);
+    try m30Left(&presentation, content.x, content.y + 2, .press);
+    try m30Left(&presentation, content.x, content.y + 2, .release);
+    try testing.expectEqual(@as(usize, 5), presentation.projection().review.?.navigation.cursor);
+}
+
+test "M30 scrollbar a Scroll Drag uses the new total after a content change" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const raw = "diff --git a/w.zig b/w.zig\n--- a/w.zig\n+++ b/w.zig\n@@ -0,0 +1,30 @@\n" ++
+        ("+alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron\n" ** 30);
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testScrollBarSession(testing.allocator, 1, raw) },
+        .geometry = .{ .cols = 160, .rows = 12 },
+    });
+    defer presentation.deinit();
+    const wide = m30Scroll(&presentation, .diff_pane);
+    try m30Left(&presentation, wide.track.x, wide.track.y, .press);
+    try presentation.dispatch(.{ .resize = .{ .cols = 70, .rows = 10 } });
+    try completeDisclosureBuild(&presentation);
+    const narrow = m30Scroll(&presentation, .diff_pane);
+    try testing.expect(narrow.total > wide.total);
+    try testing.expect(narrow.track.height < wide.track.height);
+    try m30Left(&presentation, narrow.track.x, narrow.track.y + 2, .drag);
+    try testing.expectEqual(@as(u16, 2), m30Scroll(&presentation, .diff_pane).thumb().?.first);
+    try testing.expectEqual(view_mod.cellFirstRow(narrow.track.height, narrow.total, 2), m30Scroll(&presentation, .diff_pane).offset);
+    try m30Left(&presentation, narrow.track.x, presentation.geometry.rows - 1, .drag);
+    try testing.expectEqual(narrow.total - narrow.track.height, m30Scroll(&presentation, .diff_pane).offset);
+}
+
+test "M30 scrollbar a DiffPane drag moves the cursor with the edge and the File Tree cursor to the active File" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30DragState(&store, true);
+    defer presentation.deinit();
+    const track = m30Scroll(&presentation, .diff_pane).track;
+    try m30Left(&presentation, track.x, track.y, .press);
+    for ([_]u16{ 3, presentation.geometry.rows - 1 }) |row| {
+        try m30Left(&presentation, track.x, row, .drag);
+        const review = presentation.projection().review.?;
+        const frame = review.frame;
+        try testing.expect(frame.navigation.scroll > 0);
+        try testing.expectEqual(frame.navigation.scroll, frame.navigation.cursor);
+        const file = frame.buffer.fileIndexForRow(frame.visual_rows[frame.navigation.cursor].buffer_index).?;
+        try testing.expect(file > 0);
+        try testing.expect(frame.file_tree.entries[frame.file_tree.cursor].identity.eql(.{ .file = file }));
+        try testing.expectEqual(frame_mod.PaneFocus.diff, frame.focus);
+    }
+    try m30Left(&presentation, track.x, 0, .drag);
+    try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, .diff_pane).offset);
+    try testing.expect(presentation.projection().review.?.navigation.cursor < track.height);
+}
+
+test "M30 scrollbar a sideways drag on the thumb row keeps the scroll offset" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30DragState(&store, true);
+    defer presentation.deinit();
+    const panes = presentation.frameProjection().panes;
+    var state = m30Scroll(&presentation, .diff_pane);
+    while (state.offset == view_mod.thumbOffset(state.track.height, state.total, state.thumb().?.first)) {
+        try testing.expect(state.offset < state.total / 2);
+        try presentation.dispatch(.{ .mouse = .{ .col = panes.mark_column.x, .row = state.track.y, .button = .wheel_down, .type = .press } });
+        state = m30Scroll(&presentation, .diff_pane);
+    }
+    const row = state.track.y + state.thumb().?.first;
+    try m30Left(&presentation, state.track.x, row, .press);
+    try m30Left(&presentation, panes.mark_column.x, row, .drag);
+    try m30Left(&presentation, state.track.x, row, .drag);
+    try testing.expectEqual(state.offset, m30Scroll(&presentation, .diff_pane).offset);
+    try m30Left(&presentation, state.track.x, row + 1, .drag);
+    try testing.expect(m30Scroll(&presentation, .diff_pane).offset > state.offset);
+}
+
+test "M30 scrollbar a Pane track takes no press under an Overlay, on the DiffPane border, or with mouse input off" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30DragState(&store, true);
+    defer presentation.deinit();
+    const panes = presentation.frameProjection().panes;
+    const bottom = panes.diff_track.y + panes.diff_track.height - 1;
+
+    try m30Left(&presentation, panes.diff.x, bottom, .press);
+    try testing.expect(presentation.scroll_drag == null);
+    try m30Left(&presentation, panes.diff.x, bottom, .release);
+    for (m30_pane_bars) |bar| try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, bar).offset);
+
+    try presentation.dispatch(.{ .action = .open_file_finder });
+    for ([_]u16{ panes.sidebar_track.x, panes.diff_track.x }) |col| {
+        try m30Left(&presentation, col, bottom, .press);
+        try testing.expect(presentation.scroll_drag == null);
+        try m30Left(&presentation, col, bottom, .release);
+    }
+    for (m30_pane_bars) |bar| try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, bar).offset);
+    try testing.expect(testListOverlay(&presentation, .file_finder) != null);
+
+    var disabled = try m30DragState(&store, false);
+    defer disabled.deinit();
+    for ([_]u16{ panes.sidebar_track.x, panes.diff_track.x }) |col| {
+        try m30Left(&disabled, col, bottom, .press);
+        try m30Left(&disabled, col, bottom + 1, .drag);
+        try testing.expect(disabled.scroll_drag == null);
+    }
+    for (m30_pane_bars) |bar| try testing.expectEqual(@as(usize, 0), m30Scroll(&disabled, bar).offset);
+}
+
+test "M30 scrollbar a Scroll Drag ends when its thumb goes away" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30DragState(&store, true);
+    defer presentation.deinit();
+    const track = m30Scroll(&presentation, .sidebar).track;
+    try m30Left(&presentation, track.x, track.y, .press);
+    try presentation.dispatch(.{ .resize = .{ .cols = 100, .rows = 60 } });
+    try testing.expect(m30Scroll(&presentation, .sidebar).thumb() == null);
+    try m30Left(&presentation, track.x, track.y + 3, .drag);
+    try testing.expect(presentation.scroll_drag == null);
+    try presentation.dispatch(.{ .resize = .{ .cols = 100, .rows = 12 } });
+    try m30Left(&presentation, track.x, track.y + 5, .drag);
+    try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, .sidebar).offset);
+}
+
+const m30_search_geometries = [_]frame_mod.Geometry{ .{ .cols = 100, .rows = 24 }, .{ .cols = 60, .rows = 70 } };
+
+/// Review Search over 30 Files with 60 results for "t", or the 30 Files
+/// while the results of "tw" are pending.
+fn m30ReviewSearchState(store: *bbr.review.InMemoryStore, geometry: frame_mod.Geometry, pending: bool) !Presentation {
+    const session = blk: {
+        const s = try m30ManyFilesSession(1);
+        errdefer s.destroy();
+        const comments = try s.arena.allocator().alloc(bbr.review.Comment, 60);
+        // Inline Comments open in the DiffPane through a disclosure build. A
+        // Review-level result would open the Comment Overview at once.
+        for (comments, 0..) |*comment, index| comment.* = .{ .id = index + 1, .author = "Ada", .body = "note", .scope = .{ .@"inline" = .{ .path = "f0.zig", .to = 1 } } };
+        s.threads = try bbr.review.buildThreads(s.arena.allocator(), comments);
+        break :blk s;
+    };
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
+        .geometry = geometry,
+    });
+    errdefer presentation.deinit();
+    try presentation.dispatch(.{ .action = .open_review_search });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 't', .text = "t" } });
+    try completeBufferSearchScan(&presentation);
+    try testing.expectEqual(@as(usize, 60), presentation.projection().review_search.?.results.len);
+    if (pending) {
+        try presentation.dispatch(.{ .key = .{ .codepoint = 'w', .text = "w" } });
+        try testing.expect(presentation.projection().review_search.?.pending);
+    }
+    return presentation;
+}
+
+fn m30Selected(presentation: *const Presentation) ?usize {
+    return presentation.projection().review_search.?.selected;
+}
+
+test "M30 scrollbar a press on the Review Search list thumb keeps the scroll and a press off it jumps" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    for (m30_search_geometries) |geometry| {
+        var presentation = try m30ReviewSearchState(&store, geometry, false);
+        defer presentation.deinit();
+        const selected = m30Selected(&presentation);
+        try testing.expect(selected != null);
+        const before = m30Scroll(&presentation, .review_search_list);
+        const track = before.track;
+        const thumb = before.thumb().?;
+        try testing.expectEqual(@as(usize, 60), before.total);
+        try testing.expect(thumb.len < track.height);
+        try m30Left(&presentation, track.x, track.y + thumb.len - 1, .press);
+        try testing.expectEqual(before.offset, m30Scroll(&presentation, .review_search_list).offset);
+        try testing.expectEqual(thumb.len - 1, presentation.scroll_drag.?.grab);
+        try m30Left(&presentation, track.x, track.y + thumb.len - 1, .release);
+        try testing.expect(presentation.scroll_drag == null);
+        try testing.expectEqual(selected, m30Selected(&presentation));
+
+        for ([_]u16{ track.height - 1, track.height / 2 + 1, thumb.len }) |cell| {
+            try m30Left(&presentation, track.x, track.y + cell, .press);
+            const jumped = m30Scroll(&presentation, .review_search_list);
+            const covering = jumped.thumb().?;
+            try testing.expect(cell >= covering.first and cell < covering.first + covering.len);
+            try testing.expectEqual(cell - covering.first, presentation.scroll_drag.?.grab);
+            try testing.expectEqual(jumped.offset, presentation.projection().review_search.?.list_scroll);
+            try testing.expectEqual(selected, m30Selected(&presentation));
+            try m30Left(&presentation, track.x, track.y + cell, .release);
+            try testing.expect(presentation.projection().review_search != null);
+        }
+        try testing.expect(m30Scroll(&presentation, .review_search_list).offset != before.offset);
+        try testing.expectEqual(selected, m30Selected(&presentation));
+        for (m30_pane_bars) |bar| try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, bar).offset);
+    }
+}
+
+test "M30 scrollbar a Review Search list drag outside the Overlay and past both track ends reaches the first and the last result" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    for (m30_search_geometries) |geometry| {
+        var presentation = try m30ReviewSearchState(&store, geometry, false);
+        defer presentation.deinit();
+        const selected = m30Selected(&presentation);
+        const start = m30Scroll(&presentation, .review_search_list);
+        const track = start.track;
+        const rect = presentation.projection().review_search.?.geometry.rect;
+        const bottom_row = geometry.rows - 1;
+        try testing.expect(rect.x + rect.width < geometry.cols or rect.y + rect.height < geometry.rows);
+        const outside_col: u16 = if (rect.x > 0) 0 else geometry.cols - 1;
+        const grab = start.thumb().?.len - 1;
+        try m30Left(&presentation, track.x, track.y + grab, .press);
+
+        const bottom_first = view_mod.thumb(track.height, start.total, start.total - track.height).?.first;
+        for (0..bottom_first + 1) |index| {
+            const cell: u16 = @intCast(index);
+            try m30Left(&presentation, outside_col, track.y + grab + cell, .drag);
+            try testing.expectEqual(cell, m30Scroll(&presentation, .review_search_list).thumb().?.first);
+            try testing.expectEqual(selected, m30Selected(&presentation));
+        }
+
+        try m30Left(&presentation, outside_col, bottom_row, .drag);
+        const last = presentation.projection().review_search.?;
+        try testing.expectEqual(last.results.len, last.list_scroll + track.height);
+        try m30Left(&presentation, outside_col, 0, .drag);
+        try testing.expectEqual(@as(usize, 0), presentation.projection().review_search.?.list_scroll);
+        try m30Left(&presentation, 0, bottom_row, .drag);
+        try testing.expectEqual(start.total - track.height, presentation.projection().review_search.?.list_scroll);
+        try testing.expectEqual(selected, m30Selected(&presentation));
+
+        try m30Left(&presentation, outside_col, 0, .release);
+        try testing.expect(presentation.scroll_drag == null);
+        try testing.expect(presentation.projection().review_search != null);
+        try testing.expectEqual(selected, m30Selected(&presentation));
+        for (m30_pane_bars) |bar| try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, bar).offset);
+    }
+}
+
+test "M30 scrollbar a Review Search list press while results are pending uses the File count as the total" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30ReviewSearchState(&store, m30_search_geometries[0], true);
+    defer presentation.deinit();
+    const files = presentation.published.?.session.diff.files.len;
+    const state = m30Scroll(&presentation, .review_search_list);
+    try testing.expectEqual(files, state.total);
+    const track = state.track;
+    const cell = track.height - 1;
+    try m30Left(&presentation, track.x, track.y + cell, .press);
+    const jumped = m30Scroll(&presentation, .review_search_list);
+    try testing.expectEqual(files, jumped.total);
+    const thumb = jumped.thumb().?;
+    try testing.expect(cell >= thumb.first and cell < thumb.first + thumb.len);
+    try testing.expectEqual(@min(view_mod.cellFirstRow(track.height, files, cell) - track.height / 2, files - track.height), jumped.offset);
+    try m30Left(&presentation, track.x, presentation.geometry.rows - 1, .drag);
+    try testing.expectEqual(files - track.height, presentation.projection().review_search.?.list_scroll);
+    try testing.expect(presentation.projection().review_search.?.pending);
+}
+
+test "M30 scrollbar a Review Search close during the drag ends it" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30ReviewSearchState(&store, m30_search_geometries[0], false);
+    defer presentation.deinit();
+    const track = m30Scroll(&presentation, .review_search_list).track;
+    const bottom = presentation.geometry.rows - 1;
+
+    try m30Left(&presentation, track.x, track.y, .press);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
+    try testing.expect(presentation.projection().review_search == null);
+    try testing.expect(presentation.scroll_drag == null);
+    try m30Left(&presentation, track.x, bottom, .drag);
+    for (m30_pane_bars) |bar| try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, bar).offset);
+
+    try presentation.dispatch(.{ .action = .open_review_search });
+    try testing.expectEqual(@as(usize, 60), presentation.projection().review_search.?.results.len);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try testing.expect(presentation.projection().review_search != null);
+    try m30Left(&presentation, track.x, track.y, .press);
+    try testing.expect(presentation.scroll_drag != null);
+    try completeDisclosureBuild(&presentation);
+    try testing.expect(presentation.projection().review_search == null);
+    try testing.expect(frame_mod.scrollState(presentation.frameProjection(), .review_search_list) == null);
+    const opened = m30Scroll(&presentation, .diff_pane).offset;
+    try m30Left(&presentation, track.x, bottom, .drag);
+    try testing.expect(presentation.scroll_drag == null);
+    try testing.expectEqual(opened, m30Scroll(&presentation, .diff_pane).offset);
+    try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, .sidebar).offset);
+}
+
+test "M30 scrollbar the help track takes a press and a Scroll Drag and the help stays open" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    for ([_]bool{ true, false }) |with_session| {
+        var presentation = if (with_session)
+            try m30DragState(&store, true)
+        else
+            try Presentation.init(testing.allocator, .{ .reviews = store.store(), .mouse_enabled = true }, .{ .geometry = .{ .cols = 100, .rows = 12 } });
+        defer presentation.deinit();
+        try presentation.dispatch(.{ .action = .help });
+        const help = presentation.projection().help.?;
+        const area: view_mod.Rect = .{ .width = presentation.geometry.cols, .height = presentation.geometry.rows };
+        const track = view_mod.solve(@import("layouts.zig").HelpSlot, @import("layouts.zig").help, help.layout(), area).get(.body).track;
+        const last = help.lines.len - track.height;
+        const thumb = view_mod.thumb(track.height, help.lines.len, 0).?;
+        try testing.expect(thumb.first + thumb.len < track.height);
+
+        const cell = track.height - 1;
+        const centered = @min(view_mod.cellFirstRow(track.height, help.lines.len, cell) -| track.height / 2, last);
+        try m30Left(&presentation, track.x, track.y + cell, .press);
+        try testing.expectEqual(centered, presentation.projection().help.?.scroll);
+        const jumped = view_mod.thumb(track.height, help.lines.len, centered).?;
+        try testing.expect(cell >= jumped.first and cell < jumped.first + jumped.len);
+        try testing.expectEqual(cell - jumped.first, presentation.scroll_drag.?.grab);
+
+        const before = presentation.projection().revision;
+        try m30Left(&presentation, 0, track.y + cell - jumped.first, .drag);
+        try testing.expectEqual(@as(usize, 0), presentation.projection().help.?.scroll);
+        try testing.expect(!std.meta.eql(before, presentation.projection().revision));
+        try m30Left(&presentation, 0, presentation.geometry.rows - 1, .drag);
+        try testing.expectEqual(last, presentation.projection().help.?.scroll);
+        try m30Left(&presentation, track.x, track.y, .release);
+        try testing.expect(presentation.scroll_drag == null);
+
+        try m30Left(&presentation, 0, 0, .press);
+        try m30Left(&presentation, 0, 0, .release);
+        try testing.expect(presentation.scroll_drag == null);
+        try testing.expectEqual(last, presentation.projection().help.?.scroll);
+
+        try m30Left(&presentation, track.x, track.y, .press);
+        try testing.expectEqual(@as(usize, 0), presentation.projection().help.?.scroll);
+        try presentation.dispatch(.{ .key = .{ .codepoint = 'j', .text = "j" } });
+        try testing.expect(presentation.scroll_drag == null);
+        try testing.expectEqual(@as(usize, 1), presentation.projection().help.?.scroll);
+        if (with_session) for (m30_pane_bars) |bar| try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, bar).offset);
+    }
+}
+
+test "M30 scrollbar a Review Search entry click and a double click behave as before" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30ReviewSearchState(&store, m30_search_geometries[0], false);
+    defer presentation.deinit();
+    const geometry = presentation.projection().review_search.?.geometry;
+    const track = m30Scroll(&presentation, .review_search_list).track;
+    try m30Left(&presentation, track.x, track.y + track.height - 1, .press);
+    try m30Left(&presentation, track.x, track.y + track.height - 1, .release);
+    const scroll = presentation.projection().review_search.?.list_scroll;
+    try testing.expect(scroll > 0);
+
+    const point: MouseInput = .{ .col = geometry.list.x, .row = geometry.list.y + 2, .button = .left, .type = .press, .time_ns = 1_000_000_000 };
+    try presentation.dispatch(.{ .mouse = point });
+    try testing.expect(presentation.scroll_drag == null);
+    try presentation.dispatch(.{ .mouse = .{ .col = point.col, .row = point.row, .button = .left, .type = .release, .time_ns = point.time_ns } });
+    try testing.expectEqual(@as(?usize, scroll + 2), m30Selected(&presentation));
+    try testing.expectEqual(scroll, presentation.projection().review_search.?.list_scroll);
+
+    var again = point;
+    again.time_ns = 1_100_000_000;
+    try presentation.dispatch(.{ .mouse = again });
+    try presentation.dispatch(.{ .mouse = .{ .col = point.col, .row = point.row, .button = .left, .type = .release, .time_ns = again.time_ns } });
+    try completeDisclosureBuild(&presentation);
+    try testing.expect(presentation.projection().review_search == null);
+}
+
+/// The Review Search list fixture for its bar, the Pane fixture with the help
+/// open for the help bar, and the Pane fixture for a Pane bar.
+fn m30BarState(store: *bbr.review.InMemoryStore, bar: frame_mod.ScrollBar) !Presentation {
+    switch (bar) {
+        .review_search_list => return m30ReviewSearchState(store, m30_search_geometries[0], false),
+        .help => {
+            var presentation = try m30DragState(store, true);
+            errdefer presentation.deinit();
+            try presentation.dispatch(.{ .action = .help });
+            return presentation;
+        },
+        .sidebar, .diff_pane => return m30DragState(store, true),
+        .comment_overview_entries => return m30OverviewState(store),
+    }
+}
+
+/// The Comment Overview over 40 Review-level Comments, with the mouse on.
+fn m30OverviewState(store: *bbr.review.InMemoryStore) !Presentation {
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .mouse_enabled = true }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testOverviewSession(testing.allocator, 1, 40) },
+        .geometry = .{ .cols = 100, .rows = 12 },
+    });
+    errdefer presentation.deinit();
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try testing.expectEqual(MainPane.comment_overview, presentation.projection().review.?.frame.main_pane);
+    return presentation;
+}
+
+test "M29 overview a press on the Main Pane right border leaves the hidden DiffPane scroll" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30OverviewState(&store);
+    defer presentation.deinit();
+    const frame = presentation.frameProjection();
+    try testing.expect(frame_mod.scrollTarget(frame, .diff_pane) == null);
+    const track = frame.panes.diff_track;
+    for (0..track.height) |cell| {
+        const row: u16 = @intCast(track.y + cell);
+        try m30Left(&presentation, track.x, row, .press);
+        try m30Left(&presentation, track.x, track.y, .drag);
+        try m30Left(&presentation, track.x, row, .release);
+    }
+    try testing.expectEqual(@as(usize, 0), presentation.published.?.navigation.scroll);
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    try testing.expect(frame_mod.scrollTarget(presentation.frameProjection(), .diff_pane) != null);
+}
+
+test "M29 overview a press and a drag on the entries scroll bar move the listing and keep the selected entry" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30OverviewState(&store);
+    defer presentation.deinit();
+    const selected = testOverviewSelectedOwner(&presentation).?;
+    const track = m30Scroll(&presentation, .comment_overview_entries).track;
+    try m30Left(&presentation, track.x, track.y + track.height - 1, .press);
+    const pressed = m30Scroll(&presentation, .comment_overview_entries).offset;
+    try testing.expect(pressed > 0);
+    try m30Left(&presentation, track.x, track.y + track.height / 2, .drag);
+    try testing.expect(m30Scroll(&presentation, .comment_overview_entries).offset < pressed);
+    try testing.expectEqual(selected, testOverviewSelectedOwner(&presentation).?);
+    try testing.expectEqual(@as(usize, 0), presentation.published.?.navigation.scroll);
+    try testing.expect(presentation.scroll_drag != null);
+    try presentation.dispatch(.{ .action = .show_diff_pane });
+    try testing.expect(presentation.scroll_drag == null);
+}
+
+test "M30 scrollbar a press off the thumb and a drag that move the scroll repaint each bar" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    for (std.meta.tags(frame_mod.ScrollBar)) |bar| {
+        var presentation = try m30BarState(&store, bar);
+        defer presentation.deinit();
+        const track = m30Scroll(&presentation, bar).track;
+
+        const before_press = presentation.projection().revision;
+        try m30Left(&presentation, track.x, track.y + track.height - 1, .press);
+        try testing.expect(m30Scroll(&presentation, bar).offset > 0);
+        try testing.expect(!std.meta.eql(before_press, presentation.projection().revision));
+
+        const before_drag = presentation.projection().revision;
+        try m30Left(&presentation, track.x, track.y, .drag);
+        try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, bar).offset);
+        try testing.expect(!std.meta.eql(before_drag, presentation.projection().revision));
+    }
+}
+
+test "M30 scrollbar a press off the thumb centers the pressed cell and clamps at both track ends" {
+    // The SPEC offset is clamp(cellFirstRow(cell) - extent / 2, 0, total - extent),
+    // with cellFirstRow(cell) = ceil(cell * total / extent). Each press starts off the thumb.
+    const Press = struct { cell: u16, offset: usize };
+    const cases = [_]struct { bar: frame_mod.ScrollBar, total: usize, extent: u16, presses: [3]Press }{
+        // 15 - 5, then 27 - 5 clamped to 20, then 3 - 5 clamped to 0.
+        .{ .bar = .sidebar, .total = 30, .extent = 10, .presses = .{ .{ .cell = 5, .offset = 10 }, .{ .cell = 9, .offset = 20 }, .{ .cell = 1, .offset = 0 } } },
+        // 75 - 5, then 135 - 5, then 0 - 5 clamped to 0.
+        .{ .bar = .diff_pane, .total = 150, .extent = 10, .presses = .{ .{ .cell = 5, .offset = 70 }, .{ .cell = 9, .offset = 130 }, .{ .cell = 0, .offset = 0 } } },
+        // 30 - 7, then 56 - 7 clamped to 46, then 5 - 7 clamped to 0.
+        .{ .bar = .review_search_list, .total = 60, .extent = 14, .presses = .{ .{ .cell = 7, .offset = 23 }, .{ .cell = 13, .offset = 46 }, .{ .cell = 1, .offset = 0 } } },
+    };
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    for (cases) |case| {
+        var presentation = try m30BarState(&store, case.bar);
+        defer presentation.deinit();
+        const track = m30Scroll(&presentation, case.bar).track;
+        try testing.expectEqual(case.total, m30Scroll(&presentation, case.bar).total);
+        try testing.expectEqual(case.extent, track.height);
+        for (case.presses) |press| {
+            const thumb = m30Scroll(&presentation, case.bar).thumb().?;
+            try testing.expect(press.cell < thumb.first or press.cell >= thumb.first + thumb.len);
+            try m30Left(&presentation, track.x, track.y + press.cell, .press);
+            try testing.expectEqual(press.offset, m30Scroll(&presentation, case.bar).offset);
+            try m30Left(&presentation, track.x, track.y + press.cell, .release);
+        }
+    }
+}
+
+test "M30 scrollbar a press on the thumb ends a Review Search double click and a pending version restoration" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30ReviewSearchState(&store, m30_search_geometries[0], false);
+    defer presentation.deinit();
+    const list = presentation.projection().review_search.?.geometry.list;
+    const state = m30Scroll(&presentation, .review_search_list);
+    const thumb_row = state.track.y + state.thumb().?.first;
+    const entry: MouseInput = .{ .col = list.x, .row = list.y + 2, .button = .left, .type = .press };
+    const click = struct {
+        fn at(p: *Presentation, input: MouseInput, time_ns: i96) !void {
+            var press = input;
+            press.time_ns = time_ns;
+            try p.dispatch(.{ .mouse = press });
+            press.type = .release;
+            try p.dispatch(.{ .mouse = press });
+        }
+    }.at;
+
+    try click(&presentation, entry, 1_000_000_000);
+    try testing.expectEqual(@as(?usize, 2), m30Selected(&presentation));
+    try m30Left(&presentation, state.track.x, thumb_row, .press);
+    try m30Left(&presentation, state.track.x, thumb_row, .release);
+    try testing.expectEqual(state.offset, m30Scroll(&presentation, .review_search_list).offset);
+    try click(&presentation, entry, 1_100_000_000);
+    for (presentation.commands.items) |command| try testing.expect(command != .build_buffer_disclosure);
+    try testing.expect(presentation.projection().review_search != null);
+    try click(&presentation, entry, 1_200_000_000);
+    try completeDisclosureBuild(&presentation);
+    try testing.expect(presentation.projection().review_search == null);
+
+    // A test sees no version restoration without a File Enrichment round
+    // trip, so this part reads the field.
+    for (m30_pane_bars) |bar| {
+        var panes = try m30DragState(&store, true);
+        defer panes.deinit();
+        const pane = m30Scroll(&panes, bar);
+        panes.version_restoration = .{ .session_epoch = panes.published.?.epoch, .file_index = 0, .selected_version = .old, .destination_hunk_line = null, .visual_row = 0, .source_offset = 0, .viewport_offset = 0 };
+        try m30Left(&panes, pane.track.x, pane.track.y + pane.thumb().?.first, .press);
+        try testing.expectEqual(pane.offset, m30Scroll(&panes, bar).offset);
+        try testing.expect(panes.version_restoration == null);
+    }
+}
+
+/// The published row marks are the row marks of the published visual rows.
+fn expectPublishedRowMarks(frame: frame_mod.Projection) !void {
+    const expected = try scroll_marks.rowMarks(testing.allocator, frame.buffer, frame.visual_rows);
+    defer testing.allocator.free(expected);
+    try testing.expectEqualSlices(scroll_marks.RowMark, expected, frame.row_marks);
+}
+
+fn countRowMarks(frame: frame_mod.Projection, kind: view_mod.ScrollMark) usize {
+    var count: usize = 0;
+    for (frame.row_marks) |mark| count += @intFromBool(mark.kind == kind);
+    return count;
+}
+
+test "M30 scrollbar a saved Draft and a resolved Thread toggle change the Scroll Marks in the next Frame" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+
+    var disclosure = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDisclosureSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 100, .rows = 8 },
+    });
+    defer disclosure.deinit();
+    const collapsed = disclosure.projection().review.?.frame;
+    try expectPublishedRowMarks(collapsed);
+    const row = findDisclosureRow(collapsed.buffer.rows, .{ .resolved_thread = 1 }).?;
+    const disclosure_row = disclosure.published.?.visualIndexForBufferIndex(row).?;
+    try testing.expect(for (collapsed.row_marks) |mark| {
+        if (mark.kind == .resolved_thread and mark.first == disclosure_row and mark.end == disclosure_row + 1) break true;
+    } else false);
+    disclosure.published.?.navigation.jumpTo(disclosure_row);
+    try disclosure.dispatch(.{ .action = .toggle_disclosure });
+    try completeDisclosureBuild(&disclosure);
+    const expanded = disclosure.projection().review.?.frame;
+    try expectPublishedRowMarks(expanded);
+    try testing.expect(for (expanded.row_marks) |mark| {
+        if (mark.kind == .resolved_thread and mark.end - mark.first > 1) break true;
+    } else false);
+
+    try disclosure.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 2) });
+    const load = disclosure.takeCommand().?.load_session;
+    try dispatchSessionLoadForTest(&disclosure, .{ .session_loaded = .{ .intent = load.intent, .outcome = .{ .loaded = try testScrollBarSession(testing.allocator, 2, m30_scroll_diff) } } });
+    const replaced = disclosure.projection().review.?.frame;
+    try expectPublishedRowMarks(replaced);
+    try testing.expectEqual(@as(usize, 3), countRowMarks(replaced, .file_header));
+
+    var drafts = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 3), .session = try testScrollBarSession(testing.allocator, 3, m30_scroll_diff) },
+        .geometry = .{ .cols = 100, .rows = 8 },
+    });
+    defer drafts.deinit();
+    try testing.expectEqual(@as(usize, 0), countRowMarks(drafts.projection().review.?.frame, .draft));
+    try drafts.dispatch(.{ .action = .review_comment });
+    try drafts.dispatch(.{ .composer = .{ .insert = try TextChunk.init("new Draft") } });
+    try drafts.dispatch(.{ .composer = .save });
+    try completeDisclosureBuild(&drafts);
+    const with = drafts.projection().review.?.frame;
+    try expectPublishedRowMarks(with);
+    try testing.expectEqual(@as(usize, 1), countRowMarks(with, .draft));
+}
+
+fn rowMarksFailureCase(allocator: Allocator, frame: frame_mod.Projection) !void {
+    const marks = try scroll_marks.rowMarks(allocator, frame.buffer, frame.visual_rows);
+    allocator.free(marks);
+}
+
+test "M30 scrollbar an allocation failure in rowMarks keeps the previous Frame" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDisclosureSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 100, .rows = 8 },
+    });
+    defer presentation.deinit();
+    const row = findDisclosureRow(presentation.projection().review.?.frame.buffer.rows, .{ .resolved_thread = 1 }).?;
+    presentation.published.?.navigation.jumpTo(presentation.published.?.visualIndexForBufferIndex(row).?);
+    const before = presentation.projection().review.?.frame;
+    try testing.expect(before.row_marks.len > 0);
+    try testing.checkAllAllocationFailures(testing.allocator, rowMarksFailureCase, .{before});
+
+    // The worker arena grows in chunks, so the sweep fails each chunk, and a
+    // rowMarks failure takes the same path as every other worker failure.
+    var failing: testing.FailingAllocator = undefined;
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        try presentation.dispatch(.{ .action = .toggle_disclosure });
+        const worker = presentation.takeCommand().?.build_buffer_disclosure;
+        var page_arena = worker.arena;
+        defer page_arena.deinit();
+        failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = fail_index });
+        worker.arena = std.heap.ArenaAllocator.init(failing.allocator());
+        worker.build();
+        const failed = worker.failed;
+        try presentation.dispatch(.{ .buffer_disclosure_built = worker });
+        if (!failed) break;
+        const after = presentation.projection().review.?.frame;
+        try testing.expectEqual(before.visual_rows.ptr, after.visual_rows.ptr);
+        try testing.expectEqual(before.row_marks.ptr, after.row_marks.ptr);
+        try testing.expectEqual(before.row_marks.len, after.row_marks.len);
+    }
+    try testing.expect(fail_index > 0);
+    const expanded = presentation.projection().review.?.frame;
+    try testing.expect(expanded.visual_rows.ptr != before.visual_rows.ptr);
+    try expectPublishedRowMarks(expanded);
+}
+
+/// The Scroll Marks of a Frame and the visual row of each File header.
+const M30MarkSnapshot = struct {
+    marks: []const scroll_marks.RowMark,
+    headers: []const usize,
+
+    fn take(frame: frame_mod.Projection) !M30MarkSnapshot {
+        const marks = try testing.allocator.dupe(scroll_marks.RowMark, frame.row_marks);
+        errdefer testing.allocator.free(marks);
+        return .{ .marks = marks, .headers = try m30FileHeaderRows(frame) };
+    }
+
+    fn deinit(self: M30MarkSnapshot) void {
+        testing.allocator.free(self.marks);
+        testing.allocator.free(self.headers);
+    }
+};
+
+fn m30FileHeaderRows(frame: frame_mod.Projection) ![]const usize {
+    const headers = try testing.allocator.alloc(usize, frame.buffer.file_rows.len);
+    for (frame.buffer.file_rows, headers) |file_row, *header| header.* = frame_mod.visualIndexForBufferIndex(frame.visual_rows, file_row.first_row).?;
+    return headers;
+}
+
+/// File Enrichment changes rows only inside a File. In these tests it adds
+/// them below every Thread of the File, so each Scroll Mark moves with its
+/// File header.
+/// Returns the rows that the last File header moved.
+fn expectRowMarksFollowTheirFiles(before: M30MarkSnapshot, after: frame_mod.Projection) !usize {
+    try expectPublishedRowMarks(after);
+    const headers = try m30FileHeaderRows(after);
+    defer testing.allocator.free(headers);
+    try testing.expectEqual(before.headers.len, headers.len);
+    try testing.expectEqual(before.marks.len, after.row_marks.len);
+    for (before.marks, after.row_marks) |old, new| {
+        var file: usize = 0;
+        while (file + 1 < before.headers.len and before.headers[file + 1] <= old.first) file += 1;
+        const shift = headers[file] - before.headers[file];
+        try testing.expectEqual(old.kind, new.kind);
+        try testing.expectEqual(old.first + shift, new.first);
+        try testing.expectEqual(old.end + shift, new.end);
+    }
+    return headers[headers.len - 1] - before.headers[before.headers.len - 1];
+}
+
+test "M30 scrollbar a File Enrichment rebuild moves the Scroll Marks of the Threads below the File" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testBufferSearchStartSession(false) },
+        .geometry = .{ .cols = 100, .rows = 8 },
+    });
+    defer presentation.deinit();
+    try dispatchView(&presentation, .{ .action = .cycle_scope });
+    try dispatchView(&presentation, .{ .action = .cycle_scope });
+    try testing.expectEqual(Scope.whole, presentation.preferences.scope);
+    const before = try M30MarkSnapshot.take(presentation.projection().review.?.frame);
+    defer before.deinit();
+    try testing.expectEqual(@as(usize, 1), countRowMarks(presentation.projection().review.?.frame, .unresolved_thread));
+
+    try deliverTestBufferSearchStartEnrichment(&presentation, 0, "a\n1\n2\n3\n4\nb\n", "A\n1\n2\n3\n4\nB\n");
+    try testing.expectEqual(@as(usize, 1), queuedEnrichmentBuilds(&presentation));
+    try completeDisclosureBuild(&presentation);
+    try testing.expect(try expectRowMarksFollowTheirFiles(before, presentation.projection().review.?.frame) > 0);
+}
+
+test "M30 scrollbar a coalesced File Enrichment rebuild moves the Scroll Marks for each of its Files" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testBufferSearchStartSession(true) },
+        .geometry = .{ .cols = 100, .rows = 8 },
+    });
+    defer presentation.deinit();
+    try dispatchView(&presentation, .{ .action = .cycle_scope });
+    try dispatchView(&presentation, .{ .action = .cycle_scope });
+    try testing.expectEqual(Scope.whole, presentation.preferences.scope);
+    const published = presentation.published.?;
+    const before = try M30MarkSnapshot.take(presentation.projection().review.?.frame);
+    defer before.deinit();
+
+    try presentation.queueFileEnrichment(published, 0, false);
+    try presentation.queueFileEnrichment(published, 1, false);
+    var buffer: [2]EnrichFile = undefined;
+    const commands = takeQueuedTestEnrichments(&presentation, &buffer);
+    try testing.expectEqual(@as(usize, 2), commands.len);
+    try deliverTestEnrichmentSides(&presentation, commands[0], "a\n1\n2\n3\n4\nb\n", "A\n1\n2\n3\n4\nB\n");
+    try deliverTestEnrichmentSides(&presentation, commands[1], "a\nmore\n", "A\nmore\n");
+    try testing.expectEqual(@as(usize, 1), queuedEnrichmentBuilds(&presentation));
+    try testing.expectEqual(@as(usize, 2), presentation.queuedEnrichmentBuild(published.epoch).?.enrichments.items.len);
+    try completeDisclosureBuild(&presentation);
+    const after = presentation.projection().review.?.frame;
+    const last_shift = try expectRowMarksFollowTheirFiles(before, after);
+    const headers = try m30FileHeaderRows(after);
+    defer testing.allocator.free(headers);
+    const first_shift = headers[1] - before.headers[1];
+    try testing.expect(first_shift > 0);
+    try testing.expect(last_shift > first_shift);
+}
+
+test "M30 scrollbar a File Enrichment rebuild that reuses the search corpus moves the row and hit Scroll Marks" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testBufferSearchStartSession(false) },
+        .geometry = .{ .cols = 100, .rows = 8 },
+    });
+    defer presentation.deinit();
+    try testing.expectEqual(Scope.changes, presentation.preferences.scope);
+    try presentation.dispatch(.{ .action = .open_buffer_search });
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'z', .text = "zz" } });
+    try completeBufferSearchScan(&presentation);
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const published = presentation.published.?;
+    const corpus = published.search_corpus.?;
+    const before = try M30MarkSnapshot.take(presentation.projection().review.?.frame);
+    defer before.deinit();
+    const hits_before = try testing.allocator.dupe(frame_mod.ProjectedSourceRange, presentation.projection().review.?.frame.search_ranges);
+    defer testing.allocator.free(hits_before);
+    try testing.expect(hits_before.len > 0);
+
+    // Invalid UTF-8 makes both sides unavailable, so two status rows appear
+    // under the File header, and the Changes candidates stay the same.
+    try deliverTestBufferSearchStartEnrichment(&presentation, 0, "a\xff\n", "A\xff\n");
+    try completeDisclosureBuild(&presentation);
+    try testing.expectEqual(corpus, published.search_corpus.?);
+    const after = presentation.projection().review.?.frame;
+    const shift = try expectRowMarksFollowTheirFiles(before, after);
+    try testing.expectEqual(@as(usize, 2), shift);
+
+    try testing.expect(after.buffer_search_ranges);
+    try testing.expectEqual(hits_before.len, after.search_ranges.len);
+    const pane = frame_mod.scrollState(after, .diff_pane).?;
+    const track = try scroll_marks.project(testing.allocator, pane.track.height, pane.total, after.row_marks, after.search_ranges);
+    defer testing.allocator.free(track);
+    try testing.expect(track.len > 0);
+    for (hits_before, after.search_ranges) |old, new| {
+        try testing.expectEqual(old.visual_row + shift, new.visual_row);
+        try testing.expectEqual(@as(?view_mod.ScrollMark, .buffer_search_hit), track[view_mod.trackCell(pane.track.height, pane.total, new.visual_row)]);
+    }
+}
+
+const test_m: keymap_mod.KeyStroke = .{ .codepoint = 'm', .text = "m" };
+
+fn testFileUnread(presentation: *const Presentation, file_index: usize) !bool {
+    for (presentation.projection().review.?.frame.file_tree.entries) |entry| {
+        if (entry.identity.eql(.{ .file = file_index })) return entry.unread;
+    }
+    return error.FileNotInTree;
+}
+
+/// Delivers `session` for the next `load_session` Command and publishes its Candidate Session.
+fn testLoadNextSession(presentation: *Presentation, session: *session_mod.Session) !void {
+    while (presentation.takeCommand()) |taken| {
+        var command = taken;
+        if (command == .load_session) {
+            const load = command.load_session;
+            return dispatchSessionLoadForTest(presentation, .{ .session_loaded = .{
+                .command_id = load.command_id,
+                .intent = load.intent,
+                .outcome = .{ .loaded = session },
+            } });
+        }
+        command.deinit();
+    }
+    session.destroy();
+    return error.MissingSessionLoad;
+}
+
+fn testReceiptCount(reads: bbr.review.FileReadStore, identity: bbr.review.ReviewIdentity) !usize {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    return (try reads.load(arena.allocator(), identity)).len;
+}
+
+const m22_remote: bbr.review.ReviewIdentity = .{ .remote = .{ .workspace = "workspace", .repository = "repo", .pull_request_id = 1 } };
+
+test "M22 read an initial Session with no receipts shows every File unread" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+}
+
+test "M22 read m in the DiffPane and on a Sidebar File row marks the focused File read and stores one receipt" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        .geometry = .{ .cols = 100, .rows = 30 },
+    });
+    defer presentation.deinit();
+
+    try testing.expectEqual(keymap_mod.InteractionContext.diff, presentation.paneContext());
+    const cursor = presentation.projection().review.?.navigation.cursor;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(presentation.projection().action_error == null);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(cursor, presentation.projection().review.?.navigation.cursor);
+    try testing.expectEqual(@as(usize, 1), try testReceiptCount(reads.store(), m22_remote));
+
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try testing.expectEqual(keymap_mod.InteractionContext.sidebar_file, presentation.paneContext());
+    const tree_cursor = presentation.projection().review.?.frame.file_tree.cursor;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(!try testFileUnread(&presentation, 1));
+    try testing.expectEqual(tree_cursor, presentation.projection().review.?.frame.file_tree.cursor);
+    try testing.expectEqual(frame_mod.PaneFocus.sidebar, presentation.projection().review.?.frame.focus);
+    try testing.expectEqual(@as(usize, 2), try testReceiptCount(reads.store(), m22_remote));
+    try testing.expectEqual(@as(usize, 2), reads.writes);
+}
+
+test "M22 read m after a layout rebuild marks the File that the restored cursor is in" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        .geometry = .{ .cols = 100, .rows = 30 },
+    });
+    defer presentation.deinit();
+
+    try presentation.dispatch(.{ .action = .next_file });
+    try presentation.dispatch(.{ .action = .down });
+    try testing.expectEqual(@as(?usize, 1), presentation.published.?.activeFile());
+    const layout = presentation.preferences.layout;
+    try presentation.dispatch(.{ .action = .toggle_layout });
+    try completeQueuedTestWork(&presentation);
+    try testing.expect(layout != presentation.preferences.layout);
+    try testing.expectEqual(@as(?usize, 1), presentation.published.?.activeFile());
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(presentation.projection().action_error == null);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(!try testFileUnread(&presentation, 1));
+}
+
+test "M22 read m on a read File deletes its receipt and shows the File unread" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(presentation.projection().action_error == null);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expectEqual(@as(usize, 0), try testReceiptCount(reads.store(), m22_remote));
+}
+
+test "M22 read a failed receipt write keeps the previous weight and reports file_read_save_failed" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+
+    reads.fail_put = true;
+    var before = presentation.projection().revision.frame;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_save_failed, presentation.projection().action_error.?);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expectEqual(before, presentation.projection().revision.frame);
+    try testing.expectEqual(@as(usize, 0), try testReceiptCount(reads.store(), m22_remote));
+
+    reads.fail_put = false;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(!try testFileUnread(&presentation, 0));
+
+    reads.fail_delete = true;
+    before = presentation.projection().revision.frame;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_save_failed, presentation.projection().action_error.?);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expectEqual(before, presentation.projection().revision.frame);
+    try testing.expectEqual(@as(usize, 1), try testReceiptCount(reads.store(), m22_remote));
+}
+
+fn testFileReadFailures(presentation: *Presentation, phase: bbr.diagnostic.Phase, cause: anyerror) !usize {
+    var count: usize = 0;
+    while (presentation.takeCommand()) |command_value| {
+        var command = command_value;
+        defer command.deinit();
+        if (command != .report_diagnostic) continue;
+        try testing.expectEqual(bbr.diagnostic.Operation.persistence, command.report_diagnostic.operation);
+        try testing.expectEqual(phase, command.report_diagnostic.phase);
+        try testing.expectEqual(cause, command.report_diagnostic.cause.zig);
+        count += 1;
+    }
+    return count;
+}
+
+test "diagnostics a failed receipt load and a failed receipt write each have one record" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    reads.fail_load = true;
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        .diagnostic_state = .on,
+    });
+    defer presentation.deinit();
+    try testing.expectEqual(ActionError.file_read_load_failed, presentation.projection().action_error.?);
+    try testing.expectEqual(@as(usize, 1), try testFileReadFailures(&presentation, .read, error.InjectedLoadFailure));
+
+    reads.fail_put = true;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_save_failed, presentation.projection().action_error.?);
+    try testing.expectEqual(@as(usize, 1), try testFileReadFailures(&presentation, .write, error.InjectedPutFailure));
+}
+
+test "M22 read without a FileReadStore m reports file_read_save_failed and keeps the File unread" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_save_failed, presentation.projection().action_error.?);
+    try testing.expect(try testFileUnread(&presentation, 0));
+}
+
+test "M22 read an allocation failure while staging the toggle preserves the previous Frame, writes nothing, and has one record" {
+    var offset: usize = 0;
+    while (true) : (offset += 1) {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+        defer reads.deinit();
+        var failing = testing.FailingAllocator.init(testing.allocator, .{});
+        var presentation = try Presentation.init(failing.allocator(), .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+            .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+            .diagnostic_state = .on,
+        });
+        defer presentation.deinit();
+        const before = presentation.projection().review.?.frame;
+        const before_revision = presentation.projection().revision.frame;
+        failing.fail_index = failing.alloc_index + offset;
+        try presentation.dispatch(.{ .key = test_m });
+        failing.fail_index = std.math.maxInt(usize);
+        if (presentation.projection().action_error) |err| {
+            try testing.expectEqual(ActionError.out_of_memory, err);
+            try testing.expectEqual(before_revision, presentation.projection().revision.frame);
+            try testing.expectEqual(before.file_tree.entries.ptr, presentation.projection().review.?.frame.file_tree.entries.ptr);
+            try testing.expect(try testFileUnread(&presentation, 0));
+            try testing.expectEqual(@as(usize, 0), reads.writes);
+            try testing.expectEqual(@as(usize, 1), try testFileReadFailures(&presentation, .prepare, error.OutOfMemory));
+            continue;
+        }
+        try testing.expect(!try testFileUnread(&presentation, 0));
+        try testing.expectEqual(@as(usize, 1), reads.writes);
+        break;
+    }
+    try testing.expect(offset > 0);
+}
+
+test "M22 read m is refused on a DiffPane row without a File and does nothing on a Directory row" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    try store.store().put(key.storeKey(), .{ .local_id = 1, .kind = .comment, .scope = .review, .body = "Review-level note" });
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = key, .session = try testFileReadSession(testing.allocator, 1,
+            \\diff --git a/src/a.zig b/src/a.zig
+            \\--- a/src/a.zig
+            \\+++ b/src/a.zig
+            \\@@ -1 +1 @@
+            \\-old a
+            \\+new a
+            \\diff --git a/src/b.zig b/src/b.zig
+            \\--- a/src/b.zig
+            \\+++ b/src/b.zig
+            \\@@ -1 +1 @@
+            \\-old b
+            \\+new b
+            \\
+        ) },
+        .geometry = .{ .cols = 100, .rows = 30 },
+    });
+    defer presentation.deinit();
+
+    try testing.expect(presentation.published.?.activeFile() == null);
+    try testing.expect(!presentation.projection().action_availability.available(.toggle_file_read));
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.target_action_unavailable, presentation.projection().action_error.?);
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .up });
+    try testing.expectEqual(keymap_mod.InteractionContext.sidebar_directory, presentation.paneContext());
+    const before = presentation.projection();
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(before.revision.frame, presentation.projection().revision.frame);
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+}
+
+test "M22 read a refresh keeps unchanged Files read and makes only a changed File unread" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .key = test_m });
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(!try testFileUnread(&presentation, 1));
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1,
+        \\diff --git a/a.zig b/a.zig
+        \\--- a/a.zig
+        \\+++ b/a.zig
+        \\@@ -40 +44 @@ fn moved
+        \\-old a
+        \\+new a
+        \\diff --git a/b.zig b/b.zig
+        \\--- a/b.zig
+        \\+++ b/b.zig
+        \\@@ -1 +1 @@
+        \\-old b
+        \\+newer b
+        \\
+    ));
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(@as(usize, 2), reads.writes);
+}
+
+test "M22 read m during Candidate Session preparation changes no receipt and the candidate shows the stored state" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+
+    try presentation.dispatch(.{ .action = .refresh });
+    const load = presentation.takeCommand().?.load_session;
+    try presentation.dispatch(.{ .session_loaded = .{
+        .command_id = load.command_id,
+        .intent = load.intent,
+        .outcome = .{ .loaded = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    } });
+    const prepare = presentation.takeCommand().?.prepare_session;
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    prepare.build();
+    try presentation.dispatch(.{ .session_prepared = prepare });
+    try testing.expect(presentation.projection().replacement_error == null);
+    try testing.expect(try testFileUnread(&presentation, 0));
+
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(@as(usize, 1), reads.writes);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+}
+
+test "M22 read a refresh with a rename or a removal makes that File unread" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1,
+            \\diff --git a/a.zig b/a.zig
+            \\--- a/a.zig
+            \\+++ b/a.zig
+            \\@@ -1 +1 @@
+            \\-old a
+            \\+new a
+            \\diff --git a/b.zig b/b.zig
+            \\--- a/b.zig
+            \\+++ b/b.zig
+            \\@@ -1 +1 @@
+            \\-old b
+            \\+new b
+            \\diff --git a/c.zig b/c.zig
+            \\--- a/c.zig
+            \\+++ b/c.zig
+            \\@@ -1 +1 @@
+            \\-old c
+            \\+new c
+            \\
+        ) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .key = test_m });
+    for (0..3) |file_index| try testing.expect(!try testFileUnread(&presentation, file_index));
+    try testing.expectEqual(@as(usize, 3), reads.writes);
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1,
+        \\diff --git a/a.zig b/a2.zig
+        \\similarity index 50%
+        \\rename from a.zig
+        \\rename to a2.zig
+        \\--- a/a.zig
+        \\+++ b/a2.zig
+        \\@@ -1 +1 @@
+        \\-old a
+        \\+new a
+        \\diff --git a/b.zig b/b.zig
+        \\deleted file mode 100644
+        \\--- a/b.zig
+        \\+++ /dev/null
+        \\@@ -1 +0,0 @@
+        \\-new b
+        \\diff --git a/c.zig b/c.zig
+        \\--- a/c.zig
+        \\+++ b/c.zig
+        \\@@ -1 +1 @@
+        \\-old c
+        \\+new c
+        \\
+    ));
+    const files = presentation.published.?.session.diff.files;
+    try testing.expectEqual(bbr.diff.FileStatus.renamed, files[0].status);
+    try testing.expectEqual(bbr.diff.FileStatus.removed, files[1].status);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expect(!try testFileUnread(&presentation, 2));
+    try testing.expectEqual(@as(usize, 3), reads.writes);
+}
+
+fn m22BinaryDiff(comptime index_line: []const u8) []const u8 {
+    return "diff --git a/logo.png b/logo.png\n" ++ index_line ++
+        \\Binary files a/logo.png and b/logo.png differ
+        \\diff --git a/b.zig b/b.zig
+        \\--- a/b.zig
+        \\+++ b/b.zig
+        \\@@ -1 +1 @@
+        \\-old b
+        \\+new b
+        \\
+    ;
+}
+
+test "M22 read m marks a binary File with blob ids read and a later blob change makes it unread after a refresh" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    const first = m22BinaryDiff("index 1111111..2222222 100644\n");
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, first) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(presentation.projection().action_error == null);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expectEqual(@as(usize, 1), try testReceiptCount(reads.store(), m22_remote));
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, first));
+    try testing.expect(!try testFileUnread(&presentation, 0));
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22BinaryDiff("index 1111111..3333333 100644\n")));
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expectEqual(@as(usize, 1), reads.writes);
+}
+
+test "M22 read m on a binary File without blob ids reports file_read_unverifiable and writes nothing" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22BinaryDiff("")) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_unverifiable, presentation.projection().action_error.?);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+}
+
+test "M22 read two Files with one display path ignore a matching receipt and m on each is file_read_unverifiable" {
+    const type_change =
+        \\diff --git a/link b/link
+        \\deleted file mode 120000
+        \\index 1111111..0000000
+        \\--- a/link
+        \\+++ /dev/null
+        \\@@ -1 +0,0 @@
+        \\-target
+        \\diff --git a/link b/link
+        \\new file mode 100644
+        \\index 0000000..2222222
+        \\--- /dev/null
+        \\+++ b/link
+        \\@@ -0,0 +1 @@
+        \\+content
+        \\
+    ;
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var parsed = std.heap.ArenaAllocator.init(testing.allocator);
+    defer parsed.deinit();
+    const diff = try bbr.diff.parse(parsed.allocator(), type_change);
+    try testing.expectEqual(@as(usize, 2), diff.files.len);
+    try testing.expectEqualStrings("link", diff.files[0].displayPath());
+    try testing.expectEqualStrings("link", diff.files[1].displayPath());
+    try reads.store().put(m22_remote, "link", bbr.review.file_read.fingerprint(diff.files[1]).?);
+    const seeded = reads.writes;
+
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, type_change) },
+        .geometry = .{ .cols = 100, .rows = 30 },
+    });
+    defer presentation.deinit();
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_unverifiable, presentation.projection().action_error.?);
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    const tree = presentation.projection().review.?.frame.file_tree;
+    try testing.expect(tree.entries[tree.cursor].identity.eql(.{ .file = 1 }));
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expectEqual(ActionError.file_read_unverifiable, presentation.projection().action_error.?);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(seeded, reads.writes);
+}
+
+test "M22 read a refresh that only shifts Hunk line numbers keeps every File read" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .key = test_m });
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1,
+        \\diff --git a/a.zig b/a.zig
+        \\--- a/a.zig
+        \\+++ b/a.zig
+        \\@@ -7 +9 @@
+        \\-old a
+        \\+new a
+        \\diff --git a/b.zig b/b.zig
+        \\--- a/b.zig
+        \\+++ b/b.zig
+        \\@@ -30 +28 @@ section
+        \\-old b
+        \\+new b
+        \\
+    ));
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(!try testFileUnread(&presentation, 1));
+}
+
+test "M22 read a PullRequest switch and a switch back restore the read state" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+
+    try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 2) });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 2, m22_two_files));
+    try testing.expectEqual(@as(u64, 2), presentation.projection().review.?.pull_request.?.id);
+    try testing.expect(try testFileUnread(&presentation, 0));
+
+    try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 1) });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expectEqual(@as(u64, 1), presentation.projection().review.?.pull_request.?.id);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+}
+
+test "M22 read two Reviews with equal paths and PullRequestIds in other Repositories do not share read state" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+
+    try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "other", 1) });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expectEqualStrings("other", presentation.projection().review.?.key.repository());
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+}
+
+test "M22 read a LocalReview Ref refresh to a new SourceRef commit keeps unchanged Files read" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.initLocal(42, "refs/remotes/origin/main", "refs/heads/feature"), .session = try testLocalFileReadSession(testing.allocator, "source-1", m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try presentation.dispatch(.{ .key = test_m });
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testLocalFileReadSession(testing.allocator, "source-2",
+        \\diff --git a/a.zig b/a.zig
+        \\--- a/a.zig
+        \\+++ b/a.zig
+        \\@@ -1 +1 @@
+        \\-old a
+        \\+new a
+        \\diff --git a/b.zig b/b.zig
+        \\--- a/b.zig
+        \\+++ b/b.zig
+        \\@@ -1 +1 @@
+        \\-old b
+        \\+second b
+        \\
+    ));
+    try testing.expectEqualStrings("source-2", presentation.projection().review.?.header.source_commit);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+}
+
+test "M22 read Candidate Session preparation never writes File Read Receipts" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    try reads.store().put(m22_remote, "a.zig", .{ .bytes = @splat(7) });
+    try reads.store().put(m22_remote, "gone.zig", .{ .bytes = @splat(8) });
+    const writes = reads.writes;
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try testing.expect(try testFileUnread(&presentation, 0));
+
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expect(try testFileUnread(&presentation, 0));
+
+    try presentation.dispatch(.{ .action = .refresh });
+    const load = presentation.takeCommand().?.load_session;
+    try presentation.dispatch(.{ .session_loaded = .{
+        .command_id = load.command_id,
+        .intent = load.intent,
+        .outcome = .{ .loaded = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    } });
+    const superseded = presentation.takeCommand().?.prepare_session;
+    try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 2) });
+    superseded.build();
+    try presentation.dispatch(.{ .session_prepared = superseded });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 2, m22_two_files));
+    try testing.expectEqual(@as(u64, 2), presentation.projection().review.?.pull_request.?.id);
+
+    try testing.expectEqual(writes, reads.writes);
+    try testing.expectEqual(@as(usize, 2), try testReceiptCount(reads.store(), m22_remote));
+}
+
+test "M22 read a worker Frame started before a toggle publishes the new File Read State" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .toggle_layout });
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    while (presentation.commands.items.len > 0) try completeDisclosureBuild(&presentation);
+    try testing.expectEqual(buffer_mod.Layout.side_by_side, presentation.projection().review.?.buffer.layout);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+}
+
+test "M22 read marking the last unread File makes its Directory regular in the same Frame" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDirectorySession(testing.allocator, 1) },
+    });
+    defer presentation.deinit();
+    try testing.expect(presentation.projection().review.?.frame.file_tree.entries[0].unread);
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(presentation.projection().review.?.frame.file_tree.entries[0].unread);
+    try presentation.dispatch(.{ .action = .next_file });
+    const before = presentation.projection().review.?.frame;
+    try presentation.dispatch(.{ .key = test_m });
+    const after = presentation.projection().review.?.frame;
+    try testing.expect(after.revision > before.revision);
+    try testing.expect(after.file_tree.entries[0].identity.eql(.{ .directory = "src" }));
+    try testing.expect(!after.file_tree.entries[0].unread);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(!try testFileUnread(&presentation, 1));
+    try testing.expectEqual(before.navigation, after.navigation);
+    try testing.expectEqual(before.file_tree.cursor, after.file_tree.cursor);
+    try testing.expectEqual(@as(usize, 2), try testReceiptCount(reads.store(), m22_remote));
+}
+
+test "M22 read an initial receipt load failure opens all Files unread and m still stores a receipt" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    const session = try testFileReadSession(testing.allocator, 1, m22_two_files);
+    try reads.store().put(m22_remote, "a.zig", bbr.review.file_read.fingerprint(session.diff.files[0]).?);
+    const writes = reads.writes;
+    reads.fail_load = true;
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
+    });
+    defer presentation.deinit();
+    try testing.expectEqual(@as(u64, 1), presentation.projection().review.?.pull_request.?.id);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(ActionError.file_read_load_failed, presentation.projection().action_error.?);
+    try testing.expectEqual(writes, reads.writes);
+
+    try presentation.dispatch(.{ .key = test_m });
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expect(presentation.projection().action_error == null);
+    reads.fail_load = false;
+    try testing.expectEqual(@as(usize, 1), try testReceiptCount(reads.store(), m22_remote));
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expect(presentation.projection().action_error == null);
+}
+
+test "M22 read a receipt load failure warns only when each replacement Candidate Session publishes" {
+    for ([_]SessionLoadCause{ .refresh, .picker, .reconciliation }) |cause| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+        defer reads.deinit();
+        var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+            .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        });
+        defer presentation.deinit();
+        try presentation.dispatch(.{ .key = test_m });
+        const before = presentation.projection().review.?;
+        reads.fail_load = true;
+        const next_id: u64 = if (cause == .picker) 2 else 1;
+        switch (cause) {
+            .refresh => try presentation.dispatch(.{ .action = .refresh }),
+            .picker => try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", next_id) }),
+            .reconciliation => {
+                try presentation.commands.ensureUnusedCapacity(testing.allocator, 1);
+                presentation.queueReconciliation(try OwnedReviewIdentity.init("workspace", "repo", next_id));
+            },
+        }
+        const load = presentation.takeCommand().?.load_session;
+        try testing.expectEqual(cause, load.cause);
+        try presentation.dispatch(.{ .session_loaded = .{
+            .command_id = load.command_id,
+            .intent = load.intent,
+            .outcome = .{ .loaded = try testFileReadSession(testing.allocator, next_id, m22_two_files) },
+        } });
+        const prepare = presentation.takeCommand().?.prepare_session;
+        try testing.expect(presentation.projection().action_error == null);
+        try testing.expectEqual(before.session_epoch, presentation.projection().review.?.session_epoch);
+        try testing.expect(!try testFileUnread(&presentation, 0));
+        prepare.build();
+        try testing.expect(presentation.projection().action_error == null);
+        try presentation.dispatch(.{ .session_prepared = prepare });
+        try testing.expect(presentation.projection().replacement_error == null);
+        try testing.expectEqual(@as(u64, next_id), presentation.projection().review.?.pull_request.?.id);
+        try testing.expect(presentation.projection().review.?.session_epoch > before.session_epoch);
+        try testing.expect(try testFileUnread(&presentation, 0));
+        try testing.expect(try testFileUnread(&presentation, 1));
+        try testing.expectEqual(ActionError.file_read_load_failed, presentation.projection().action_error.?);
+        try testing.expectEqual(@as(usize, 1), reads.writes);
+    }
+}
+
+test "M22 read a LocalReview receipt load failure publishes unread Files and a warning after Ref refresh" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    const key = try OwnedReviewIdentity.initLocal(7, "refs/heads/main", "refs/heads/feature");
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = key, .session = try testLocalFileReadSession(testing.allocator, "source-1", m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    reads.fail_load = true;
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testLocalFileReadSession(testing.allocator, "source-2", m22_two_files));
+    try testing.expectEqualStrings("source-2", presentation.projection().review.?.header.source_commit);
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expectEqual(ActionError.file_read_load_failed, presentation.projection().action_error.?);
+}
+
+test "M22 read receipt load OutOfMemory fails the candidate and preserves the published Session and Frame" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .key = test_m });
+    reads.load_error = error.OutOfMemory;
+    try presentation.dispatch(.{ .action = .refresh });
+    const before = presentation.projection().review.?;
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    const after = presentation.projection().review.?;
+    try testing.expectEqual(ReplacementError.out_of_memory, presentation.projection().replacement_error.?);
+    try testing.expect(presentation.projection().action_error == null);
+    try testing.expectEqual(before.session_epoch, after.session_epoch);
+    try testing.expectEqual(before.frame.revision, after.frame.revision);
+    try testing.expectEqual(before.frame.file_tree.entries.ptr, after.frame.file_tree.entries.ptr);
+    try testing.expectEqual(before.frame.navigation, after.frame.navigation);
+    try testing.expect(!try testFileUnread(&presentation, 0));
+    try testing.expectEqual(@as(usize, 1), reads.writes);
+}
+
+test "M22 read receipt load OutOfMemory also fails the initial Session" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+    defer reads.deinit();
+    reads.load_error = error.OutOfMemory;
+    try testing.expectError(error.OutOfMemory, Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    }));
+    try testing.expectEqual(@as(usize, 0), reads.writes);
+}
+
+test "M22 read an abandoned Candidate Session never publishes its receipt load warning" {
+    for ([_]bool{ false, true }) |superseded| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var reads = bbr.review.InMemoryFileReadStore.init(testing.allocator);
+        defer reads.deinit();
+        var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .file_reads = reads.store() }, .{
+            .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        });
+        defer presentation.deinit();
+        try presentation.dispatch(.{ .key = test_m });
+        const before = presentation.projection().review.?;
+        reads.fail_load = true;
+        try presentation.dispatch(.{ .action = .refresh });
+        const load = presentation.takeCommand().?.load_session;
+        try presentation.dispatch(.{ .session_loaded = .{
+            .command_id = load.command_id,
+            .intent = load.intent,
+            .outcome = .{ .loaded = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+        } });
+        const prepare = presentation.takeCommand().?.prepare_session;
+        prepare.build();
+        if (superseded) {
+            try presentation.dispatch(.{ .choose_pull_request = try OwnedReviewIdentity.init("workspace", "repo", 2) });
+        } else {
+            prepare.failure = .buffer_build_failed;
+        }
+        try presentation.dispatch(.{ .session_prepared = prepare });
+        try testing.expect(presentation.projection().action_error == null);
+        try testing.expectEqual(before.session_epoch, presentation.projection().review.?.session_epoch);
+        try testing.expect(!try testFileUnread(&presentation, 0));
+        try testing.expectEqual(@as(usize, 1), reads.writes);
+        if (superseded) {
+            reads.fail_load = false;
+            try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 2, m22_two_files));
+            try testing.expectEqual(@as(u64, 2), presentation.projection().review.?.pull_request.?.id);
+            try testing.expect(presentation.projection().action_error == null);
+        } else {
+            try testing.expectEqual(ReplacementError.buffer_build_failed, presentation.projection().replacement_error.?);
+        }
+    }
+}
+
+test "M22 read a null FileReadStore opens and replaces a Session with unread Files and no warning" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testFileReadSession(testing.allocator, 1, m22_two_files) },
+    });
+    defer presentation.deinit();
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
+    try testing.expect(presentation.projection().action_error == null);
+    try presentation.dispatch(.{ .action = .refresh });
+    try testLoadNextSession(&presentation, try testFileReadSession(testing.allocator, 1, m22_two_files));
+    try testing.expect(try testFileUnread(&presentation, 0));
+    try testing.expect(try testFileUnread(&presentation, 1));
     try testing.expect(presentation.projection().action_error == null);
 }
 
@@ -41114,7 +45558,7 @@ test "M21 kernel a recovered cache staging keeps the failure of another maintena
     _ = drainTestCommands(&presentation);
     presentation.commands.clearAndFree(presentation.allocator);
     const file_index = 9;
-    try testing.expect(presentation.published.?.session.enrichment.needsEnrichment(file_index));
+    try testing.expectEqual(file_enrichment.EnrichmentNeed.enrich, presentation.published.?.session.enrichment.enrichmentNeed(file_index));
     presentation.withErrorOrigin(.file_enrichment, failTestStepsAndRecoverStaging, .{ &presentation, &once, file_index });
     try testing.expect(once.failed);
     try testing.expect(presentation.published.?.pending_cache_update != null);
@@ -41684,7 +46128,7 @@ test "an allocation failure in a Review Search source publication keeps the prev
 
 /// Accepts the Buffer Search " 0", which matches "old 0" and "new 0" in File 0,
 /// and leaves the first File Enrichment commands in the queue.
-fn acceptTestBufferSearchBeforeEnrichment(store: *bbr.review.InMemoryStore) !Presentation {
+fn submitTestBufferSearchBeforeEnrichment(store: *bbr.review.InMemoryStore) !Presentation {
     var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
         .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testManyFileSession(testing.allocator, 1, 2) },
         .geometry = .{ .cols = 100, .rows = 40 },
@@ -41713,7 +46157,7 @@ fn startTestEnrichmentBuild(presentation: *Presentation) !*DisclosureBuild {
 test "Buffer Search admits an enrichment rebuild after a current occurrence move and keeps that occurrence" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
-    var presentation = try acceptTestBufferSearchBeforeEnrichment(&store);
+    var presentation = try submitTestBufferSearchBeforeEnrichment(&store);
     defer presentation.deinit();
     const published = presentation.published.?;
     const job = try startTestEnrichmentBuild(&presentation);
@@ -41789,7 +46233,10 @@ fn testBufferSearchStartSession(third_file: bool) !*session_mod.Session {
 
 fn deliverTestBufferSearchStartEnrichment(presentation: *Presentation, file: usize, old: []const u8, new: []const u8) !void {
     try presentation.queueFileEnrichment(presentation.published.?, file, false);
-    const command = presentation.takeCommand().?.enrich_file;
+    try deliverTestEnrichmentSides(presentation, presentation.takeCommand().?.enrich_file, old, new);
+}
+
+fn deliverTestEnrichmentSides(presentation: *Presentation, command: EnrichFile, old: []const u8, new: []const u8) !void {
     const responses = [_]bbr.http.Canned{
         .{ .status = 200, .body = old },
         .{ .status = 200, .body = new },
@@ -42265,7 +46712,7 @@ test "M21 kernel Buffer Search retries a move into an isolated File without matc
 test "Buffer Search rejects and retries an enrichment rebuild after its accepted batch changes" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
-    var presentation = try acceptTestBufferSearchBeforeEnrichment(&store);
+    var presentation = try submitTestBufferSearchBeforeEnrichment(&store);
     defer presentation.deinit();
     const published = presentation.published.?;
     const job = try startTestEnrichmentBuild(&presentation);
@@ -42450,7 +46897,7 @@ fn testCandidateSession(diff: []const u8) !*Session {
     return session;
 }
 
-fn acceptTestBufferSearch(presentation: *Presentation, text: []const u8) !void {
+fn submitTestBufferSearch(presentation: *Presentation, text: []const u8) !void {
     try presentation.dispatch(.{ .action = .open_buffer_search });
     try presentation.dispatch(.{ .key = .{ .codepoint = text[0], .text = text } });
     try completeBufferSearchScan(presentation);
@@ -42490,7 +46937,7 @@ test "a Layout switch builds the Buffer Search candidates in the order of the ne
         .geometry = .{ .cols = 140, .rows = 40 },
     });
     defer presentation.deinit();
-    try acceptTestBufferSearch(&presentation, "alpha");
+    try submitTestBufferSearch(&presentation, "alpha");
     try expectTestRelations(&presentation, &.{ .old, .old, .new, .new });
     try dispatchView(&presentation, .{ .action = .toggle_layout });
     try completeQueuedTestWork(&presentation);
@@ -42513,7 +46960,7 @@ test "a Selected Version switch in the whole-file scope builds the Buffer Search
     try testing.expectEqual(Scope.whole, presentation.preferences.scope);
     try deliverTestBufferSearchStartEnrichment(&presentation, 0, "a\nzz1\nzz2\nzz3\nzz4\nb\n", "A\nzz1\nzz2\nzz3\nzz4\nB\n");
     try completeQueuedTestWork(&presentation);
-    try acceptTestBufferSearch(&presentation, "zz1");
+    try submitTestBufferSearch(&presentation, "zz1");
     try expectTestRelations(&presentation, &.{.new});
     try dispatchView(&presentation, .{ .action = .select_old_version });
     try completeQueuedTestWork(&presentation);
@@ -42528,7 +46975,7 @@ test "only the whole-file scope adds File blob text to the Buffer Search candida
         .geometry = .{ .cols = 100, .rows = 40 },
     });
     defer presentation.deinit();
-    try acceptTestBufferSearch(&presentation, "zz");
+    try submitTestBufferSearch(&presentation, "zz");
     try testing.expectEqual(@as(usize, 2), acceptedTestOccurrences(&presentation).len);
     try deliverTestBufferSearchStartEnrichment(&presentation, 0, "a\nzz1\nzz2\nzz3\nzz4\nb\n", "A\nzz1\nzz2\nzz3\nzz4\nB\n");
     try completeQueuedTestWork(&presentation);
@@ -42553,7 +47000,7 @@ test "a File blob eviction in the whole-file scope removes its text from the Buf
     const published = presentation.published.?;
     try dispatchView(&presentation, .{ .action = .cycle_scope });
     try dispatchView(&presentation, .{ .action = .cycle_scope });
-    try acceptTestBufferSearch(&presentation, "needle");
+    try submitTestBufferSearch(&presentation, "needle");
     try testing.expectEqual(@as(usize, 1), acceptedTestOccurrences(&presentation).len);
     try presentation.dispatch(.{ .action = .to_bottom });
     try presentation.dispatch(.ensure_focused_enrichment);
@@ -42570,7 +47017,7 @@ test "an isolated File keeps only its own Buffer Search candidates" {
         .geometry = .{ .cols = 100, .rows = 40 },
     });
     defer presentation.deinit();
-    try acceptTestBufferSearch(&presentation, "A");
+    try submitTestBufferSearch(&presentation, "A");
     try testing.expectEqual(@as(usize, 2), acceptedTestOccurrences(&presentation).len);
     try dispatchView(&presentation, .{ .action = .isolate });
     try completeQueuedTestWork(&presentation);
@@ -42590,7 +47037,7 @@ test "each Draft change changes the Buffer Search candidates" {
             .delete, .reanchor => "r",
             .body => "changed",
         };
-        try acceptTestBufferSearch(&presentation, query);
+        try submitTestBufferSearch(&presentation, query);
         const before = acceptedTestOccurrences(&presentation).len;
         switch (change) {
             .add, .body => try testing.expectEqual(@as(usize, 0), before),
@@ -42629,7 +47076,7 @@ test "a Refresh with a changed Comment builds the Buffer Search candidates of th
         .geometry = .{ .cols = 100, .rows = 40 },
     });
     defer presentation.deinit();
-    try acceptTestBufferSearch(&presentation, "renamed");
+    try submitTestBufferSearch(&presentation, "renamed");
     try testing.expectEqual(@as(usize, 0), acceptedTestOccurrences(&presentation).len);
     try presentation.dispatch(.{ .action = .refresh });
     const load = while (presentation.takeCommand()) |command| switch (command) {
@@ -42650,7 +47097,7 @@ test "a Refresh with a changed Comment builds the Buffer Search candidates of th
         .outcome = .{ .loaded = refreshed },
     } });
     try completeQueuedTestWork(&presentation);
-    try acceptTestBufferSearch(&presentation, "renamed");
+    try submitTestBufferSearch(&presentation, "renamed");
     try testing.expectEqual(@as(usize, 1), acceptedTestOccurrences(&presentation).len);
 }
 
@@ -42663,7 +47110,7 @@ test "Buffer Search finds the same matches after a resize, with an accepted and 
     });
     defer presentation.deinit();
     const published = presentation.published.?;
-    try acceptTestBufferSearch(&presentation, "e");
+    try submitTestBufferSearch(&presentation, "e");
     var accepted = try published.buffer_search.accepted_batch.?.clone(testing.allocator);
     defer accepted.deinit(testing.allocator);
     try testing.expect(accepted.occurrences.len > 4);
@@ -42757,7 +47204,7 @@ test "a resize, a Changes-scope File Enrichment, and the fetched scope reuse the
     });
     defer presentation.deinit();
     const published = presentation.published.?;
-    try acceptTestBufferSearch(&presentation, "zz");
+    try submitTestBufferSearch(&presentation, "zz");
     const corpus = published.search_corpus.?;
     try presentation.dispatch(.{ .resize = .{ .cols = 80, .rows = 40 } });
     try completeQueuedTestWork(&presentation);

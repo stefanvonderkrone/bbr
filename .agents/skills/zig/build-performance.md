@@ -2,8 +2,8 @@
 
 ## Native dependency builds
 
-Pin exact dependency commits and hashes in `build.zig.zon`.
-Set `minimum_zig_version`. libvaxis dependencies can require `b.lazyDependency`.
+`tools/check_dependency_pins.py` checks that each dependency `.url` in `build.zig.zon` pins a full 40-digit commit. Update `.hash` with the URL.
+Set `minimum_zig_version`. libvaxis dependencies can require `std.Build.lazyDependency`.
 
 For Linux C dependency failures, check feature macros and platform-specific source files in `build.zig`.
 Keep `-D_DEFAULT_SOURCE` on the tree-sitter runtime compiled with `-std=c11`.
@@ -28,7 +28,9 @@ Remove these workarounds after a Zig upgrade passes the full test step.
 
 Use `std.Io.Clock.awake` for benchmark duration.
 Take the start with `.now(io)` and measure with `start.untilNow(io, .awake).toNanoseconds()`.
-Build fixtures before timing and reject semantic checksum drift.
+Build fixtures before timing.
+A stable checksum can detect a behavior change between benchmark samples.
+A faster sample that changes the checksum does not establish an optimization.
 Pass the result or checksum to `std.mem.doNotOptimizeAway`.
 
 Count allocations at one allocator layer.
@@ -41,6 +43,7 @@ Record `queryCapacity()` separately for retained memory.
 Treat `std.simd.suggestVectorLength(T)` as optional and target-dependent.
 Use the suggested length when present, then handle the scalar tail.
 Keep scalar reference tests for short lengths, unaligned starts, controls, and non-ASCII text.
+An ASCII early exit must leave controls, DEL, and non-ASCII bytes on the terminal-width path.
 SIMD helps early exits. It does not remove dependencies in an LCS algorithm.
 
 Bound quadratic work before allocating its table.

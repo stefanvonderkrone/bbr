@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const vaxis = @import("vaxis");
+const terminal_text = @import("terminal_text.zig");
 const keymap = @import("keymap.zig");
 const search = @import("search.zig");
 const layouts = @import("layouts.zig");
@@ -89,6 +90,15 @@ pub const State = struct {
             .query = if (self.mode == .input) .{ .input = snapshot.query.text } else if (snapshot.query.text.len > 0) .{ .kept = snapshot.query.text } else .none,
             .scroll = snapshot.scroll,
         };
+    }
+
+    /// Set the scroll of the shown lines. A press or a Scroll Drag on the
+    /// help track gives an offset inside the scroll range.
+    pub fn setScroll(self: *State, offset: usize) void {
+        switch (self.mode) {
+            .browse => |*snapshot| snapshot.scroll = offset,
+            .input => |*input| input.current.scroll = offset,
+        }
     }
 
     pub fn applyKey(self: *State, km: keymap.Keymap, key: keymap.KeyStroke, page: u16) !enum { stay, close } {
@@ -266,7 +276,7 @@ pub const fixed_sections = std.EnumArray(FixedKeyInput, FixedSection).init(.{
         .{ .keys = "esc ctrl-c", .description = "restore filter" },
     } },
     .review_search = .{ .title = "Review Search Input", .entries = &.{
-        .{ .keys = "⌫ ctrl-w ctrl-k", .description = "erase scalar, word, or query" },
+        .{ .keys = "⌫ ctrl-w ctrl-u/ctrl-k", .description = "erase scalar, word, or query" },
         .{ .keys = "esc ctrl-c", .description = "close Review Search" },
     } },
     .help = .{ .title = "Help", .entries = &.{
@@ -286,6 +296,7 @@ const mouse_section: FixedSection = .{ .title = "Mouse", .entries = &.{
     .{ .keys = "click", .description = "focus, select, toggle" },
     .{ .keys = "click again", .description = "open selected Overview Entry" },
     .{ .keys = "wheel", .description = "scroll" },
+    .{ .keys = "track drag", .description = "jump and drag scroll bar" },
     .{ .keys = "shift option", .description = "native terminal selection" },
     .{ .keys = "config", .description = "[input.mouse] enabled = false" },
 } };
@@ -305,7 +316,7 @@ fn build(scratch: std.mem.Allocator, km: keymap.Keymap) ![]Line {
             for (km.bindings) |other| {
                 if (other.action != binding.action) continue;
                 const label = try chordLabel(scratch, other.chord);
-                if (keys.items.len > 0 and vaxis.gwidth.gwidth(keys.items, .unicode) + 1 + vaxis.gwidth.gwidth(label, .unicode) > key_column_max) {
+                if (keys.items.len > 0 and terminal_text.width(keys.items) + 1 + terminal_text.width(label) > key_column_max) {
                     try lines.append(scratch, .{ .entry = .{ .keys = keys.items, .description = if (continued) "" else binding.help, .action = binding.action, .continued = continued } });
                     keys = .empty;
                     continued = true;
@@ -442,7 +453,7 @@ test "help continues a long chord list on more lines and keeps it whole in a sea
     var keys: std.ArrayList(u8) = .empty;
     var entries: usize = 0;
     for (lines) |line| if (line == .entry and line.entry.action == .down) {
-        try testing.expect(vaxis.gwidth.gwidth(line.entry.keys, .unicode) <= key_column_max);
+        try testing.expect(terminal_text.width(line.entry.keys) <= key_column_max);
         try testing.expectEqual(entries > 0, line.entry.continued);
         try testing.expectEqualStrings(if (entries > 0) "" else "needle motion", line.entry.description);
         if (keys.items.len > 0) try keys.append(a, ' ');

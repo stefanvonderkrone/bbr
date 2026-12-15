@@ -25,6 +25,7 @@ pub const Operation = enum {
     review_search,
     comment_overview,
     composer,
+    file_tree,
     help,
     clipboard,
     external_edit,

@@ -11,6 +11,7 @@ const review_card = @import("review_card.zig");
 const review_body = @import("review_body.zig");
 const list_overlay = @import("list_overlay.zig");
 const CellMetrics = @import("cell_metrics.zig").CellMetrics;
+const terminal_text = @import("terminal_text.zig");
 
 pub const Order = enum { review, newest_first };
 
@@ -267,8 +268,8 @@ pub fn buildIndex(allocator: std.mem.Allocator, inputs: IndexInputs) !Index {
             }, false },
         };
         for (nodes[tree.start..tree.end]) |node| {
-            const author = try buffer_mod.reviewCardAuthor(allocator, node.source);
-            const body = node.source.body();
+            const author = (try terminal_text.sanitize(allocator, try buffer_mod.reviewCardAuthor(allocator, node.source))).visible;
+            const body = try terminal_text.sanitize(scratch, node.source.body());
             const parsed = try review_body.ReviewBody.parseWithMentions(scratch, body, inputs.mention_names);
             records[rank] = .{
                 .owner = node.owner,
@@ -289,7 +290,7 @@ pub fn buildIndex(allocator: std.mem.Allocator, inputs: IndexInputs) !Index {
                     .draft => true,
                 },
                 .excerpt = try allocator.dupe(u8, try review_body.excerpt(scratch, parsed, excerpt_bytes, inputs.cell_metrics)),
-                .haystack = try std.mem.join(allocator, "\n", &.{ author, scopePath(scope), body }),
+                .haystack = try std.mem.join(allocator, "\n", &.{ author, scopePath(scope), body.visible }),
                 .review_rank = rank,
                 .recency_rank = undefined,
             };

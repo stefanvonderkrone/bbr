@@ -1,6 +1,6 @@
 # 08: Give the Overview entries scroll bar a mouse target
 
-Status: needs-triage
+Status: resolved
 Blocked by: none
 Spec: [M29 spec](../SPEC.md)
 
@@ -49,3 +49,12 @@ Do this work in the tree that holds both M29 and M30.
 - [ ] The test "every scroll bar hit target matches the painted thumb" covers the Comment Overview.
 - [ ] No DiffPane Scroll Mark shows while the Comment Overview shows.
 - [ ] `zig build test` and `python3 tools/check_agent_docs.py` pass.
+
+## Resolution
+
+The merge of `main` after M30 into the M29 branch does this work, because main now has `frame.ScrollBar`.
+The M30 test "every layout scroll bar is one arm of `frame.ScrollBar`" fails without the new arm.
+`frame.scrollState` returns null for `diff_pane` while the Comment Overview shows, so hit testing, the Scroll Drag, and paint never reach the hidden DiffPane.
+`drawCommentOverview` reads both scroll bars through `frame.scrollState`.
+Main deleted the AGENTS.md rule table, so step 8 has no row to update.
+The tests are "M29 overview a press on the Main Pane right border leaves the hidden DiffPane scroll" and "M29 overview a press and a drag on the entries scroll bar move the listing and keep the selected entry" in `src/tui/presentation.zig`, and the Comment Overview part of "M30 scrollbar every scroll bar hit target matches the painted thumb" in `src/tui/render.zig`.

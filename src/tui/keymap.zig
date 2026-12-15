@@ -59,6 +59,7 @@ pub const special = struct {
     pub const right = vaxis.Key.right;
     pub const page_up = vaxis.Key.page_up;
     pub const page_down = vaxis.Key.page_down;
+    pub const tab = vaxis.Key.tab;
 };
 
 /// Is this Action a Motion (movement within a Pane) rather than a command? The
@@ -143,6 +144,7 @@ pub fn helpSection(a: Action) HelpSection {
         .open_file_finder,
         .toggle_directory,
         .focus_file,
+        .toggle_file_read,
         .toggle_layout,
         .cycle_scope,
         .select_old_version,
@@ -154,6 +156,7 @@ pub fn helpSection(a: Action) HelpSection {
         .open_overview_entry,
         => .panes_and_files,
         .open_buffer_search,
+        .clear_buffer_search,
         .open_review_search,
         .next_review_search_occurrence,
         .previous_review_search_occurrence,
@@ -280,6 +283,7 @@ pub const default_bindings = [_]Binding{
     .{ .chord = Chord.modified('c', .{ .ctrl = true }), .action = .quit, .help = "quit" },
     .{ .chord = Chord.one('F'), .action = .open_file_finder, .help = "open File finder" },
     .{ .chord = Chord.one('/'), .action = .open_buffer_search, .help = "search Buffer" },
+    .{ .chord = Chord.two('g', '/'), .action = .clear_buffer_search, .help = "clear Buffer Search" },
     .{ .chord = Chord.two('g', 'f'), .action = .open_review_search, .help = "search Review" },
     .{ .chord = Chord.one(vaxis.Key.down), .action = .next_review_search_occurrence, .help = "next Review Search Occurrence" },
     .{ .chord = Chord.modified('n', .{ .ctrl = true }), .action = .next_review_search_occurrence, .help = "next Review Search Occurrence" },
@@ -305,6 +309,7 @@ pub const default_bindings = [_]Binding{
     .{ .chord = Chord.one('S'), .action = .suggest, .help = "suggestion" },
     .{ .chord = Chord.one('o'), .action = .isolate, .help = "isolate / exit file" },
     .{ .chord = Chord.one(']'), .action = .next_file, .help = "next file" },
+    .{ .chord = Chord.one('m'), .action = .toggle_file_read, .help = "toggle File read" },
     .{ .chord = Chord.one('['), .action = .prev_file, .help = "previous file" },
     .{ .chord = Chord.one('r'), .action = .reply, .help = "reply" },
     .{ .chord = Chord.one('e'), .action = .edit_review_item, .help = "edit local Draft" },
@@ -621,6 +626,7 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .toggle_layout,
             .cycle_scope,
             .focus_file,
+            .toggle_file_read,
             .focus_next_pane,
             .show_comment_overview,
             .show_diff_pane,
@@ -689,6 +695,7 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .quit,
             .open_file_finder,
             .open_buffer_search,
+            .clear_buffer_search,
             .open_review_search,
             .next_search_occurrence,
             .previous_search_occurrence,
@@ -718,6 +725,7 @@ pub fn supportsContext(action: Action, context: InteractionContext) bool {
             .isolate,
             .next_file,
             .prev_file,
+            .toggle_file_read,
             .focus_next_pane,
             .show_comment_overview,
             .show_diff_pane,
@@ -1004,6 +1012,8 @@ test "M21 Buffer Search Actions resolve in every DiffPane context and remain con
         try testing.expectEqual(Action.open_buffer_search, resolver.feed(.default, context, plain('/')).action);
         try testing.expectEqual(Action.next_search_occurrence, resolver.feed(.default, context, plain('n')).action);
         try testing.expectEqual(Action.previous_search_occurrence, resolver.feed(.default, context, plain('N')).action);
+        try testing.expect(resolver.feed(.default, context, plain('g')) == .none);
+        try testing.expectEqual(Action.clear_buffer_search, resolver.feed(.default, context, plain('/')).action);
     }
 
     const overrides = [_]Override{.{ .action = "open_buffer_search", .sequences = &.{"space s"} }};
@@ -1108,4 +1118,30 @@ test "M29 overview /, u, d, a, and o filter and order only in the Comment Overvi
         defer removed.deinit(testing.allocator);
         try testing.expect(resolver.feed(removed.keymap(), .comment_overview, plain(case.key)) == .none);
     }
+}
+
+test "M22 read m toggles File read in File contexts and stays configurable" {
+    var resolver: Resolver = .{};
+    for ([_]InteractionContext{ .sidebar_file, .diff, .diff_source, .diff_disclosure, .diff_review_card }) |context| {
+        try testing.expectEqual(Action.toggle_file_read, resolver.feed(.default, context, plain('m')).action);
+    }
+    try testing.expect(resolver.feed(.default, .sidebar_directory, plain('m')) == .none);
+    try testing.expect(resolver.feed(.default, .sidebar, plain('m')) == .none);
+    try testing.expect(resolver.feed(.default, .comment_overview, plain('m')) == .none);
+    try testing.expect(!supportsContext(.toggle_file_read, .comment_overview));
+
+    const rebound = [_]Override{.{ .action = "toggle_file_read", .sequences = &.{"space m"} }};
+    var configured = try Keymap.fromOverrides(testing.allocator, &rebound);
+    defer configured.deinit(testing.allocator);
+    resolver = .{};
+    try testing.expect(resolver.feed(configured.keymap(), .diff, plain('m')) == .none);
+    try testing.expect(resolver.feed(configured.keymap(), .diff, plain(' ')) == .none);
+    try testing.expectEqual(Action.toggle_file_read, resolver.feed(configured.keymap(), .diff, plain('m')).action);
+    try testing.expectEqualStrings("toggle File read", helpFor(.toggle_file_read));
+
+    const unbound = [_]Override{.{ .action = "toggle_file_read", .sequences = &.{} }};
+    var without = try Keymap.fromOverrides(testing.allocator, &unbound);
+    defer without.deinit(testing.allocator);
+    resolver = .{};
+    try testing.expect(resolver.feed(without.keymap(), .sidebar_file, plain('m')) == .none);
 }

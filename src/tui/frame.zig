@@ -10,6 +10,7 @@ pub const CellMetrics = @import("cell_metrics.zig").CellMetrics;
 const view = @import("view.zig");
 const layouts = @import("layouts.zig");
 const comment_overview = @import("comment_overview.zig");
+const scroll_marks = @import("scroll_marks.zig");
 const KeyLists = @import("key_lists.zig").KeyLists;
 
 pub const Revision = u64;
@@ -25,9 +26,12 @@ pub const PaneRects = struct {
     sidebar: Rect,
     diff: Rect,
     sidebar_content: Rect,
-    /// The DiffPane body, right of the Selected Version marker column.
+    /// The DiffPane body between the Selected Version marker and Scroll Mark columns.
     diff_content: Rect,
     version_marker: Rect = .{},
+    mark_column: Rect = .{},
+    sidebar_track: Rect,
+    diff_track: Rect,
 };
 
 pub const PaneFocus = enum { sidebar, diff };
@@ -44,6 +48,7 @@ pub const OverviewRects = struct {
     overview_content: Rect,
     filter: Rect,
     entries: Rect,
+    entries_track: Rect,
 };
 
 pub fn overviewRects(geometry: Geometry) OverviewRects {
@@ -55,6 +60,7 @@ pub fn overviewRects(geometry: Geometry) OverviewRects {
         .overview_content = rects.get(.overview).content,
         .filter = rects.get(.filter).content,
         .entries = rects.get(.entries).content,
+        .entries_track = rects.get(.entries).track,
     };
 }
 
@@ -101,7 +107,7 @@ pub fn versionTitleTargets(diff: Rect, selected: SelectedVersion) VersionTitleTa
     };
 }
 
-pub const OverlayKind = enum { list, review_search, other };
+pub const OverlayKind = enum { list, review_search, help, other };
 
 pub const ReviewSearchGeometry = struct {
     rect: Rect,
@@ -109,6 +115,7 @@ pub const ReviewSearchGeometry = struct {
     list: Rect,
     preview: Rect,
     header: Rect,
+    list_track: Rect,
     divider: u16,
     landscape: bool,
 };
@@ -125,6 +132,7 @@ pub fn reviewSearchGeometry(geometry: Geometry) ?ReviewSearchGeometry {
         .list = rects.get(.list).content,
         .preview = rects.get(.preview).content,
         .header = rects.get(.header).content,
+        .list_track = rects.get(.list).track,
         .divider = if (landscape) divider.x else divider.y,
         .landscape = landscape,
     };
@@ -145,13 +153,77 @@ pub const OverlayTarget = struct {
     /// The rows of a List Overlay's entries, below its query row.
     entries: Rect = .{},
     row_count: usize = 0,
+    /// The rows of the Review Search list, from `Published.reviewSearchListTotal`.
+    list_total: usize = 0,
     scroll: usize = 0,
     review_search: ?ReviewSearchGeometry = null,
+    /// The numbers of the help scroll bar, from `helpOverlayTarget`.
+    help: ?ScrollState = null,
 };
+
+/// Every scroll bar on screen. A new scroll bar is one arm here, and
+/// `scrollState` gives it its numbers.
+pub const ScrollBar = enum { sidebar, diff_pane, comment_overview_entries, review_search_list, help };
+
+/// The numbers that paint and hit testing share for one scroll bar.
+pub const ScrollState = struct {
+    track: Rect,
+    total: usize,
+    /// The first visible row.
+    offset: usize,
+
+    pub fn thumb(self: ScrollState) ?view.Thumb {
+        return view.thumb(self.track.height, self.total, self.offset);
+    }
+};
+
+/// The track, total, and offset of `bar`, or null when `bar` is not on screen.
+pub fn scrollState(projection: Projection, bar: ScrollBar) ?ScrollState {
+    return switch (bar) {
+        .sidebar => .{ .track = projection.panes.sidebar_track, .total = projection.file_tree.entries.len, .offset = projection.file_tree.scroll },
+        .diff_pane => if (projection.main_pane != .diff_pane) null else .{ .track = projection.panes.diff_track, .total = projection.visual_rows.len, .offset = projection.navigation.scroll },
+        .comment_overview_entries => if (projection.main_pane != .comment_overview) null else .{
+            .track = overviewRects(projection.geometry).entries_track,
+            .total = projection.overview.listing.entries.len,
+            .offset = projection.overview.state.scroll,
+        },
+        .review_search_list => {
+            const overlay = projection.overlay orelse return null;
+            const geometry = overlay.review_search orelse return null;
+            return .{ .track = geometry.list_track, .total = overlay.list_total, .offset = overlay.scroll };
+        },
+        .help => (projection.overlay orelse return null).help,
+    };
+}
+
+/// The numbers of `bar` while it takes a press and a Scroll Drag: it shows a
+/// thumb, and only its own Overlay covers it. Hit testing and the Scroll Drag
+/// share it.
+pub fn scrollTarget(projection: Projection, bar: ScrollBar) ?ScrollState {
+    const covered = switch (bar) {
+        .sidebar, .diff_pane, .comment_overview_entries => projection.overlay != null,
+        .review_search_list => if (projection.overlay) |overlay| overlay.kind != .review_search else true,
+        .help => if (projection.overlay) |overlay| overlay.kind != .help else true,
+    };
+    if (covered) return null;
+    const state = scrollState(projection, bar) orelse return null;
+    _ = state.thumb() orelse return null;
+    return state;
+}
+
+/// A track cell, counted from the top of the track.
+pub const ScrollBarHit = struct { bar: ScrollBar, cell: u16 };
+
+fn scrollBarHit(projection: Projection, bar: ScrollBar, col: u16, row: u16) ?ScrollBarHit {
+    const state = scrollTarget(projection, bar) orelse return null;
+    if (!state.track.contains(col, row) and !(bar == .diff_pane and projection.panes.mark_column.contains(col, row))) return null;
+    return .{ .bar = bar, .cell = row - state.track.y };
+}
 
 pub const HitTarget = union(enum) {
     select_old_version,
     select_new_version,
+    scroll_bar: ScrollBarHit,
     sidebar,
     diff,
     sidebar_entry: usize,
@@ -242,6 +314,8 @@ pub const VisualRow = struct {
     owner: RowOwner,
     source_start: usize = 0,
     source_end: usize = 0,
+    /// Logical source column for tab stops. Tab-free Lines can use zero.
+    tab_column: usize = 0,
     continuation: bool = false,
     halves: ?Halves = null,
     yank_candidates: YankCandidates = .{},
@@ -263,6 +337,8 @@ pub const VisualHalf = struct {
     line: *const bbr.diff.Line,
     source_start: usize,
     source_end: usize,
+    /// Logical source column for tab stops. Tab-free Lines can use zero.
+    tab_column: usize = 0,
     continuation: bool,
 };
 
@@ -294,6 +370,8 @@ pub const Projection = struct {
     overlay: ?OverlayTarget = null,
     visual_rows: []const VisualRow,
     buffer: buffer_mod.Buffer,
+    /// The Scroll Marks of `visual_rows`, built with them.
+    row_marks: []const scroll_marks.RowMark = &.{},
     navigation: Nav,
     file_tree: file_tree.Projection = .{},
     focus: PaneFocus = .diff,
@@ -301,8 +379,8 @@ pub const Projection = struct {
     overview: comment_overview.Frame = .{},
     selected_version: SelectedVersion = .new,
     version_title_targets: VersionTitleTargets = .{},
+    /// Sorted by visual row.
     search_ranges: []const ProjectedSourceRange = &.{},
-    search_ranges_sorted: bool = false,
     buffer_search_active: ?usize = null,
     buffer_search_ranges: bool = false,
     code_highlights: []const @import("code_highlighting.zig").View = &.{},
@@ -315,6 +393,7 @@ pub fn hitTest(frame: Projection, col: u16, row: u16) ?HitTarget {
     if (frame.overlay) |overlay| {
         if (overlay.kind == .review_search) {
             const geometry = overlay.review_search orelse return null;
+            if (scrollBarHit(frame, .review_search_list, col, row)) |hit| return .{ .scroll_bar = hit };
             if (geometry.list.contains(col, row)) {
                 const index = overlay.scroll + row - geometry.list.y;
                 if (index < overlay.row_count) return .{ .review_search_entry = index };
@@ -323,6 +402,7 @@ pub fn hitTest(frame: Projection, col: u16, row: u16) ?HitTarget {
             if (geometry.preview.contains(col, row)) return .review_search_preview;
             return null;
         }
+        if (overlay.kind == .help) return if (scrollBarHit(frame, .help, col, row)) |hit| .{ .scroll_bar = hit } else null;
         if (overlay.kind != .list or !overlay.entries.contains(col, row)) return null;
         const index = overlay.scroll + row - overlay.entries.y;
         if (index >= overlay.row_count) return null;
@@ -336,6 +416,7 @@ pub fn hitTest(frame: Projection, col: u16, row: u16) ?HitTarget {
         },
         .comment_overview => {},
     }
+    for ([_]ScrollBar{ .sidebar, .diff_pane, .comment_overview_entries }) |bar| if (scrollBarHit(frame, bar, col, row)) |hit| return .{ .scroll_bar = hit };
 
     if (frame.panes.sidebar_content.contains(col, row)) {
         const index = frame.file_tree.scroll + row - frame.panes.sidebar_content.y;
@@ -343,7 +424,7 @@ pub fn hitTest(frame: Projection, col: u16, row: u16) ?HitTarget {
         return .sidebar;
     }
     switch (frame.main_pane) {
-        .diff_pane => if (frame.panes.diff_content.contains(col, row) or frame.panes.version_marker.contains(col, row)) {
+        .diff_pane => if (frame.panes.diff_content.contains(col, row) or frame.panes.version_marker.contains(col, row) or frame.panes.mark_column.contains(col, row)) {
             const index = frame.navigation.scroll + row - frame.panes.diff_content.y;
             if (index < frame.visual_rows.len) return .{ .diff_row = index };
             return .diff;
@@ -369,6 +450,9 @@ pub fn paneRects(geometry: Geometry) PaneRects {
         .sidebar_content = rects.get(.sidebar).content,
         .diff_content = rects.get(.diff_body).content,
         .version_marker = rects.get(.version_marker).content,
+        .mark_column = rects.get(.mark_column).content,
+        .sidebar_track = rects.get(.sidebar).track,
+        .diff_track = rects.get(.diff).track,
     };
 }
 
@@ -379,6 +463,16 @@ pub fn listOverlayTarget(geometry: Geometry, box: layouts.Box) ?OverlayTarget {
     const rect = rects.get(.surface).border;
     if (rect.isEmpty()) return null;
     return .{ .kind = .list, .rect = rect, .entries = rects.get(.entries).content };
+}
+
+/// The help Overlay captures the whole Frame. Its scroll bar shows the stored
+/// scroll clamped to the last page, as the help scroll keys clamp it.
+pub fn helpOverlayTarget(geometry: Geometry, params: layouts.Help) ?OverlayTarget {
+    var target = screenOverlayTarget(geometry) orelse return null;
+    const track = view.solve(layouts.HelpSlot, layouts.help, params, area(geometry)).get(.body).track;
+    target.kind = .help;
+    target.help = .{ .track = track, .total = params.scroll.total, .offset = @min(params.scroll.offset, params.scroll.total -| track.height) };
+    return target;
 }
 
 /// An Overlay without row targets captures the whole Frame.
@@ -424,11 +518,11 @@ pub fn buildVisualRowsWithOptions(
                 try visual_rows.append(allocator, makeVisualRow(row, buffer_index, file));
                 continue;
             }
-            const wrap: WrapLine = .init(line_row.line.text, metrics);
+            var wrap: WrapLine = .init(line_row.line.text, metrics);
             var start: usize = 0;
             while (start < line_row.line.text.len) {
                 const end = wrap.end(start, body_width);
-                try appendWrappedVisualRow(allocator, &visual_rows, row, buffer_index, start, end, file);
+                try appendWrappedVisualRow(allocator, &visual_rows, row, buffer_index, start, end, wrap.column, file);
                 start = end;
             }
         },
@@ -469,11 +563,11 @@ fn appendWrappedLinePair(
     var right_start: usize = 0;
     var left_done = pair.left == null;
     var right_done = pair.right == null;
-    const left_wrap: ?WrapLine = if (pair.left) |half| .init(half.line.text, metrics) else null;
-    const right_wrap: ?WrapLine = if (pair.right) |half| .init(half.line.text, metrics) else null;
+    var left_wrap: ?WrapLine = if (pair.left) |half| .init(half.line.text, metrics) else null;
+    var right_wrap: ?WrapLine = if (pair.right) |half| .init(half.line.text, metrics) else null;
     while (!left_done or !right_done) {
-        const left = if (!left_done) makeVisualHalf(pair.left.?, left_start, widths.left, left_wrap.?) else null;
-        const right = if (!right_done) makeVisualHalf(pair.right.?, right_start, widths.right, right_wrap.?) else null;
+        const left = if (!left_done) makeVisualHalf(pair.left.?, left_start, widths.left, &left_wrap.?) else null;
+        const right = if (!right_done) makeVisualHalf(pair.right.?, right_start, widths.right, &right_wrap.?) else null;
         const target = right orelse left.?;
         try visual_rows.append(allocator, .{
             .buffer_index = buffer_index,
@@ -481,6 +575,7 @@ fn appendWrappedLinePair(
             .owner = .{ .line = .of(file, target.line) },
             .source_start = target.source_start,
             .source_end = target.source_end,
+            .tab_column = target.tab_column,
             .continuation = target.continuation,
             .halves = .{ .left = left, .right = right },
             .yank_candidates = .{
@@ -499,12 +594,13 @@ fn appendWrappedLinePair(
     }
 }
 
-fn makeVisualHalf(line_row: buffer_mod.LineRow, start: usize, width: usize, wrap: WrapLine) VisualHalf {
+fn makeVisualHalf(line_row: buffer_mod.LineRow, start: usize, width: usize, wrap: *WrapLine) VisualHalf {
     const end = if (line_row.line.text.len == 0) 0 else wrap.end(start, width);
     return .{
         .line = line_row.line,
         .source_start = start,
         .source_end = end,
+        .tab_column = wrap.column,
         .continuation = start != 0,
     };
 }
@@ -516,6 +612,7 @@ fn appendWrappedVisualRow(
     buffer_index: usize,
     start: usize,
     end: usize,
+    tab_column: usize,
     file: ?*const bbr.diff.File,
 ) !void {
     try visual_rows.append(allocator, .{
@@ -524,6 +621,7 @@ fn appendWrappedVisualRow(
         .owner = owner(row, file),
         .source_start = start,
         .source_end = end,
+        .tab_column = tab_column,
         .continuation = start != 0,
         .yank_candidates = yankCandidates(row),
     });
@@ -576,26 +674,41 @@ const WrapLine = struct {
     text: []const u8,
     metrics: CellMetrics,
     narrow_ascii: bool,
+    has_tabs: bool,
+    measured_start: usize = 0,
+    column: usize = 0,
 
     fn init(text: []const u8, metrics: CellMetrics) WrapLine {
-        return .{ .text = text, .metrics = metrics, .narrow_ascii = metrics.narrowAscii(text) };
+        return .{
+            .text = text,
+            .metrics = metrics,
+            .narrow_ascii = metrics.narrowAscii(text),
+            .has_tabs = std.mem.indexOfScalar(u8, text, '\t') != null,
+        };
     }
 
     /// The end of the visual row that starts at `start`. On a printable ASCII
     /// Line each byte is one grapheme of one cell and the space is the only
     /// whitespace, so the end is the one the grapheme loop gives.
-    fn end(self: WrapLine, start: usize, width: usize) usize {
+    fn end(self: *WrapLine, start: usize, width: usize) usize {
         const text = self.text;
         if (self.narrow_ascii) {
             if (text.len - start <= width) return text.len;
             if (std.mem.lastIndexOfScalar(u8, text[start .. start + width], ' ')) |space| return start + space + 1;
             return start + @max(width, 1);
         }
+        const diff_text = @import("diff_text.zig");
+        std.debug.assert(start >= self.measured_start);
+        if (self.has_tabs) {
+            self.column += diff_text.width(self.metrics, text[self.measured_start..start], self.column);
+            self.measured_start = start;
+        }
+        const column = self.column;
         var pos = start;
         var cells: usize = 0;
         var whitespace_end: ?usize = null;
         while (pos < text.len) {
-            const measured = self.metrics.next(text[pos..]);
+            const measured = diff_text.next(self.metrics, text[pos..], column + cells);
             if (cells + measured.cell_width > width) {
                 if (whitespace_end) |whitespace| if (whitespace > start) return whitespace;
                 return if (pos > start) pos else @min(pos + measured.byte_len, text.len);
@@ -617,6 +730,46 @@ fn isUnicodeWhitespace(grapheme: []const u8) bool {
     return (cp >= 0x09 and cp <= 0x0d) or cp == 0x20 or cp == 0x85 or cp == 0xa0 or
         cp == 0x1680 or (cp >= 0x2000 and cp <= 0x200a) or cp == 0x2028 or cp == 0x2029 or
         cp == 0x202f or cp == 0x205f or cp == 0x3000;
+}
+
+test "wrapping long Lines measures cells in linear work" {
+    const Counter = struct {
+        calls: usize = 0,
+
+        fn next(ptr: *const anyopaque, _: []const u8) @import("cell_metrics.zig").Measurement {
+            const self: *@This() = @ptrCast(@alignCast(@constCast(ptr)));
+            self.calls += 1;
+            return .{ .byte_len = 1, .cell_width = 1 };
+        }
+    };
+    var text: [8192]u8 = undefined;
+    for ([_]bool{ false, true }) |tabs| {
+        @memset(&text, 'x');
+        if (tabs) {
+            var offset: usize = 17;
+            while (offset < text.len) : (offset += 37) text[offset] = '\t';
+        }
+        var counter: Counter = .{};
+        const metrics: CellMetrics = .{
+            .ptr = &counter,
+            .vtable = &.{ .next = Counter.next },
+            .ascii_is_narrow = false,
+        };
+        _ = @import("diff_text.zig").width(metrics, &text, 0);
+        const baseline = counter.calls;
+        counter.calls = 0;
+        var wrap: WrapLine = .init(&text, metrics);
+        var start: usize = 0;
+        var rows: usize = 0;
+        while (start < text.len) {
+            const end = wrap.end(start, 80);
+            try std.testing.expect(end > start);
+            start = end;
+            rows += 1;
+        }
+        try std.testing.expect(rows > 100);
+        try std.testing.expect(counter.calls <= 4 * baseline);
+    }
 }
 
 /// Built with the candidate Frame. Lookup does not allocate or walk the Frame.
@@ -1175,6 +1328,15 @@ fn expectSameVisualRows(rows: []const buffer_mod.Row, fast: CellMetrics, graphem
     defer testing.allocator.free(expected);
     const actual = try buildVisualRowsWithOptions(testing.allocator, rows, fast, options);
     defer testing.allocator.free(actual);
+    for (actual) |visual| {
+        if (visual.halves) |halves| {
+            for ([_]?VisualHalf{ halves.left, halves.right }) |half| {
+                if (half) |value| try expectTabColumn(fast, value.line.text, value.source_start, value.tab_column);
+            }
+        } else if (rows[visual.buffer_index] == .line) {
+            try expectTabColumn(fast, rows[visual.buffer_index].line.line.text, visual.source_start, visual.tab_column);
+        }
+    }
     try testing.expectEqual(expected.len, actual.len);
     for (expected, actual) |want, got| {
         try testing.expectEqual(want.buffer_index, got.buffer_index);
@@ -1182,6 +1344,12 @@ fn expectSameVisualRows(rows: []const buffer_mod.Row, fast: CellMetrics, graphem
         try testing.expectEqual(want.source_end, got.source_end);
         try testing.expectEqual(want.continuation, got.continuation);
         try testing.expectEqual(want.halves, got.halves);
+    }
+}
+
+fn expectTabColumn(metrics: CellMetrics, text: []const u8, start: usize, actual: usize) !void {
+    if (std.mem.indexOfScalar(u8, text, '\t') != null) {
+        try testing.expectEqual(@import("diff_text.zig").width(metrics, text[0..start], 0), actual);
     }
 }
 
@@ -1449,12 +1617,16 @@ test "View Pane geometry keeps the cells of the previous formulas" {
             const diff: Rect = .{ .x = diff_x, .y = 0, .width = geometry.cols - diff_x, .height = geometry.rows };
             const inner = content(diff);
             const marker_width = @min(inner.width, 1);
+            const mark_width = @min(inner.width - marker_width, 1);
             return .{
                 .sidebar = sidebar,
                 .diff = diff,
                 .sidebar_content = content(sidebar),
-                .diff_content = .{ .x = inner.x + marker_width, .y = inner.y, .width = inner.width - marker_width, .height = inner.height },
+                .diff_content = .{ .x = inner.x + marker_width, .y = inner.y, .width = inner.width - marker_width - mark_width, .height = inner.height },
                 .version_marker = .{ .x = inner.x, .y = inner.y, .width = marker_width, .height = inner.height },
+                .mark_column = .{ .x = inner.x + inner.width - mark_width, .y = inner.y, .width = mark_width, .height = inner.height },
+                .sidebar_track = .{},
+                .diff_track = .{},
             };
         }
     };
@@ -1470,6 +1642,7 @@ test "View Pane geometry keeps the cells of the previous formulas" {
             try expectSameCells(expected.sidebar_content, actual.sidebar_content);
             try expectSameCells(expected.diff_content, actual.diff_content);
             try expectSameCells(expected.version_marker, actual.version_marker);
+            try expectSameCells(expected.mark_column, actual.mark_column);
         }
     }
 }
@@ -1751,4 +1924,180 @@ test "M21 kernel indexed navigation preserves Selection Count and viewport after
     try testing.expectEqual(@as(?usize, 0), visualIndexForBufferIndex(new_rows, 0));
     try testing.expectEqual(@as(?usize, null), visualIndexForBufferIndex(new_rows, 1));
     try testing.expectEqual(@as(?usize, null), visualIndexForBufferIndex(&.{}, 0));
+}
+
+test "M30 scrollbar every track is as tall as the content of its View at every size" {
+    var cols: u16 = 5;
+    while (cols <= 320) : (cols += 1) {
+        var rows: u16 = 3;
+        while (rows <= 120) : (rows += 1) {
+            const geometry: Geometry = .{ .cols = cols, .rows = rows };
+            const panes = paneRects(geometry);
+            try testing.expectEqual(panes.sidebar_content.height, panes.sidebar_track.height);
+            try testing.expectEqual(panes.diff_content.height, panes.diff_track.height);
+            try testing.expectEqual(panes.sidebar.x + panes.sidebar.width -| 1, panes.sidebar_track.x);
+            try testing.expectEqual(panes.diff.x + panes.diff.width -| 1, panes.diff_track.x);
+            for ([_]bool{ false, true }) |query| {
+                const params: layouts.Help = .{ .rows = 200, .query = query, .scroll = .{ .total = 200 } };
+                try testing.expectEqual(helpBodyRows(geometry, params), helpOverlayTarget(geometry, params).?.help.?.track.height);
+            }
+            const review_search = reviewSearchGeometry(geometry) orelse continue;
+            try testing.expectEqual(review_search.list.height, review_search.list_track.height);
+            if (review_search.list_track.height > 0) try testing.expectEqual(review_search.list.x + review_search.list.width, review_search.list_track.x);
+        }
+    }
+}
+
+test "M30 scrollbar the Sidebar track is the Sidebar border and the next column is the DiffPane border" {
+    const geometry: Geometry = .{ .cols = 80, .rows = 10 };
+    const panes = paneRects(geometry);
+    try testing.expectEqual(panes.sidebar.x + panes.sidebar.width - 1, panes.sidebar_track.x);
+    try testing.expectEqual(panes.sidebar_track.x + 1, panes.diff.x);
+    try testing.expectEqual(panes.sidebar_content.y, panes.sidebar_track.y);
+    const entries = [_]file_tree.Entry{.{ .identity = .{ .file = 0 }, .parent = null, .depth = 0, .label = "a.zig" }} ** 30;
+    const frame: Projection = .{
+        .revision = 1,
+        .visual_rows_revision = 1,
+        .geometry = geometry,
+        .panes = panes,
+        .visual_rows = &.{},
+        .buffer = .{ .rows = &.{}, .layout = .unified },
+        .navigation = Nav.init(0, panes.diff_content.height),
+        .file_tree = .{ .entries = &entries, .viewport = panes.sidebar_content.height },
+    };
+    try testing.expect(scrollState(frame, .sidebar).?.thumb() != null);
+    try testing.expect(scrollState(frame, .diff_pane).?.thumb() == null);
+    try testing.expect(scrollState(frame, .review_search_list) == null);
+    for (panes.diff_track.y..panes.diff_track.y + panes.diff_track.height) |row| {
+        const cell: u16 = @intCast(row - panes.sidebar_track.y);
+        try testing.expectEqual(HitTarget{ .scroll_bar = .{ .bar = .sidebar, .cell = cell } }, hitTest(frame, panes.sidebar_track.x, @intCast(row)).?);
+        try testing.expect(hitTest(frame, panes.diff.x, @intCast(row)) == null);
+        try testing.expect(hitTest(frame, panes.diff_track.x, @intCast(row)) == null);
+    }
+}
+
+test "M30 scrollbar a track without a thumb or under an Overlay has no scroll bar target" {
+    const geometry: Geometry = .{ .cols = 80, .rows = 10 };
+    const panes = paneRects(geometry);
+    const entries = [_]file_tree.Entry{.{ .identity = .{ .file = 0 }, .parent = null, .depth = 0, .label = "a.zig" }} ** 30;
+    const rows = [_]VisualRow{.{ .owner = .{ .section = .{ .kind = .pr_comments, .path = "" } } }} ** 30;
+    var frame: Projection = .{
+        .revision = 1,
+        .visual_rows_revision = 1,
+        .geometry = geometry,
+        .panes = panes,
+        .visual_rows = &rows,
+        .buffer = .{ .rows = &.{}, .layout = .unified },
+        .navigation = Nav.init(rows.len, panes.diff_content.height),
+        .file_tree = .{ .entries = &entries, .viewport = panes.sidebar_content.height },
+    };
+    for (0..panes.diff_track.height) |cell| {
+        const row: u16 = @intCast(panes.diff_track.y + cell);
+        try testing.expectEqual(HitTarget{ .scroll_bar = .{ .bar = .diff_pane, .cell = @intCast(cell) } }, hitTest(frame, panes.diff_track.x, row).?);
+        try testing.expectEqual(hitTest(frame, panes.diff_track.x, row), hitTest(frame, panes.mark_column.x, row));
+    }
+
+    var fits = frame;
+    fits.file_tree.entries = entries[0..panes.sidebar_track.height];
+    fits.visual_rows = rows[0..panes.diff_track.height];
+    for ([_]ScrollBar{ .sidebar, .diff_pane }) |bar| try testing.expect(scrollTarget(fits, bar) == null);
+    for (0..panes.diff_track.height) |cell| {
+        try testing.expect(hitTest(fits, panes.sidebar_track.x, @intCast(panes.sidebar_track.y + cell)) == null);
+        try testing.expect(hitTest(fits, panes.diff_track.x, @intCast(panes.diff_track.y + cell)) == null);
+        try testing.expectEqual(HitTarget{ .diff_row = cell }, hitTest(fits, panes.mark_column.x, @intCast(panes.mark_column.y + cell)).?);
+    }
+
+    frame.overlay = screenOverlayTarget(geometry);
+    for ([_]ScrollBar{ .sidebar, .diff_pane }) |bar| {
+        try testing.expect(scrollState(frame, bar).?.thumb() != null);
+        try testing.expect(scrollTarget(frame, bar) == null);
+    }
+    try testing.expect(hitTest(frame, panes.sidebar_track.x, panes.sidebar_track.y) == null);
+    try testing.expect(hitTest(frame, panes.diff_track.x, panes.diff_track.y) == null);
+}
+
+test "M30 scrollbar the Review Search list track takes a press before the list while it shows a thumb" {
+    for ([_]Geometry{ .{ .cols = 100, .rows = 40 }, .{ .cols = 40, .rows = 100 } }) |geometry| {
+        const surface = reviewSearchGeometry(geometry).?;
+        const track = surface.list_track;
+        try testing.expect(track.height > 1);
+        const panes = paneRects(geometry);
+        const entries = [_]file_tree.Entry{.{ .identity = .{ .file = 0 }, .parent = null, .depth = 0, .label = "a.zig" }} ** 200;
+        const rows = [_]VisualRow{.{ .owner = .{ .section = .{ .kind = .pr_comments, .path = "" } } }} ** 200;
+        var frame: Projection = .{
+            .revision = 1,
+            .visual_rows_revision = 1,
+            .geometry = geometry,
+            .panes = panes,
+            .visual_rows = &rows,
+            .buffer = .{ .rows = &.{}, .layout = .unified },
+            .navigation = Nav.init(rows.len, panes.diff_content.height),
+            .file_tree = .{ .entries = &entries, .viewport = panes.sidebar_content.height },
+        };
+        try testing.expect(scrollTarget(frame, .review_search_list) == null);
+
+        frame.overlay = .{ .kind = .review_search, .rect = surface.rect, .review_search = surface, .row_count = 200, .list_total = 200, .scroll = 7 };
+        for (0..track.height) |index| {
+            const cell: u16 = @intCast(index);
+            try testing.expectEqual(HitTarget{ .scroll_bar = .{ .bar = .review_search_list, .cell = cell } }, hitTest(frame, track.x, track.y + cell).?);
+        }
+        try testing.expectEqual(HitTarget{ .review_search_entry = 7 }, hitTest(frame, surface.list.x, surface.list.y).?);
+        try testing.expectEqual(HitTarget{ .review_search_entry = 7 }, hitTest(frame, track.x - 1, track.y).?);
+        try testing.expectEqual(HitTarget.review_search_preview, hitTest(frame, surface.preview.x, surface.preview.y).?);
+        for ([_]ScrollBar{ .sidebar, .diff_pane }) |bar| {
+            try testing.expect(scrollState(frame, bar).?.thumb() != null);
+            try testing.expect(scrollTarget(frame, bar) == null);
+        }
+        try testing.expect(hitTest(frame, panes.diff_track.x, panes.diff_track.y) == null);
+
+        var fits = frame;
+        fits.overlay.?.list_total = track.height;
+        fits.overlay.?.scroll = 0;
+        try testing.expect(scrollTarget(fits, .review_search_list) == null);
+        for (0..track.height) |index| {
+            const hit = hitTest(fits, track.x, @intCast(track.y + index));
+            try testing.expect(hit == null or hit.? != .scroll_bar);
+        }
+
+        var covered = frame;
+        covered.overlay.?.kind = .other;
+        try testing.expect(scrollTarget(covered, .review_search_list) == null);
+    }
+}
+
+/// Counts the slot names that declare a scroll bar. The Sidebar is one scroll
+/// bar in both Main Pane layouts, so a name counts once.
+const ScrollBarCount = struct {
+    names: [16][]const u8 = undefined,
+    count: usize = 0,
+
+    pub fn visit(self: *ScrollBarCount, node: anytype, _: view.Placed) void {
+        if (node.scrollbar == null) return;
+        const name = @tagName(node.slot.?);
+        for (self.names[0..self.count]) |seen| if (std.mem.eql(u8, seen, name)) return;
+        self.names[self.count] = name;
+        self.count += 1;
+    }
+};
+
+/// A public `fn (params, area, visitor) void` in layouts.zig is a View tree.
+fn isLayoutTree(comptime T: type) bool {
+    const info = @typeInfo(T);
+    if (info != .@"fn") return false;
+    const params = info.@"fn".params;
+    return params.len == 3 and params[0].type != null and params[1].type == Rect and params[2].type == null;
+}
+
+test "M30 scrollbar every layout scroll bar is one arm of frame.ScrollBar" {
+    var counter: ScrollBarCount = .{};
+    var trees: usize = 0;
+    inline for (@typeInfo(layouts).@"struct".decls) |decl| {
+        const tree = @field(layouts, decl.name);
+        if (comptime isLayoutTree(@TypeOf(tree))) {
+            tree(std.mem.zeroes(@typeInfo(@TypeOf(tree)).@"fn".params[0].type.?), .{ .width = 80, .height = 24 }, &counter);
+            trees += 1;
+        }
+    }
+    try testing.expect(trees >= 8);
+    try testing.expectEqual(std.meta.tags(ScrollBar).len, counter.count);
 }

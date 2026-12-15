@@ -351,6 +351,7 @@ pub const CommandPalette = struct {
         .{ .action = .open_file_finder, .title = "Find File", .description = "Jump to a changed File by path" },
         .{ .action = .open_review_search, .title = "Search Review", .description = "Search every File version and Comment in this Review" },
         .{ .action = .open_buffer_search, .title = "Search Buffer", .description = "Search the text of the DiffPane" },
+        .{ .action = .clear_buffer_search, .title = "Clear Buffer Search", .description = "Remove the accepted query, highlights, and hit Scroll Marks" },
         .{ .action = .open_pull_request_picker, .title = "Switch Pull Request", .description = "Open another PullRequest in this Repository" },
         .{ .action = .refresh, .title = "Refresh Review", .description = "Reload the current Review" },
         .{ .action = .toggle_layout, .title = "Toggle Layout", .description = "Switch between unified and side-by-side" },
@@ -358,6 +359,7 @@ pub const CommandPalette = struct {
         .{ .action = .isolate, .title = "Isolate File", .description = "Show only the current File, or show every File again" },
         .{ .action = .next_file, .title = "Next File", .description = "Move to the next changed File" },
         .{ .action = .prev_file, .title = "Previous File", .description = "Move to the previous changed File" },
+        .{ .action = .toggle_file_read, .title = "Toggle File Read", .description = "Mark the current File read or unread" },
         .{ .action = .select_old_version, .title = "Select Old Version", .description = "Inspect the old File version" },
         .{ .action = .select_new_version, .title = "Select New Version", .description = "Inspect the new File version" },
         .{ .action = .toggle_select, .title = "Toggle Selection", .description = "Start or end a visual Line selection" },
@@ -918,5 +920,22 @@ test "M29 overview the Command Palette lists the filter and order entries only f
             };
         }
         try testing.expectEqual(@as(usize, if (context == .comment_overview) expected.len else 0), listed);
+    }
+}
+
+test "M22 read the Command Palette lists Toggle File Read from the Sidebar File and the DiffPane" {
+    for ([_]InteractionContext{ .sidebar_file, .diff, .diff_source, .sidebar_directory }) |context| {
+        var overlay = try ListOverlay.openCommandPalette(std.testing.allocator, context);
+        defer overlay.deinit();
+        const palette = &overlay.command_palette;
+        var listed = false;
+        for (0..palette.row_count) |row| {
+            const command = palette.command(row);
+            if (command.action != .toggle_file_read) continue;
+            try std.testing.expectEqualStrings("Toggle File Read", command.title);
+            try std.testing.expectEqualStrings("Mark the current File read or unread", command.description);
+            listed = true;
+        }
+        try std.testing.expectEqual(context != .sidebar_directory, listed);
     }
 }

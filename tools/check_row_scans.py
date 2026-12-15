@@ -24,7 +24,7 @@ FIX = (
     "Ask the Buffer about one File instead of each row: `Buffer.statusPlaceholders`, "
     "`Buffer.fileHeaderRow`, or a `FileRow` field that `buildWithComments` records "
     "in src/tui/buffer.zig. A build that must visit every row walks the `file_rows` "
-    "boundaries in order."
+    "boundaries in order. A binary search for every row repeats work the Buffer build already did."
 )
 
 

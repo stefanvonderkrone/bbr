@@ -10,6 +10,7 @@
 //! models but remains network-free and vaxis-free.
 
 const std = @import("std");
+const terminal_text = @import("terminal_text.zig");
 const bbr = @import("bbr");
 const model = bbr.diff.model;
 const intraline = bbr.diff.intraline;
@@ -69,6 +70,8 @@ pub const DisclosureKey = union(enum) {
 
 pub const DisclosureKind = enum { resolved_thread, fold, outdated, opposite_version, review_card };
 
+pub const OutdatedItemKind = enum { draft, unresolved_thread, resolved_thread };
+
 pub const Disclosure = struct {
     key: DisclosureKey,
     kind: DisclosureKind,
@@ -76,6 +79,17 @@ pub const Disclosure = struct {
     count: usize,
     path: []const u8 = "",
     author: []const u8 = "",
+    outdated_kind: ?OutdatedItemKind = null,
+};
+
+const OutdatedItems = struct {
+    count: usize = 0,
+    kind: ?OutdatedItemKind = null,
+
+    fn add(self: *OutdatedItems, kind: OutdatedItemKind) void {
+        self.count += 1;
+        if (self.kind == null or @intFromEnum(kind) < @intFromEnum(self.kind.?)) self.kind = kind;
+    }
 };
 
 /// A diff body line plus any intra-line emphasis. `emphasis` is empty for
@@ -1101,11 +1115,17 @@ pub fn buildWithComments(
         }
 
         // Per-file Outdated disclosure remains at the File even while closed.
-        const od_count = fileOutdatedCount(threads, emitted_threads, file.*) + draftOutdatedCount(opts.drafts, opts, file.*);
-        if (od_count > 0) {
+        var outdated: OutdatedItems = .{};
+        for (threads, 0..) |*thread, thread_index| {
+            if (!emitted_threads[thread_index] and isFileOutdated(thread.*, file.*)) outdated.add(w.outdatedThreadKind(thread));
+        }
+        for (opts.drafts) |*draft| {
+            if (draft.parent == null and draftOutdatedInFile(draft, opts, file.*)) outdated.add(.draft);
+        }
+        if (outdated.count > 0) {
             const key: DisclosureKey = .{ .outdated_file = file };
             const expanded = w.expanded_disclosures.contains(disclosureId(key));
-            try rows.append(allocator, .{ .disclosure = .{ .key = key, .kind = .outdated, .expanded = expanded, .count = od_count, .path = file.displayPath() } });
+            try rows.append(allocator, .{ .disclosure = .{ .key = key, .kind = .outdated, .expanded = expanded, .count = outdated.count, .path = file.displayPath(), .outdated_kind = outdated.kind } });
             if (expanded) {
                 for (threads) |*t| {
                     if (isFileOutdated(t.*, file.*)) try w.emitThreadContent(t, false);
@@ -1127,9 +1147,9 @@ pub fn buildWithComments(
     const file_rows_end = rows.items.len;
 
     var unavailable_count: usize = 0;
-    var fallback_outdated_count: usize = 0;
-    if (opts.only_file == null) for (threads, 0..) |thread, thread_index| {
-        if (!emitted_threads[thread_index] and thread.root.state == .outdated) fallback_outdated_count += 1;
+    var fallback_outdated: OutdatedItems = .{};
+    if (opts.only_file == null) for (threads, 0..) |*thread, thread_index| {
+        if (!emitted_threads[thread_index] and thread.root.state == .outdated) fallback_outdated.add(w.outdatedThreadKind(thread));
     };
     for (opts.drafts, 0..) |*draft, draft_index| {
         if (draft.parent != null or emitted[draft_index]) continue;
@@ -1137,14 +1157,14 @@ pub fn buildWithComments(
         switch (draftResolution(draft, opts)) {
             .unavailable => unavailable_count += 1,
             .resolved => |resolved| {
-                if (resolved.state == .outdated) fallback_outdated_count += 1;
+                if (resolved.state == .outdated) fallback_outdated.add(.draft);
             },
         }
     }
-    if (fallback_outdated_count > 0) {
+    if (fallback_outdated.count > 0) {
         const key: DisclosureKey = .outdated_review;
         const expanded = w.expanded_disclosures.contains(disclosureId(key));
-        try rows.append(allocator, .{ .disclosure = .{ .key = key, .kind = .outdated, .expanded = expanded, .count = fallback_outdated_count } });
+        try rows.append(allocator, .{ .disclosure = .{ .key = key, .kind = .outdated, .expanded = expanded, .count = fallback_outdated.count, .outdated_kind = fallback_outdated.kind } });
         if (expanded) {
             if (opts.only_file == null) for (threads, 0..) |*thread, thread_index| {
                 if (!emitted_threads[thread_index] and thread.root.state == .outdated) try w.emitThreadContent(thread, false);
@@ -1479,14 +1499,14 @@ pub fn buildSearchCandidates(allocator: std.mem.Allocator, inputs: SearchCandida
         .comment => |card| {
             const comment = card.commentItem();
             if (!comment.deleted and !hasBodyOwner(candidates.items, .{ .comment = comment.id })) {
-                const body = try review_card.ReviewBody.parseWithMentions(allocator, comment.body, inputs.mention_names);
+                const body = try review_card.ReviewBody.parseWithMentions(allocator, try terminal_text.sanitize(allocator, comment.body), inputs.mention_names);
                 try search.appendReviewBodyCandidates(allocator, body, .{ .comment = comment.id }, session_epoch, &corpus_order, &candidates);
             }
         },
         .draft => |card| {
             const draft = card.draftItem();
             if (!hasBodyOwner(candidates.items, .{ .draft = draft.local_id })) {
-                const body = try review_card.ReviewBody.parseWithMentions(allocator, draft.body, inputs.mention_names);
+                const body = try review_card.ReviewBody.parseWithMentions(allocator, try terminal_text.sanitize(allocator, draft.body), inputs.mention_names);
                 try search.appendReviewBodyCandidates(allocator, body, .{ .draft = draft.local_id }, session_epoch, &corpus_order, &candidates);
             }
         },
@@ -1713,19 +1733,19 @@ const Weave = struct {
         var indentation = CardIndentation.init(w.opts.card_width, w.maxReplyDepth(parent, w.ancestry_limit));
         indentation.relative = w.parentUnavailable(if (t.root.parent_id) |id| .{ .comment = id } else null);
         const start = w.rows.items.len;
-        try w.emitComment(t.root, 0, indentation, if (resolved_header) t else null);
+        try w.emitComment(t.root, 0, indentation, if (resolved_header) t else null, t.resolved);
         try w.emitRepliesTo(parent, 1, indentation);
         try w.tree_starts.append(w.a, start);
     }
 
     /// Parse authored bytes into a width-independent ReviewBody and project the
     /// shared ReviewCardRow shape used by root Comments, Replies, and Drafts.
-    fn emitComment(w: *Weave, c: *const Comment, depth: usize, indentation: CardIndentation, resolved_thread: ?*const Thread) !void {
+    fn emitComment(w: *Weave, c: *const Comment, depth: usize, indentation: CardIndentation, resolved_thread: ?*const Thread, thread_resolved: bool) !void {
         const is_reply = depth > 0 or c.parent_id != null;
         const owner: review_card.Owner = .{ .comment = c.id };
         const author = if (resolved_thread) |thread| try std.fmt.allocPrint(w.a, "▾ ✓ Resolved · {s} · {d} replies", .{ c.author, thread.replies.len }) else c.author;
         const title = try cardTitle(w.a, try indentation.state(w.a, depth), author, &commentStates(c));
-        const parsed = try review_card.ReviewBody.parseWithMentions(w.a, c.body, w.opts.mention_names);
+        const parsed = try review_card.ReviewBody.parseWithMentions(w.a, try terminal_text.sanitize(w.a, c.body), w.opts.mention_names);
         try w.projectCard(parsed, .{
             .owner = owner,
             .source = .{ .comment = c },
@@ -1739,6 +1759,7 @@ const Weave = struct {
             .header = title,
             .plain_header = title,
             .resolved_thread = resolved_thread != null,
+            .thread_resolved = thread_resolved,
             .content_width = cardContentWidth(w.opts.card_width, indentation.offset(depth)),
             .depth = depth,
             .indent = indentation.offset(depth),
@@ -1786,7 +1807,7 @@ const Weave = struct {
         const owner: review_card.Owner = .{ .draft = d.local_id };
         const ancestry = try indentation.state(w.a, depth);
         const states = draftStates(d);
-        const parsed = try review_card.ReviewBody.parseWithMentions(w.a, d.body, w.opts.mention_names);
+        const parsed = try review_card.ReviewBody.parseWithMentions(w.a, try terminal_text.sanitize(w.a, d.body), w.opts.mention_names);
         const role: review_card.CardRole = if (d.state == .outcome_unknown)
             (if (is_reply) .outcome_unknown_reply else .outcome_unknown)
         else if (is_reply)
@@ -1833,7 +1854,7 @@ const Weave = struct {
         const children = w.replies.get(parentKey(parent)) orelse return;
         for (children.items) |item| switch (item) {
             .comment => |comment| {
-                try w.emitComment(comment, depth, indentation, null);
+                try w.emitComment(comment, depth, indentation, null, false);
                 try w.emitRepliesTo(.{ .comment = comment.id }, depth + 1, indentation);
             },
             .draft => |index| try w.emitDraftAt(index, depth, indentation),
@@ -1842,6 +1863,21 @@ const Weave = struct {
 
     fn parentUnavailable(w: *const Weave, parent: ?Parent) bool {
         return if (parent) |value| !w.parents.contains(parentKey(value)) else false;
+    }
+
+    fn outdatedThreadKind(w: *const Weave, thread: *const Thread) OutdatedItemKind {
+        if (w.hasDraftReply(.{ .comment = thread.root.id }, w.ancestry_limit)) return .draft;
+        return if (thread.resolved) .resolved_thread else .unresolved_thread;
+    }
+
+    fn hasDraftReply(w: *const Weave, parent: Parent, remaining: usize) bool {
+        if (remaining == 0) return false;
+        const children = w.replies.get(parentKey(parent)) orelse return false;
+        for (children.items) |item| switch (item) {
+            .draft => return true,
+            .comment => |comment| if (w.hasDraftReply(.{ .comment = comment.id }, remaining - 1)) return true,
+        };
+        return false;
     }
 
     fn maxReplyDepth(w: *const Weave, parent: Parent, remaining: usize) usize {
@@ -2500,14 +2536,6 @@ fn threadCurrentOnSide(thread: Thread, file: model.File, side: AnchorSide) bool 
     };
 }
 
-fn fileOutdatedCount(threads: []const Thread, emitted: []const bool, file: model.File) usize {
-    var n: usize = 0;
-    for (threads, 0..) |*t, index| {
-        if (!emitted[index] and isFileOutdated(t.*, file)) n += 1;
-    }
-    return n;
-}
-
 fn projectedDraftAnchor(draft: *const Draft, opts: BuildOptions) ?review.Anchor {
     return switch (draftResolution(draft, opts)) {
         .unavailable => null,
@@ -2523,14 +2551,6 @@ fn draftOutdatedInFile(draft: *const Draft, opts: BuildOptions, file: model.File
         .unavailable => false,
         .resolved => |resolved| resolved.state == .outdated and scopeMatchesFile(resolved.scope, file),
     };
-}
-
-fn draftOutdatedCount(drafts: []const Draft, opts: BuildOptions, file: model.File) usize {
-    var count: usize = 0;
-    for (drafts) |*draft| {
-        if (draft.parent == null and draftOutdatedInFile(draft, opts, file)) count += 1;
-    }
-    return count;
 }
 
 fn anchorMatchesFile(anchor: review.Anchor, file: model.File) bool {

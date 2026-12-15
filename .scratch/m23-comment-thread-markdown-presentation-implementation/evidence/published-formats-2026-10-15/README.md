@@ -5,10 +5,10 @@
 The agent prepared a combined format example for the remaining published Comment and Reply checks in the agreed test PullRequest.
 The agent published the same [authored body](./body.md) as both owners through `bbr api create-comment`.
 
-- Root Comment: [883983200](https://bitbucket.org/check24/pr-webapp/pull-requests/2425/_/diff#comment-883983200).
-- Reply: [883983254](https://bitbucket.org/check24/pr-webapp/pull-requests/2425/_/diff#comment-883983254).
-- Reply parent: `883983200`.
-- PullRequest: `check24/pr-webapp` 2425.
+- Root Comment: [201](https://bitbucket.org/check24/sample/pull-requests/44/_/diff#comment-201).
+- Reply: [202](https://bitbucket.org/check24/sample/pull-requests/44/_/diff#comment-202).
+- Reply parent: `201`.
+- PullRequest: `check24/sample` 44.
 - Publication date: 2026-10-15.
 
 These are agent-authored published examples for human terminal review.

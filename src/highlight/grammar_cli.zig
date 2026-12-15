@@ -1,10 +1,10 @@
-//! UserGrammar lifecycle commands and XDG registry transactions.
-
 const std = @import("std");
 const xdg = @import("bbr").xdg;
 const user_grammar = @import("user_grammar.zig");
 const c = @import("query_predicates.zig").c;
 const diagnostics = @import("bbr").diagnostics;
+const grammar_match = @import("grammar_match.zig");
+const library_delivery = @import("grammar_library_delivery.zig");
 
 pub const bbr_identity = "bbr-m17-v1";
 
@@ -75,7 +75,7 @@ pub const Store = struct {
     }
 
     fn readRegistry(self: *Store) !void {
-        const source = self.dir.readFileAlloc(self.io, "registry", self.arena.allocator(), .limited(1024 * 1024)) catch |err| switch (err) {
+        const source = self.dir.readFileAlloc(self.io, "registry", self.arena.allocator(), .limited(1024 * 1024 + 1)) catch |err| switch (err) {
             error.FileNotFound => return,
             else => return err,
         };
@@ -129,7 +129,7 @@ pub const Store = struct {
 pub fn loadOverrides(allocator: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map) ![]user_grammar.MatchOverride {
     const path = (try xdg.configFile(allocator, env)) orelse return &.{};
     defer allocator.free(path);
-    const source = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024)) catch |err| switch (err) {
+    const source = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024 + 1)) catch |err| switch (err) {
         error.FileNotFound => return &.{},
         else => return err,
     };
@@ -200,6 +200,10 @@ pub fn run(
     diagnostic_handle: diagnostics.Handle,
 ) !void {
     if (args.len == 0) return error.InvalidGrammarCommand;
+    if (std.mem.eql(u8, args[0], "status")) {
+        if (args.len != 1) return error.InvalidGrammarCommand;
+        return writeStatus(allocator, io, env, writer, diagnostic_handle);
+    }
     if (std.mem.eql(u8, args[0], "check") and args.len >= 2 and try isCandidatePath(io, args[1])) return checkCandidate(allocator, io, args, writer, diagnostic_handle);
     var store = try Store.open(allocator, io, env);
     store.diagnostic_handle = diagnostic_handle;
@@ -264,6 +268,35 @@ pub fn run(
         return;
     }
     return error.InvalidGrammarCommand;
+}
+
+fn writeStatus(allocator: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, writer: *std.Io.Writer, diagnostic: diagnostics.Handle) !void {
+    if (library_delivery.delivery == .linked) {
+        try writer.writeAll("store\tlinked\ntemp store\tlinked\n");
+        inline for (std.meta.tags(grammar_match.BuiltInGrammar)) |grammar|
+            try writer.print("{s}\tlinked\tembedded=0\tunpacked=0\t-\tMIT\n", .{@tagName(grammar)});
+        return;
+    }
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var libraries = try library_delivery.init(allocator, arena.allocator(), io, env, diagnostic);
+    defer libraries.deinit();
+    const store_status = try libraries.storeStatus();
+    const tries_memory = store_status != .usable and @import("grammar_libraries.zig").native().openMemory != null;
+    try writer.print("store\t{s}\t{s}{s}\n", .{ libraries.storeBuildFolder() orelse "-", store_status.label(), if (tries_memory) ", tries memory" else "" });
+    try writer.print("temp store\t{s}\t{f}\n", .{ libraries.tempBuildFolder(), try libraries.tempStoreStatus() });
+    for (std.meta.tags(grammar_match.BuiltInGrammar)) |grammar| {
+        const entry = library_delivery.table.get(grammar);
+        const file_status = try libraries.fileStatus(allocator, grammar);
+        defer if (file_status.path) |path| allocator.free(path);
+        try writer.print("{s}\t", .{@tagName(grammar)});
+        switch (file_status.state) {
+            .package => try writer.writeAll("package"),
+            .store => |store| try writer.writeAll(store.label()),
+            .package_damaged => |store| try writer.print("package damaged, {s}", .{store.label()}),
+        }
+        try writer.print("\tembedded={d}\tunpacked={d}\t{s}\tMIT\n", .{ entry.compressed.len, entry.size, file_status.path orelse "-" });
+    }
 }
 
 fn checkCandidate(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8, writer: *std.Io.Writer, diagnostic_handle: diagnostics.Handle) !void {
@@ -397,7 +430,7 @@ fn list(allocator: std.mem.Allocator, store: *Store, writer: *std.Io.Writer) !vo
 fn refuseConfiguredReference(allocator: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, name: []const u8) !void {
     const path = (try xdg.configFile(allocator, env)) orelse return;
     defer allocator.free(path);
-    const source = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024)) catch |err| switch (err) {
+    const source = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024 + 1)) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return err,
     };
@@ -428,6 +461,20 @@ fn safeName(name: []const u8) bool {
     if (name.len == 0) return false;
     for (name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') return false;
     return true;
+}
+
+test "M33 grammar status works without a data home and rejects extra arguments" {
+    const testing = std.testing;
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    var output: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer output.deinit();
+    try run(testing.allocator, testing.io, &env, &.{"status"}, null, &output.writer, .{});
+    try testing.expect(std.mem.startsWith(u8, output.written(), "store\tlinked\n"));
+    try testing.expect(std.mem.indexOf(u8, output.written(), "javascript\tlinked\t") != null);
+    try testing.expect(std.mem.indexOf(u8, output.written(), "MIT") != null);
+    try testing.expectEqual(@as(usize, 31), std.mem.count(u8, output.written(), "\n"));
+    try testing.expectError(error.InvalidGrammarCommand, run(testing.allocator, testing.io, &env, &.{ "status", "extra" }, null, &output.writer, .{}));
 }
 
 test "lifecycle preconditions preserve registry" {
@@ -486,4 +533,88 @@ test "grammar configuration ignores a relative XDG_CONFIG_HOME" {
     try std.testing.expectEqual(@as(usize, 1), overrides.len);
     try std.testing.expectEqualStrings("fixture", overrides[0].name);
     try std.testing.expectError(error.UserGrammarReferencedByConfiguration, refuseConfiguredReference(std.testing.allocator, io, &env, "fixture"));
+}
+
+test "M27 grammar bbr grammar check reports Zig as an affected BuiltInGrammar" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "bundle");
+    try tmp.dir.writeFile(io, .{ .sub_path = "bundle/payload", .data = "native bytes" });
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash("native bytes", &digest, .{});
+    const manifest = try std.fmt.allocPrint(std.testing.allocator,
+        \\name = "fixture"
+        \\version = "1.0.0"
+        \\os = "{s}"
+        \\arch = "{s}"
+        \\tree_sitter_abi = 15
+        \\symbol = "tree_sitter_fixture"
+        \\library = "payload"
+        \\highlight_query = "payload"
+        \\[[payload]]
+        \\path = "payload"
+        \\sha256 = "{x}"
+        \\[matches]
+        \\extensions = [".zig"]
+        \\
+    , .{ @tagName(@import("builtin").os.tag), @tagName(@import("builtin").cpu.arch), digest });
+    defer std.testing.allocator.free(manifest);
+    try tmp.dir.writeFile(io, .{ .sub_path = "bundle/grammar.toml", .data = manifest });
+    const path = try std.fmt.allocPrint(std.testing.allocator, ".zig-cache/tmp/{s}/bundle", .{&tmp.sub_path});
+    defer std.testing.allocator.free(path);
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer output.deinit();
+
+    try run(std.testing.allocator, io, &env, &.{ "check", path }, null, &output.writer, .{});
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "Affected BuiltInGrammars: Zig\n") != null);
+}
+
+test "grammar configuration accepts exactly 64 KiB and rejects one byte more" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "bbr");
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(base);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("XDG_CONFIG_HOME", base);
+    const bytes = try testing.allocator.alloc(u8, 64 * 1024 + 1);
+    defer testing.allocator.free(bytes);
+    @memset(bytes, ' ');
+    const header = "[grammars.fixture]\nextensions = [\".fx\"]\n";
+    @memcpy(bytes[0..header.len], header);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "bbr/config.toml", .data = bytes[0 .. 64 * 1024] });
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const overrides = try loadOverrides(arena.allocator(), testing.io, &env);
+    try testing.expectEqual(@as(usize, 1), overrides.len);
+    try testing.expectError(error.UserGrammarReferencedByConfiguration, refuseConfiguredReference(testing.allocator, testing.io, &env, "fixture"));
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "bbr/config.toml", .data = bytes });
+    try testing.expectError(error.StreamTooLong, loadOverrides(arena.allocator(), testing.io, &env));
+    try testing.expectError(error.StreamTooLong, refuseConfiguredReference(testing.allocator, testing.io, &env, "fixture"));
+}
+
+test "grammar registry accepts exactly 1 MiB and rejects one byte more" {
+    const testing = std.testing;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(base);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("XDG_DATA_HOME", base);
+    var store = try Store.open(testing.allocator, testing.io, &env);
+    defer store.deinit();
+    const bytes = try testing.allocator.alloc(u8, 1024 * 1024 + 1);
+    defer testing.allocator.free(bytes);
+    @memset(bytes, '\n');
+    try store.dir.writeFile(testing.io, .{ .sub_path = "registry", .data = bytes[0 .. 1024 * 1024] });
+    try store.readRegistry();
+    try testing.expectEqual(@as(usize, 0), store.entries.items.len);
+    try store.dir.writeFile(testing.io, .{ .sub_path = "registry", .data = bytes });
+    try testing.expectError(error.StreamTooLong, store.readRegistry());
 }

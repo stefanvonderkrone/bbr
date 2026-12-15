@@ -62,6 +62,54 @@ class NavigationFieldsTest(unittest.TestCase):
         self.assertIn("`saved` of `Outer`", found[1])
         self.assertIn("`nav` of `an anonymous container`", found[2])
 
+    def test_a_field_type_split_across_lines_is_rejected(self):
+        found = self.check(
+            "const Kept = struct {\n"
+            "    saved:\n"
+            "        ?nav_mod.\n"
+            "        Nav = null,\n"
+            "    other:\n"
+            "        Nav,\n"
+            "};\n"
+        )
+        self.assertEqual([message.split(":")[1] for message in found], ["2", "5"])
+        self.assertIn("Store a frame.NavigationAnchor", found[0])
+
+    def test_a_split_parameter_is_not_a_field(self):
+        self.assertEqual(self.check(
+            "fn draw(\n nav:\n Nav,\n) void {}\n"
+            "const Kept = struct {\n anchor:\n frame.NavigationAnchor,\n};\n"
+        ), [])
+
+    def test_split_callback_parameters_are_not_stored_nav_fields(self):
+        found = self.check(
+            "const Kept = struct {\ncallback:\n *const fn (\n nav: Nav,\n) void,\n"
+            "saved:\n Nav,\n};\n"
+        )
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(":6: the field `saved`", found[0])
+
+    def test_a_final_split_parameter_does_not_absorb_later_fields(self):
+        found = self.check(
+            "// zig fmt: off\nfn draw(\n nav:\n Nav\n) void { _ = nav; }\n"
+            "// zig fmt: on\nconst Kept = struct {\n saved: Nav,\n};\n"
+        )
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(":8: the field `saved`", found[0])
+
+    def test_callbacks_do_not_exempt_enclosing_stored_types(self):
+        for field in (
+            "saved: struct { nav: Nav, callback: *const fn () void, },",
+            "saved: Pair(Nav, *const fn () void),",
+        ):
+            with self.subTest(field=field):
+                found = self.check("const Kept = struct {\n" + field + "\n};\n")
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("the field `saved`", found[0])
+        self.assertEqual(self.check(
+            "const Kept = struct {\n callback: ?*const fn (Nav) Nav,\n};\n"
+        ), [])
+
     def test_tagged_packed_file_and_multiline_default_fields_are_rejected(self):
         found = self.check(
             "kept: Nav,\n"
