@@ -184,7 +184,7 @@ pub fn build(b: *std.Build) void {
     addTreeSitter(b, bench_highlight_mod, .linked);
     addRe2(b, bench_highlight_mod, target, macos_sdk);
     bench_mod.addImport("benchmark_highlight", bench_highlight_mod);
-    const benchmarks_step = b.step("build-benchmarks", "Compile and link every benchmark executable without running it");
+    const benchmarks_step = b.step("build-benchmarks", "Compile and link every benchmark executable, and check the exit code of bbr-file-cache-bench");
     const bench_exe = addBenchmark(b, test_step, benchmarks_step, "bbr-bench", bench_mod);
     const install_bench = b.addInstallArtifact(bench_exe, .{});
     // A Debug install skips the ReleaseFast benchmark. `zig build bench` and release builds install it.
@@ -313,6 +313,7 @@ pub fn build(b: *std.Build) void {
     file_cache_bench_exit.addArg("summarize");
     file_cache_bench_exit.expectExitCode(3);
     _ = file_cache_bench_exit.captureStdErr(.{});
+    benchmarks_step.dependOn(&file_cache_bench_exit.step);
 
     // Live smoke check against real Bitbucket (opt-in; needs BITBUCKET_* env):
     //   zig build check -- <repo-slug> <pr-id>
@@ -668,7 +669,6 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&b.addFmt(.{ .paths = &.{ "build.zig", "src", "tests" }, .check = true }).step);
     test_step.dependOn(&run_lifecycle_test.step);
     test_step.dependOn(cli_test_step);
-    test_step.dependOn(&file_cache_bench_exit.step);
 
     const pack_tests = b.addTest(.{ .name = "pack-grammar-libraries-tests", .root_module = pack_tools.pack.root_module });
     const run_pack_tests = b.addRunArtifact(pack_tests);
