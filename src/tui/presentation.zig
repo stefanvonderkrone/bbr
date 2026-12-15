@@ -11514,6 +11514,7 @@ pub const Presentation = struct {
             published.disclosure_keys.release();
             published.disclosure_keys = job.disclosure_keys.?.retain();
             published.focus = .diff;
+            published.navigation.clearMark();
             published.navigation.jumpTo(job.destination_row.?);
             published.navigation.center();
             self.clearError();
@@ -41064,7 +41065,22 @@ test "M29 overview Enter opens the entry and leaves an armed re-anchor alone" {
     try testing.expectEqual(MainPane.diff_pane, presentation.projection().review.?.frame.main_pane);
     try testing.expectEqual(@as(bbr.review.TempId, 1), presentation.projection().reanchor.?.temp_id);
     try testing.expectEqual(@as(?u32, 1), draftAnchor(&presentation, 1).to);
+    try testing.expect(!presentation.projection().review.?.frame.navigation.hasSelection());
     try testing.expect(presentation.takeCommand() == null);
+}
+
+test "M29 overview a landed destination ends the DiffPane Selection" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewJumpPresentation(&store, 1);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .toggle_select });
+    try presentation.dispatch(.{ .action = .down });
+    try testing.expect(presentation.projection().review.?.frame.navigation.hasSelection());
+    try openOverviewOwner(&presentation, .{ .comment = 9 });
+    try completeDisclosureBuild(&presentation);
+    try expectCursorOnHeader(&presentation, .{ .comment = 9 });
+    try testing.expect(!presentation.projection().review.?.frame.navigation.hasSelection());
 }
 
 test "M29 overview a Submission Overlay jump to a shown Draft card shows the DiffPane" {
