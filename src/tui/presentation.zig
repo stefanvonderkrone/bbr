@@ -531,6 +531,52 @@ test "Enter twice on one hidden-row indicator before the expand lands leaves its
     _ = try hiddenIndicatorRow(state.published.?, card);
 }
 
+test "Two quick toggles over Review Search disclosures both stay after Buffer Search restores them" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try twoCollapsedDraftCards(store.store());
+    defer state.deinit();
+    const first: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 1 } };
+    const second: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 2 } };
+    state.published.?.review_search.saved_disclosures = state.published.?.disclosure_keys.retain();
+
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, first));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const first_build = try takeDisclosureBuild(&state);
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, second));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    first_build.build();
+    try state.dispatch(.{ .buffer_disclosure_built = first_build });
+    try settleDisclosureBuilds(&state);
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(state.published.?.review_search.saved_disclosures == null);
+    try testing.expect(disclosureExpanded(state.published.?, first));
+    try testing.expect(disclosureExpanded(state.published.?, second));
+}
+
+test "A toggle that Buffer Search discards before it runs does not come back with the next toggle" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try twoCollapsedDraftCards(store.store());
+    defer state.deinit();
+    const first: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 1 } };
+    const second: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 2 } };
+
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, first));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
+    try testing.expect(state.published.?.buffer_search.input == null);
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, second));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(!disclosureExpanded(state.published.?, first));
+    try testing.expect(disclosureExpanded(state.published.?, second));
+}
+
 fn jumpToBufferRow(published: *Published, buffer_index: usize) !void {
     for (published.visual_rows, 0..) |visual, index| if (visual.buffer_index == buffer_index) {
         published.navigation.jumpTo(index);
@@ -4490,6 +4536,17 @@ const BufferSearchInput = struct {
     }
 };
 
+const PendingDisclosure = struct {
+    request_id: u64,
+    target: DisclosureTarget,
+    review_saved: ?*DisclosureKeys,
+
+    fn release(self: PendingDisclosure) void {
+        self.target.base.release();
+        if (self.review_saved) |keys| keys.release();
+    }
+};
+
 const BufferSearchState = struct {
     accepted_query: ?search.Query = null,
     accepted_batch: ?search.Batch = null,
@@ -5006,6 +5063,9 @@ const Published = struct {
     pending_review_location: ?ReviewLocation = null,
     buffer_search: BufferSearchState,
     search_generation: u64 = 0,
+    /// The latest accepted disclosure build until it lands. A toggle starts
+    /// from its target, so a toggle before the landing keeps the earlier one.
+    pending_disclosure: ?PendingDisclosure = null,
     view_generation: u64 = 0,
     pending_view: ?struct { request_id: u64, preferences: Preferences, isolated_file: ?usize, geometry: frame_mod.Geometry, navigation_policy: DisclosureBuild.NavigationPolicy, navigation_file: ?usize } = null,
     cache_update_generation: u64 = 0,
@@ -5116,6 +5176,7 @@ const Published = struct {
         published.pending_review_location = null;
         published.buffer_search = .{};
         published.search_generation = 0;
+        published.pending_disclosure = null;
         published.view_generation = 0;
         published.pending_view = null;
         published.cache_update_generation = 0;
@@ -5250,6 +5311,7 @@ const Published = struct {
         const allocator = self.allocator;
         self.code_highlighting.deinit(allocator);
         self.releaseReviewSearchHolds();
+        self.dropPendingDisclosure();
         self.buffer_search.deinit(allocator);
         if (self.search_corpus) |corpus| corpus.release();
         self.review_search.deinit(allocator);
@@ -6117,6 +6179,27 @@ const Published = struct {
             self.tree.scroll = @min(index -| half, self.tree.entries.len -| self.tree.viewport);
             return;
         };
+    }
+
+    fn notePendingDisclosure(self: *Published, job: *const DisclosureBuild) void {
+        self.dropPendingDisclosure();
+        self.pending_disclosure = .{
+            .request_id = job.request_id,
+            .target = .{ .base = job.target.base.retain(), .add = job.target.add, .remove = job.target.remove },
+            .review_saved = if (job.review_saved_disclosures) |keys| keys.retain() else null,
+        };
+    }
+
+    fn dropPendingDisclosure(self: *Published) void {
+        const pending = self.pending_disclosure orelse return;
+        pending.release();
+        self.pending_disclosure = null;
+    }
+
+    /// The pending accepted build, unless a later request replaced it.
+    fn currentPendingDisclosure(self: *const Published) ?PendingDisclosure {
+        const pending = self.pending_disclosure orelse return null;
+        return if (pending.request_id == self.search_generation) pending else null;
     }
 
     fn collapseDirectory(self: *Published, path: []const u8) !void {
@@ -10590,6 +10673,9 @@ pub const Presentation = struct {
                 index += 1;
                 continue;
             }
+            if (command == .build_buffer_disclosure) if (self.published) |published| if (published.pending_disclosure) |pending| {
+                if (pending.request_id == command.build_buffer_disclosure.request_id) published.dropPendingDisclosure();
+            };
             var discarded = self.commands.orderedRemove(index);
             discarded.deinit();
         }
@@ -11538,6 +11624,7 @@ pub const Presentation = struct {
     }
 
     fn acceptAcceptedDisclosure(self: *Presentation, published: *Published, job: *DisclosureBuild, owned: *bool) void {
+        if (published.pending_disclosure) |pending| if (pending.request_id == job.request_id) published.dropPendingDisclosure();
         if (job.kind == .open_input) {
             const input = published.buffer_search.input orelse return;
             if (!input.restoring_review_disclosures or input.opening_request_id != job.request_id or input.saved_expanded_disclosures != job.target.base) return;
@@ -11704,6 +11791,7 @@ pub const Presentation = struct {
         }
         if (job.review_saved_disclosures) |keys| {
             replacement.review_saved_disclosures = keys.retain();
+            published.notePendingDisclosure(replacement);
         }
     }
 
@@ -11844,6 +11932,7 @@ pub const Presentation = struct {
         job.kind = kind;
         job.result_error = result_error;
         if (kind == .restore) published.buffer_search.noteRestore(job);
+        published.notePendingDisclosure(job);
         self.commands.appendAssumeCapacity(.{ .build_buffer_disclosure = job });
         return job;
     }
@@ -14088,8 +14177,14 @@ pub const Presentation = struct {
     fn toggleDisclosure(self: *Presentation, published: *Published) void {
         const row = published.cursorRow() orelse return;
         const key = buffer_mod.disclosureKey(row) orelse buffer_mod.hiddenIndicatorKey(row) orelse return;
-        var saved: ?[]buffer_mod.DisclosureKey = null;
-        if (published.review_search.saved_disclosures) |baseline| {
+        const pending = published.currentPendingDisclosure();
+        const intended = if (pending) |value| value.target.build(std.heap.page_allocator) catch |err| switch (err) {
+            error.OutOfMemory => return self.failAction(.buffer_build, .prepare, err, @src()),
+        } else published.disclosure_keys.retain();
+        defer intended.release();
+        const expanded = intended.contains(key);
+        var saved: ?*DisclosureKeys = null;
+        if ((if (pending) |value| value.review_saved else null) orelse published.review_search.saved_disclosures) |baseline| {
             var updated: std.ArrayList(buffer_mod.DisclosureKey) = .empty;
             defer updated.deinit(self.allocator);
             updated.appendSlice(self.allocator, baseline.items()) catch |err| switch (err) {
@@ -14100,38 +14195,26 @@ pub const Presentation = struct {
                 found = index;
                 break;
             };
-            var expanded = false;
-            for (published.expanded_disclosures.items) |entry| if (std.meta.eql(entry, key)) {
-                expanded = true;
-                break;
-            };
             if (expanded) {
                 if (found) |index| _ = updated.orderedRemove(index);
             } else if (found == null) updated.append(self.allocator, key) catch |err| switch (err) {
                 error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
-            saved = updated.toOwnedSlice(self.allocator) catch |err| switch (err) {
+            saved = DisclosureKeys.create(updated.items) catch |err| switch (err) {
                 error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
         }
-        defer if (saved) |keys| self.allocator.free(keys);
-        var target: DisclosureTarget = .{ .base = published.disclosure_keys };
-        for (published.expanded_disclosures.items) |candidate| if (std.meta.eql(candidate, key)) {
-            target.remove = key;
-            break;
-        };
-        if (target.remove == null) target.add.append(key);
+        var target: DisclosureTarget = .{ .base = intended };
+        if (expanded) target.remove = key else target.add.append(key);
         const job = self.queueAcceptedDisclosure(published, target, null, .general, null) catch |err| switch (err) {
-            error.OutOfMemory => return self.failAction(.buffer_build, .admission, err, @src()),
+            error.OutOfMemory => {
+                if (saved) |keys| keys.release();
+                return self.failAction(.buffer_build, .admission, err, @src());
+            },
         };
         if (saved) |keys| {
-            job.review_saved_disclosures = DisclosureKeys.create(keys) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    var queued = self.commands.pop().?;
-                    queued.deinit();
-                    return self.failAction(.buffer_build, .admission, err, @src());
-                },
-            };
+            job.review_saved_disclosures = keys;
+            published.notePendingDisclosure(job);
         }
         self.clearError();
     }
