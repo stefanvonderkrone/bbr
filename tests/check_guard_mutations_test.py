@@ -24,6 +24,45 @@ checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 
 
+def fake_entry(name):
+    return checker.Mutation(name, "a.zig", "", "", "grammars")
+
+
+class FakeBuilds:
+    """Builds that take a set time on a fake clock and stop at the time limit like `Builds.run`."""
+
+    def __init__(self, runs, copy_seconds=0.0):
+        self.runs = runs
+        self.copy_seconds = copy_seconds
+        self.now = 0.0
+        self.mutation = None
+
+    def monotonic(self):
+        return self.now
+
+    def scratch_copy(self, root, scratch, mutation):
+        self.now += self.copy_seconds
+        self.mutation = mutation
+
+    def run_step(self, builds, scratch, cache, step, timeout):
+        seconds, code = self.runs[self.mutation.id if self.mutation else None]
+        if seconds > timeout:
+            self.now += timeout
+            return checker.TIMED_OUT, f"timed out after {timeout} s", timeout
+        self.now += seconds
+        return code, "", seconds
+
+    def report(self, runs, **options):
+        slots = queue.Queue()
+        slots.put(Path("slot"))
+        problems = []
+        out = io.StringIO()
+        with unittest.mock.patch.multiple(checker, scratch_copy=self.scratch_copy, run_step=self.run_step), \
+                unittest.mock.patch.object(checker, "time", self), contextlib.redirect_stdout(out):
+            checker.report(runs, slots, Path("root"), Path("cache"), problems, **options)
+        return out.getvalue(), problems
+
+
 class GuardMutationSnippetsTest(unittest.TestCase):
     def test_every_snippet_matches_once_in_the_source(self):
         self.assertEqual(list(checker.snippet_problems(ROOT, checker.MUTATIONS)), [])
@@ -127,6 +166,34 @@ class GuardMutationBuildsTest(unittest.TestCase):
         self.assertIn("TIMEOUT   hung-entry", out.getvalue())
         self.assertIn("did not end within 1 s", out.getvalue())
         self.assertIn("caught    quick-entry", out.getvalue())
+
+    def test_a_slow_runner_gives_its_entries_more_time_and_still_names_a_hang(self):
+        """PR 85 run 49524998152: the baseline took 341.9 s, and m27-lazy-init, about 2.1 times its baseline, hit 600 s."""
+        builds = FakeBuilds({None: (341.9, 0), "slow-entry": (730.0, 1), "hung-entry": (float("inf"), 1)})
+        # The entry comes first, so only a run that waits for the baseline gives it the longer limit.
+        out, problems = builds.report([(fake_entry("slow-entry"), "grammars"), (None, "grammars"), (fake_entry("hung-entry"), "grammars")])
+        self.assertIn("caught    slow-entry (730.0s)", out)
+        self.assertIn("TIMEOUT   hung-entry", out)
+        self.assertIn("did not end within 1026 s. A test waits without a deadline", out)
+        self.assertEqual(problems, ["hung-entry"])
+
+    def test_a_hang_that_meets_the_run_budget_names_every_entry_that_did_not_end(self):
+        builds = FakeBuilds({None: (500.0, 0), "hung-entry": (float("inf"), 1), "quick-entry": (100.0, 1)})
+        out, problems = builds.report([(None, "grammars"), (fake_entry("hung-entry"), "grammars"), (fake_entry("quick-entry"), "grammars")],
+                                      budget=1700)
+        self.assertIn("TIMEOUT   hung-entry (1200.0s)", out)
+        self.assertIn("did not end, because the run budget of 1700 s ran out", out)
+        self.assertIn("the build did not start", out)
+        self.assertIn("TIMEOUT   quick-entry (0.0s)", out)
+        self.assertEqual(problems, ["hung-entry", "quick-entry"])
+
+    def test_no_build_runs_past_the_run_budget_when_the_scratch_copy_is_slow(self):
+        builds = FakeBuilds({None: (800.0, 0), "quick-entry": (350.0, 1), "late-entry": (10.0, 1)}, copy_seconds=300.0)
+        out, problems = builds.report([(None, "grammars"), (fake_entry("quick-entry"), "grammars"), (fake_entry("late-entry"), "grammars")],
+                                      budget=1700)
+        self.assertIn("TIMEOUT   quick-entry (300.0s)", out)
+        self.assertIn("did not end, because the run budget of 1700 s ran out", out)
+        self.assertEqual(problems, ["quick-entry", "late-entry"])
 
     def test_stop_all_stops_a_running_build_and_refuses_new_ones(self):
         builds = checker.Builds()

@@ -487,6 +487,195 @@ test "Enter on the hidden-row indicator expands its ReviewCard" {
     };
 }
 
+fn twoCollapsedDraftCards(store: bbr.review.PendingReviewStore) !Presentation {
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    for ([_]u64{ 1, 2 }) |id| try store.put(key.storeKey(), .{ .local_id = id, .kind = .comment, .target = .bitbucket, .scope = .review, .body = "x\n\ny\n\nz" });
+    return Presentation.init(testing.allocator, .{ .reviews = store, .comments_collapsed_rows = 1 }, .{
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .viewport_rows = 40,
+    });
+}
+
+fn hiddenIndicatorRow(published: *const Published, key: buffer_mod.DisclosureKey) !usize {
+    for (published.buffer.rows, 0..) |row, index| if (buffer_mod.hiddenIndicatorKey(row)) |candidate| if (std.meta.eql(candidate, key)) return index;
+    return error.MissingHiddenIndicator;
+}
+
+fn disclosureExpanded(published: *const Published, key: buffer_mod.DisclosureKey) bool {
+    for (published.expanded_disclosures.items) |candidate| if (std.meta.eql(candidate, key)) return true;
+    return false;
+}
+
+fn takeDisclosureBuild(state: *Presentation) !*DisclosureBuild {
+    while (state.takeCommand()) |command| {
+        if (command == .build_buffer_disclosure) return command.build_buffer_disclosure;
+        var other = command;
+        other.deinit();
+    }
+    return error.MissingDisclosureBuild;
+}
+
+fn settleDisclosureBuilds(state: *Presentation) !void {
+    while (state.commands.items.len > 0) {
+        const command = state.takeCommand().?;
+        if (command != .build_buffer_disclosure) {
+            var other = command;
+            other.deinit();
+            continue;
+        }
+        command.build_buffer_disclosure.build();
+        try state.dispatch(.{ .buffer_disclosure_built = command.build_buffer_disclosure });
+    }
+}
+
+test "pending disclosure toggle Enter on two hidden-row indicators before the first expand lands expands both ReviewCards" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try twoCollapsedDraftCards(store.store());
+    defer state.deinit();
+    const first: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 1 } };
+    const second: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 2 } };
+
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, first));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const first_build = try takeDisclosureBuild(&state);
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, second));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    first_build.build();
+    try state.dispatch(.{ .buffer_disclosure_built = first_build });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(disclosureExpanded(state.published.?, first));
+    try testing.expect(disclosureExpanded(state.published.?, second));
+    try testing.expectError(error.MissingHiddenIndicator, hiddenIndicatorRow(state.published.?, first));
+    try testing.expectError(error.MissingHiddenIndicator, hiddenIndicatorRow(state.published.?, second));
+}
+
+test "pending disclosure toggle Enter twice on one hidden-row indicator before the expand lands leaves its ReviewCard collapsed" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try twoCollapsedDraftCards(store.store());
+    defer state.deinit();
+    const card: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 1 } };
+
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, card));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const first_build = try takeDisclosureBuild(&state);
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    first_build.build();
+    try state.dispatch(.{ .buffer_disclosure_built = first_build });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(!disclosureExpanded(state.published.?, card));
+    _ = try hiddenIndicatorRow(state.published.?, card);
+}
+
+test "pending disclosure toggle two quick toggles over Review Search disclosures both stay after Buffer Search restores them" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try twoCollapsedDraftCards(store.store());
+    defer state.deinit();
+    const first: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 1 } };
+    const second: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 2 } };
+    state.published.?.review_search.saved_disclosures = state.published.?.disclosure_keys.retain();
+
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, first));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const first_build = try takeDisclosureBuild(&state);
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, second));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    first_build.build();
+    try state.dispatch(.{ .buffer_disclosure_built = first_build });
+    try settleDisclosureBuilds(&state);
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(state.published.?.review_search.saved_disclosures == null);
+    try testing.expect(disclosureExpanded(state.published.?, first));
+    try testing.expect(disclosureExpanded(state.published.?, second));
+}
+
+test "pending disclosure toggle over a pending Buffer Search reveal does not keep the reveal after the search clears" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try Presentation.init(testing.allocator, .{ .reviews = store.store(), .comments_collapsed_rows = 2 }, .{
+        .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = try testDisclosureSession(testing.allocator, 1) },
+        .geometry = .{ .cols = 100, .rows = 40 },
+    });
+    defer state.deinit();
+    const thread: buffer_mod.DisclosureKey = .{ .resolved_thread = 1 };
+
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try state.dispatch(.{ .key = .{ .codepoint = 'e', .text = "eight" } });
+    try completeBufferSearchScan(&state);
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try settleDisclosureBuilds(&state);
+    try testing.expect(disclosureExpanded(state.published.?, thread));
+    try state.dispatch(.{ .action = .to_top });
+    try settleDisclosureBuilds(&state);
+    try testing.expect(!disclosureExpanded(state.published.?, thread));
+
+    try state.dispatch(.{ .action = .next_search_occurrence });
+    const reveal = try takeDisclosureBuild(&state);
+    const fold = for (state.published.?.buffer.rows, 0..) |row, index| {
+        if (row == .disclosure and row.disclosure.kind == .fold) break index;
+    } else return error.MissingFold;
+    const fold_key = buffer_mod.disclosureKey(state.published.?.buffer.rows[fold]).?;
+    try jumpToBufferRow(state.published.?, fold);
+    try state.dispatch(.{ .action = .toggle_disclosure });
+    reveal.build();
+    try state.dispatch(.{ .buffer_disclosure_built = reveal });
+    try settleDisclosureBuilds(&state);
+    try state.dispatch(.{ .action = .clear_buffer_search });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(disclosureExpanded(state.published.?, fold_key));
+    try testing.expect(!disclosureExpanded(state.published.?, thread));
+}
+
+test "pending disclosure toggle a failed toggle build does not come back with the next toggle" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try twoCollapsedDraftCards(store.store());
+    defer state.deinit();
+    const first: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 1 } };
+    const second: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 2 } };
+
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, first));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const failed = try takeDisclosureBuild(&state);
+    failed.failed = true;
+    try state.dispatch(.{ .buffer_disclosure_built = failed });
+    try testing.expectEqual(ActionError.buffer_build_failed, state.projection().action_error.?);
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, second));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(!disclosureExpanded(state.published.?, first));
+    try testing.expect(disclosureExpanded(state.published.?, second));
+}
+
+test "pending disclosure toggle a toggle that Buffer Search discards before it runs does not come back with the next toggle" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try twoCollapsedDraftCards(store.store());
+    defer state.deinit();
+    const first: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 1 } };
+    const second: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 2 } };
+
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, first));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try state.dispatch(.{ .action = .open_buffer_search });
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
+    try testing.expect(state.published.?.buffer_search.input == null);
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, second));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(!disclosureExpanded(state.published.?, first));
+    try testing.expect(disclosureExpanded(state.published.?, second));
+}
+
 fn jumpToBufferRow(published: *Published, buffer_index: usize) !void {
     for (published.visual_rows, 0..) |visual, index| if (visual.buffer_index == buffer_index) {
         published.navigation.jumpTo(index);
@@ -4488,6 +4677,17 @@ const BufferSearchInput = struct {
     }
 };
 
+const PendingDisclosure = struct {
+    request_id: u64,
+    target: DisclosureTarget,
+    review_saved: ?*DisclosureKeys,
+
+    fn release(self: PendingDisclosure) void {
+        self.target.base.release();
+        if (self.review_saved) |keys| keys.release();
+    }
+};
+
 const BufferSearchState = struct {
     accepted_query: ?search.Query = null,
     accepted_batch: ?search.Batch = null,
@@ -5004,6 +5204,10 @@ const Published = struct {
     pending_review_location: ?ReviewLocation = null,
     buffer_search: BufferSearchState,
     search_generation: u64 = 0,
+    /// The latest toggle build until it lands. A toggle starts from its
+    /// target, so a toggle before the landing keeps the earlier one. Search
+    /// builds own a Buffer Search baseline, so a toggle never starts from them.
+    pending_disclosure: ?PendingDisclosure = null,
     view_generation: u64 = 0,
     pending_view: ?struct { request_id: u64, preferences: Preferences, isolated_file: ?usize, geometry: frame_mod.Geometry, navigation_policy: DisclosureBuild.NavigationPolicy, navigation_file: ?usize } = null,
     cache_update_generation: u64 = 0,
@@ -5146,6 +5350,7 @@ const Published = struct {
         published.pending_review_location = null;
         published.buffer_search = .{};
         published.search_generation = 0;
+        published.pending_disclosure = null;
         published.view_generation = 0;
         published.pending_view = null;
         published.cache_update_generation = 0;
@@ -5283,6 +5488,7 @@ const Published = struct {
         const allocator = self.allocator;
         self.code_highlighting.deinit(allocator);
         self.releaseReviewSearchHolds();
+        self.dropPendingDisclosure();
         self.buffer_search.deinit(allocator);
         if (self.search_corpus) |corpus| corpus.release();
         self.review_search.deinit(allocator);
@@ -6353,6 +6559,27 @@ const Published = struct {
             self.tree.scroll = @min(index -| half, self.tree.entries.len -| self.tree.viewport);
             return;
         };
+    }
+
+    fn notePendingDisclosure(self: *Published, job: *const DisclosureBuild) void {
+        self.dropPendingDisclosure();
+        self.pending_disclosure = .{
+            .request_id = job.request_id,
+            .target = .{ .base = job.target.base.retain(), .add = job.target.add, .remove = job.target.remove },
+            .review_saved = if (job.review_saved_disclosures) |keys| keys.retain() else null,
+        };
+    }
+
+    fn dropPendingDisclosure(self: *Published) void {
+        const pending = self.pending_disclosure orelse return;
+        pending.release();
+        self.pending_disclosure = null;
+    }
+
+    /// The pending accepted build, unless a later request replaced it.
+    fn currentPendingDisclosure(self: *const Published) ?PendingDisclosure {
+        const pending = self.pending_disclosure orelse return null;
+        return if (pending.request_id == self.search_generation) pending else null;
     }
 
     fn collapseDirectory(self: *Published, path: []const u8) !void {
@@ -10927,6 +11154,9 @@ pub const Presentation = struct {
                 index += 1;
                 continue;
             }
+            if (command == .build_buffer_disclosure) if (self.published) |published| if (published.pending_disclosure) |pending| {
+                if (pending.request_id == command.build_buffer_disclosure.request_id) published.dropPendingDisclosure();
+            };
             var discarded = self.commands.orderedRemove(index);
             discarded.deinit();
         }
@@ -11901,6 +12131,7 @@ pub const Presentation = struct {
     }
 
     fn acceptAcceptedDisclosure(self: *Presentation, published: *Published, job: *DisclosureBuild, owned: *bool) void {
+        if (published.pending_disclosure) |pending| if (pending.request_id == job.request_id) published.dropPendingDisclosure();
         if (job.kind == .open_input) {
             const input = published.buffer_search.input orelse return;
             if (!input.restoring_review_disclosures or input.opening_request_id != job.request_id or input.saved_expanded_disclosures != job.target.base) return;
@@ -12065,6 +12296,7 @@ pub const Presentation = struct {
         }
         if (job.review_saved_disclosures) |keys| {
             replacement.review_saved_disclosures = keys.retain();
+            published.notePendingDisclosure(replacement);
         }
     }
 
@@ -12205,6 +12437,7 @@ pub const Presentation = struct {
         job.kind = kind;
         job.result_error = result_error;
         if (kind == .restore) published.buffer_search.noteRestore(job);
+        if (kind == .general) published.notePendingDisclosure(job);
         self.commands.appendAssumeCapacity(.{ .build_buffer_disclosure = job });
         return job;
     }
@@ -14608,8 +14841,14 @@ pub const Presentation = struct {
     fn toggleDisclosure(self: *Presentation, published: *Published) void {
         const row = published.cursorRow() orelse return;
         const key = buffer_mod.disclosureKey(row) orelse buffer_mod.hiddenIndicatorKey(row) orelse return;
-        var saved: ?[]buffer_mod.DisclosureKey = null;
-        if (published.review_search.saved_disclosures) |baseline| {
+        const pending = published.currentPendingDisclosure();
+        const intended = if (pending) |value| value.target.build(std.heap.page_allocator) catch |err| switch (err) {
+            error.OutOfMemory => return self.failAction(.buffer_build, .prepare, err, @src()),
+        } else published.disclosure_keys.retain();
+        defer intended.release();
+        const expanded = intended.contains(key);
+        var saved: ?*DisclosureKeys = null;
+        if ((if (pending) |value| value.review_saved else null) orelse published.review_search.saved_disclosures) |baseline| {
             var updated: std.ArrayList(buffer_mod.DisclosureKey) = .empty;
             defer updated.deinit(self.allocator);
             updated.appendSlice(self.allocator, baseline.items()) catch |err| switch (err) {
@@ -14620,38 +14859,26 @@ pub const Presentation = struct {
                 found = index;
                 break;
             };
-            var expanded = false;
-            for (published.expanded_disclosures.items) |entry| if (std.meta.eql(entry, key)) {
-                expanded = true;
-                break;
-            };
             if (expanded) {
                 if (found) |index| _ = updated.orderedRemove(index);
             } else if (found == null) updated.append(self.allocator, key) catch |err| switch (err) {
                 error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
-            saved = updated.toOwnedSlice(self.allocator) catch |err| switch (err) {
+            saved = DisclosureKeys.create(updated.items) catch |err| switch (err) {
                 error.OutOfMemory => return self.reviewSearchAllocationFailed(err, @src()),
             };
         }
-        defer if (saved) |keys| self.allocator.free(keys);
-        var target: DisclosureTarget = .{ .base = published.disclosure_keys };
-        for (published.expanded_disclosures.items) |candidate| if (std.meta.eql(candidate, key)) {
-            target.remove = key;
-            break;
-        };
-        if (target.remove == null) target.add.append(key);
+        var target: DisclosureTarget = .{ .base = intended };
+        if (expanded) target.remove = key else target.add.append(key);
         const job = self.queueAcceptedDisclosure(published, target, null, .general, null) catch |err| switch (err) {
-            error.OutOfMemory => return self.failAction(.buffer_build, .admission, err, @src()),
+            error.OutOfMemory => {
+                if (saved) |keys| keys.release();
+                return self.failAction(.buffer_build, .admission, err, @src());
+            },
         };
         if (saved) |keys| {
-            job.review_saved_disclosures = DisclosureKeys.create(keys) catch |err| switch (err) {
-                error.OutOfMemory => {
-                    var queued = self.commands.pop().?;
-                    queued.deinit();
-                    return self.failAction(.buffer_build, .admission, err, @src());
-                },
-            };
+            job.review_saved_disclosures = keys;
+            published.notePendingDisclosure(job);
         }
         self.clearError();
     }

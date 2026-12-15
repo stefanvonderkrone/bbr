@@ -48,7 +48,8 @@ jobs:
       - name: Guard tests catch guard removal
         env:
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: python3 tools/check_guard_mutations.py --shard "$SHARD" --jobs 2
+        # The budget ends the builds before timeout-minutes, so the log names a hung entry. Setup takes about 20 s.
+        run: python3 tools/check_guard_mutations.py --shard "$SHARD" --jobs 2 --budget 1700
 
   # The ruleset requires this name, so it stays one check over all shards.
   guard-mutations:
