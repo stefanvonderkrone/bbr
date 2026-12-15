@@ -9422,6 +9422,8 @@ pub const Presentation = struct {
             state.needs_scan = false;
             state.previous_selection = null;
             state.pending = false;
+            const list_height = if (frame_mod.reviewSearchGeometry(self.geometry)) |geometry| geometry.list.height else 0;
+            state.list_scroll = @min(state.list_scroll, published.reviewSearchListTotal() -| list_height);
             state.clearSource(self.allocator);
             self.releaseReviewSearchHolds(published);
             state.request_id +%= 1;
@@ -39950,6 +39952,26 @@ test "M30 scrollbar paint, the wheel, and hit testing share the Review Search li
     const scrolled = presentation.projection().review_search.?;
     try testing.expectEqual(files -| list.height, scrolled.list_scroll);
     try expectReviewSearchListTotal(&presentation, files);
+}
+
+test "M30 scrollbar a cleared Review Search query keeps the File list in view" {
+    for ([_]u8{ 'u', 'k' }) |clear| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try m30ReviewSearchState(&store, .{ .cols = 100, .rows = 24 }, false);
+        defer presentation.deinit();
+        const files = presentation.published.?.session.diff.files.len;
+        const list = presentation.projection().review_search.?.geometry.list;
+        while (presentation.projection().review_search.?.list_scroll < files) {
+            try testing.expect(presentation.projection().review_search.?.list_scroll + list.height < presentation.projection().review_search.?.list_total);
+            try presentation.dispatch(.{ .mouse = .{ .col = list.x, .row = list.y, .button = .wheel_down, .type = .press } });
+        }
+        try presentation.dispatch(.{ .key = .{ .codepoint = clear, .mods = .{ .ctrl = true } } });
+        const cleared = presentation.projection().review_search.?;
+        try testing.expectEqual(@as(usize, 0), cleared.results.len);
+        try expectReviewSearchListTotal(&presentation, files);
+        try testing.expectEqual(files - list.height, cleared.list_scroll);
+    }
 }
 
 fn expectReviewSearchListTotal(presentation: *const Presentation, total: usize) !void {
