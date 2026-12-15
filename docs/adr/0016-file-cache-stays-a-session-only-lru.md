@@ -4,7 +4,7 @@ M28 asked whether large Reviews need a full-Review File cache in memory or on di
 
 ## Evidence
 
-On 2026-11-02, the operator's agent ran scenario S1 of the File cache benchmark on PullRequest A in a private repository. PullRequest A has the most Files and the most changed lines of the five benchmark PullRequests. The run used bbr `2026.11.2-0+ge5d60b6f8b3d`, the network label `home-office-vpn-wired`, the default budget, and a dwell time of 1,000 ms. S1 moves through every File once in File Tree order. [Ticket 02](../../.scratch/m28-full-review-file-cache-evaluation/issues/02-run-the-baseline-on-the-five-pullrequests.md) holds the full output.
+On 2026-11-02, the operator's agent ran scenario S1 of the File cache benchmark on PullRequest A in a private repository. PullRequest A has the most Files and the most changed lines of the five benchmark PullRequests. The run used bbr `2026.11.2-0+ge5d60b6f8b3d`, the network label `vpn-wired`, the default budget, and a dwell time of 1,000 ms. S1 moves through every File once in File Tree order. [Ticket 02](../../.scratch/m28-full-review-file-cache-evaluation/issues/02-run-the-baseline-on-the-five-pullrequests.md) holds the full output.
 
 | Value | Result |
 | --- | --- |
