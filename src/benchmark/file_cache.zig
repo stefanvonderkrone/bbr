@@ -1023,7 +1023,7 @@ fn chain(env: Environment, options: Options, files: RunFiles, repository: []cons
     var checkpoint: Checkpoint = try .load(gpa, env.io, files.dir, try Checkpoint.name(&name_buffer, options, pull_request_id));
     defer checkpoint.deinit(gpa);
     if (checkpoint.progress != null) {
-        if (checkpoint.mismatch(env, options)) |key| {
+        if (checkpoint.mismatch(env, options, repository)) |key| {
             files.notes.print("checkpoint mismatch key={s}", .{key});
             return error.CheckpointMismatch;
         }
@@ -1051,6 +1051,8 @@ fn chain(env: Environment, options: Options, files: RunFiles, repository: []cons
         try checkpoint.header.print(gpa, " dwell_ms={d} seed={d} query_bytes={d} second_query_bytes={d} hourly_request_budget={d} cols={d} rows={d}\n", .{
             options.dwell_ms, options.seed, options.query.len, options.second_query.len, options.hourly_request_budget, frame_geometry.cols, frame_geometry.rows,
         });
+        var identity_buffer: [Checkpoint.identity_size]u8 = undefined;
+        try checkpoint.identity.appendSlice(gpa, Checkpoint.identityLine(&identity_buffer, env.credential.workspace, repository));
         try checkpoint.write(gpa, env.io, files.dir, &driver);
     }
     try out.writeAll(checkpoint.header.items);
@@ -1141,12 +1143,13 @@ fn lineValue(line: []const u8, key: []const u8) ?[]const u8 {
 }
 
 /// The result file of one run. It holds the header, the lines of the committed
-/// segments, the per-file state after the last committed segment, and the
-/// check line when every segment is done.
+/// segments, the per-file state after the last committed segment, the
+/// identity line, and the check line when every segment is done.
 const Checkpoint = struct {
     file_name: []const u8,
     text: []u8 = &.{},
     header: std.ArrayList(u8) = .empty,
+    identity: std.ArrayList(u8) = .empty,
     lines: std.ArrayList(u8) = .empty,
     check: std.ArrayList(u8) = .empty,
     done: std.EnumSet(Scenario) = .initEmpty(),
@@ -1175,6 +1178,8 @@ const Checkpoint = struct {
             const line = result.text[start .. end + 1];
             if (std.mem.startsWith(u8, line, "header ")) {
                 try result.header.appendSlice(gpa, line);
+            } else if (std.mem.startsWith(u8, line, "identity ")) {
+                try result.identity.appendSlice(gpa, line);
             } else if (std.mem.startsWith(u8, line, "scenario=")) {
                 try result.lines.appendSlice(gpa, line);
             } else if (std.mem.startsWith(u8, line, "check ")) {
@@ -1192,23 +1197,45 @@ const Checkpoint = struct {
     fn deinit(self: *Checkpoint, gpa: Allocator) void {
         gpa.free(self.text);
         self.header.deinit(gpa);
+        self.identity.deinit(gpa);
         self.lines.deinit(gpa);
         self.check.deinit(gpa);
     }
 
-    /// The first setting whose stored value differs from the current options.
-    fn mismatch(self: *const Checkpoint, env: Environment, options: Options) ?[]const u8 {
+    /// The first setting or identity whose stored value differs from the current run.
+    fn mismatch(self: *const Checkpoint, env: Environment, options: Options, repository: []const u8) ?[]const u8 {
         var buffer: [512]u8 = undefined;
         const current = std.fmt.bufPrint(&buffer, "network_label={s} bbr_version={s} cache_max_bytes={d} dwell_ms={d} seed={d} query_bytes={d} second_query_bytes={d} hourly_request_budget={d} cols={d} rows={d}", .{
             options.network_label, env.bbr_version, options.cache_max_bytes, options.dwell_ms, options.seed, options.query.len, options.second_query.len, options.hourly_request_budget, frame_geometry.cols, frame_geometry.rows,
         }) catch |err| switch (err) {
             error.NoSpaceLeft => return "bbr_version",
         };
-        for (settings) |key| {
-            const stored = lineValue(self.header.items, key) orelse return key;
+        var identity_buffer: [identity_size]u8 = undefined;
+        const identity = identityLine(&identity_buffer, env.credential.workspace, repository);
+        return firstDifference(&settings, self.header.items, current) orelse firstDifference(&identity_keys, self.identity.items, identity);
+    }
+
+    fn firstDifference(keys: []const []const u8, stored_text: []const u8, current: []const u8) ?[]const u8 {
+        for (keys) |key| {
+            const stored = lineValue(stored_text, key) orelse return key;
             if (!std.mem.eql(u8, stored, lineValue(current, key).?)) return key;
         }
         return null;
+    }
+
+    const identity_keys = [_][]const u8{"review"};
+    const identity_size = 64;
+
+    /// The review of a run as a digest. Only the checkpoint file holds this line. The printed
+    /// header omits it, because a digest of a guessable repository name reveals the name.
+    fn identityLine(buffer: *[identity_size]u8, workspace: []const u8, repository: []const u8) []const u8 {
+        var review: std.hash.Wyhash = .init(0);
+        review.update(workspace);
+        review.update("/");
+        review.update(repository);
+        return std.fmt.bufPrint(buffer, "identity review={x:0>16}\n", .{review.final()}) catch |err| switch (err) {
+            error.NoSpaceLeft => unreachable,
+        };
     }
 
     /// Rewrites the file atomically, so a crash keeps the last committed segment.
@@ -1219,6 +1246,7 @@ const Checkpoint = struct {
         try writer.writeAll(self.header.items);
         try writer.writeAll(self.lines.items);
         try driver.writeProgress(writer, self.done);
+        try writer.writeAll(self.identity.items);
         try writer.writeAll(self.check.items);
         var atomic = try dir.createFileAtomic(io, self.file_name, .{ .replace = true });
         defer atomic.deinit(io);
@@ -2539,6 +2567,10 @@ fn tmpPath(tmp: *const testing.TmpDir) ![]u8 {
 
 /// Runs the chain with the run files in `output_dir` and returns the printed output.
 fn runIn(transport: *FakeTransport, output_dir: []const u8, options: Options, clock: *FakeClock, notes: *std.Io.Writer) ![]u8 {
+    return runRepository(transport, output_dir, options, clock, notes, "repo");
+}
+
+fn runRepository(transport: *FakeTransport, output_dir: []const u8, options: Options, clock: *FakeClock, notes: *std.Io.Writer, repository: []const u8) ![]u8 {
     var plain: bbr.highlight.PlainHighlighter = .{};
     var prng: std.Random.DefaultPrng = .init(28);
     var output: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -2556,7 +2588,7 @@ fn runIn(transport: *FakeTransport, output_dir: []const u8, options: Options, cl
         .out = &output.writer,
         .notes = notes,
         .random = prng.random(),
-    }, with_dir, "repo", 7);
+    }, with_dir, repository, 7);
     return output.toOwnedSlice();
 }
 
@@ -3575,6 +3607,28 @@ test "M28 cache a rerun with other options fails on the checkpoint" {
     options.seed = 29;
     try testing.expectError(error.CheckpointMismatch, runIn(&transport, path, options, &clock, &notes.writer));
     try testing.expectEqualStrings("checkpoint mismatch key=seed\n", notes.written());
+    try testing.expectEqual(calls, fake.callCount());
+}
+
+test "M28 cache a rerun on the same PullRequest id of another repository fails on the checkpoint" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmpPath(&tmp);
+    defer testing.allocator.free(path);
+    const responses = fixtureResponses(matching_b);
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var transport: FakeTransport = .{ .client = fake.httpClient() };
+    var clock: FakeClock = .{};
+    var notes: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer notes.deinit();
+    var options = fixture_options;
+    options.scenarios = .initOne(.s1);
+    const output = try runIn(&transport, path, options, &clock, &notes.writer);
+    testing.allocator.free(output);
+    const calls = fake.callCount();
+    notes.clearRetainingCapacity();
+    try testing.expectError(error.CheckpointMismatch, runRepository(&transport, path, options, &clock, &notes.writer, "other"));
+    try testing.expectEqualStrings("checkpoint mismatch key=review\n", notes.written());
     try testing.expectEqual(calls, fake.callCount());
 }
 
