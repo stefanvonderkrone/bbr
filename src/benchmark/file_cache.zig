@@ -802,8 +802,9 @@ pub const Options = struct {
         return value;
     }
 
-    /// A label is printed as one `key=value` token.
+    /// A label is printed as one `key=value` token. The length cap keeps the checkpoint name and header in their fixed buffers.
     fn label(value: []const u8) error{InvalidArguments}![]const u8 {
+        if (value.len > 64) return error.InvalidArguments;
         for (value) |byte| if (byte <= ' ' or byte == '=' or byte == 0x7f) return error.InvalidArguments;
         return value;
     }
@@ -900,9 +901,9 @@ fn usage() error{InvalidArguments} {
             "  --query TEXT               Review Search query (default return)\n" ++
             "  --second-query TEXT        replacement query in S5 (default const)\n" ++
             "  --hourly-request-budget N  requests in one hour (default 900)\n" ++
-            "  --run-label LABEL          run label in every line (required)\n" ++
+            "  --run-label LABEL          run label in every line, at most 64 bytes (required)\n" ++
             "  --output-dir DIR           directory of the run files (required)\n" ++
-            "  --network-label LABEL      network label in the header\n" ++
+            "  --network-label LABEL      network label in the header, at most 64 bytes\n" ++
             "  --scenarios s1,...,s8      scenario subset (default all)\n" ++
             "                             s2 needs s1. s7 and s8 need s1 or s4.\n",
         .{},
@@ -3093,6 +3094,14 @@ test "M28 cache a remote run needs a run label and an output directory" {
     try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "", "--output-dir", "out" }));
     try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "a" }));
     try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "a/b", "--output-dir", "out" }));
+}
+
+test "M28 cache a run label or a network label over 64 bytes is an invalid argument" {
+    const longest = "a" ** 64;
+    const too_long = "a" ** 65;
+    _ = try Options.parse(&.{ "--run-label", longest, "--output-dir", "out", "--network-label", longest });
+    try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", too_long, "--output-dir", "out" }));
+    try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "a", "--output-dir", "out", "--network-label", too_long }));
 }
 
 test "M28 cache a dwell over one hour is an invalid argument" {
