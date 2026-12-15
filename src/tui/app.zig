@@ -42,7 +42,7 @@ pub const RunCtx = struct {
     gpa: std.mem.Allocator,
     env_map: *std.process.Environ.Map,
     bitbucket: ?bbr.bitbucket.Client = null,
-    repo: []const u8,
+    start: Start,
     store: PendingReviewStore,
     file_reads: ?bbr.review.FileReadStore = null,
     theme: ThemeId,
@@ -61,6 +61,24 @@ pub const RunCtx = struct {
     online: bool = true,
     /// The loader of an `embedded` build. Null in a `linked` build and in the demo.
     grammar_libraries: ?*grammar_libraries.GrammarLibraries = null,
+    /// `$XDG_STATE_HOME/bbr/browser-cache.json`, or null to disable the
+    /// Summary Cache. `src/main.zig` builds it.
+    summary_cache_path: ?[]const u8 = null,
+};
+
+/// The Summary Cache account of a remote run with a Summary Cache path.
+fn summaryCacheAccount(ctx: RunCtx) ?bbr.bitbucket.summary_cache.Account {
+    if (ctx.summary_cache_path == null) return null;
+    const bb = ctx.bitbucket orelse return null;
+    return .of(bb.cred.username);
+}
+
+/// What the TUI opens first.
+pub const Start = union(enum) {
+    /// A LocalReview or the demo. The demo passes its Session to `run`.
+    review: presentation.OwnedReviewIdentity,
+    /// A remote run. The Credential Workspace completes each identity.
+    remote: bbr.startup.Start,
 };
 
 /// Terminal events plus the single typed completion channel used by every
@@ -169,13 +187,13 @@ const PickerTickTransition = union(enum) {
 
 const picker_tick_interval_ms = 250;
 
-fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation.OwnedReviewIdentity) !void {
+fn runPresentation(shared: RunCtx, initial: ?*Session) !void {
     // Workers note client evidence concurrently, so the CLI evidence slot stays out of the
     // TUI, and each worker owns its own slot in its PresentationSinkContext.
     var ctx = shared;
     ctx.diagnostic = ctx.diagnostic.withLeaf(null);
     if (ctx.bitbucket) |client| ctx.bitbucket = client.withDiagnostics(ctx.diagnostic);
-    var anchor_git = bbr.git.ShellGitClient.init(ctx.gpa, ctx.io);
+    var anchor_git = bbr.git.ShellGitClient.init(ctx.gpa, ctx.io, ctx.env_map);
     var git_anchor_resolver = bbr.review.GitAnchorResolver.init(ctx.gpa, anchor_git.gitClient(), ctx.diagnostic.forContext(.git, .{}));
     defer git_anchor_resolver.deinit();
     var state = presentation.Presentation.init(ctx.gpa, .{
@@ -197,13 +215,14 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
         .cell_metrics = vaxis_cell_metrics,
         .configured_theme = ctx.theme,
         .persist_theme = ctx.persist_theme,
+        .summary_cache = summaryCacheAccount(ctx),
         .grammar_message_folders = if (ctx.grammar_libraries) |libraries| libraries.messageFolders() else null,
     }, .{
         .diagnostic_state = if (ctx.diagnostic.sink) |sink| sink.state() else .off,
         // An `embedded` run learns each ready Grammar from `connectGrammarLibraries`.
         .ready_grammars = if (ctx.grammar_libraries != null) .initEmpty() else .initFull(),
         .initial = if (initial) |loaded| .{
-            .key = initial_key,
+            .key = ctx.start.review,
             .session = loaded,
         } else null,
         .viewport_rows = 1,
@@ -219,7 +238,10 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
         else => return err,
     };
     defer state.deinit();
-    if (initial == null) try state.dispatch(.{ .choose_pull_request = initial_key });
+    if (initial == null) try state.dispatch(switch (ctx.start) {
+        .review => |key| .{ .choose_pull_request = key },
+        .remote => |start| try presentation_adapter.startInput(ctx.bitbucket.?.cred.workspace, start),
+    });
 
     var write_buf: [4096]u8 = undefined;
     var tty = try vaxis.Tty.init(ctx.io, &write_buf);
@@ -315,7 +337,11 @@ fn paintProjection(frame: std.mem.Allocator, win: Canvas, projection: presentati
     const regions = windowRegions(win, statusRows(&status_items, win));
     const content_win = childRect(win, regions.get(.content).content);
     drawStatus(childRect(win, regions.get(.status).content), &status_items);
-    if (projection.review) |review_projection| {
+    if (projection.detecting) |branch| {
+        render.drawDetecting(frame, content_win, branch, active_theme);
+    } else if (projection.browser) |browser_projection| {
+        render.drawBrowser(frame, content_win, browser_projection, active_theme);
+    } else if (projection.review) |review_projection| {
         const visual_cursor = review_projection.frame.navigation.cursor;
         const buffer_cursor = if (visual_cursor < review_projection.frame.visual_rows.len) review_projection.frame.visual_rows[visual_cursor].buffer_index else 0;
         const selected_file = review_projection.frame.buffer.fileIndexForRow(buffer_cursor) orelse 0;
@@ -658,6 +684,10 @@ fn visibleActionError(projection: presentation.Projection, visible_key: ?present
 fn actionErrorText(err: presentation.ActionError) []const u8 {
     return switch (err) {
         .local_review_no_picker => "Pull Request Picker is unavailable for a local review",
+        .local_review_no_browser => "Browser is unavailable for a local review",
+        .no_review_open => "No review is open",
+        .browser_rate_limited => "Bitbucket rate limit reached, press R to retry",
+        .browser_repositories_failed => "Repositories not refreshed",
         .theme_not_saved => "Theme applied, but config.toml could not be written",
         .theme_not_saved_invalid_config => "Theme applied, but config.toml is invalid and was not changed",
         .theme_not_saved_unreadable => "Theme applied, but config.toml could not be read",
@@ -852,13 +882,13 @@ fn submissionAbortName(completion: bbr.review.SubmissionCompletion) ?[]const u8 
     };
 }
 
-/// Run the viewer. `initial` is a pre-built Session (the offline demo) or null,
-/// in which case PR `initial_id` is loaded on a worker thread while a "Loading
-/// PR #N…" frame shows — the TUI never blocks the alt-screen on the first fetch.
-/// Takes ownership of the current Session and destroys it (and any it switches
-/// to) before returning.
-pub fn run(ctx: RunCtx, initial: ?*Session, initial_key: presentation.OwnedReviewIdentity) !void {
-    return runPresentation(ctx, initial, initial_key);
+/// Run the viewer. `initial` is a pre-built Session (the offline demo) or null.
+/// With null, `ctx.start` decides the first frame: "Loading PR #N…", the
+/// Detecting Frame, or the Browser. The TUI never blocks the alt-screen on the
+/// network. Takes ownership of the current Session and destroys it (and any it
+/// switches to) before returning.
+pub fn run(ctx: RunCtx, initial: ?*Session) !void {
+    return runPresentation(ctx, initial);
 }
 
 /// Each sentence has its own row, so a narrow terminal still shows the key to press.
@@ -1029,13 +1059,14 @@ fn presentationLoadWorker(
     work_id: u64,
     diagnostic: bbr.diagnostics.Handle,
     io: std.Io,
+    env_map: *const std.process.Environ.Map,
     client: ?bbr.bitbucket.Client,
     command: presentation.LoadSession,
 ) void {
     var sink_context: PresentationSinkContext = .{ .loop = loop, .work_id = work_id, .diagnostic = diagnostic };
     // The load runs on its own task, so it notes into its own slot, and a failure moves it here.
     var load_slot: ?bbr.diagnostic.Leaf = null;
-    const outcome: presentation.SessionLoadOutcome = if (loadSessionWithin(io, session_load_timeout, loadSession, .{ io, client, diagnostic, &load_slot, command })) |loaded|
+    const outcome: presentation.SessionLoadOutcome = if (loadSessionWithin(io, session_load_timeout, loadSession, .{ io, env_map, client, diagnostic, &load_slot, command })) |loaded|
         .{ .loaded = loaded }
     else |err| failed: {
         sink_context.handle().adopt(&load_slot);
@@ -1053,7 +1084,7 @@ fn presentationLoadWorker(
 /// replacement suspends Session-specific Actions until it completes.
 const session_load_timeout = std.Io.Duration.fromSeconds(60);
 
-fn loadSession(io: std.Io, client: ?bbr.bitbucket.Client, spawn_diagnostic: bbr.diagnostics.Handle, task_slot: *?bbr.diagnostic.Leaf, command: presentation.LoadSession) anyerror!*Session {
+fn loadSession(io: std.Io, env_map: *const std.process.Environ.Map, client: ?bbr.bitbucket.Client, spawn_diagnostic: bbr.diagnostics.Handle, task_slot: *?bbr.diagnostic.Leaf, command: presentation.LoadSession) anyerror!*Session {
     const diagnostic = spawn_diagnostic.withLeaf(task_slot);
     return switch (command.key.kind) {
         .remote => session.loadWith(
@@ -1064,7 +1095,7 @@ fn loadSession(io: std.Io, client: ?bbr.bitbucket.Client, spawn_diagnostic: bbr.
             command.key.pull_request_id,
         ),
         .local => blk: {
-            var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, io);
+            var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, io, env_map);
             git.diagnostic = diagnostic;
             break :blk session.loadLocalWith(
                 std.heap.page_allocator,
@@ -1109,12 +1140,13 @@ fn presentationEnrichmentWorker(
     work_id: u64,
     diagnostic: bbr.diagnostics.Handle,
     io: std.Io,
+    env_map: *const std.process.Environ.Map,
     client: ?bbr.bitbucket.Client,
     highlighter: bbr.highlight.Highlighter,
     command: presentation.EnrichFile,
 ) void {
     var sink_context: PresentationSinkContext = .{ .loop = loop, .work_id = work_id, .diagnostic = diagnostic };
-    const input = enrichFileInput(&sink_context, io, client, highlighter, command) catch |err| switch (err) {
+    const input = enrichFileInput(&sink_context, io, env_map, client, highlighter, command) catch |err| switch (err) {
         error.Canceled => {
             io.recancel();
             const protection = io.swapCancelProtection(.blocked);
@@ -1139,6 +1171,7 @@ fn presentationEnrichmentWorker(
 fn enrichFileInput(
     sink_context: *PresentationSinkContext,
     io: std.Io,
+    env_map: *const std.process.Environ.Map,
     client: ?bbr.bitbucket.Client,
     highlighter: bbr.highlight.Highlighter,
     command: presentation.EnrichFile,
@@ -1153,7 +1186,7 @@ fn enrichFileInput(
     const enriched = switch (command.source) {
         .remote => file_enrichment.enrichConcurrent(io, std.heap.page_allocator, sink_context.bitbucket(client.?), request_highlighter, request),
         .local => blk: {
-            var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, io);
+            var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, io, env_map);
             var source: file_enrichment.GitBlobSource = .{ .client = git.gitClient() };
             break :blk file_enrichment.enrichFrom(std.heap.page_allocator, source.source(), request_highlighter, request);
         },
@@ -1308,6 +1341,31 @@ fn presentationListPullRequestsWorker(
     presentation_runtime.deliver(presentationSink(&sink_context), presentation_adapter.listPullRequests(std.heap.page_allocator, sink_context.bitbucket(client), command));
 }
 
+fn presentationDetectWorker(loop: *Loop, work_id: u64, diagnostic: bbr.diagnostics.Handle, client: bbr.bitbucket.Client, command: presentation.DetectAdjacentPullRequests) void {
+    var sink_context: PresentationSinkContext = .{ .loop = loop, .work_id = work_id, .diagnostic = diagnostic };
+    presentation_runtime.deliver(presentationSink(&sink_context), presentation_adapter.detectAdjacentPullRequests(std.heap.page_allocator, sink_context.bitbucket(client), command));
+}
+
+fn presentationBrowserRepositoriesWorker(loop: *Loop, work_id: u64, diagnostic: bbr.diagnostics.Handle, client: bbr.bitbucket.Client, command: presentation.ListBrowserRepositories) void {
+    var sink_context: PresentationSinkContext = .{ .loop = loop, .work_id = work_id, .diagnostic = diagnostic };
+    presentation_runtime.deliver(presentationSink(&sink_context), presentation_adapter.listBrowserRepositories(std.heap.page_allocator, sink_context.bitbucket(client), command));
+}
+
+fn presentationBrowserPullRequestsWorker(loop: *Loop, work_id: u64, diagnostic: bbr.diagnostics.Handle, client: bbr.bitbucket.Client, command: presentation.ListBrowserPullRequests) void {
+    var sink_context: PresentationSinkContext = .{ .loop = loop, .work_id = work_id, .diagnostic = diagnostic };
+    presentation_runtime.deliver(presentationSink(&sink_context), presentation_adapter.listBrowserPullRequests(std.heap.page_allocator, sink_context.bitbucket(client), command));
+}
+
+fn presentationSummaryCacheLoadWorker(loop: *Loop, work_id: u64, diagnostic: bbr.diagnostics.Handle, io: std.Io, path: []const u8, command: presentation.LoadSummaryCache) void {
+    var sink_context: PresentationSinkContext = .{ .loop = loop, .work_id = work_id, .diagnostic = diagnostic };
+    presentation_runtime.deliver(presentationSink(&sink_context), presentation_adapter.loadSummaryCache(std.heap.page_allocator, io, path, command));
+}
+
+fn presentationSummaryCacheSaveWorker(loop: *Loop, work_id: u64, diagnostic: bbr.diagnostics.Handle, io: std.Io, path: []const u8, command: *presentation.SaveSummaryCache) void {
+    var sink_context: PresentationSinkContext = .{ .loop = loop, .work_id = work_id, .diagnostic = diagnostic };
+    presentation_runtime.deliver(presentationSink(&sink_context), presentation_adapter.saveSummaryCache(io, path, command));
+}
+
 fn presentationCodeHighlightWorker(loop: *Loop, work_id: u64, diagnostic: bbr.diagnostics.Handle, highlighter: bbr.highlight.Highlighter, command: *@import("code_highlighting.zig").Analyze) void {
     var sink_context: PresentationSinkContext = .{ .loop = loop, .work_id = work_id, .diagnostic = diagnostic };
     presentation_runtime.deliver(presentationSink(&sink_context), .{ .code_highlight_completed = command.execute(highlighter.withDiagnostics(diagnostic)) });
@@ -1392,9 +1450,9 @@ fn drainPresentationCommands(
         const diagnostic = presentation_runtime.commandHandle(command, ctx.diagnostic, work_id);
         const client = if (ctx.bitbucket) |value| value.withDiagnostics(diagnostic) else null;
         const future = switch (command) {
-            .load_session => |load| bbr.diagnostics.concurrent(ctx.io, presentationLoadWorker, .{ loop, work_id, diagnostic, ctx.io, workerBitbucketForReviewKind(client, load.key.kind), load }),
+            .load_session => |load| bbr.diagnostics.concurrent(ctx.io, presentationLoadWorker, .{ loop, work_id, diagnostic, ctx.io, ctx.env_map, workerBitbucketForReviewKind(client, load.key.kind), load }),
             .prepare_session => |job| bbr.diagnostics.concurrent(ctx.io, presentationPrepareSessionWorker, .{ loop, work_id, diagnostic, job }),
-            .enrich_file => |enrich| bbr.diagnostics.concurrent(ctx.io, presentationEnrichmentWorker, .{ loop, work_id, diagnostic, ctx.io, workerBitbucketForEnrichment(client, enrich.source), ctx.highlighter, enrich }),
+            .enrich_file => |enrich| bbr.diagnostics.concurrent(ctx.io, presentationEnrichmentWorker, .{ loop, work_id, diagnostic, ctx.io, ctx.env_map, workerBitbucketForEnrichment(client, enrich.source), ctx.highlighter, enrich }),
             .highlight_code => |job| bbr.diagnostics.concurrent(ctx.io, presentationCodeHighlightWorker, .{ loop, work_id, diagnostic, ctx.highlighter, job }),
             .post_draft => |post| bbr.diagnostics.concurrent(ctx.io, presentationPostWorker, .{ loop, work_id, diagnostic, client.?, post }),
             .update_comment => |update| bbr.diagnostics.concurrent(ctx.io, presentationCommentEditWorker, .{ loop, work_id, diagnostic, client.?, update }),
@@ -1404,6 +1462,11 @@ fn drainPresentationCommands(
             .check_recovery => |check| bbr.diagnostics.concurrent(ctx.io, presentationRecoveryCheckWorker, .{ loop, work_id, diagnostic, client.?, check }),
             .find_duplicate => |check| bbr.diagnostics.concurrent(ctx.io, presentationDuplicateCheckWorker, .{ loop, work_id, diagnostic, client.?, check }),
             .list_pull_requests => |list| bbr.diagnostics.concurrent(ctx.io, presentationListPullRequestsWorker, .{ loop, work_id, diagnostic, client.?, list }),
+            .detect_adjacent_pull_requests => |detect| bbr.diagnostics.concurrent(ctx.io, presentationDetectWorker, .{ loop, work_id, diagnostic, client.?, detect }),
+            .list_browser_repositories => |list| bbr.diagnostics.concurrent(ctx.io, presentationBrowserRepositoriesWorker, .{ loop, work_id, diagnostic, client.?, list }),
+            .list_browser_pull_requests => |list| bbr.diagnostics.concurrent(ctx.io, presentationBrowserPullRequestsWorker, .{ loop, work_id, diagnostic, client.?, list }),
+            .load_summary_cache => |load| bbr.diagnostics.concurrent(ctx.io, presentationSummaryCacheLoadWorker, .{ loop, work_id, diagnostic, ctx.io, ctx.summary_cache_path.?, load }),
+            .save_summary_cache => |save| bbr.diagnostics.concurrent(ctx.io, presentationSummaryCacheSaveWorker, .{ loop, work_id, diagnostic, ctx.io, ctx.summary_cache_path.?, save }),
             .copy_clipboard, .persist_theme, .set_diagnostics, .report_diagnostic => unreachable,
             .external_edit => unreachable,
             .scan_buffer_search => |scan| bbr.diagnostics.concurrent(ctx.io, presentationBufferSearchWorker, .{ loop, work_id, diagnostic, scan }),
@@ -1547,6 +1610,8 @@ fn diagnosticStatus(state: bbr.diagnostic.State) ?[]const u8 {
 
 fn projectionStatusItems(frame: std.mem.Allocator, projection: presentation.Projection) StatusItems {
     const active_theme = theme.value(projection.theme);
+    if (projection.detecting != null) return detectingStatusItems(frame, active_theme, projection);
+    if (projection.browser != null) return browserStatusItems(frame, active_theme, projection);
     const review = projection.review orelse return loadingStatusItems(active_theme, presentationStatus(frame, projection, null), projection.diagnostic_state);
     const visual_cursor = review.navigation.cursor;
     const overview = review.frame.overview;
@@ -1655,6 +1720,37 @@ fn statusItems(frame: std.mem.Allocator, active_theme: theme.Theme, facts: Statu
     return items;
 }
 
+/// The Browser status: a message, the Candidate Session load, or the hints.
+fn browserStatusItems(frame: std.mem.Allocator, active_theme: theme.Theme, projection: presentation.Projection) StatusItems {
+    var items: StatusItems = .init(active_theme);
+    if (diagnosticStatus(projection.diagnostic_state)) |text| items.add(.diagnostics, text, .message);
+    // A Candidate Session load stays visible over a Browser refresh error.
+    if (projection.replacing) {
+        const text = if (projection.loading_pull_request_id) |id| std.fmt.allocPrint(frame, "Loading PR #{d}…", .{id}) catch |err| switch (err) {
+            error.OutOfMemory => "loading…",
+        } else "loading…";
+        items.add(.message, text, .busy);
+    } else if (presentationStatus(frame, projection, null)) |message| {
+        items.add(.message, message, .message);
+    } else {
+        items.hint(.open_entry, "Enter", " open");
+        items.hint(.refresh, "R", " refresh");
+        items.hint(.sort, "s", " sort");
+        if (projection.review != null) items.hint(.switch_review, "b", " review");
+        items.hint(.help, "?", " help");
+        items.hint(.quit, "q", " quit");
+    }
+    return items;
+}
+
+/// The Detecting Frame status: a message, or the only hint, `q quit`.
+fn detectingStatusItems(frame: std.mem.Allocator, active_theme: theme.Theme, projection: presentation.Projection) StatusItems {
+    var items: StatusItems = .init(active_theme);
+    if (diagnosticStatus(projection.diagnostic_state)) |text| items.add(.diagnostics, text, .message);
+    if (presentationStatus(frame, projection, null)) |message| items.add(.message, message, .message) else items.hint(.quit, "q", " quit");
+    return items;
+}
+
 /// Before a review exists, the hint part holds the loading message alone.
 fn loadingStatusItems(active_theme: theme.Theme, status_msg: ?[]const u8, diagnostic_state: bbr.diagnostic.State) StatusItems {
     var items: StatusItems = .init(active_theme);
@@ -1753,6 +1849,7 @@ fn reviewerVerdictLabel(verdict: ?bbr.bitbucket.ReviewerVerdict) []const u8 {
 // Force the presentation modules' tests into the exe test binary.
 test {
     _ = @import("cell_metrics.zig");
+    _ = @import("browser.zig");
     _ = @import("terminal_cell_metrics.zig");
     _ = @import("terminal_text.zig");
     _ = @import("buffer.zig");
@@ -1897,7 +1994,9 @@ test "M33 File Enrichment passes open only for the opened File" {
         const client = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws" });
         var sink_context: PresentationSinkContext = .{ .loop = undefined, .work_id = 9, .diagnostic = .{} };
         const Command = presentation.EnrichFile;
-        var input = try enrichFileInput(&sink_context, testing.io, client, highlighter, .{
+        var env = std.process.Environ.Map.init(testing.allocator);
+        defer env.deinit();
+        var input = try enrichFileInput(&sink_context, testing.io, &env, client, highlighter, .{
             .work_id = 9,
             .session_epoch = 1,
             .file_index = 0,
@@ -1935,7 +2034,11 @@ test "diagnostics a canceled File Enrichment worker keeps its retirement complet
     const client = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws" });
     var plain: bbr.highlight.PlainHighlighter = .{};
     const Command = presentation.EnrichFile;
-    presentationEnrichmentWorker(&loop, 9, .{}, io, client, plain.highlighter(), .{
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("GIT_CONFIG_NOSYSTEM", "1");
+    try env.put("GIT_CONFIG_GLOBAL", "/dev/null");
+    presentationEnrichmentWorker(&loop, 9, .{}, io, &env, client, plain.highlighter(), .{
         .work_id = 9,
         .session_epoch = 1,
         .file_index = 0,
@@ -1978,7 +2081,7 @@ test "diagnostics a transport OutOfMemory on one File side keeps its phase in th
     var sink_context: PresentationSinkContext = .{ .loop = undefined, .work_id = 9, .diagnostic = spawn_handle };
     const Command = presentation.EnrichFile;
     var plain: bbr.highlight.PlainHighlighter = .{};
-    var input = try enrichFileInput(&sink_context, std.testing.io, client, plain.highlighter(), .{
+    var input = try enrichFileInput(&sink_context, std.testing.io, &env, client, plain.highlighter(), .{
         .work_id = 9,
         .session_epoch = 1,
         .file_index = 0,
@@ -2031,7 +2134,7 @@ test "diagnostics the worker Session load spawns with its own slot and its one r
     const spawn_handle = sink.handle(.session_load, .{ .work_id = 4 });
     const client = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "ws" }).withDiagnostics(spawn_handle);
     var loop: Loop = .init(std.testing.io, undefined, undefined);
-    presentationLoadWorker(&loop, 4, spawn_handle, std.testing.io, client, .{
+    presentationLoadWorker(&loop, 4, spawn_handle, std.testing.io, &env, client, .{
         .command_id = 8,
         .intent = 3,
         .key = try presentation.OwnedReviewIdentity.init("ws", "repo", 7),
@@ -2085,7 +2188,7 @@ test "diagnostics an initial load that the store reported shows its message and 
         .io = output.io(),
         .gpa = std.testing.allocator,
         .env_map = &env,
-        .repo = "",
+        .start = .{ .review = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1) },
         .store = reviews,
         .theme = .dark,
         .keymap = keymap.Keymap.default,
@@ -2095,7 +2198,7 @@ test "diagnostics an initial load that the store reported shows its message and 
         .inactive_file_cache_max_bytes = 0,
         .comments_collapsed_rows = 0,
         .online = false,
-    }, initial, try presentation.OwnedReviewIdentity.init("workspace", "repo", 1)));
+    }, initial));
     try std.testing.expectEqualStrings("bbr: could not load the pending review drafts\n", output.buffer[0..output.len]);
     _ = sink.setEnabled(false);
     var dir = try tmp.dir.openDir(std.testing.io, "bbr/diagnostics", .{ .iterate = true });
@@ -2521,6 +2624,60 @@ test "stopping a Picker tick cancels and reaps its sleeping future" {
     cancelPresentationWork(&work, io, 19);
 
     try std.testing.expectEqual(@as(usize, 0), work.items.len);
+}
+
+test "M24 browser a failed Repository refresh keeps the Candidate Session load in the status" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{});
+    defer state.deinit();
+    const browser = @import("browser.zig");
+    try state.dispatch(.{ .start_browser = .{ .workspace = try browser.Name.init("check24") } });
+    var first = state.takeCommand().?;
+    const list = try browser.RepositorySummaries.create(std.testing.allocator);
+    list.repositories = try list.arena.allocator().dupe(browser.RepositorySummary, &.{.{ .slug = "repo", .name = "repo", .updated_on = 1 }});
+    try state.dispatch(.{ .browser_repositories_loaded = .{ .command_id = first.list_browser_repositories.command_id, .work_id = first.list_browser_repositories.work_id, .outcome = .{ .loaded = list } } });
+    first.deinit();
+    try state.dispatch(.{ .key = .{ .codepoint = 'R', .text = "R" } });
+    var refresh = state.takeCommand().?;
+    try state.dispatch(.{ .choose_pull_request = try presentation.OwnedReviewIdentity.init("check24", "repo", 7) });
+    try state.dispatch(.{ .browser_repositories_loaded = .{ .command_id = refresh.list_browser_repositories.command_id, .work_id = refresh.list_browser_repositories.work_id, .outcome = .{ .failed = error.ServerError } } });
+    refresh.deinit();
+    try std.testing.expectEqual(@as(?presentation.ActionError, .browser_repositories_failed), state.projection().action_error);
+    const items = projectionStatusItems(arena.allocator(), state.projection());
+    try std.testing.expectEqualStrings("Loading PR #7…", items.lines.get(.message).items()[0].text);
+    while (state.takeCommand()) |command| {
+        var owned = command;
+        owned.deinit();
+    }
+}
+
+test "M24 browser the status shows the Browser hints, the Candidate Session load, and the Browser texts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{});
+    defer state.deinit();
+    try state.dispatch(.{ .start_browser = .{ .workspace = try @import("browser.zig").Name.init("check24") } });
+    const hints = projectionStatusItems(arena.allocator(), state.projection());
+    try std.testing.expectEqualStrings("Enter", hints.lines.get(.open_entry).items()[0].text);
+    try std.testing.expectEqual(@as(usize, 0), hints.lines.get(.switch_review).items().len);
+    try std.testing.expectEqualStrings("s", hints.lines.get(.sort).items()[0].text);
+
+    try state.dispatch(.{ .choose_pull_request = try presentation.OwnedReviewIdentity.init("check24", "repo", 7) });
+    try std.testing.expect(state.projection().browser != null);
+    const loading = projectionStatusItems(arena.allocator(), state.projection());
+    try std.testing.expectEqualStrings("Loading PR #7…", loading.lines.get(.message).items()[0].text);
+    try std.testing.expectEqual(@as(usize, 0), loading.lines.get(.open_entry).items().len);
+    try std.testing.expectEqual(@as(usize, 0), loading.lines.get(.sort).items().len);
+
+    try std.testing.expectEqualStrings("Browser is unavailable for a local review", actionErrorText(.local_review_no_browser));
+    try std.testing.expectEqualStrings("No review is open", actionErrorText(.no_review_open));
+    try std.testing.expectEqualStrings("Bitbucket rate limit reached, press R to retry", actionErrorText(.browser_rate_limited));
+    try std.testing.expectEqualStrings("Repositories not refreshed", actionErrorText(.browser_repositories_failed));
 }
 
 test "M30 scrollbar a status height change keeps each track as tall as its viewport" {

@@ -8,6 +8,7 @@ const bbr = @import("bbr");
 const std = @import("std");
 const vaxis = @import("vaxis");
 const presentation = @import("presentation.zig");
+const browser = @import("browser.zig");
 
 pub fn checkRecovery(allocator: std.mem.Allocator, client: bbr.bitbucket.Client, command: presentation.CheckRecovery) presentation.OwnedInput {
     const pr = client.getPullRequest(allocator, command.identity.repository(), command.identity.pullRequestId()) catch |err| return .{ .recovery_checked = .{
@@ -401,6 +402,186 @@ pub fn executeReviewerVerdict(
     } };
 }
 
+/// Runs the remote step of Startup Detection. A failed detection and a name
+/// that does not fit give a plain Browser, and the completion carries the cause.
+pub fn detectAdjacentPullRequests(allocator: std.mem.Allocator, client: bbr.bitbucket.Client, command: presentation.DetectAdjacentPullRequests) presentation.OwnedInput {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const detection = command.detection;
+    const outcome = bbr.startup.detect(arena.allocator(), client, .{
+        .repository = detection.repository.slice(),
+        .branch = detection.branch.slice(),
+        .named = detection.named,
+    });
+    const context: bbr.diagnostic.Context = .{ .command_id = command.command_id };
+    const plain: presentation.AdjacentOutcome = .{ .browse = .{ .workspace = detection.workspace } };
+    const adjacent = adjacentOutcome(detection.workspace, outcome) catch |err| return .{ .adjacent_detected = .{
+        .evidence = bbr.diagnostic.Failure.capture(.startup_detection, .prepare, context, .{ .zig = err }, @src()),
+        .command_id = command.command_id,
+        .outcome = plain,
+    } };
+    return .{ .adjacent_detected = .{
+        .evidence = switch (outcome) {
+            .failed => |failed| bbr.diagnostic.Failure.capture(.startup_detection, .execute, context, .{ .zig = failed.reason }, @src()),
+            .open, .browse => null,
+        },
+        .command_id = command.command_id,
+        .outcome = adjacent,
+    } };
+}
+
+fn adjacentOutcome(workspace: browser.Name, outcome: bbr.startup.Outcome) !presentation.AdjacentOutcome {
+    return switch (outcome) {
+        .open => |target| .{ .open = try presentation.OwnedReviewIdentity.init(workspace.slice(), target.repository, target.id) },
+        .browse => |browse| .{ .browse = try browserStart(workspace, browse) },
+        .failed => |failed| .{ .browse = try browserStart(workspace, failed.browse) },
+    };
+}
+
+/// The Browser Start for a Startup Detection result.
+pub fn browserStart(workspace: browser.Name, browse: bbr.startup.Browse) !presentation.BrowserStart {
+    return .{
+        .workspace = workspace,
+        .repository = if (browse.repository) |repository| try browser.Name.init(repository) else null,
+        .pull_request_id = browse.pull_request_id,
+    };
+}
+
+/// The first input of a remote run. A Repository or branch name that does
+/// not fit gives a plain Browser.
+pub fn startInput(workspace: []const u8, start: bbr.startup.Start) !presentation.OwnedInput {
+    const name = try browser.Name.init(workspace);
+    return switch (start) {
+        .open => |target| .{ .choose_pull_request = try presentation.OwnedReviewIdentity.init(workspace, target.repository, target.id) },
+        .detect => |detection| {
+            const repository = browser.Name.init(detection.repository) catch |err| switch (err) {
+                error.NameTooLong => return .{ .start_browser = .{ .workspace = name } },
+            };
+            const branch = browser.Name.init(detection.branch) catch |err| switch (err) {
+                error.NameTooLong => return .{ .start_browser = .{ .workspace = name, .repository = if (detection.named) repository else null } },
+            };
+            return .{ .detect_startup = .{ .workspace = name, .repository = repository, .branch = branch, .named = detection.named } };
+        },
+        .browse => |browse| .{ .start_browser = browserStart(name, browse) catch |err| switch (err) {
+            error.NameTooLong => .{ .workspace = name },
+        } },
+    };
+}
+
+/// Lists the Repository Summaries of the Workspace. The completion owns them.
+pub fn listBrowserRepositories(allocator: std.mem.Allocator, client: bbr.bitbucket.Client, command: presentation.ListBrowserRepositories) presentation.OwnedInput {
+    const outcome = loadRepositories(allocator, client) catch |err| return .{ .browser_repositories_loaded = .{
+        .evidence = bbr.diagnostic.Failure.capture(.browser_list, .execute, .{ .command_id = command.command_id, .work_id = command.work_id }, .{ .zig = err }, @src()),
+        .command_id = command.command_id,
+        .work_id = command.work_id,
+        .outcome = .{ .failed = browser.failure(err) },
+    } };
+    return .{ .browser_repositories_loaded = .{ .command_id = command.command_id, .work_id = command.work_id, .outcome = outcome } };
+}
+
+fn loadRepositories(allocator: std.mem.Allocator, client: bbr.bitbucket.Client) !browser.RepositoriesOutcome {
+    const summaries = try browser.RepositorySummaries.create(allocator);
+    errdefer summaries.destroy();
+    summaries.repositories = try client.listRepositorySummaries(summaries.arena.allocator());
+    return .{ .loaded = summaries };
+}
+
+/// Lists the open PullRequest Summaries of one Repository. The completion
+/// owns them.
+pub fn listBrowserPullRequests(allocator: std.mem.Allocator, client: bbr.bitbucket.Client, command: presentation.ListBrowserPullRequests) presentation.OwnedInput {
+    const outcome = loadPullRequests(allocator, client, command.repositoryName()) catch |err| return .{ .browser_pull_requests_loaded = .{
+        .evidence = bbr.diagnostic.Failure.capture(.browser_list, .execute, .{ .command_id = command.command_id, .work_id = command.work_id }, .{ .zig = err }, @src()),
+        .command_id = command.command_id,
+        .work_id = command.work_id,
+        .outcome = .{ .failed = browser.failure(err) },
+    } };
+    return .{ .browser_pull_requests_loaded = .{ .command_id = command.command_id, .work_id = command.work_id, .outcome = outcome } };
+}
+
+fn loadPullRequests(allocator: std.mem.Allocator, client: bbr.bitbucket.Client, repository: []const u8) !browser.PullRequestsOutcome {
+    const summaries = try browser.PullRequestSummaries.create(allocator);
+    errdefer summaries.destroy();
+    summaries.prs = try client.listPullRequests(summaries.arena.allocator(), repository, .{});
+    return .{ .loaded = summaries };
+}
+
+const summary_cache = bbr.bitbucket.summary_cache;
+const summary_cache_permissions: std.Io.File.Permissions = @enumFromInt(0o600);
+
+/// Reads the Summary Cache. A missing file, a parse error, another account,
+/// or another Workspace is a Summary Cache miss and gives an empty result.
+/// Another read failure also gives an empty result, and the completion carries
+/// its cause. The completion owns the cache.
+pub fn loadSummaryCache(allocator: std.mem.Allocator, io: std.Io, path: []const u8, command: presentation.LoadSummaryCache) presentation.OwnedInput {
+    const cache = readSummaryCache(allocator, io, path, command.account, command.workspaceName()) catch |err| return .{ .summary_cache_loaded = .{
+        .evidence = bbr.diagnostic.Failure.capture(.summary_cache, .read, .{ .command_id = command.command_id }, .{ .zig = err }, @src()),
+        .command_id = command.command_id,
+        .cache = null,
+    } };
+    return .{ .summary_cache_loaded = .{ .command_id = command.command_id, .cache = cache } };
+}
+
+fn readSummaryCache(allocator: std.mem.Allocator, io: std.Io, path: []const u8, account: summary_cache.Account, workspace: []const u8) !?*browser.CachedSummaries {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(summary_cache.max_bytes + 1)) catch |err| switch (err) {
+        error.FileNotFound, error.StreamTooLong => return null,
+        else => |other| return other,
+    };
+    defer allocator.free(bytes);
+    const cache = try browser.CachedSummaries.create(allocator);
+    errdefer cache.destroy();
+    const snapshot = (try summary_cache.decode(cache.arena.allocator(), bytes, account)) orelse {
+        cache.destroy();
+        return null;
+    };
+    if (!std.mem.eql(u8, snapshot.workspace, workspace)) {
+        cache.destroy();
+        return null;
+    }
+    cache.snapshot = snapshot;
+    return cache;
+}
+
+/// Writes the Summary Cache atomically with mode 0600 and consumes `command`.
+pub fn saveSummaryCache(io: std.Io, path: []const u8, command: *presentation.SaveSummaryCache) presentation.OwnedInput {
+    defer command.destroy();
+    writeSummaryCache(io, path, command.bytes) catch |err| return .{ .summary_cache_saved = .{
+        .evidence = bbr.diagnostic.Failure.capture(.summary_cache, .write, .{ .command_id = command.command_id }, .{ .zig = err }, @src()),
+        .command_id = command.command_id,
+        .saved = false,
+    } };
+    return .{ .summary_cache_saved = .{ .command_id = command.command_id, .saved = true } };
+}
+
+fn writeSummaryCache(io: std.Io, path: []const u8, bytes: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    // Rename over the resolved target, so a symlinked Summary Cache file keeps its link.
+    var target_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var link_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const target = target: {
+        const link_len = cwd.readLink(io, path, &link_buffer) catch |err| switch (err) {
+            error.NotLink, error.FileNotFound => break :target path,
+            else => return err,
+        };
+        const len = cwd.realPathFile(io, path, &target_buffer) catch |err| switch (err) {
+            // A dangling link names the file to create.
+            error.FileNotFound => {
+                const link = link_buffer[0..link_len];
+                if (std.fs.path.isAbsolute(link)) break :target link;
+                break :target try std.fmt.bufPrint(&target_buffer, "{s}/{s}", .{ std.fs.path.dirname(path) orelse ".", link });
+            },
+            else => return err,
+        };
+        break :target target_buffer[0..len];
+    };
+    var dir = try cwd.createDirPathOpen(io, std.fs.path.dirname(target) orelse ".", .{});
+    defer dir.close(io);
+    const name = std.fs.path.basename(target);
+    var atomic = try dir.createFileAtomic(io, name, .{ .replace = true, .permissions = summary_cache_permissions });
+    defer atomic.deinit(io);
+    try atomic.file.writeStreamingAll(io, bytes);
+    try atomic.replace(io);
+}
+
 const testing = std.testing;
 
 test "diagnostics Reviewer Verdict Author refusal completes without an adapter failure" {
@@ -709,4 +890,217 @@ test "executePost returns correlated ambiguity when execution errors" {
     try testing.expectEqual(@as(bbr.review.OperationId, 23), input.post_draft_completed.operation_id);
     try testing.expectEqual(@as(bbr.review.TempId, 41), input.post_draft_completed.temp_id);
     try testing.expect(input.post_draft_completed.outcome == .ambiguous);
+}
+
+test "M24 browser list workers return correlated Summaries and classified failures" {
+    const repositories = [_]bbr.http.Canned{.{ .status = 200, .body =
+        \\{"values":[{"slug":"api","name":"API","updated_on":"2026-10-30T00:00:00Z"}]}
+    }};
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &repositories };
+    const client = bbr.bitbucket.Client.init(fake.httpClient(), .{ .username = "u", .token = "t", .workspace = "check24" });
+    var loaded = listBrowserRepositories(testing.allocator, client, .{ .command_id = 4, .work_id = 9 });
+    defer loaded.deinit();
+    try testing.expectEqual(@as(presentation.CommandId, 4), loaded.browser_repositories_loaded.command_id);
+    try testing.expectEqual(@as(presentation.WorkId, 9), loaded.browser_repositories_loaded.work_id);
+    const items = loaded.browser_repositories_loaded.outcome.loaded.repositories;
+    try testing.expectEqual(@as(usize, 1), items.len);
+    try testing.expectEqualStrings("api", items[0].slug);
+    try testing.expectEqual(@as(?i64, 1793318400), items[0].updated_on);
+
+    var forbidden: bbr.http.FakeHttpClient = .{ .status = 403, .body = "{}" };
+    var failed = listBrowserPullRequests(testing.allocator, bbr.bitbucket.Client.init(forbidden.httpClient(), .{ .username = "u", .token = "t", .workspace = "check24" }), .{
+        .command_id = 5,
+        .work_id = 10,
+        .repository = try browser.Name.init("api"),
+    });
+    defer failed.deinit();
+    try testing.expectEqual(@as(presentation.WorkId, 10), failed.browser_pull_requests_loaded.work_id);
+    try testing.expectEqual(@as(browser.Failure, error.Forbidden), failed.browser_pull_requests_loaded.outcome.failed);
+    try testing.expect(std.mem.indexOf(u8, forbidden.lastUrl().?, "/repositories/check24/api/pullrequests") != null);
+}
+
+fn testCachePath(tmp: *const std.testing.TmpDir, name: []const u8) ![]u8 {
+    return std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/{s}", .{ &tmp.sub_path, name });
+}
+
+const test_account: summary_cache.Account = .{ .hex = @splat('a') };
+
+fn testSaveCommand(account: summary_cache.Account, snapshot: summary_cache.Snapshot) !*presentation.SaveSummaryCache {
+    const bytes = try summary_cache.encode(testing.allocator, account, snapshot);
+    errdefer testing.allocator.free(bytes);
+    const command = try presentation.SaveSummaryCache.create(testing.allocator, bytes);
+    command.command_id = 6;
+    return command;
+}
+
+const test_cache_prs = [_]bbr.bitbucket.PullRequestSummary{.{ .id = 7, .title = "Fix the cart", .state = "OPEN", .author_display_name = "Ada", .source_branch = "feature/cart", .destination_branch = "main", .updated_on = 5, .approval_count = 1 }};
+
+const test_cache_snapshot: summary_cache.Snapshot = .{
+    .workspace = "check24",
+    .repositories = &.{.{ .summary = .{ .slug = "api", .name = "API", .updated_on = 3 }, .pull_requests = &test_cache_prs }},
+};
+
+test "M24 cache the save worker writes through a symlinked Summary Cache file and keeps the link" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "state/bbr");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "kept.json", .data = "old" });
+    try tmp.dir.symLink(testing.io, "../../kept.json", "state/bbr/browser-cache.json", .{});
+    const path = try testCachePath(&tmp, "state/bbr/browser-cache.json");
+    defer testing.allocator.free(path);
+
+    var saved = saveSummaryCache(testing.io, path, try testSaveCommand(test_account, test_cache_snapshot));
+    defer saved.deinit();
+    try testing.expect(saved.summary_cache_saved.saved);
+    var link_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const link_len = try tmp.dir.readLink(testing.io, "state/bbr/browser-cache.json", &link_buffer);
+    try testing.expectEqualStrings("../../kept.json", link_buffer[0..link_len]);
+    const bytes = try tmp.dir.readFileAlloc(testing.io, "kept.json", testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(bytes);
+    try testing.expect(std.mem.indexOf(u8, bytes, "\"check24\"") != null);
+}
+
+test "M24 cache the save worker creates the directory and writes mode 0600, and the load worker reads it back" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try testCachePath(&tmp, "state/bbr/browser-cache.json");
+    defer testing.allocator.free(path);
+
+    var saved = saveSummaryCache(testing.io, path, try testSaveCommand(test_account, test_cache_snapshot));
+    defer saved.deinit();
+    try testing.expectEqual(@as(presentation.CommandId, 6), saved.summary_cache_saved.command_id);
+    try testing.expect(saved.summary_cache_saved.saved);
+    const stat = try std.Io.Dir.cwd().statFile(testing.io, path, .{});
+    try testing.expectEqual(@as(u32, 0o600), @as(u32, @intFromEnum(stat.permissions)) & 0o777);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(bytes);
+    for ([_][]const u8{ "token", "description", "http", "://" }) |word| try testing.expect(std.mem.indexOf(u8, bytes, word) == null);
+
+    try std.Io.Dir.cwd().setFilePermissions(testing.io, path, @enumFromInt(0o644), .{});
+    var second = saveSummaryCache(testing.io, path, try testSaveCommand(test_account, .{ .workspace = "check24", .repositories = &.{} }));
+    defer second.deinit();
+    try testing.expect(second.summary_cache_saved.saved);
+    const replaced = try std.Io.Dir.cwd().statFile(testing.io, path, .{});
+    try testing.expectEqual(@as(u32, 0o600), @as(u32, @intFromEnum(replaced.permissions)) & 0o777);
+    var dir = try tmp.dir.openDir(testing.io, "state/bbr", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var it = dir.iterate();
+    var names: usize = 0;
+    while (try it.next(testing.io)) |entry| {
+        try testing.expectEqualStrings("browser-cache.json", entry.name);
+        names += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), names);
+
+    var third = saveSummaryCache(testing.io, path, try testSaveCommand(test_account, test_cache_snapshot));
+    defer third.deinit();
+    var loaded = loadSummaryCache(testing.allocator, testing.io, path, .{ .command_id = 8, .workspace = try browser.Name.init("check24"), .account = test_account });
+    defer loaded.deinit();
+    try testing.expectEqual(@as(presentation.CommandId, 8), loaded.summary_cache_loaded.command_id);
+    try testing.expectEqualDeep(test_cache_snapshot, loaded.summary_cache_loaded.cache.?.snapshot);
+}
+
+test "M24 cache a missing, broken, or foreign Summary Cache gives an empty result" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try testCachePath(&tmp, "browser-cache.json");
+    defer testing.allocator.free(path);
+    const workspace = try browser.Name.init("check24");
+
+    var missing = loadSummaryCache(testing.allocator, testing.io, path, .{ .command_id = 1, .workspace = workspace, .account = test_account });
+    defer missing.deinit();
+    try testing.expect(missing.summary_cache_loaded.cache == null);
+
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "browser-cache.json", .data = "{\"version\":1,\"workspace\":" });
+    var broken = loadSummaryCache(testing.allocator, testing.io, path, .{ .command_id = 2, .workspace = workspace, .account = test_account });
+    defer broken.deinit();
+    try testing.expect(broken.summary_cache_loaded.cache == null);
+
+    var saved = saveSummaryCache(testing.io, path, try testSaveCommand(test_account, .{ .workspace = "other", .repositories = test_cache_snapshot.repositories }));
+    defer saved.deinit();
+    try testing.expect(saved.summary_cache_saved.saved);
+    var foreign = loadSummaryCache(testing.allocator, testing.io, path, .{ .command_id = 3, .workspace = workspace, .account = test_account });
+    defer foreign.deinit();
+    try testing.expect(foreign.summary_cache_loaded.cache == null);
+}
+
+test "M24 cache a Summary Cache saved for one account is empty for another account in the same Workspace" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try testCachePath(&tmp, "browser-cache.json");
+    defer testing.allocator.free(path);
+    const workspace = try browser.Name.init("check24");
+
+    var saved = saveSummaryCache(testing.io, path, try testSaveCommand(test_account, test_cache_snapshot));
+    defer saved.deinit();
+    try testing.expect(saved.summary_cache_saved.saved);
+    var other = loadSummaryCache(testing.allocator, testing.io, path, .{ .command_id = 1, .workspace = workspace, .account = .of("bo@example.com") });
+    defer other.deinit();
+    try testing.expect(other.summary_cache_loaded.cache == null);
+    var same = loadSummaryCache(testing.allocator, testing.io, path, .{ .command_id = 2, .workspace = workspace, .account = test_account });
+    defer same.deinit();
+    try testing.expectEqualDeep(test_cache_snapshot, same.summary_cache_loaded.cache.?.snapshot);
+}
+
+test "M24 cache a failed save reports the failure and consumes the command" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "file", .data = "" });
+    const path = try testCachePath(&tmp, "file/browser-cache.json");
+    defer testing.allocator.free(path);
+    var failed = saveSummaryCache(testing.io, path, try testSaveCommand(test_account, test_cache_snapshot));
+    defer failed.deinit();
+    try testing.expectEqual(@as(presentation.CommandId, 6), failed.summary_cache_saved.command_id);
+    try testing.expect(!failed.summary_cache_saved.saved);
+}
+
+test "M24 startup the detection worker opens one AdjacentPullRequest and turns a failure into a plain Browser" {
+    const credential: bbr.bitbucket.Credential = .{ .username = "u", .token = "t", .workspace = "check24" };
+    const command: presentation.DetectAdjacentPullRequests = .{ .command_id = 6, .detection = .{
+        .workspace = try browser.Name.init("check24"),
+        .repository = try browser.Name.init("sample"),
+        .branch = try browser.Name.init("feature/x"),
+        .named = true,
+    } };
+    var one: bbr.http.FakeHttpClient = .{ .body =
+        \\{"values":[{"id":99,"title":"t","state":"OPEN","source":{"branch":{"name":"feature/x"}},"destination":{"branch":{"name":"main"}}}]}
+    };
+    const opened = detectAdjacentPullRequests(testing.allocator, bbr.bitbucket.Client.init(one.httpClient(), credential), command);
+    try testing.expectEqual(@as(presentation.CommandId, 6), opened.adjacent_detected.command_id);
+    try testing.expect(presentation.OwnedReviewIdentity.eql(try .init("check24", "sample", 99), opened.adjacent_detected.outcome.open));
+
+    var failing: bbr.http.FakeHttpClient = .{ .status = 404, .body = "{}" };
+    const failed = detectAdjacentPullRequests(testing.allocator, bbr.bitbucket.Client.init(failing.httpClient(), credential), command);
+    const start = failed.adjacent_detected.outcome.browse;
+    try testing.expectEqualStrings("check24", start.workspace.slice());
+    try testing.expectEqualStrings("sample", start.repository.?.slice());
+    try testing.expect(start.pull_request_id == null);
+}
+
+test "M24 startup a too long branch keeps the named Repository in the Browser Start" {
+    const long = "a/" ++ "x" ** 300;
+    var named = try startInput("check24", .{ .detect = .{ .repository = "sample", .branch = long, .named = true } });
+    defer named.deinit();
+    try testing.expectEqualStrings("sample", named.start_browser.repository.?.slice());
+    var plain = try startInput("check24", .{ .detect = .{ .repository = "sample", .branch = long, .named = false } });
+    defer plain.deinit();
+    try testing.expect(plain.start_browser.repository == null);
+}
+
+test "M24 cache the save worker creates the missing target of a symlinked Summary Cache file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "state/bbr");
+    try tmp.dir.symLink(testing.io, "../../kept.json", "state/bbr/browser-cache.json", .{});
+    const path = try testCachePath(&tmp, "state/bbr/browser-cache.json");
+    defer testing.allocator.free(path);
+    var saved = saveSummaryCache(testing.io, path, try testSaveCommand(test_account, test_cache_snapshot));
+    defer saved.deinit();
+    try testing.expect(saved.summary_cache_saved.saved);
+    var link_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const link_len = try tmp.dir.readLink(testing.io, "state/bbr/browser-cache.json", &link_buffer);
+    try testing.expectEqualStrings("../../kept.json", link_buffer[0..link_len]);
+    const bytes = try tmp.dir.readFileAlloc(testing.io, "kept.json", testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(bytes);
+    try testing.expect(std.mem.indexOf(u8, bytes, "\"check24\"") != null);
 }

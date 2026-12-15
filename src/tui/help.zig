@@ -441,6 +441,33 @@ test "help lists each Action once with all of its chords in its section" {
     }
 }
 
+test "M24 help lists the Browser Actions with their keys in the Browser section" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const lines = try build(arena.allocator(), .default);
+    var section: []const u8 = "";
+    var found: usize = 0;
+    for (lines) |line| switch (line) {
+        .heading => |title| section = title,
+        .blank, .no_matches => {},
+        .entry => |entry| if (entry.action) |action| switch (action) {
+            .open_browser, .close_browser, .open_browser_entry, .cycle_browser_sort => {
+                found += 1;
+                try testing.expectEqualStrings("Browser", section);
+                const keys: []const u8 = switch (action) {
+                    .open_browser => "b",
+                    .close_browser => "b esc",
+                    .open_browser_entry => "⏎",
+                    else => "s",
+                };
+                try testing.expectEqualStrings(keys, entry.keys);
+            },
+            else => {},
+        },
+    };
+    try testing.expectEqual(@as(usize, 4), found);
+}
+
 test "help continues a long chord list on more lines and keeps it whole in a search" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

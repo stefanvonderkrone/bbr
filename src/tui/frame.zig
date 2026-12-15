@@ -9,6 +9,7 @@ pub const file_tree = @import("file_tree.zig");
 pub const CellMetrics = @import("cell_metrics.zig").CellMetrics;
 const view = @import("view.zig");
 const layouts = @import("layouts.zig");
+const browser = @import("browser.zig");
 const comment_overview = @import("comment_overview.zig");
 const scroll_marks = @import("scroll_marks.zig");
 const KeyLists = @import("key_lists.zig").KeyLists;
@@ -161,9 +162,27 @@ pub const OverlayTarget = struct {
     help: ?ScrollState = null,
 };
 
+/// The Browser surface: the rows of its Pane and the Browser Entries they
+/// show from `scroll`.
+pub const BrowserTarget = struct {
+    entries: Rect,
+    scroll: usize = 0,
+    rows: []const browser.Entry = &.{},
+};
+
+/// The content rect of the Browser Pane.
+pub fn browserEntries(geometry: Geometry) Rect {
+    return view.solve(layouts.BrowserSlot, layouts.browser, layouts.Browser{}, area(geometry)).get(.browser_entries).content;
+}
+
+/// The scroll bar track of the Browser Pane, in its right border.
+fn browserTrack(geometry: Geometry) Rect {
+    return view.solve(layouts.BrowserSlot, layouts.browser, layouts.Browser{}, area(geometry)).get(.browser_entries).track;
+}
+
 /// Every scroll bar on screen. A new scroll bar is one arm here, and
 /// `scrollState` gives it its numbers.
-pub const ScrollBar = enum { sidebar, diff_pane, comment_overview_entries, review_search_list, help };
+pub const ScrollBar = enum { sidebar, diff_pane, comment_overview_entries, review_search_list, help, browser };
 
 /// The numbers that paint and hit testing share for one scroll bar.
 pub const ScrollState = struct {
@@ -193,6 +212,7 @@ pub fn scrollState(projection: Projection, bar: ScrollBar) ?ScrollState {
             return .{ .track = geometry.list_track, .total = overlay.list_total, .offset = overlay.scroll };
         },
         .help => (projection.overlay orelse return null).help,
+        .browser => if (projection.browser) |target| .{ .track = browserTrack(projection.geometry), .total = target.rows.len, .offset = target.scroll } else null,
     };
 }
 
@@ -201,7 +221,7 @@ pub fn scrollState(projection: Projection, bar: ScrollBar) ?ScrollState {
 /// share it.
 pub fn scrollTarget(projection: Projection, bar: ScrollBar) ?ScrollState {
     const covered = switch (bar) {
-        .sidebar, .diff_pane, .comment_overview_entries => projection.overlay != null,
+        .sidebar, .diff_pane, .comment_overview_entries, .browser => projection.overlay != null,
         .review_search_list => if (projection.overlay) |overlay| overlay.kind != .review_search else true,
         .help => if (projection.overlay) |overlay| overlay.kind != .help else true,
     };
@@ -221,6 +241,7 @@ fn scrollBarHit(projection: Projection, bar: ScrollBar, col: u16, row: u16) ?Scr
 }
 
 pub const HitTarget = union(enum) {
+    browser_entry: usize,
     select_old_version,
     select_new_version,
     scroll_bar: ScrollBarHit,
@@ -368,6 +389,8 @@ pub const Projection = struct {
     geometry: Geometry,
     panes: PaneRects,
     overlay: ?OverlayTarget = null,
+    /// Set while the Browser replaces the Panes.
+    browser: ?BrowserTarget = null,
     visual_rows: []const VisualRow,
     buffer: buffer_mod.Buffer,
     /// The Scroll Marks of `visual_rows`, built with them.
@@ -407,6 +430,17 @@ pub fn hitTest(frame: Projection, col: u16, row: u16) ?HitTarget {
         const index = overlay.scroll + row - overlay.entries.y;
         if (index >= overlay.row_count) return null;
         return .{ .list_entry = index };
+    }
+
+    if (frame.browser) |target| {
+        if (scrollBarHit(frame, .browser, col, row)) |hit| return .{ .scroll_bar = hit };
+        if (!target.entries.contains(col, row)) return null;
+        const index = target.scroll + row - target.entries.y;
+        if (index >= target.rows.len) return null;
+        return switch (target.rows[index]) {
+            .repository, .pull_request => .{ .browser_entry = index },
+            .message => null,
+        };
     }
 
     switch (frame.main_pane) {
@@ -1924,6 +1958,41 @@ test "M21 kernel indexed navigation preserves Selection Count and viewport after
     try testing.expectEqual(@as(?usize, 0), visualIndexForBufferIndex(new_rows, 0));
     try testing.expectEqual(@as(?usize, null), visualIndexForBufferIndex(new_rows, 1));
     try testing.expectEqual(@as(?usize, null), visualIndexForBufferIndex(&.{}, 0));
+}
+
+test "M24 browser hit testing targets Repository and PullRequest entries and skips message entries" {
+    const geometry: Geometry = .{ .cols = 40, .rows = 10 };
+    const rows = [_]browser.Entry{
+        .{ .message = .loading_repositories },
+        .{ .repository = 0 },
+        .{ .repository = 1 },
+        .{ .pull_request = .{ .repository = 1, .index = 0 } },
+    };
+    const entries = browserEntries(geometry);
+    const frame: Projection = .{
+        .revision = 1,
+        .visual_rows_revision = 1,
+        .geometry = geometry,
+        .panes = paneRects(geometry),
+        .visual_rows = &.{},
+        .buffer = .{ .rows = &.{}, .layout = .unified },
+        .navigation = Nav.init(0, 8),
+        .browser = .{ .entries = entries, .scroll = 1, .rows = &rows },
+    };
+    try testing.expectEqual(HitTarget{ .browser_entry = 1 }, hitTest(frame, entries.x, entries.y).?);
+    try testing.expectEqual(HitTarget{ .browser_entry = 3 }, hitTest(frame, entries.x + 5, entries.y + 2).?);
+    try testing.expect(hitTest(frame, entries.x, entries.y + 3) == null);
+    try testing.expect(hitTest(frame, 0, 0) == null);
+    var scrolled = frame;
+    scrolled.browser.?.scroll = 0;
+    try testing.expect(hitTest(scrolled, entries.x, entries.y) == null);
+    const many = [_]browser.Entry{.{ .repository = 0 }} ** 30;
+    var long = frame;
+    long.browser = .{ .entries = entries, .rows = &many };
+    const track = scrollState(long, .browser).?.track;
+    try testing.expect(track.height > 0 and track.x == entries.x + entries.width);
+    try testing.expectEqual(HitTarget{ .scroll_bar = .{ .bar = .browser, .cell = 1 } }, hitTest(long, track.x, track.y + 1).?);
+    try testing.expect(scrollTarget(frame, .browser) == null);
 }
 
 test "M30 scrollbar every track is as tall as the content of its View at every size" {

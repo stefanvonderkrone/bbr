@@ -394,7 +394,7 @@ fn runArgs(init: std.process.Init, gpa: std.mem.Allocator, argv: []const []const
     bb.diagnostic = diagnostic;
     bb.error_detail = detail;
 
-    var shell = bbr.git.ShellGitClient.init(gpa, init.io);
+    var shell = bbr.git.ShellGitClient.init(gpa, init.io, init.environ_map);
     shell.diagnostic = diagnostic;
     try entry.dispatch(init, bb, .{ .git = shell.gitClient(), .context = context }, parsed.rest, parsed.json);
 }

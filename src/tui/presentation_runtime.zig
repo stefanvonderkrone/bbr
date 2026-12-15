@@ -102,6 +102,11 @@ pub fn recordFailures(handle: bbr.diagnostics.Handle, input_value: presentation.
         .buffer_search_scanned,
         .buffer_disclosure_built,
         .review_source_scanned,
+        .adjacent_detected,
+        .browser_repositories_loaded,
+        .browser_pull_requests_loaded,
+        .summary_cache_loaded,
+        .summary_cache_saved,
         => |completed, tag| if (completed.evidence) |failure| {
             record(handle, failure);
             // The token stands for this record, so it is made only here. A
@@ -111,7 +116,7 @@ pub fn recordFailures(handle: bbr.diagnostics.Handle, input_value: presentation.
             if (@typeInfo(Payload) == .@"struct" and @hasField(Payload, "worker_record"))
                 @field(input, @tagName(tag)).worker_record = sealRecordedFailure();
         },
-        .diagnostics_changed, .choose_pull_request, .key, .mouse, .push_count_digit, .resize_viewport, .resize, .action, .composer, .unknown_resolution, .reanchor, .delete_confirmation, .ensure_focused_enrichment, .grammar_library, .picker_tick, .dismiss_submission_result, .request_shutdown => {},
+        .diagnostics_changed, .choose_pull_request, .start_browser, .detect_startup, .key, .mouse, .push_count_digit, .resize_viewport, .resize, .action, .composer, .unknown_resolution, .reanchor, .delete_confirmation, .ensure_focused_enrichment, .grammar_library, .picker_tick, .dismiss_submission_result, .request_shutdown => {},
     }
     return input;
 }

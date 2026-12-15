@@ -36,6 +36,7 @@ const layouts = @import("layouts.zig");
 const view_paint = @import("view_paint.zig");
 const view_mod = @import("view.zig");
 const help_mod = @import("help.zig");
+const browser = @import("browser.zig");
 const comment_overview = @import("comment_overview.zig");
 const scroll_marks = @import("scroll_marks.zig");
 const frame_mod = @import("frame.zig");
@@ -2676,6 +2677,154 @@ pub fn drawHelp(scratch: std.mem.Allocator, win: Canvas, theme: Theme, help: hel
     _ = childRect(win, rects.get(.hint).content).printSegment(.{ .text = hint, .style = theme.picker_query }, .{});
 }
 
+/// The Browser. view_paint.zig paints its Pane, Title, and scroll bar, and
+/// this paints only the Browser Entries into the content rect.
+pub fn drawBrowser(scratch: std.mem.Allocator, win: Canvas, projection: browser.Projection, theme: Theme) void {
+    win.clear();
+    const rects = view_paint.paint(layouts.BrowserSlot, layouts.browser, layouts.Browser{
+        .title = projection.workspace,
+        .scroll = .{ .total = projection.entries.len, .offset = projection.scroll },
+    }, win, theme);
+    const content = childRect(win, rects.get(.browser_entries).content);
+    var row: u16 = 0;
+    while (row < content.height) : (row += 1) {
+        const index = projection.scroll + row;
+        if (index >= projection.entries.len) break;
+        const style = if (projection.cursor == index) theme.sidebar_selected else theme.sidebar_item;
+        fillRow(content, row, style);
+        const entry = projection.entries[index];
+        switch (entry) {
+            .repository => |node| drawBrowserRepository(scratch, content, row, projection.nodes[node], style),
+            .pull_request => |pr| {
+                const cached = projection.nodes[pr.repository].pull_requests.settled.fromCache();
+                drawBrowserPullRequest(scratch, content, row, projection.pullRequest(entry).?, if (cached) dimmed(style) else style);
+            },
+            .message => |message| drawBrowserMessage(scratch, content, row, message, style),
+        }
+    }
+}
+
+const BrowserPart = struct {
+    text: []const u8,
+    style: vaxis.Style,
+    /// The one part that shrinks, with `…`, when the row does not fit.
+    flexible: bool = false,
+};
+
+fn dimmed(style: vaxis.Style) vaxis.Style {
+    var result = style;
+    result.dim = true;
+    return result;
+}
+
+fn drawBrowserRepository(scratch: std.mem.Allocator, win: Canvas, row: u16, node: browser.RepositoryNode, style: vaxis.Style) void {
+    const date_buf = scratch.create([10]u8) catch |err| switch (err) {
+        error.OutOfMemory => return,
+    };
+    const date = browser.formatDate(date_buf, node.summary.updated_on) orelse "";
+    const count = if (node.count()) |n| std.fmt.allocPrint(scratch, "{d}", .{n}) catch |err| switch (err) {
+        error.OutOfMemory => "?",
+    } else "?";
+    const count_style = if (node.pull_requests.settled.fromCache()) dimmed(style) else style;
+    const differs = !std.mem.eql(u8, node.summary.name, node.summary.slug);
+    drawBrowserParts(scratch, win, row, 0, &.{
+        .{ .text = if (node.expanded) "▾ " else "▸ ", .style = style },
+        .{ .text = node.summary.name, .style = style, .flexible = true },
+        .{ .text = if (differs) "  " else "", .style = style },
+        .{ .text = if (differs) node.summary.slug else "", .style = dimmed(style) },
+    }, &.{
+        .{ .text = date, .style = style },
+        .{ .text = "  ", .style = style },
+        .{ .text = count, .style = count_style },
+    });
+}
+
+fn drawBrowserPullRequest(scratch: std.mem.Allocator, win: Canvas, row: u16, pr: browser.PullRequestSummary, style: vaxis.Style) void {
+    const date_buf = scratch.create([10]u8) catch |err| switch (err) {
+        error.OutOfMemory => return,
+    };
+    const date = browser.formatDate(date_buf, pr.updated_on) orelse "";
+    const right = std.fmt.allocPrint(scratch, "{s}  {s}  {s} → {s}  ✓{d} ✗{d}", .{
+        pr.author_display_name,
+        date,
+        pr.source_branch,
+        pr.destination_branch,
+        pr.approval_count,
+        pr.changes_requested_count,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return,
+    };
+    drawBrowserParts(scratch, win, row, 2, &.{
+        .{ .text = std.fmt.allocPrint(scratch, "#{d} ", .{pr.id}) catch |err| switch (err) {
+            error.OutOfMemory => return,
+        }, .style = style },
+        .{ .text = pr.title, .style = style, .flexible = true },
+    }, &.{.{ .text = right, .style = style }});
+}
+
+fn drawBrowserMessage(scratch: std.mem.Allocator, win: Canvas, row: u16, message: browser.Message, style: vaxis.Style) void {
+    const indent: u16, const text: []const u8 = switch (message) {
+        .loading_repositories => .{ 0, "Loading Repositories…" },
+        .repositories_failed => |reason| .{ 0, std.fmt.allocPrint(scratch, "Repositories not loaded: {s}", .{@errorName(reason)}) catch |err| switch (err) {
+            error.OutOfMemory => "Repositories not loaded",
+        } },
+        .no_repositories => .{ 0, "No Repositories in this Workspace" },
+        .loading_pull_requests => .{ 2, "Loading PullRequests…" },
+        .pull_requests_failed => |failed| .{ 2, std.fmt.allocPrint(scratch, "PullRequests not loaded: {s}", .{@errorName(failed.reason)}) catch |err| switch (err) {
+            error.OutOfMemory => "PullRequests not loaded",
+        } },
+        .no_pull_requests => .{ 2, "No open PullRequests" },
+    };
+    drawBrowserParts(scratch, win, row, indent, &.{.{ .text = text, .style = dimmed(style), .flexible = true }}, &.{});
+}
+
+const browser_min_title = 8;
+
+/// Paints `left` from `indent` and `right` against the right edge, one cell
+/// apart at least. The flexible part shrinks first.
+fn drawBrowserParts(scratch: std.mem.Allocator, win: Canvas, row: u16, indent: u16, left: []const BrowserPart, right: []const BrowserPart) void {
+    var fixed: usize = indent;
+    for (left) |part| if (!part.flexible) {
+        fixed += vaxis.gwidth.gwidth(part.text, .unicode);
+    };
+    var right_width: usize = 0;
+    for (right) |part| right_width += vaxis.gwidth.gwidth(part.text, .unicode);
+    var wanted: usize = 0;
+    for (left) |part| if (part.flexible) {
+        wanted += vaxis.gwidth.gwidth(part.text, .unicode);
+    };
+    // The right parts give way when they would leave the flexible part fewer
+    // than browser_min_title cells, so a long Branch never hides the title.
+    if (right_width > 0 and @as(usize, win.width) -| (fixed + right_width + 1) < @min(wanted, browser_min_title)) right_width = 0;
+    if (right_width > 0) fixed += right_width + 1;
+    const flexible_width = @as(usize, win.width) -| fixed;
+    var col: u16 = indent;
+    for (left) |part| {
+        if (col >= win.width) break;
+        const text = if (part.flexible) fitText(scratch, part.text, flexible_width) else part.text;
+        col = win.printSegment(.{ .text = text, .style = part.style }, .{ .row_offset = row, .col_offset = col }).col;
+    }
+    if (right_width == 0 or right_width + 1 > win.width -| col) return;
+    col = win.width - @as(u16, @intCast(right_width));
+    for (right) |part| col = win.printSegment(.{ .text = part.text, .style = part.style }, .{ .row_offset = row, .col_offset = col }).col;
+}
+
+/// `text` cut to `width` cells, ending in `…` when it had to be cut.
+fn fitText(scratch: std.mem.Allocator, text: []const u8, width: usize) []const u8 {
+    if (vaxis.gwidth.gwidth(text, .unicode) <= width) return text;
+    if (width == 0) return "";
+    var end: usize = 0;
+    var it = std.unicode.Utf8View.initUnchecked(text).iterator();
+    while (it.nextCodepointSlice()) |codepoint| {
+        const next = end + codepoint.len;
+        if (vaxis.gwidth.gwidth(text[0..next], .unicode) + 1 > width) break;
+        end = next;
+    }
+    return std.fmt.allocPrint(scratch, "{s}…", .{text[0..end]}) catch |err| switch (err) {
+        error.OutOfMemory => "…",
+    };
+}
+
 /// The boot/switch frame shown until a Session arrives: a centered floating
 /// "Loading PR #N…" dialog (or the error, if the fetch failed), over a cleared
 /// backdrop. `scratch` outlives render for the synthesized text.
@@ -2691,6 +2840,18 @@ pub fn drawLoading(scratch: std.mem.Allocator, win: Canvas, id: ?u64, theme: The
         formatLabel(scratch, " Loading PR #{d}…", .{pr_id}, "Loading…")
     else
         " Loading local review…";
+    _ = childRect(win, rects.get(.line).content).printSegment(.{ .text = text, .style = theme.picker_query }, .{});
+}
+
+/// The Detecting Frame: the loading dialog that names the current branch
+/// while Startup Detection lists the AdjacentPullRequests.
+pub fn drawDetecting(scratch: std.mem.Allocator, win: Canvas, branch: []const u8, theme: Theme) void {
+    if (win.height == 0 or win.width == 0) return;
+    win.clear();
+    const rects = view_paint.paint(layouts.LoadingSlot, layouts.loading, {}, win, theme);
+    const text = std.fmt.allocPrint(scratch, " Detecting PR for {s}…", .{branch}) catch |err| switch (err) {
+        error.OutOfMemory => " Detecting PR…",
+    };
     _ = childRect(win, rects.get(.line).content).printSegment(.{ .text = text, .style = theme.picker_query }, .{});
 }
 
@@ -6454,9 +6615,9 @@ test "local help projection marks remote-only commands unavailable" {
         if (!row.available) unavailable += 1;
         if (line.entry.action) |action| if (keymap.isMotion(action)) try testing.expect(row.available);
     }
-    // Remote-only commands, plus edit, re-anchor, delete, and the Overview
-    // Entry open without a selection, stay visible.
-    try testing.expectEqual(@as(usize, 12), unavailable);
+    // Remote-only commands, the Browser, plus edit, re-anchor, delete, and
+    // the Overview Entry open without a selection, stay visible.
+    try testing.expectEqual(@as(usize, 13), unavailable);
     try testing.expect(!try helpRowAvailable(arena.allocator(), .{ .remote = false }, "open entry in DiffPane"));
 }
 
@@ -6597,6 +6758,215 @@ test "help filtering keeps unavailable entries and paints their refusal after ma
     _ = try help.applyKey(.default, .{ .codepoint = 'u', .mods = .{ .ctrl = true } }, 3);
     _ = try help.applyKey(.default, .{ .codepoint = 0, .text = "absent" }, 3);
     try testing.expect(help.view().lines[0] == .no_matches);
+}
+
+fn browserRowText(a: std.mem.Allocator, win: Canvas, row: u16) ![]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    for (0..win.width) |col| try text.appendSlice(a, win.readCell(@intCast(col), row).?.char.grapheme);
+    return std.mem.trimEnd(u8, text.items, " ");
+}
+
+fn browserTestNodes(a: std.mem.Allocator, title: []const u8) ![2]browser.RepositoryNode {
+    const prs = try browser.PullRequestSummaries.create(a);
+    prs.prs = try prs.arena.allocator().dupe(browser.PullRequestSummary, &.{.{
+        .id = 7,
+        .title = title,
+        .state = "OPEN",
+        .author_display_name = "Ada",
+        .source_branch = "feature/cart",
+        .destination_branch = "main",
+        .updated_on = 1793318400,
+        .approval_count = 2,
+        .changes_requested_count = 1,
+    }});
+    return .{
+        .{ .summary = .{ .slug = "sample", .name = "Sample", .updated_on = 1793318400 }, .expanded = true, .pull_requests = .{ .settled = .{ .loaded = prs } } },
+        .{ .summary = .{ .slug = "api", .name = "api", .updated_on = null } },
+    };
+}
+
+const browser_test_entries = [_]browser.Entry{
+    .{ .repository = 0 },
+    .{ .pull_request = .{ .repository = 0, .index = 0 } },
+    .{ .repository = 1 },
+    .{ .message = .{ .pull_requests_failed = .{ .repository = 1, .reason = error.Forbidden } } },
+};
+
+test "M24 startup the Detecting Frame names the branch in the loading dialog" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 24, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+
+    drawDetecting(a, win, "feature/x", theme_dark);
+
+    // The dialog matches the "Loading PR #N…" frame: 48×3 at x=16, y=10.
+    try testing.expectEqualStrings("╭", win.readCell(16, 10).?.char.grapheme);
+    const line = try browserRowText(a, win, 11);
+    try testing.expect(std.mem.indexOf(u8, line, "│ Detecting PR for feature/x…") != null);
+}
+
+test "M24 browser the Browser Pane has rounded corners and the Workspace Title" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 8, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    const nodes = try browserTestNodes(a, "Fix the cart");
+    defer nodes[0].pull_requests.settled.loaded.destroy();
+    drawBrowser(a, win, .{ .workspace = "check24", .nodes = &nodes, .entries = &browser_test_entries, .cursor = 1, .scroll = 0 }, theme_dark);
+
+    try testing.expectEqualStrings("╭", win.readCell(0, 0).?.char.grapheme);
+    try testing.expectEqualStrings("╮", win.readCell(79, 0).?.char.grapheme);
+    try testing.expectEqualStrings("╰", win.readCell(0, 7).?.char.grapheme);
+    try testing.expectEqualStrings("╯", win.readCell(79, 7).?.char.grapheme);
+    const top = try browserRowText(a, win, 0);
+    const title = std.mem.indexOf(u8, top, " check24 ").?;
+    try testing.expect(title > 0);
+    try testing.expectEqualStrings("│", win.readCell(0, 1).?.char.grapheme);
+
+    drawBrowser(a, win, .{ .workspace = "check24", .nodes = &nodes, .entries = &(browser_test_entries ++ browser_test_entries ++ browser_test_entries), .cursor = 1, .scroll = 0 }, theme_dark);
+    try testing.expectEqualStrings("┃", win.readCell(79, 1).?.char.grapheme);
+    try testing.expectEqualStrings("│", win.readCell(79, 6).?.char.grapheme);
+}
+
+test "M24 cache a cached count paints dim and a loaded count paints normal" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 8, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    var nodes = try browserTestNodes(a, "Fix the cart");
+    const summaries = nodes[0].pull_requests.settled.loaded;
+    defer summaries.destroy();
+    const content = childRect(win, @import("frame.zig").browserEntries(.{ .cols = 80, .rows = 8 }));
+    const count_col = content.width - 1;
+    const date_col = count_col - 3;
+
+    nodes[0].pull_requests.settled = .{ .cached = summaries };
+    drawBrowser(a, win, .{ .workspace = "check24", .nodes = &nodes, .entries = &browser_test_entries, .cursor = 1, .scroll = 0 }, theme_dark);
+    try testing.expectEqualStrings("1", content.readCell(count_col, 0).?.char.grapheme);
+    try testing.expect(content.readCell(count_col, 0).?.style.dim);
+    try testing.expect(!content.readCell(date_col, 0).?.style.dim);
+
+    nodes[0].pull_requests.settled = .{ .loaded = summaries };
+    drawBrowser(a, win, .{ .workspace = "check24", .nodes = &nodes, .entries = &browser_test_entries, .cursor = 1, .scroll = 0 }, theme_dark);
+    try testing.expectEqualStrings("1", content.readCell(count_col, 0).?.char.grapheme);
+    try testing.expect(!content.readCell(count_col, 0).?.style.dim);
+}
+
+test "M24 cache cached PullRequest rows paint dim while their refresh runs and loaded rows paint normal" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 8, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    var nodes = try browserTestNodes(a, "Fix the cart");
+    const summaries = nodes[0].pull_requests.settled.loaded;
+    defer summaries.destroy();
+    const content = childRect(win, @import("frame.zig").browserEntries(.{ .cols = 80, .rows = 8 }));
+    const title_col = 5;
+    const author_col = content.width - @as(u16, @intCast(vaxis.gwidth.gwidth("Ada  2026-10-30  feature/cart → main  ✓2 ✗1", .unicode)));
+
+    nodes[0].pull_requests = .{ .settled = .{ .cached = summaries }, .request = .{ .issued = 1 } };
+    for ([_]?usize{ 1, null }) |cursor| {
+        drawBrowser(a, win, .{ .workspace = "check24", .nodes = &nodes, .entries = &browser_test_entries, .cursor = cursor, .scroll = 0 }, theme_dark);
+        try testing.expectEqualStrings("#", content.readCell(2, 1).?.char.grapheme);
+        try testing.expect(content.readCell(2, 1).?.style.dim);
+        try testing.expectEqualStrings("F", content.readCell(title_col, 1).?.char.grapheme);
+        try testing.expect(content.readCell(title_col, 1).?.style.dim);
+        try testing.expectEqualStrings("A", content.readCell(author_col, 1).?.char.grapheme);
+        try testing.expect(content.readCell(author_col, 1).?.style.dim);
+    }
+
+    nodes[0].pull_requests = .{ .settled = .{ .loaded = summaries } };
+    drawBrowser(a, win, .{ .workspace = "check24", .nodes = &nodes, .entries = &browser_test_entries, .cursor = 1, .scroll = 0 }, theme_dark);
+    try testing.expect(!content.readCell(2, 1).?.style.dim);
+    try testing.expect(!content.readCell(title_col, 1).?.style.dim);
+    try testing.expect(!content.readCell(author_col, 1).?.style.dim);
+}
+
+test "M24 browser a PullRequest row keeps its title when a long Branch does not fit at 80 columns" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 8, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    const content = childRect(win, @import("frame.zig").browserEntries(.{ .cols = 80, .rows = 8 }));
+    drawBrowserPullRequest(a, content, 0, .{
+        .id = 7,
+        .title = "Fix the cart",
+        .state = "OPEN",
+        .author_display_name = "Ada",
+        .source_branch = "renovate/" ++ "x" ** 70,
+        .destination_branch = "main",
+        .updated_on = 1793318400,
+    }, theme_dark.sidebar_item);
+    try testing.expectEqualStrings("  #7 Fix the cart", try browserRowText(a, content, 0));
+
+    drawBrowserPullRequest(a, content, 1, .{
+        .id = 8,
+        .title = "Fix the cart",
+        .state = "OPEN",
+        .author_display_name = "Ada",
+        .source_branch = "feature/cart",
+        .destination_branch = "main",
+        .updated_on = 1793318400,
+    }, theme_dark.sidebar_item);
+    const row = try browserRowText(a, content, 1);
+    try testing.expect(std.mem.startsWith(u8, row, "  #8 Fix the cart"));
+    try testing.expect(std.mem.endsWith(u8, row, "feature/cart → main  ✓0 ✗0"));
+}
+
+test "M24 browser entries show their facts and truncate the title first" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 8, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    var nodes = try browserTestNodes(a, "Fix the cart");
+    defer nodes[0].pull_requests.settled.loaded.destroy();
+    drawBrowser(a, win, .{ .workspace = "check24", .nodes = &nodes, .entries = &browser_test_entries, .cursor = 1, .scroll = 0 }, theme_dark);
+
+    const content = childRect(win, @import("frame.zig").browserEntries(.{ .cols = 80, .rows = 8 }));
+    const repository = try browserRowText(a, content, 0);
+    try testing.expect(std.mem.startsWith(u8, repository, "▾ Sample  sample"));
+    try testing.expect(std.mem.endsWith(u8, repository, "2026-10-30  1"));
+    const pull_request = try browserRowText(a, content, 1);
+    try testing.expect(std.mem.startsWith(u8, pull_request, "  #7 Fix the cart"));
+    try testing.expect(std.mem.endsWith(u8, pull_request, "Ada  2026-10-30  feature/cart → main  ✓2 ✗1"));
+    try testing.expectEqual(theme_dark.sidebar_selected.bg, content.readCell(0, 1).?.style.bg);
+    const unknown = try browserRowText(a, content, 2);
+    try testing.expect(std.mem.startsWith(u8, unknown, "▸ api"));
+    try testing.expect(std.mem.indexOf(u8, unknown, "api  api") == null);
+    try testing.expect(std.mem.endsWith(u8, unknown, "?"));
+    try testing.expectEqualStrings("  PullRequests not loaded: Forbidden", try browserRowText(a, content, 3));
+    try testing.expect(!content.readCell(content.width - 1, 0).?.style.dim);
+
+    const summaries = nodes[0].pull_requests.settled.loaded;
+    nodes[0].pull_requests.settled = .{ .cached = summaries };
+    drawBrowser(a, win, .{ .workspace = "check24", .nodes = &nodes, .entries = &browser_test_entries, .cursor = 1, .scroll = 0 }, theme_dark);
+    try testing.expect(content.readCell(content.width - 1, 0).?.style.dim);
+    nodes[0].pull_requests.settled = .{ .loaded = summaries };
+
+    var narrow_screen = try vaxis.Screen.init(a, .{ .rows = 8, .cols = 60, .x_pixel = 0, .y_pixel = 0 });
+    defer narrow_screen.deinit(a);
+    const narrow = headlessWindow(&narrow_screen);
+    const long = try browserTestNodes(a, "Fix the cart so that every checkout keeps its coupon");
+    defer long[0].pull_requests.settled.loaded.destroy();
+    drawBrowser(a, narrow, .{ .workspace = "check24", .nodes = &long, .entries = &browser_test_entries, .cursor = null, .scroll = 0 }, theme_dark);
+    const narrow_content = childRect(narrow, @import("frame.zig").browserEntries(.{ .cols = 60, .rows = 8 }));
+    const truncated = try browserRowText(a, narrow_content, 1);
+    try testing.expect(std.mem.startsWith(u8, truncated, "  #7 Fix"));
+    try testing.expect(std.mem.indexOf(u8, truncated, "…") != null);
+    try testing.expect(std.mem.endsWith(u8, truncated, "Ada  2026-10-30  feature/cart → main  ✓2 ✗1"));
 }
 
 const overview_test_records = [_]comment_overview.Record{

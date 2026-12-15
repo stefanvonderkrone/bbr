@@ -50,6 +50,9 @@ pub const StatusSlot = enum {
     submit,
     comment,
     file,
+    open_entry,
+    refresh,
+    sort,
     switch_review,
     help,
     quit,
@@ -178,6 +181,26 @@ pub fn panes(params: Panes, area: Rect, visitor: anytype) void {
         },
     };
     view.walk(PaneSlot, &root, area, visitor);
+}
+
+/// The Browser: one Pane with a rounded border and the Workspace slug as
+/// its Title. Its scroll bar sits in the right border.
+pub const BrowserSlot = enum { browser_entries };
+
+pub const Browser = struct {
+    title: []const u8 = "",
+    scroll: Scroll = .{},
+};
+
+pub fn browser(params: Browser, area: Rect, visitor: anytype) void {
+    const stroke: view.Stroke = .{ .focused = true };
+    const root: view.View(BrowserSlot) = .{
+        .slot = .browser_entries,
+        .border = .{ .stroke = stroke },
+        .title = .{ .text = params.title },
+        .scrollbar = bar(params.scroll, .border, stroke),
+    };
+    view.walk(BrowserSlot, &root, area, visitor);
 }
 
 /// The Sidebar and the Comment Overview. The Comment Overview is the filter
@@ -441,6 +464,7 @@ test "every layout places each of its Slots" {
         try testing.expectEqual(@min(inner.width, 1), placed.get(.version_marker).content.width);
         try testing.expectEqual(@min(inner.width -| 1, 1), placed.get(.mark_column).content.width);
         try testing.expectEqual(inner.width -| 2, placed.get(.diff_body).content.width);
+        _ = view.solve(BrowserSlot, browser, Browser{ .title = "check24", .scroll = .{ .total = 100, .offset = 3 } }, area);
         _ = view.solve(ListSlot, listOverlay, ListOverlay{ .box = .{ .width = 60, .height = 16 } }, area);
         _ = view.solve(DialogSlot, dialog, composer, area);
         _ = view.solve(LoadingSlot, loading, {}, area);
@@ -539,6 +563,12 @@ test "the Help body starts under the top border and keeps a scroll bar cell" {
     const short = view.solve(HelpSlot, help, Help{ .rows = 100 }, .{ .width = 100, .height = 24 });
     try testing.expectEqual(@as(u16, 24), short.get(.surface).border.height);
     try testing.expectEqual(@as(u16, 21), short.get(.body).content.height);
+}
+
+test "M24 browser the Browser is one Pane whose content sits inside its border" {
+    const rects = view.solve(BrowserSlot, browser, Browser{ .title = "check24" }, .{ .width = 80, .height = 24 });
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .width = 80, .height = 24 }, rects.get(.browser_entries).border);
+    try testing.expectEqual(Rect{ .x = 1, .y = 1, .width = 78, .height = 22 }, rects.get(.browser_entries).content);
 }
 
 test "M30 scrollbar the layout rects do not depend on the scroll numbers" {

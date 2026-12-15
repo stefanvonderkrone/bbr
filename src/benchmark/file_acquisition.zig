@@ -100,7 +100,7 @@ pub fn main(init: std.process.Init) !void {
         const base_ref = arguments.next() orelse return usage();
         const source_ref = arguments.next() orelse return usage();
         if (arguments.next() != null) return usage();
-        var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, init.io);
+        var git = bbr.git.ShellGitClient.init(std.heap.page_allocator, init.io, init.environ_map);
         const base = try git.gitClient().resolveRef(allocator, base_ref);
         const source = try git.gitClient().resolveRef(allocator, source_ref);
         const raw_diff = try git.gitClient().diff(allocator, base.commit, source.commit, .{});

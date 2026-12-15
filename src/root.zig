@@ -166,6 +166,8 @@ pub const bitbucket = struct {
     pub const deinitWorkspaceMembers = client_mod.deinitWorkspaceMembers;
     pub const deinitUser = client_mod.deinitUser;
     pub const deinitRepositories = client_mod.deinitRepositories;
+    pub const deinitRepositorySummaries = client_mod.deinitRepositorySummaries;
+    pub const BrowserShape = client_mod.BrowserShape;
     pub const deinitTasks = client_mod.deinitTasks;
     pub const deinitCommits = client_mod.deinitCommits;
     pub const deinitFileMeta = client_mod.deinitFileMeta;
@@ -183,6 +185,7 @@ pub const bitbucket = struct {
     pub const WorkspaceMember = types.WorkspaceMember;
     pub const User = types.User;
     pub const Repository = types.Repository;
+    pub const RepositorySummary = types.RepositorySummary;
     pub const Task = types.Task;
     pub const TaskState = types.TaskState;
     pub const Commit = types.Commit;
@@ -196,6 +199,7 @@ pub const bitbucket = struct {
     pub const ReviewerVerdict = types.ReviewerVerdict;
     pub const ReviewerVerdictChangeResult = types.ReviewerVerdictChangeResult;
     pub const url = @import("bitbucket/url.zig");
+    pub const summary_cache = @import("bitbucket/summary_cache.zig");
 };
 
 pub const startup = @import("startup.zig");
@@ -220,6 +224,7 @@ test {
     _ = @import("bitbucket/client.zig");
     _ = @import("bitbucket/poster.zig");
     _ = @import("bitbucket/types.zig");
+    _ = @import("bitbucket/summary_cache.zig");
     _ = @import("diff/model.zig");
     _ = @import("diff/parser.zig");
     _ = @import("diff/intraline.zig");

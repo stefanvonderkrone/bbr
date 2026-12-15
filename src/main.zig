@@ -2,10 +2,10 @@
 //! `io` (a `std.Io.Threaded`-backed runtime), `environ_map`, and args — so we do
 //! not construct any of that ourselves.
 //!
-//! Startup resolves what to open (design §startup): a pasted PR URL, an explicit
-//! `<repo> <id>`, or auto-detection from the current worktree (the tracking
-//! remote + the branch's open PRs). The TUI then loads that PR and lets the
-//! reviewer switch with the fuzzy Picker.
+//! Startup chooses what to open (design §startup): a pasted PR URL, an explicit
+//! `<repo> <id>`, or Startup Detection. The local step of Startup Detection
+//! reads Git before the TUI starts. The TUI then shows the Detecting Frame,
+//! one review Session, or the Browser.
 
 const std = @import("std");
 const bbr = @import("bbr");
@@ -167,6 +167,7 @@ fn runMain(init: std.process.Init, snapshot: bbr.config_source.Snapshot, diagnos
         .check_mutation => |pull_request| return checkMutationRun(init, gpa, cred, pull_request, diagnostic),
         .check_verdict => |pull_request| return checkVerdictRun(init, gpa, cred, pull_request, diagnostic),
         .check_blobs => |arguments| return checkBlobsRun(init, gpa, cred, arguments, diagnostic),
+        .check_browser => |repo| return checkBrowserRun(init, gpa, cred, repo, diagnostic),
         .detect => |input| return detectRun(init, gpa, cred, input, diagnostic),
         .open => |input| {
             var loaded = config.loadSnapshot(gpa, snapshot) catch |err| return configLoadFailed(init.io, diagnostic, err, @src());
@@ -203,9 +204,11 @@ const RemoteCommand = union(enum) {
     check_mutation: PullRequestArguments,
     check_verdict: PullRequestArguments,
     check_blobs: struct { pull_request: PullRequestArguments, fixtures: []const BlobFixture },
-    /// Print startup resolution (branch/remote/PR list) without the TUI.
+    /// Live Browser list shape check, optionally on one Repository.
+    check_browser: ?[]const u8,
+    /// Print the Startup Detection outcome without the TUI.
     detect: bbr.startup.Input,
-    /// A URL, an explicit `<repo> <id>`, a bare `<repo>` (detect within it), or nothing (detect all).
+    /// A URL, an explicit `<repo> <id>`, a bare `<repo>` (detect within it), or nothing (detect, else the Browser).
     open: bbr.startup.Input,
 };
 
@@ -218,7 +221,7 @@ fn parseRemoteCommand(io: std.Io, arena: std.mem.Allocator, first: ?[]const u8, 
 }
 
 fn parseRemoteArguments(io: std.Io, arena: std.mem.Allocator, first: ?[]const u8, it: *ArgSlice, diagnostic: bbr.diagnostics.Handle) error{ Reported, OutOfMemory }!RemoteCommand {
-    const Name = enum { @"raw-comments", @"raw-comment", check, @"check-acquisition", @"check-mutation", @"check-verdict", @"check-blobs", detect };
+    const Name = enum { @"raw-comments", @"raw-comment", check, @"check-acquisition", @"check-mutation", @"check-verdict", @"check-blobs", @"check-browser", detect };
     const f = first orelse return .{ .open = .{} };
     const name = std.meta.stringToEnum(Name, f) orelse {
         if (looksLikeUrl(f)) return .{ .open = .{ .url = f } };
@@ -245,6 +248,7 @@ fn parseRemoteArguments(io: std.Io, arena: std.mem.Allocator, first: ?[]const u8
             .pull_request = try parsePullRequest(io, it, diagnostic),
             .fixtures = try parseBlobFixtures(io, arena, it, diagnostic),
         } },
+        .@"check-browser" => .{ .check_browser = it.next() },
         .detect => .{ .detect = if (it.next()) |repo| .{ .repo_slug = repo } else .{} },
     };
 }
@@ -339,14 +343,15 @@ fn containsTrustArgument(args: []const []const u8) bool {
     return false;
 }
 
-/// Resolve the startup entry and hand off to the TUI. One StdHttpClient serves
-/// startup and every remote worker so its connection pool lives for the TUI.
+/// Run the local step of Startup Detection and hand off to the TUI. One
+/// StdHttpClient serves every remote worker so its connection pool lives for
+/// the TUI.
 fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, input: bbr.startup.Input, configuration: *const config.Configuration, diagnostic: bbr.diagnostics.Handle) anyerror!void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
 
-    var git = bbr.git.ShellGitClient.init(gpa, init.io);
+    var git = bbr.git.ShellGitClient.init(gpa, init.io, init.environ_map);
     git.diagnostic = diagnostic;
 
     var client = bbr.http.StdHttpClient.init(std.heap.page_allocator, init.io);
@@ -354,37 +359,12 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
     try client.initDefaultProxies(a, init.environ_map);
     const bb = bbr.bitbucket.Client.init(client.httpClient(), cred).withDiagnostics(diagnostic);
 
-    const entry = bbr.startup.resolve(a, git.gitClient(), bb, input) catch |err| {
+    // The arena outlives `app.run`, so the Start strings stay valid.
+    const start = bbr.startup.start(a, git.gitClient(), cred.workspace, input, diagnostic) catch |err| {
         _ = diagnostic.failure(.execute, .{ .zig = err }, @src());
         std.debug.print("bbr: could not resolve a PR to open: {s}\n", .{@errorName(err)});
         return;
     };
-
-    // The repo and the id to open. A picker/empty result has no single id, so we
-    // fall back to the first listed PR (the reviewer switches with `p`).
-    const target: struct { repo: []const u8, id: u64 } = switch (entry) {
-        .open => |t| .{ .repo = t.repo_slug, .id = t.id },
-        .pick => |p| blk: {
-            if (p.prs.len == 0) break :blk .{ .repo = p.repo_slug, .id = 0 };
-            std.debug.print("bbr: {d} open PRs; opening #{d}. Press 'p' to switch.\n", .{ p.prs.len, p.prs[0].id });
-            break :blk .{ .repo = p.repo_slug, .id = p.prs[0].id };
-        },
-        .empty => |repo| {
-            std.debug.print("bbr: no open pull requests in {s}.\n", .{repo});
-            return;
-        },
-    };
-
-    // The initial PR is loaded on a worker thread inside `app.run` (it shows a
-    // "Loading PR #N…" frame meanwhile), so we don't block here — `run` is told
-    // which id to open and passes `initial = null`.
-
-    // `repo` must outlive the TUI (worker loads copy it), so dupe it into a
-    // buffer the run owns via the session-independent gpa arena above… but that
-    // arena is freed on return. Copy into a stable stack buffer instead.
-    var repo_buf: [256]u8 = undefined;
-    const repo_len = @min(target.repo.len, repo_buf.len);
-    @memcpy(repo_buf[0..repo_len], target.repo[0..repo_len]);
 
     // Global-tier pending-review store (design §11): opened once, lives until exit.
     var store = openStore(gpa, init.io, init.environ_map, diagnostic);
@@ -411,6 +391,8 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
     defer if (grammar_delivery == .embedded) libraries.deinit();
     var tree_sitter_highlighter = TreeSitterHighlighter.init(gpa, init.io, if (grammar_registry) |*registry| registry else null, if (grammar_delivery == .embedded) &libraries else null, diagnostic.forContext(.highlighting, .{}));
     defer tree_sitter_highlighter.deinit();
+    const summary_cache_path = try summaryCachePath(gpa, init.environ_map);
+    defer if (summary_cache_path) |path| gpa.free(path);
 
     try app.run(.{
         .diagnostic = diagnostic,
@@ -418,7 +400,7 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
         .gpa = gpa,
         .env_map = init.environ_map,
         .bitbucket = bb,
-        .repo = repo_buf[0..repo_len],
+        .start = .{ .remote = start },
         .store = store.store(),
         .file_reads = store.fileReadStore(),
         .theme = configuration.theme,
@@ -432,8 +414,9 @@ fn openTui(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.C
         .mouse_vertical_scroll_rows = configuration.mouse_vertical_scroll_rows,
         .external_edit_max_bytes = configuration.external_edit_max_bytes,
         .submission_locks = os_locks.locks(),
+        .summary_cache_path = summary_cache_path,
         .grammar_libraries = if (grammar_delivery == .embedded) &libraries else null,
-    }, null, try presentation.OwnedReviewIdentity.init(cred.workspace, target.repo, target.id));
+    }, null);
 }
 
 fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapshot: bbr.config_source.Snapshot, diagnostic: bbr.diagnostics.Handle) anyerror!void {
@@ -451,7 +434,7 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    var git = bbr.git.ShellGitClient.init(gpa, init.io);
+    var git = bbr.git.ShellGitClient.init(gpa, init.io, init.environ_map);
     git.diagnostic = diagnostic;
     const client = git.gitClient();
     const source_name = if (source_input) |value| value else client.currentBranch(a) catch |err| {
@@ -534,7 +517,7 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
         .io = init.io,
         .gpa = gpa,
         .env_map = init.environ_map,
-        .repo = "",
+        .start = .{ .review = key },
         .store = store.store(),
         .file_reads = store.fileReadStore(),
         .theme = configuration.theme,
@@ -549,7 +532,7 @@ fn localRun(init: std.process.Init, gpa: std.mem.Allocator, it: anytype, snapsho
         .external_edit_max_bytes = configuration.external_edit_max_bytes,
         .online = false,
         .grammar_libraries = if (grammar_delivery == .embedded) &libraries else null,
-    }, null, key);
+    }, null);
 }
 
 /// Open the pending-review store at `<state home>/bbr/pending.db`, creating the
@@ -596,6 +579,14 @@ fn statePath(gpa: std.mem.Allocator, io: std.Io, env_map: *std.process.Environ.M
     var d = try std.Io.Dir.cwd().createDirPathOpen(io, dir, .{});
     d.close(io);
     return std.fmt.allocPrintSentinel(gpa, "{s}/pending.db", .{dir}, 0);
+}
+
+/// `<state home>/bbr/browser-cache.json`, or null without a state home. The
+/// save worker creates the directory. Caller frees.
+fn summaryCachePath(gpa: std.mem.Allocator, env_map: *std.process.Environ.Map) !?[]u8 {
+    const base = (try bbr.xdg.stateHome(gpa, env_map)) orelse return null;
+    defer gpa.free(base);
+    return try std.fmt.allocPrint(gpa, "{s}/bbr/browser-cache.json", .{base});
 }
 
 fn openSubmissionLockDir(gpa: std.mem.Allocator, io: std.Io, env_map: *std.process.Environ.Map) !std.Io.Dir {
@@ -737,6 +728,28 @@ fn runAcquisitionSample(init: std.process.Init, gpa: std.mem.Allocator, cred: bb
     defer candidate.destroy();
     max_connections.* = @max(max_connections.*, transport.maxConnectionCount());
     return @intCast(@divFloor(start.untilNow(init.io, .awake).toNanoseconds(), std.time.ns_per_ms));
+}
+
+fn checkBrowserRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, repo: ?[]const u8, diagnostic: bbr.diagnostics.Handle) !void {
+    var client = bbr.http.StdHttpClient.init(gpa, init.io);
+    defer client.deinit();
+    try client.initDefaultProxies(init.arena.allocator(), init.environ_map);
+    const bb = bbr.bitbucket.Client.init(client.httpClient(), cred).withDiagnostics(diagnostic);
+    const shape = try bb.checkBrowserShape(gpa, repo);
+    defer shape.deinit(gpa);
+    try bbr.stdout.write(init.io, printBrowserShape, .{shape});
+    if (shape.missing != null) return error.MissingBrowserField;
+}
+
+/// Print the `bbr check-browser` report. `checkBrowserRun` fails after the
+/// report when a required field is missing.
+fn printBrowserShape(writer: *std.Io.Writer, shape: bbr.bitbucket.BrowserShape) !void {
+    if (shape.missing) |missing| return writer.print("missing: {s} {s}\n", .{ @tagName(missing.list), missing.field });
+    try writer.print("ok: {d} Repositories\n{s}: {d} open PullRequests\n", .{ shape.repositories, shape.repository, shape.pull_requests });
+    try writer.print("participants: {d} seen with approved and state, {d} approvals, {d} changes requested\n", .{
+        shape.participants, shape.approvals, shape.changes_requested,
+    });
+    if (shape.participants == 0) try writer.writeAll("note: no participant seen, so the participant fields are unproven\n");
 }
 
 fn checkMutationRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, pull_request: PullRequestArguments, diagnostic: bbr.diagnostics.Handle) !void {
@@ -911,14 +924,15 @@ fn verifyLiveCommentDeleted(
     }
 }
 
-/// `detect [<repo>]`: run startup resolution and print the outcome, no TUI. A
-/// scriptable way to verify the GitClient + list pipeline against live data.
+/// `detect [<repo>]`: run Startup Detection and print the outcome, no TUI. A
+/// scriptable way to verify the GitClient and list pipeline against live data.
+/// It exits 0 for every outcome and never touches the Summary Cache.
 fn detectRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket.Credential, input: bbr.startup.Input, diagnostic: bbr.diagnostics.Handle) !void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
 
-    var git = bbr.git.ShellGitClient.init(gpa, init.io);
+    var git = bbr.git.ShellGitClient.init(gpa, init.io, init.environ_map);
     git.diagnostic = diagnostic;
 
     // Report what the GitClient sees, so a failed detect is diagnosable.
@@ -929,28 +943,23 @@ fn detectRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bitbucket
         std.debug.print("remote: {s}/{s}\n", .{ r.workspace, r.repo_slug });
     } else |err| std.debug.print("remote: <{s}>\n", .{@errorName(err)});
 
-    var client = bbr.http.StdHttpClient.init(gpa, init.io);
-    defer client.deinit();
-    try client.initDefaultProxies(a, init.environ_map);
-    const bb = bbr.bitbucket.Client.init(client.httpClient(), cred).withDiagnostics(diagnostic);
-
-    const entry = try bbr.startup.resolve(a, git.gitClient(), bb, input);
-    switch (entry) {
-        .open => |t| std.debug.print("resolved: open {s} #{d}\n", .{ t.repo_slug, t.id }),
-        .pick => |p| {
-            std.debug.print("resolved: pick {s} ({s}, {d} PRs)\n", .{
-                p.repo_slug, if (p.prefiltered) "branch-filtered" else "all open", p.prs.len,
-            });
-            for (p.prs, 0..) |pr, i| {
-                if (i == 10) {
-                    std.debug.print("  … and {d} more\n", .{p.prs.len - 10});
-                    break;
-                }
-                std.debug.print("  #{d} {s} ({s} → {s})\n", .{ pr.id, pr.title, pr.source_branch, pr.destination_branch });
-            }
+    const outcome: bbr.startup.Outcome = switch (bbr.startup.inspect(a, git.gitClient(), cred.workspace, input, diagnostic)) {
+        .browse => |browse| .{ .browse = browse },
+        .detect => |detection| blk: {
+            var client = bbr.http.StdHttpClient.init(gpa, init.io);
+            defer client.deinit();
+            try client.initDefaultProxies(a, init.environ_map);
+            break :blk bbr.startup.detect(a, bbr.bitbucket.Client.init(client.httpClient(), cred).withDiagnostics(diagnostic), detection);
         },
-        .empty => |repo| std.debug.print("resolved: no open PRs in {s}\n", .{repo}),
+    };
+    switch (outcome) {
+        .failed => |failed| _ = diagnostic.failure(.execute, .{ .zig = failed.reason }, @src()),
+        .open, .browse => {},
     }
+    var buffer: [512]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(init.io, &buffer);
+    try bbr.startup.describe(outcome, &stderr.interface);
+    try stderr.interface.flush();
 }
 
 /// Read one interactive line: print the prompt, read through newline, trim
@@ -1415,9 +1424,9 @@ fn reportConfigFailure(diagnostic: bbr.diagnostics.Handle, failure: config.Failu
 
 const usage_text =
     \\usage:
-    \\  bbr                              auto-detect the PR for the current branch
+    \\  bbr                              open the current branch's PR, else the Browser
     \\  bbr [--profile <name>] <pr-url>  open a pasted Bitbucket PR URL
-    \\  bbr [--profile <name>] <repo-slug>  detect the current branch's PR in <repo>
+    \\  bbr [--profile <name>] <repo-slug>  detect the current branch's PR in <repo>, else the Browser
     \\  bbr [--profile <name>] <repo-slug> <pr-id>  open a specific PR in the TUI
     \\  bbr auth login [profile] [--email E] [--workspace W] [--stdin]
     \\  bbr auth status [profile]       prove the Credential live (never prints the token)
@@ -1428,6 +1437,8 @@ const usage_text =
     \\  bbr check-acquisition <repo> <pr-id>... opt-in Candidate Session acquisition gate
     \\  bbr check-mutation <repo> <pr-id> destructive live Comment lifecycle check
     \\  bbr check-verdict <repo> <pr-id>  destructive live Reviewer Verdict check
+    \\  bbr check-browser [<repo-slug>]   live Browser list shape check
+    \\  bbr detect [<repo-slug>]         print the Startup Detection outcome (no TUI)
     \\  bbr external-edit-smoke          interactive PTY External Edit check
     \\  bbr demo                         open the TUI with synthetic data (no network)
     \\  bbr grammar <command> ...        manage trusted local UserGrammars
@@ -1440,6 +1451,8 @@ const usage_text =
     \\
     \\Credentials come from `$XDG_DATA_HOME/bbr/auth.toml` (see `bbr auth login`).
     \\Pending reviews persist in `$XDG_STATE_HOME/bbr/pending.db`.
+    \\The Browser Summary Cache is `$XDG_STATE_HOME/bbr/browser-cache.json`.
+    \\In a review, b opens the Browser. In the Browser, b or Escape goes back, Enter opens, s sorts, R refreshes.
     \\Each XDG base falls back under $HOME when unset, empty, or relative.
     \\`--profile <name>` (or BBR_PROFILE) selects a saved profile.
     \\BITBUCKET_USERNAME, BITBUCKET_TOKEN, BITBUCKET_WORKSPACE override the file per field.
@@ -1529,7 +1542,7 @@ fn demoRun(io: std.Io, gpa: std.mem.Allocator, env_map: *std.process.Environ.Map
         .io = io,
         .gpa = gpa,
         .env_map = env_map,
-        .repo = "",
+        .start = .{ .review = try presentation.OwnedReviewIdentity.init("", "", pr.id) },
         .store = store.store(),
         .file_reads = store.fileReadStore(),
         .theme = configuration.theme,
@@ -1544,7 +1557,7 @@ fn demoRun(io: std.Io, gpa: std.mem.Allocator, env_map: *std.process.Environ.Map
         .external_edit_max_bytes = configuration.external_edit_max_bytes,
         .online = false,
         .persist_theme = false,
-    }, s, try presentation.OwnedReviewIdentity.init("", "", pr.id));
+    }, s);
 }
 
 // Test discovery only follows `_ = @import(...)` chains rooted in the *test
@@ -1645,6 +1658,40 @@ test "pending.db and submission locks live under an absolute XDG_STATE_HOME, els
         opened.close(testing.io);
     }
     try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(testing.io, "relative/state", .{}));
+}
+
+test "M24 cache the Summary Cache path lives under the XDG state home" {
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("HOME", "/home/ada");
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "/state", "/state/bbr/browser-cache.json" },
+        .{ "", "/home/ada/.local/state/bbr/browser-cache.json" },
+        .{ "relative/state", "/home/ada/.local/state/bbr/browser-cache.json" },
+    }) |case| {
+        try env.put("XDG_STATE_HOME", case[0]);
+        const path = (try summaryCachePath(std.testing.allocator, &env)).?;
+        defer std.testing.allocator.free(path);
+        try std.testing.expectEqualStrings(case[1], path);
+    }
+    _ = env.swapRemove("HOME");
+    _ = env.swapRemove("XDG_STATE_HOME");
+    try std.testing.expect((try summaryCachePath(std.testing.allocator, &env)) == null);
+}
+
+test "M24 acquisition check-browser fails when a required field is missing" {
+    var repository = "sample".*;
+    var output: [512]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&output);
+    try printBrowserShape(&writer, .{ .repository = &repository, .missing = .{ .list = .pull_requests, .field = "participants.state" } });
+    try std.testing.expectEqualStrings("missing: pull_requests participants.state\n", writer.buffered());
+
+    writer = .fixed(&output);
+    try printBrowserShape(&writer, .{ .repository = &repository, .repositories = 3, .pull_requests = 2, .participants = 4, .approvals = 1, .changes_requested = 2 });
+    try std.testing.expectEqualStrings(
+        "ok: 3 Repositories\nsample: 2 open PullRequests\nparticipants: 4 seen with approved and state, 1 approvals, 2 changes requested\n",
+        writer.buffered(),
+    );
 }
 
 test "diagnostics pending store fallback records preparation failure but not absent state home" {

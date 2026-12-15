@@ -68,6 +68,10 @@ pub const Action = enum {
     confirm_picker,
     yank,
     focus_next_pane,
+    open_browser,
+    close_browser,
+    open_browser_entry,
+    cycle_browser_sort,
     show_comment_overview,
     show_diff_pane,
     open_overview_entry,
@@ -99,6 +103,12 @@ pub const InteractionContext = enum {
     help,
     unknown_resolution,
     delete_confirmation,
+    /// The Detecting Frame. Only `quit` resolves in it.
+    detecting,
+    /// The Browser with no selectable Browser Entry under the cursor.
+    browser,
+    browser_repository,
+    browser_pull_request,
     comment_overview,
     comment_overview_query,
 };
