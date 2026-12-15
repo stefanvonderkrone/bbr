@@ -11406,7 +11406,9 @@ pub const Presentation = struct {
             .reset => Nav.init(job.visual_rows.len, frame_mod.paneRects(job.geometry).diff_content.height),
         };
         published.geometry = job.geometry;
-        published.followOverviewSelection();
+        // A scroll bar press leaves the selection outside the entries. Only a
+        // new entries height brings it back into view.
+        if (frame_mod.overviewRects(previous.geometry).entries.height != published.overviewViewport()) published.followOverviewSelection();
         published.selected_version = job.preferences.selected_version;
         published.isolated_file = job.isolated_file;
         if (published.worker_frame) |old| old.destroy();
@@ -43431,6 +43433,25 @@ test "M29 overview a press and a drag on the entries scroll bar move the listing
     try testing.expect(presentation.scroll_drag != null);
     try presentation.dispatch(.{ .action = .show_diff_pane });
     try testing.expect(presentation.scroll_drag == null);
+}
+
+test "M29 overview a Frame build after a scroll bar press keeps the entries scroll" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30OverviewState(&store);
+    defer presentation.deinit();
+    const selected = testOverviewSelectedOwner(&presentation).?;
+    const track = m30Scroll(&presentation, .comment_overview_entries).track;
+    try m30Left(&presentation, track.x, track.y + track.height - 1, .press);
+    try m30Left(&presentation, track.x, track.y + track.height - 1, .release);
+    const pressed = m30Scroll(&presentation, .comment_overview_entries).offset;
+    try testing.expect(pressed > 0);
+    // A width change keeps the entries height and runs a Frame build.
+    try presentation.dispatch(.{ .resize = .{ .cols = presentation.geometry.cols + 1, .rows = presentation.geometry.rows } });
+    try completeDisclosureBuild(&presentation);
+    try testing.expectEqual(@as(u16, 101), presentation.frameProjection().geometry.cols);
+    try testing.expectEqual(pressed, m30Scroll(&presentation, .comment_overview_entries).offset);
+    try testing.expectEqual(selected, testOverviewSelectedOwner(&presentation).?);
 }
 
 test "M30 scrollbar a press off the thumb and a drag that move the scroll repaint each bar" {
