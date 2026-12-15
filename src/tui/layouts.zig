@@ -185,7 +185,7 @@ pub fn panes(params: Panes, area: Rect, visitor: anytype) void {
 
 /// The Browser: one Pane with a rounded border and the Workspace slug as
 /// its Title. Its scroll bar sits in the right border.
-pub const BrowserSlot = enum { entries };
+pub const BrowserSlot = enum { browser_entries };
 
 pub const Browser = struct {
     title: []const u8 = "",
@@ -195,7 +195,7 @@ pub const Browser = struct {
 pub fn browser(params: Browser, area: Rect, visitor: anytype) void {
     const stroke: view.Stroke = .{ .focused = true };
     const root: view.View(BrowserSlot) = .{
-        .slot = .entries,
+        .slot = .browser_entries,
         .border = .{ .stroke = stroke },
         .title = .{ .text = params.title },
         .scrollbar = bar(params.scroll, .border, stroke),
@@ -567,8 +567,8 @@ test "the Help body starts under the top border and keeps a scroll bar cell" {
 
 test "M24 browser the Browser is one Pane whose content sits inside its border" {
     const rects = view.solve(BrowserSlot, browser, Browser{ .title = "check24" }, .{ .width = 80, .height = 24 });
-    try testing.expectEqual(Rect{ .x = 0, .y = 0, .width = 80, .height = 24 }, rects.get(.entries).border);
-    try testing.expectEqual(Rect{ .x = 1, .y = 1, .width = 78, .height = 22 }, rects.get(.entries).content);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .width = 80, .height = 24 }, rects.get(.browser_entries).border);
+    try testing.expectEqual(Rect{ .x = 1, .y = 1, .width = 78, .height = 22 }, rects.get(.browser_entries).content);
 }
 
 test "M30 scrollbar the layout rects do not depend on the scroll numbers" {

@@ -2685,7 +2685,7 @@ pub fn drawBrowser(scratch: std.mem.Allocator, win: Canvas, projection: browser.
         .title = projection.workspace,
         .scroll = .{ .total = projection.entries.len, .offset = projection.scroll },
     }, win, theme);
-    const content = childRect(win, rects.get(.entries).content);
+    const content = childRect(win, rects.get(.browser_entries).content);
     var row: u16 = 0;
     while (row < content.height) : (row += 1) {
         const index = projection.scroll + row;

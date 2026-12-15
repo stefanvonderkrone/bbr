@@ -8607,6 +8607,7 @@ pub const Presentation = struct {
             .comment_overview_entries => (self.published orelse return).overview.scroll = offset,
             .review_search_list => (self.published orelse return).review_search.list_scroll = offset,
             .help => (if (self.help) |*help| help else return).setScroll(offset),
+            .browser => (self.browser orelse return).scrollBy(delta),
         }
         self.interaction_revision +%= 1;
     }
@@ -8754,6 +8755,7 @@ pub const Presentation = struct {
                 self.scrollPane(published, .diff, if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
             },
             .scroll_bar => |hit| {
+                if (hit.bar == .browser) return (self.browser orelse return).scrollBy(if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
                 if (hit.bar != .diff_pane or !self.frameProjection().panes.mark_column.contains(mouse.col, mouse.row)) return;
                 const published = self.published orelse return;
                 self.scrollPane(published, .diff, if (down) @as(isize, @intCast(rows)) else -@as(isize, @intCast(rows)));
@@ -41285,6 +41287,23 @@ test "M24 browser the first open_browser expands the Session Repository and focu
     try testing.expectEqual(keymap_mod.InteractionContext.browser_pull_request, presentation.projection().action_availability.context);
 }
 
+test "M24 browser a press and a drag on the Browser scroll bar move the rows and keep the cursor" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try browserTestPresentation(&store, .{ .reviews = undefined });
+    defer presentation.deinit();
+    const slugs = [_][]const u8{ "repo", "a1", "a2", "a3", "a4", "a5", "a6", "a7" };
+    try openLoadedBrowser(&presentation, &slugs, &.{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 });
+    const cursor = browserCursor(&presentation).?;
+    const track = m30Scroll(&presentation, .browser).track;
+    try m30Left(&presentation, track.x, track.y + track.height - 1, .press);
+    const pressed = m30Scroll(&presentation, .browser).offset;
+    try testing.expect(pressed > 0);
+    try m30Left(&presentation, track.x, track.y, .drag);
+    try testing.expect(m30Scroll(&presentation, .browser).offset < pressed);
+    try testing.expectEqualDeep(cursor, browserCursor(&presentation).?);
+}
+
 test "M24 browser a cursor Motion before the row appears clears the pending focus" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
@@ -45064,6 +45083,12 @@ fn m30BarState(store: *bbr.review.InMemoryStore, bar: frame_mod.ScrollBar) !Pres
         },
         .sidebar, .diff_pane => return m30DragState(store, true),
         .comment_overview_entries => return m30OverviewState(store),
+        .browser => {
+            var presentation = try browserTestPresentation(store, .{ .reviews = undefined, .mouse_enabled = true });
+            errdefer presentation.deinit();
+            try openLoadedBrowser(&presentation, &.{ "repo", "a1", "a2", "a3", "a4", "a5", "a6", "a7" }, &(.{1} ** 40));
+            return presentation;
+        },
     }
 }
 

@@ -172,12 +172,17 @@ pub const BrowserTarget = struct {
 
 /// The content rect of the Browser Pane.
 pub fn browserEntries(geometry: Geometry) Rect {
-    return view.solve(layouts.BrowserSlot, layouts.browser, layouts.Browser{}, area(geometry)).get(.entries).content;
+    return view.solve(layouts.BrowserSlot, layouts.browser, layouts.Browser{}, area(geometry)).get(.browser_entries).content;
+}
+
+/// The scroll bar track of the Browser Pane, in its right border.
+fn browserTrack(geometry: Geometry) Rect {
+    return view.solve(layouts.BrowserSlot, layouts.browser, layouts.Browser{}, area(geometry)).get(.browser_entries).track;
 }
 
 /// Every scroll bar on screen. A new scroll bar is one arm here, and
 /// `scrollState` gives it its numbers.
-pub const ScrollBar = enum { sidebar, diff_pane, comment_overview_entries, review_search_list, help };
+pub const ScrollBar = enum { sidebar, diff_pane, comment_overview_entries, review_search_list, help, browser };
 
 /// The numbers that paint and hit testing share for one scroll bar.
 pub const ScrollState = struct {
@@ -207,6 +212,7 @@ pub fn scrollState(projection: Projection, bar: ScrollBar) ?ScrollState {
             return .{ .track = geometry.list_track, .total = overlay.list_total, .offset = overlay.scroll };
         },
         .help => (projection.overlay orelse return null).help,
+        .browser => if (projection.browser) |target| .{ .track = browserTrack(projection.geometry), .total = target.rows.len, .offset = target.scroll } else null,
     };
 }
 
@@ -215,7 +221,7 @@ pub fn scrollState(projection: Projection, bar: ScrollBar) ?ScrollState {
 /// share it.
 pub fn scrollTarget(projection: Projection, bar: ScrollBar) ?ScrollState {
     const covered = switch (bar) {
-        .sidebar, .diff_pane, .comment_overview_entries => projection.overlay != null,
+        .sidebar, .diff_pane, .comment_overview_entries, .browser => projection.overlay != null,
         .review_search_list => if (projection.overlay) |overlay| overlay.kind != .review_search else true,
         .help => if (projection.overlay) |overlay| overlay.kind != .help else true,
     };
@@ -427,6 +433,7 @@ pub fn hitTest(frame: Projection, col: u16, row: u16) ?HitTarget {
     }
 
     if (frame.browser) |target| {
+        if (scrollBarHit(frame, .browser, col, row)) |hit| return .{ .scroll_bar = hit };
         if (!target.entries.contains(col, row)) return null;
         const index = target.scroll + row - target.entries.y;
         if (index >= target.rows.len) return null;
@@ -1979,6 +1986,13 @@ test "M24 browser hit testing targets Repository and PullRequest entries and ski
     var scrolled = frame;
     scrolled.browser.?.scroll = 0;
     try testing.expect(hitTest(scrolled, entries.x, entries.y) == null);
+    const many = [_]browser.Entry{.{ .repository = 0 }} ** 30;
+    var long = frame;
+    long.browser = .{ .entries = entries, .rows = &many };
+    const track = scrollState(long, .browser).?.track;
+    try testing.expect(track.height > 0 and track.x == entries.x + entries.width);
+    try testing.expectEqual(HitTarget{ .scroll_bar = .{ .bar = .browser, .cell = 1 } }, hitTest(long, track.x, track.y + 1).?);
+    try testing.expect(scrollTarget(frame, .browser) == null);
 }
 
 test "M30 scrollbar every track is as tall as the content of its View at every size" {
