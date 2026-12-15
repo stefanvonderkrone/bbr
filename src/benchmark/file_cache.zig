@@ -1052,7 +1052,7 @@ fn chain(env: Environment, options: Options, files: RunFiles, repository: []cons
             options.dwell_ms, options.seed, options.query.len, options.second_query.len, options.hourly_request_budget, frame_geometry.cols, frame_geometry.rows,
         });
         var identity_buffer: [Checkpoint.identity_size]u8 = undefined;
-        try checkpoint.identity.appendSlice(gpa, Checkpoint.identityLine(&identity_buffer, env.credential.workspace, repository));
+        try checkpoint.identity.appendSlice(gpa, Checkpoint.identityLine(&identity_buffer, env.credential.workspace, repository, options));
         try checkpoint.write(gpa, env.io, files.dir, &driver);
     }
     try out.writeAll(checkpoint.header.items);
@@ -1211,7 +1211,7 @@ const Checkpoint = struct {
             error.NoSpaceLeft => return "bbr_version",
         };
         var identity_buffer: [identity_size]u8 = undefined;
-        const identity = identityLine(&identity_buffer, env.credential.workspace, repository);
+        const identity = identityLine(&identity_buffer, env.credential.workspace, repository, options);
         return firstDifference(&settings, self.header.items, current) orelse firstDifference(&identity_keys, self.identity.items, identity);
     }
 
@@ -1223,17 +1223,19 @@ const Checkpoint = struct {
         return null;
     }
 
-    const identity_keys = [_][]const u8{"review"};
-    const identity_size = 64;
+    const identity_keys = [_][]const u8{ "review", "query", "second_query" };
+    const identity_size = 128;
 
-    /// The review of a run as a digest. Only the checkpoint file holds this line. The printed
-    /// header omits it, because a digest of a guessable repository name reveals the name.
-    fn identityLine(buffer: *[identity_size]u8, workspace: []const u8, repository: []const u8) []const u8 {
+    /// The review and the queries of a run as digests. Only the checkpoint file holds this line. The
+    /// printed header omits it, because a digest of a guessable repository name or query reveals it.
+    fn identityLine(buffer: *[identity_size]u8, workspace: []const u8, repository: []const u8, options: Options) []const u8 {
         var review: std.hash.Wyhash = .init(0);
         review.update(workspace);
         review.update("/");
         review.update(repository);
-        return std.fmt.bufPrint(buffer, "identity review={x:0>16}\n", .{review.final()}) catch |err| switch (err) {
+        return std.fmt.bufPrint(buffer, "identity review={x:0>16} query={x:0>16} second_query={x:0>16}\n", .{
+            review.final(), std.hash.Wyhash.hash(0, options.query), std.hash.Wyhash.hash(0, options.second_query),
+        }) catch |err| switch (err) {
             error.NoSpaceLeft => unreachable,
         };
     }
@@ -3630,6 +3632,38 @@ test "M28 cache a rerun on the same PullRequest id of another repository fails o
     try testing.expectError(error.CheckpointMismatch, runRepository(&transport, path, options, &clock, &notes.writer, "other"));
     try testing.expectEqualStrings("checkpoint mismatch key=review\n", notes.written());
     try testing.expectEqual(calls, fake.callCount());
+}
+
+test "M28 cache a rerun with another query of the same length fails on the checkpoint" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const path = try tmpPath(&tmp);
+    defer testing.allocator.free(path);
+    const responses = fixtureResponses(matching_b);
+    var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
+    var transport: FakeTransport = .{ .client = fake.httpClient() };
+    var clock: FakeClock = .{};
+    var notes: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer notes.deinit();
+    var options = fixture_options;
+    options.scenarios = .initOne(.s1);
+    const output = try runIn(&transport, path, options, &clock, &notes.writer);
+    testing.allocator.free(output);
+    const calls = fake.callCount();
+    const cases = [_]struct { query: []const u8, second_query: []const u8, key: []const u8 }{
+        .{ .query = "qryotherone", .second_query = fixture_options.second_query, .key = "query" },
+        .{ .query = fixture_options.query, .second_query = "qryzwo", .key = "second_query" },
+    };
+    inline for (cases) |case| {
+        notes.clearRetainingCapacity();
+        options.query = case.query;
+        options.second_query = case.second_query;
+        try testing.expectError(error.CheckpointMismatch, runIn(&transport, path, options, &clock, &notes.writer));
+        try testing.expectEqualStrings("checkpoint mismatch key=" ++ case.key ++ "\n", notes.written());
+    }
+    try testing.expectEqual(calls, fake.callCount());
+    // The checkpoint keeps the query identity as a digest, never as text.
+    try testing.expectEqual(@as(usize, 3), try expectNoneInFiles(tmp.dir, &.{ "qrysentinel", "qrytwo" }));
 }
 
 fn summaryText(input: []const u8) ![]u8 {
