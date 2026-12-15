@@ -44,6 +44,8 @@ PRESENTATION = "src/tui/presentation.zig"
 FRAME = "src/tui/frame.zig"
 APP = "src/tui/app.zig"
 CODE = "src/tui/code_highlighting.zig"
+SUMMARY_CACHE = "src/bitbucket/summary_cache.zig"
+KEYMAP = "src/tui/keymap.zig"
 MUTATIONS = [
     Mutation("m27-parent-range-clip", HIGHLIGHTER,
              "if (parent.ranges.len == 0) return",
@@ -358,6 +360,18 @@ MUTATIONS = [
              "ready.load(.acquire) != null) set.set(",
              "ready.load(.acquire) == null) set.set(",
              "test-grammar-library-loader"),
+    Mutation("m24-stale-repository-list", PRESENTATION,
+             "if (state.repositories.work != loaded.work_id) return input.deinit();",
+             "if (false and state.repositories.work != loaded.work_id) return input.deinit();",
+             "test-browser"),
+    Mutation("m24-cache-account", SUMMARY_CACHE,
+             "if (file.version != version or !std.mem.eql(u8, file.account, &account.hex)) return null;",
+             "if (file.version != version or account.hex.len == 0) return null;",
+             "test-browser"),
+    Mutation("m24-detecting-quit-only", KEYMAP,
+             ".detecting => action == .quit,",
+             ".detecting => action == .quit or action == .open_browser,",
+             "test-browser"),
 ]
 
 # A fixed version keeps the build independent of Git, which the scratch copy lacks.
