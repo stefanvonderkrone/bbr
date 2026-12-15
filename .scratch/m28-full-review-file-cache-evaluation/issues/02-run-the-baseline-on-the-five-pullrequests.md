@@ -180,3 +180,11 @@ It checks a missing, empty, and malformed file, and `zig build test` runs it.
 `tools/m28-baseline-run.sh` takes the repository as an argument, so no repository name is in the tree.
 
 2026-11-02: S4 alone ran on PullRequest A from 19:28 to 21:32 CET. The cold Review Search did not complete, and the operator stopped it. [The Review Search bug](../../review-search-cold-projection/issues/01-a-cold-review-search-on-a-large-review-never-completes.md) records the evidence. ADR-0016 records the effect on the decision.
+
+2026-12-15: the merge of `main` changed File Enrichment, so the agent ran S1 on PullRequest A again, with bbr `2026.12.15-0+geb56fccb8f7a`, the default budget, and the default dwell time.
+
+```text
+scenario=s1 refetches=0 latency_median_ms=60.5 latency_p95_ms=69.7 added_delay_p95_ms=0.0 requests=663 failures=0 rate_limited=0 request_median_ms=254.4 request_p95_ms=371.8 retries=6 peak_retained_bytes=31443100 retained_bytes=31443100 full_review_bytes=31443100 peak_rss_bytes=505315328 cache_hit_rate=1.000 low_samples=true
+```
+
+The check line shows `state=MERGED not_found_sides=0 hunk_mismatch_files=0`. ADR-0016 records the effect: the decision holds.
