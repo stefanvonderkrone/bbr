@@ -15903,9 +15903,11 @@ const ReviewCardDestination = struct {
 fn reviewCardDestination(published: *const Published, preferences: Preferences, scope: bbr.review.CommentScope, scope_state: ?bbr.review.ScopeState) ReviewCardDestination {
     var result: ReviewCardDestination = .{ .preferences = preferences, .isolated = published.isolated_file };
     const files = published.session.diff.files;
-    if (scope == .review) {
+    // An isolated Buffer leaves out a Draft without a placement.
+    if (scope == .review or scope_state == null) {
         result.isolated = null;
-    } else {
+    }
+    if (scope != .review) {
         for (files, 0..) |file, index| if (scopePathMatchesFile(scope, file)) {
             result.file = index;
             break;
@@ -41004,6 +41006,32 @@ test "M29 overview Enter moves File isolation to the item's File and ends it for
     try openOverviewOwner(&presentation, .{ .comment = 1 });
     try completeDisclosureBuild(&presentation);
     try expectCursorOnHeader(&presentation, .{ .comment = 1 });
+    try testing.expectEqual(@as(?usize, null), presentation.published.?.isolated_file);
+}
+
+test "M29 overview Enter on an unavailable inline Draft ends File isolation" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    const key = try OwnedReviewIdentity.initLocal(42, "refs/remotes/origin/main", "refs/heads/feature");
+    try store.store().put(key.storeKey(), .{
+        .local_id = 25,
+        .kind = .comment,
+        .target = .local,
+        .scope = .{ .@"inline" = .{ .path = "a.zig", .to = 1, .commit = "source" } },
+        .body = "lost anchor",
+    });
+    var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
+        .initial = .{ .key = key, .session = try testLocalSession(testing.allocator) },
+        .geometry = .{ .cols = 100, .rows = 18 },
+    });
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .next_file });
+    try dispatchView(&presentation, .{ .action = .isolate });
+    try testing.expectEqual(@as(?usize, 0), presentation.published.?.isolated_file);
+
+    try openOverviewOwner(&presentation, .{ .draft = 25 });
+    try completeDisclosureBuild(&presentation);
+    try expectCursorOnHeader(&presentation, .{ .draft = 25 });
     try testing.expectEqual(@as(?usize, null), presentation.published.?.isolated_file);
 }
 
