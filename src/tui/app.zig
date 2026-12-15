@@ -1724,18 +1724,19 @@ fn statusItems(frame: std.mem.Allocator, active_theme: theme.Theme, facts: Statu
 fn browserStatusItems(frame: std.mem.Allocator, active_theme: theme.Theme, projection: presentation.Projection) StatusItems {
     var items: StatusItems = .init(active_theme);
     if (diagnosticStatus(projection.diagnostic_state)) |text| items.add(.diagnostics, text, .message);
-    if (presentationStatus(frame, projection, null)) |message| {
-        items.add(.message, message, .message);
-    } else if (projection.replacing) {
+    // A Candidate Session load stays visible over a Browser refresh error.
+    if (projection.replacing) {
         const text = if (projection.loading_pull_request_id) |id| std.fmt.allocPrint(frame, "Loading PR #{d}…", .{id}) catch |err| switch (err) {
             error.OutOfMemory => "loading…",
         } else "loading…";
         items.add(.message, text, .busy);
+    } else if (presentationStatus(frame, projection, null)) |message| {
+        items.add(.message, message, .message);
     } else {
         items.hint(.open_entry, "Enter", " open");
         items.hint(.refresh, "R", " refresh");
         items.hint(.sort, "s", " sort");
-        items.hint(.switch_review, "b", " review");
+        if (projection.review != null) items.hint(.switch_review, "b", " review");
         items.hint(.help, "?", " help");
         items.hint(.quit, "q", " quit");
     }
@@ -2625,6 +2626,34 @@ test "stopping a Picker tick cancels and reaps its sleeping future" {
     try std.testing.expectEqual(@as(usize, 0), work.items.len);
 }
 
+test "M24 browser a failed Repository refresh keeps the Candidate Session load in the status" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{});
+    defer state.deinit();
+    const browser = @import("browser.zig");
+    try state.dispatch(.{ .start_browser = .{ .workspace = try browser.Name.init("check24") } });
+    var first = state.takeCommand().?;
+    const list = try browser.RepositorySummaries.create(std.testing.allocator);
+    list.repositories = try list.arena.allocator().dupe(browser.RepositorySummary, &.{.{ .slug = "repo", .name = "repo", .updated_on = 1 }});
+    try state.dispatch(.{ .browser_repositories_loaded = .{ .command_id = first.list_browser_repositories.command_id, .work_id = first.list_browser_repositories.work_id, .outcome = .{ .loaded = list } } });
+    first.deinit();
+    try state.dispatch(.{ .key = .{ .codepoint = 'R', .text = "R" } });
+    var refresh = state.takeCommand().?;
+    try state.dispatch(.{ .choose_pull_request = try presentation.OwnedReviewIdentity.init("check24", "repo", 7) });
+    try state.dispatch(.{ .browser_repositories_loaded = .{ .command_id = refresh.list_browser_repositories.command_id, .work_id = refresh.list_browser_repositories.work_id, .outcome = .{ .failed = error.ServerError } } });
+    refresh.deinit();
+    try std.testing.expectEqual(@as(?presentation.ActionError, .browser_repositories_failed), state.projection().action_error);
+    const items = projectionStatusItems(arena.allocator(), state.projection());
+    try std.testing.expectEqualStrings("Loading PR #7…", items.lines.get(.message).items()[0].text);
+    while (state.takeCommand()) |command| {
+        var owned = command;
+        owned.deinit();
+    }
+}
+
 test "M24 browser the status shows the Browser hints, the Candidate Session load, and the Browser texts" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -2635,7 +2664,7 @@ test "M24 browser the status shows the Browser hints, the Candidate Session load
     try state.dispatch(.{ .start_browser = .{ .workspace = try @import("browser.zig").Name.init("check24") } });
     const hints = projectionStatusItems(arena.allocator(), state.projection());
     try std.testing.expectEqualStrings("Enter", hints.lines.get(.open_entry).items()[0].text);
-    try std.testing.expectEqualStrings("b", hints.lines.get(.switch_review).items()[0].text);
+    try std.testing.expectEqual(@as(usize, 0), hints.lines.get(.switch_review).items().len);
     try std.testing.expectEqualStrings("s", hints.lines.get(.sort).items()[0].text);
 
     try state.dispatch(.{ .choose_pull_request = try presentation.OwnedReviewIdentity.init("check24", "repo", 7) });

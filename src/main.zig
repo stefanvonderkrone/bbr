@@ -738,15 +738,13 @@ fn checkBrowserRun(init: std.process.Init, gpa: std.mem.Allocator, cred: bbr.bit
     const shape = try bb.checkBrowserShape(gpa, repo);
     defer shape.deinit(gpa);
     try bbr.stdout.write(init.io, printBrowserShape, .{shape});
+    if (shape.missing != null) return error.MissingBrowserField;
 }
 
-/// Print the `bbr check-browser` report. Return `error.MissingBrowserField`
-/// when a required field is missing.
+/// Print the `bbr check-browser` report. `checkBrowserRun` fails after the
+/// report when a required field is missing.
 fn printBrowserShape(writer: *std.Io.Writer, shape: bbr.bitbucket.BrowserShape) !void {
-    if (shape.missing) |missing| {
-        try writer.print("missing: {s} {s}\n", .{ @tagName(missing.list), missing.field });
-        return error.MissingBrowserField;
-    }
+    if (shape.missing) |missing| return writer.print("missing: {s} {s}\n", .{ @tagName(missing.list), missing.field });
     try writer.print("ok: {d} Repositories\n{s}: {d} open PullRequests\n", .{ shape.repositories, shape.repository, shape.pull_requests });
     try writer.print("participants: {d} seen with approved and state, {d} approvals, {d} changes requested\n", .{
         shape.participants, shape.approvals, shape.changes_requested,
@@ -1685,7 +1683,7 @@ test "M24 acquisition check-browser fails when a required field is missing" {
     var repository = "sample".*;
     var output: [512]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&output);
-    try std.testing.expectError(error.MissingBrowserField, printBrowserShape(&writer, .{ .repository = &repository, .missing = .{ .list = .pull_requests, .field = "participants.state" } }));
+    try printBrowserShape(&writer, .{ .repository = &repository, .missing = .{ .list = .pull_requests, .field = "participants.state" } });
     try std.testing.expectEqualStrings("missing: pull_requests participants.state\n", writer.buffered());
 
     writer = .fixed(&output);
