@@ -339,13 +339,16 @@ test "M20 hardening renders zero narrow ordinary and wide DiffPane geometry" {
 test "M20 hardening renders the selected renamed path in the DiffPane title" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
-    const session = try testSession(testing.allocator);
-    errdefer session.destroy();
-    const files = try session.arena.allocator().dupe(bbr.diff.File, session.diff.files);
-    files[0].old_path = "old.txt";
-    files[0].new_path = "new.txt";
-    files[0].status = .renamed;
-    session.diff.files = files;
+    const session = blk: {
+        const s = try testSession(testing.allocator);
+        errdefer s.destroy();
+        const files = try s.arena.allocator().dupe(bbr.diff.File, s.diff.files);
+        files[0].old_path = "old.txt";
+        files[0].new_path = "new.txt";
+        files[0].status = .renamed;
+        s.diff.files = files;
+        break :blk s;
+    };
     var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
         .initial = .{
             .key = try presentation_mod.OwnedReviewIdentity.init("workspace", "repo", 1),

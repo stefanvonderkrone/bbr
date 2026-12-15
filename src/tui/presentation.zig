@@ -40553,11 +40553,14 @@ const m30_search_geometries = [_]frame_mod.Geometry{ .{ .cols = 100, .rows = 24 
 /// Review Search over 30 Files with 60 results for "t", or the 30 Files
 /// while the results of "tw" are pending.
 fn m30ReviewSearchState(store: *bbr.review.InMemoryStore, geometry: frame_mod.Geometry, pending: bool) !Presentation {
-    const session = try m30ManyFilesSession(1);
-    errdefer session.destroy();
-    const comments = try session.arena.allocator().alloc(bbr.review.Comment, 60);
-    for (comments, 0..) |*comment, index| comment.* = .{ .id = index + 1, .author = "Ada", .body = "note" };
-    session.threads = try bbr.review.buildThreads(session.arena.allocator(), comments);
+    const session = blk: {
+        const s = try m30ManyFilesSession(1);
+        errdefer s.destroy();
+        const comments = try s.arena.allocator().alloc(bbr.review.Comment, 60);
+        for (comments, 0..) |*comment, index| comment.* = .{ .id = index + 1, .author = "Ada", .body = "note" };
+        s.threads = try bbr.review.buildThreads(s.arena.allocator(), comments);
+        break :blk s;
+    };
     var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
         .initial = .{ .key = try OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
         .geometry = geometry,

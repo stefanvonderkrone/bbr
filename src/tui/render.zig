@@ -6514,11 +6514,14 @@ test "M30 scrollbar every scroll bar hit target matches the painted thumb" {
 
 /// Review Search with 60 results over the Session of `testScrollSession`.
 fn testScrollSearchPresentation(store: *bbr.review.InMemoryStore, geometry: frame_mod.Geometry) !presentation.Presentation {
-    const session = try testScrollSession(30, 2);
-    errdefer session.destroy();
-    const comments = try session.arena.allocator().alloc(bbr.review.Comment, 60);
-    for (comments, 0..) |*comment, index| comment.* = .{ .id = index + 1, .author = "Ada", .body = "note" };
-    session.threads = try bbr.review.buildThreads(session.arena.allocator(), comments);
+    const session = blk: {
+        const s = try testScrollSession(30, 2);
+        errdefer s.destroy();
+        const comments = try s.arena.allocator().alloc(bbr.review.Comment, 60);
+        for (comments, 0..) |*comment, index| comment.* = .{ .id = index + 1, .author = "Ada", .body = "note" };
+        s.threads = try bbr.review.buildThreads(s.arena.allocator(), comments);
+        break :blk s;
+    };
     var state = try presentation.Presentation.init(testing.allocator, .{ .reviews = store.store(), .cell_metrics = terminal_cell_metrics }, .{
         .initial = .{ .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1), .session = session },
         .geometry = geometry,
