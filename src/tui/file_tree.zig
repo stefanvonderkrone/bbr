@@ -110,7 +110,7 @@ pub fn build(
     for (nodes.items[0].children.items) |child| try emit(allocator, &nodes, child, null, 0, diff, tallies, collapsed, active_file, content_width, metrics, &entries);
 
     var cursor: usize = 0;
-    if (wanted_cursor) |wanted| cursor = findVisible(entries.items, wanted) orelse nearestVisibleAncestor(entries.items, nodes.items, wanted) orelse 0;
+    if (wanted_cursor) |wanted| cursor = findVisible(entries.items, wanted) orelse nearestVisibleAncestor(entries.items, diff, wanted) orelse 0;
     if (entries.items.len > 0) cursor = @min(cursor, entries.items.len - 1);
     var scroll = wanted_scroll;
     const max_scroll = entries.items.len -| viewport;
@@ -293,10 +293,19 @@ fn findVisible(entries: []const Entry, wanted: Identity) ?usize {
     return null;
 }
 
-fn nearestVisibleAncestor(entries: []const Entry, nodes: []const Node, wanted: Identity) ?usize {
-    if (wanted != .file or wanted.file >= nodes.len) return null;
-    // A hidden File is represented by the nearest visible collapsed Directory.
-    for (entries, 0..) |entry, index| if (entry.identity == .directory and !entry.expanded and entry.active_descendant) return index;
+/// A hidden File or Directory is represented by its visible collapsed
+/// ancestor Directory.
+fn nearestVisibleAncestor(entries: []const Entry, diff: bbr.diff.Diff, wanted: Identity) ?usize {
+    const path = switch (wanted) {
+        .root => return null,
+        .directory => |directory| directory,
+        .file => |file| if (file < diff.files.len) diff.files[file].displayPath() else return null,
+    };
+    for (entries, 0..) |entry, index| {
+        if (entry.identity != .directory or entry.expanded) continue;
+        const directory = entry.identity.directory;
+        if (path.len > directory.len and std.mem.startsWith(u8, path, directory) and path[directory.len] == '/') return index;
+    }
     return null;
 }
 
@@ -344,6 +353,28 @@ test "File Tree truncation respects injected grapheme boundaries and fixed talli
     try testing.expect(std.mem.endsWith(u8, tree.entries[0].label, "…"));
     try testing.expect(std.unicode.utf8ValidateSlice(tree.entries[0].label));
     try testing.expectEqualStrings("ab🙂…", try truncate(a, "ab🙂xy", 5, metrics));
+}
+
+test "M29 overview a hidden File Tree Filter selects its own collapsed Directory" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const files = [_]bbr.diff.File{
+        .{ .old_path = "src/deep/a.zig", .new_path = "src/deep/a.zig", .status = .modified, .hunks = &.{} },
+        .{ .old_path = "lib/x.zig", .new_path = "lib/x.zig", .status = .modified, .hunks = &.{} },
+        .{ .old_path = "lib/y.zig", .new_path = "lib/y.zig", .status = .modified, .hunks = &.{} },
+        .{ .old_path = "src/b.zig", .new_path = "src/b.zig", .status = .modified, .hunks = &.{} },
+    };
+    const reads = [_]FileReadEntry{ .{}, .{}, .{}, .{} };
+    const cases = [_]struct { wanted: Identity, collapsed: []const []const u8, active: ?usize, expected: Identity }{
+        .{ .wanted = .{ .file = 0 }, .collapsed = &.{ "lib", "src" }, .active = 1, .expected = .{ .directory = "src" } },
+        .{ .wanted = .{ .file = 0 }, .collapsed = &.{"src"}, .active = null, .expected = .{ .directory = "src" } },
+        .{ .wanted = .{ .directory = "src/deep" }, .collapsed = &.{ "lib", "src" }, .active = 1, .expected = .{ .directory = "src" } },
+        .{ .wanted = .{ .file = 2 }, .collapsed = &.{ "lib", "src" }, .active = 0, .expected = .{ .directory = "lib" } },
+    };
+    for (cases) |case| {
+        const tree = try build(arena.allocator(), .{ .files = &files }, &.{ .{}, .{}, .{}, .{} }, &reads, case.collapsed, case.active, 28, 10, case.wanted, 0, .bytes, true);
+        try testing.expect(tree.entries[tree.cursor].identity.eql(case.expected));
+    }
 }
 
 test "M29 overview fileOrder follows the File Tree entries" {
