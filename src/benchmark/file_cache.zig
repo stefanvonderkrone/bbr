@@ -2188,6 +2188,10 @@ pub fn summarize(allocator: Allocator, text: []const u8, out: *std.Io.Writer) !v
             };
             try checks.append(allocator, key);
             break :key key;
+        } else if (std.mem.startsWith(u8, text_line, "header ")) .{
+            // A run that stopped before its first segment committed has only its header.
+            .run_label = lineValue(text_line, "run_label") orelse return error.InvalidLine,
+            .pull_request = lineValue(text_line, "pull_request") orelse return error.InvalidLine,
         } else continue;
         try appendNew(allocator, &labels, key.run_label);
         try appendNew(allocator, &pull_requests, key.pull_request);
@@ -3578,6 +3582,7 @@ test "M28 cache summarize gives Inconclusive for a partial or failed run" {
         .{ .input = fullRun("a", .{}) ++ fullRun("b", .{ .lines = &.{failed} }), .gap = "run_label=b incomplete pull_request=12 reason=failures scenario=s1\n" },
         .{ .input = fullRun("a", .{}) ++ fullRun("b", .{ .check = false }), .gap = "run_label=b incomplete pull_request=12 missing=check\n" },
         .{ .input = std.fmt.comptimePrint(failed, .{"a"}) ++ std.fmt.comptimePrint(other, .{"b"}), .gap = "run_label=a incomplete pull_request=12 missing=check\nrun_label=b incomplete pull_request=12 missing=check\n" },
+        .{ .input = fullRun("a", .{}) ++ fullRun("b", .{}) ++ "header run_label=c network_label= pull_request=12 state=ok\n", .gap = "run_label=c incomplete pull_request=12 missing=check\n" },
     };
     inline for (cases) |case| {
         const text = try summaryText(case.input);
