@@ -490,6 +490,10 @@ pub fn build(b: *std.Build) void {
     const scrollbar_step = b.step("test-scrollbars", "Run M30 scroll bar tests");
     scrollbar_step.dependOn(&b.addRunArtifact(scrollbar_tests).step);
 
+    const disclosure_toggle_tests = b.addTest(.{ .name = "disclosure-toggle-tests", .root_module = test_exe.root_module, .filters = &.{"pending disclosure toggle"} });
+    const disclosure_toggle_step = b.step("test-disclosure-toggle", "Run the tests of a disclosure toggle before the previous build lands");
+    disclosure_toggle_step.dependOn(&b.addRunArtifact(disclosure_toggle_tests).step);
+
     const rehighlight_tests = b.addTest(.{ .name = "rehighlight-tests", .root_module = test_exe.root_module, .filters = &.{"M33 rehighlight"} });
     const rehighlight_step = b.step("test-rehighlight", "Run M33 re-highlight tests");
     rehighlight_step.dependOn(&b.addRunArtifact(rehighlight_tests).step);
