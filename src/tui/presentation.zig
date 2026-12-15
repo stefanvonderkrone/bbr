@@ -7126,6 +7126,8 @@ pub const Presentation = struct {
     const ScrollDrag = struct {
         bar: frame_mod.ScrollBar,
         grab: u16,
+        /// The pointer row of the last press or drag event.
+        row: u16,
         epoch: ?SessionEpoch,
     };
 
@@ -7759,17 +7761,22 @@ pub const Presentation = struct {
             self.scrollBarTo(hit.bar, state, @min(row -| extent / 2, state.total - extent));
             thumb = (frame_mod.scrollTarget(self.frameProjection(), hit.bar) orelse return).thumb().?;
         }
-        self.scroll_drag = .{ .bar = hit.bar, .grab = hit.cell - thumb.first, .epoch = self.publishedEpoch() };
+        self.scroll_drag = .{ .bar = hit.bar, .grab = hit.cell - thumb.first, .row = state.track.y + hit.cell, .epoch = self.publishedEpoch() };
     }
 
     /// The pointer row sets the thumb position, whatever the column and also
     /// past the track ends. Each event reads the current Frame, so a content
-    /// change or a resize applies at once.
+    /// change or a resize applies at once. A drag that stays on the row of the
+    /// last event keeps the offset, because a thumb cell holds many offsets and
+    /// the pointer did not move along the track. On the last track cell it
+    /// still shows the last row, which a press there can leave hidden.
     fn dragScrollBar(self: *Presentation, drag: ScrollDrag, pointer_row: u16) void {
         if (self.publishedEpoch() != drag.epoch) return;
         const state = frame_mod.scrollTarget(self.frameProjection(), drag.bar) orelse return;
         self.scroll_drag = drag;
+        self.scroll_drag.?.row = pointer_row;
         const pointer = @as(i32, pointer_row) - state.track.y;
+        if (pointer_row == drag.row and pointer + 1 < state.track.height) return;
         self.scrollBarTo(drag.bar, state, view_mod.dragOffset(state.track.height, state.total, pointer, drag.grab));
     }
 
@@ -40400,6 +40407,27 @@ test "M30 scrollbar a DiffPane drag moves the cursor with the edge and the File 
     try m30Left(&presentation, track.x, 0, .drag);
     try testing.expectEqual(@as(usize, 0), m30Scroll(&presentation, .diff_pane).offset);
     try testing.expect(presentation.projection().review.?.navigation.cursor < track.height);
+}
+
+test "M30 scrollbar a sideways drag on the thumb row keeps the scroll offset" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try m30DragState(&store, true);
+    defer presentation.deinit();
+    const panes = presentation.frameProjection().panes;
+    var state = m30Scroll(&presentation, .diff_pane);
+    while (state.offset == view_mod.thumbOffset(state.track.height, state.total, state.thumb().?.first)) {
+        try testing.expect(state.offset < state.total / 2);
+        try presentation.dispatch(.{ .mouse = .{ .col = panes.mark_column.x, .row = state.track.y, .button = .wheel_down, .type = .press } });
+        state = m30Scroll(&presentation, .diff_pane);
+    }
+    const row = state.track.y + state.thumb().?.first;
+    try m30Left(&presentation, state.track.x, row, .press);
+    try m30Left(&presentation, panes.mark_column.x, row, .drag);
+    try m30Left(&presentation, state.track.x, row, .drag);
+    try testing.expectEqual(state.offset, m30Scroll(&presentation, .diff_pane).offset);
+    try m30Left(&presentation, state.track.x, row + 1, .drag);
+    try testing.expect(m30Scroll(&presentation, .diff_pane).offset > state.offset);
 }
 
 test "M30 scrollbar a Pane track takes no press under an Overlay, on the DiffPane border, or with mouse input off" {
