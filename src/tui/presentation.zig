@@ -448,6 +448,89 @@ test "Enter on the hidden-row indicator expands its ReviewCard" {
     };
 }
 
+fn twoCollapsedDraftCards(store: bbr.review.PendingReviewStore) !Presentation {
+    const key = try OwnedReviewIdentity.init("workspace", "repo", 1);
+    for ([_]u64{ 1, 2 }) |id| try store.put(key.storeKey(), .{ .local_id = id, .kind = .comment, .target = .bitbucket, .scope = .review, .body = "x\n\ny\n\nz" });
+    return Presentation.init(testing.allocator, .{ .reviews = store, .comments_collapsed_rows = 1 }, .{
+        .initial = .{ .key = key, .session = try testSession(testing.allocator, 1, 'a') },
+        .viewport_rows = 40,
+    });
+}
+
+fn hiddenIndicatorRow(published: *const Published, key: buffer_mod.DisclosureKey) !usize {
+    for (published.buffer.rows, 0..) |row, index| if (buffer_mod.hiddenIndicatorKey(row)) |candidate| if (std.meta.eql(candidate, key)) return index;
+    return error.MissingHiddenIndicator;
+}
+
+fn disclosureExpanded(published: *const Published, key: buffer_mod.DisclosureKey) bool {
+    for (published.expanded_disclosures.items) |candidate| if (std.meta.eql(candidate, key)) return true;
+    return false;
+}
+
+fn takeDisclosureBuild(state: *Presentation) !*DisclosureBuild {
+    while (state.takeCommand()) |command| {
+        if (command == .build_buffer_disclosure) return command.build_buffer_disclosure;
+        var other = command;
+        other.deinit();
+    }
+    return error.MissingDisclosureBuild;
+}
+
+fn settleDisclosureBuilds(state: *Presentation) !void {
+    while (state.commands.items.len > 0) {
+        const command = state.takeCommand().?;
+        if (command != .build_buffer_disclosure) {
+            var other = command;
+            other.deinit();
+            continue;
+        }
+        command.build_buffer_disclosure.build();
+        try state.dispatch(.{ .buffer_disclosure_built = command.build_buffer_disclosure });
+    }
+}
+
+test "Enter on two hidden-row indicators before the first expand lands expands both ReviewCards" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try twoCollapsedDraftCards(store.store());
+    defer state.deinit();
+    const first: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 1 } };
+    const second: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 2 } };
+
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, first));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const first_build = try takeDisclosureBuild(&state);
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, second));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    first_build.build();
+    try state.dispatch(.{ .buffer_disclosure_built = first_build });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(disclosureExpanded(state.published.?, first));
+    try testing.expect(disclosureExpanded(state.published.?, second));
+    try testing.expectError(error.MissingHiddenIndicator, hiddenIndicatorRow(state.published.?, first));
+    try testing.expectError(error.MissingHiddenIndicator, hiddenIndicatorRow(state.published.?, second));
+}
+
+test "Enter twice on one hidden-row indicator before the expand lands leaves its ReviewCard collapsed" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var state = try twoCollapsedDraftCards(store.store());
+    defer state.deinit();
+    const card: buffer_mod.DisclosureKey = .{ .review_card = .{ .draft = 1 } };
+
+    try jumpToBufferRow(state.published.?, try hiddenIndicatorRow(state.published.?, card));
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const first_build = try takeDisclosureBuild(&state);
+    try state.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    first_build.build();
+    try state.dispatch(.{ .buffer_disclosure_built = first_build });
+    try settleDisclosureBuilds(&state);
+
+    try testing.expect(!disclosureExpanded(state.published.?, card));
+    _ = try hiddenIndicatorRow(state.published.?, card);
+}
+
 fn jumpToBufferRow(published: *Published, buffer_index: usize) !void {
     for (published.visual_rows, 0..) |visual, index| if (visual.buffer_index == buffer_index) {
         published.navigation.jumpTo(index);
