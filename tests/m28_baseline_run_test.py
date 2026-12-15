@@ -15,8 +15,9 @@ class BaselineRunTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="m28-baseline-run-test-")
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        (self.root / "tools").mkdir()
+        # The script reads the default list beside the checkout, so that folder must be this test's own.
+        self.root = Path(temp.name) / "checkout"
+        (self.root / "tools").mkdir(parents=True)
         shutil.copy(SCRIPT, self.root / "tools/m28-baseline-run.sh")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
