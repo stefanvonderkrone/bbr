@@ -797,8 +797,10 @@ pub const Options = struct {
         };
     }
 
+    /// Review Search rejects a query with a NUL or a line ending, so the run would wait for a query that never arrives.
     fn queryText(value: []const u8) error{InvalidArguments}![]const u8 {
         if (value.len == 0 or value.len > 64 or !std.unicode.utf8ValidateSlice(value)) return error.InvalidArguments;
+        if (std.mem.indexOfAny(u8, value, "\x00\r\n") != null) return error.InvalidArguments;
         return value;
     }
 
@@ -3130,6 +3132,14 @@ test "M28 cache a dwell over one hour is an invalid argument" {
     _ = try Options.parse(&.{ "--run-label", "a", "--output-dir", "out", "--dwell-ms", "3600000" });
     try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "a", "--output-dir", "out", "--dwell-ms", "3600001" }));
     try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "a", "--output-dir", "out", "--dwell-ms", "18446744073709551615" }));
+}
+
+test "M28 cache a query with a NUL or a line ending is an invalid argument" {
+    _ = try Options.parse(&.{ "--run-label", "a", "--output-dir", "out", "--query", "a b", "--second-query", "c d" });
+    for ([_][]const u8{ "a\nb", "a\rb", "a\x00b" }) |query| {
+        try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "a", "--output-dir", "out", "--query", query }));
+        try testing.expectError(error.InvalidArguments, Options.parse(&.{ "--run-label", "a", "--output-dir", "out", "--second-query", query }));
+    }
 }
 
 test "M28 cache an unsupported command kind fails the run and names the kind" {
