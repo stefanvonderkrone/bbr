@@ -153,6 +153,18 @@ pub fn drawCommentOverview(scratch: std.mem.Allocator, win: Canvas, review: Revi
     drawOverviewEntries(scratch, childRect(win, rects.get(.entries).content), &overview, theme);
 }
 
+/// Give every cell of a whole frame on an RGB background the fixed
+/// foreground of `theme`. A paint path composes a fixed band background
+/// after it styles a part, so only the finished frame shows every pair.
+pub fn resolveFrame(win: Canvas, theme: Theme) void {
+    if (!theme.fixed_band_foregrounds) return;
+    for (0..win.height) |row| for (0..win.width) |col| {
+        var cell = win.readCell(@intCast(col), @intCast(row)) orelse continue;
+        cell.style = theme.resolveStyle(cell.style);
+        win.writeCell(@intCast(col), @intCast(row), cell);
+    };
+}
+
 const OverviewPart = @import("theme.zig").OverviewPart;
 const OverviewText = struct { text: []const u8, part: OverviewPart };
 
@@ -6637,7 +6649,7 @@ const overview_test_entries = [_]comment_overview.Entry{
     .{ .record = 2, .context = false },
 };
 
-const overview_test_frame: comment_overview.Frame = .{
+pub const overview_test_frame: comment_overview.Frame = .{
     .records = &overview_test_records,
     .listing = .{ .entries = &overview_test_entries, .matches = 3, .records = 3 },
     .selected = 1,
@@ -6647,7 +6659,7 @@ const overview_test_frame: comment_overview.Frame = .{
 const overview_test_diff: bbr.diff.Diff = .{ .files = &.{} };
 
 /// drawCommentOverview reads only the Frame, so the other fields hold no Review.
-fn overviewTestReview(geometry: @import("frame.zig").Geometry, overview: comment_overview.Frame) !ReviewProjection {
+pub fn overviewTestReview(geometry: @import("frame.zig").Geometry, overview: comment_overview.Frame) !ReviewProjection {
     const buffer: Buffer = .{ .rows = &.{}, .layout = .unified };
     return .{
         .key = try presentation.OwnedReviewIdentity.init("workspace", "repo", 1),

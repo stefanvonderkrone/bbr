@@ -302,44 +302,47 @@ fn runPresentation(shared: RunCtx, initial: ?*Session, initial_key: presentation
 
         const projection = state.projection();
         if (painted_revision) |revision| if (std.meta.eql(revision, projection.revision)) continue;
-        const active_theme = theme.value(projection.theme);
-        const win = Canvas.init(vx.window());
-        const frame = frame_arena.allocator();
-        const status_items = projectionStatusItems(frame, projection);
-        const regions = windowRegions(win, statusRows(&status_items, win));
-        const content_win = childRect(win, regions.get(.content).content);
-        drawStatus(childRect(win, regions.get(.status).content), &status_items);
-        if (projection.review) |review_projection| {
-            const visual_cursor = review_projection.frame.navigation.cursor;
-            const buffer_cursor = if (visual_cursor < review_projection.frame.visual_rows.len) review_projection.frame.visual_rows[visual_cursor].buffer_index else 0;
-            const selected_file = review_projection.frame.buffer.fileIndexForRow(buffer_cursor) orelse 0;
-            switch (review_projection.frame.main_pane) {
-                .diff_pane => render.drawReview(frame, content_win, review_projection, active_theme, selected_file),
-                .comment_overview => render.drawCommentOverview(frame, content_win, review_projection, active_theme),
-            }
-        } else {
-            const status = presentationStatus(frame, projection, null);
-            render.drawLoading(frame, content_win, projection.loading_pull_request_id, active_theme, status);
-        }
-        if (projection.list_overlay) |overlay| render.drawListOverlay(frame, content_win, overlay, projection.action_availability, projection.configured_theme, if (projection.review) |review| review.diff.files else &.{}, active_theme);
-        if (projection.review_search) |review_search| render.drawReviewSearch(frame, content_win, review_search, active_theme);
-        if (projection.composer) |composer| render.drawComposerProjection(frame, content_win, composer, active_theme);
-        if (projection.unknown_resolution) |resolution| render.drawComposerProjection(frame, content_win, .{
-            .label = "Link existing Bitbucket Comment ID",
-            .body = resolution.comment_id,
-        }, active_theme);
-        if (projection.delete_confirmation) |confirmation| render.drawComposerProjection(frame, content_win, .{
-            .label = "Delete local Draft · Enter delete · Esc cancel",
-            .body = deleteConfirmationText(frame, confirmation),
-        }, active_theme);
-        if (projection.submission_tree) |tree| if (projection.review) |review_projection|
-            if (presentation.OwnedReviewIdentity.eql(tree.key, review_projection.key))
-                render.drawSubmissionTree(frame, content_win, active_theme, tree);
-        if (projection.help) |help| render.drawHelp(frame, content_win, active_theme, help, projection.action_availability);
+        paintProjection(frame_arena.allocator(), Canvas.init(vx.window()), projection, theme.value(projection.theme));
         try vx.render(writer);
         painted_revision = projection.revision;
         _ = frame_arena.reset(.{ .retain_with_limit = frame_arena_retained_limit });
     }
+}
+
+/// Paint one whole frame of `projection` on `win`.
+fn paintProjection(frame: std.mem.Allocator, win: Canvas, projection: presentation.Projection, active_theme: theme.Theme) void {
+    const status_items = projectionStatusItems(frame, projection);
+    const regions = windowRegions(win, statusRows(&status_items, win));
+    const content_win = childRect(win, regions.get(.content).content);
+    drawStatus(childRect(win, regions.get(.status).content), &status_items);
+    if (projection.review) |review_projection| {
+        const visual_cursor = review_projection.frame.navigation.cursor;
+        const buffer_cursor = if (visual_cursor < review_projection.frame.visual_rows.len) review_projection.frame.visual_rows[visual_cursor].buffer_index else 0;
+        const selected_file = review_projection.frame.buffer.fileIndexForRow(buffer_cursor) orelse 0;
+        switch (review_projection.frame.main_pane) {
+            .diff_pane => render.drawReview(frame, content_win, review_projection, active_theme, selected_file),
+            .comment_overview => render.drawCommentOverview(frame, content_win, review_projection, active_theme),
+        }
+    } else {
+        const status = presentationStatus(frame, projection, null);
+        render.drawLoading(frame, content_win, projection.loading_pull_request_id, active_theme, status);
+    }
+    if (projection.list_overlay) |overlay| render.drawListOverlay(frame, content_win, overlay, projection.action_availability, projection.configured_theme, if (projection.review) |review| review.diff.files else &.{}, active_theme);
+    if (projection.review_search) |review_search| render.drawReviewSearch(frame, content_win, review_search, active_theme);
+    if (projection.composer) |composer| render.drawComposerProjection(frame, content_win, composer, active_theme);
+    if (projection.unknown_resolution) |resolution| render.drawComposerProjection(frame, content_win, .{
+        .label = "Link existing Bitbucket Comment ID",
+        .body = resolution.comment_id,
+    }, active_theme);
+    if (projection.delete_confirmation) |confirmation| render.drawComposerProjection(frame, content_win, .{
+        .label = "Delete local Draft · Enter delete · Esc cancel",
+        .body = deleteConfirmationText(frame, confirmation),
+    }, active_theme);
+    if (projection.submission_tree) |tree| if (projection.review) |review_projection|
+        if (presentation.OwnedReviewIdentity.eql(tree.key, review_projection.key))
+            render.drawSubmissionTree(frame, content_win, active_theme, tree);
+    if (projection.help) |help| render.drawHelp(frame, content_win, active_theme, help, projection.action_availability);
+    render.resolveFrame(win, active_theme);
 }
 
 fn pickerTickWorker(loop: *Loop, future_id: u64, scope: presentation.WorkId, io: std.Io) void {
@@ -2276,6 +2279,30 @@ test "the status puts the meta items above the hint items and separates items on
         for (narrow) |row| rows_with_item += @intFromBool(std.mem.indexOf(u8, row, item) != null);
         try std.testing.expectEqual(@as(usize, 1), rows_with_item);
     }
+}
+
+test "M29 overview the system Theme paints a selected entry without a terminal foreground on a fixed background" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var store = bbr.review.InMemoryStore.init(std.testing.allocator);
+    defer store.deinit();
+    var state = try presentation.Presentation.init(std.testing.allocator, .{ .reviews = store.store() }, .{});
+    defer state.deinit();
+    var projection = state.projection();
+    projection.review = try render.overviewTestReview(.{ .cols = 90, .rows = 20 }, render.overview_test_frame);
+    var screen = try vaxis.Screen.init(a, .{ .rows = 20, .cols = 90, .x_pixel = 0, .y_pixel = 0 });
+    const win = Canvas.init(.{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = screen.width, .height = screen.height, .screen = &screen });
+    paintProjection(a, win, projection, theme.system);
+    var band_cells: usize = 0;
+    for (0..win.height) |row| for (0..win.width) |col| {
+        const style = win.readCell(@intCast(col), @intCast(row)).?.style;
+        if (style.bg != .rgb) continue;
+        errdefer std.debug.print("cell {d},{d} fg {any}\n", .{ col, row, style.fg });
+        band_cells += 1;
+        try std.testing.expect(style.fg == .rgb);
+    };
+    try std.testing.expect(band_cells > 0);
 }
 
 test "M29 overview the status shows the Comment Overview hints and the listing position" {
