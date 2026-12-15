@@ -163,7 +163,17 @@ pub const Settled = union(enum) {
     unknown,
     cached: *PullRequestSummaries,
     loaded: *PullRequestSummaries,
-    failed: struct { reason: Failure, previous: ?*PullRequestSummaries },
+    /// `cached` marks a `previous` list that came from the Summary Cache.
+    failed: struct { reason: Failure, previous: ?*PullRequestSummaries, cached: bool = false },
+
+    /// True when the shown list came from the Summary Cache and no load replaced it.
+    pub fn fromCache(self: Settled) bool {
+        return switch (self) {
+            .cached => true,
+            .failed => |failed| failed.cached and failed.previous != null,
+            .unknown, .loaded => false,
+        };
+    }
 
     pub fn list(self: Settled) ?[]const PullRequestSummary {
         const owner = switch (self) {
@@ -506,6 +516,19 @@ pub const Browser = struct {
         self.cached = null;
     }
 
+    /// Fills each node that has no settled PullRequest list from `snapshot`,
+    /// after a Repository list. The live list keeps its Repositories and
+    /// their facts. The caller still owns `cache`.
+    pub fn fillPullRequestsFromCache(self: *Browser, cache: summary_cache.Snapshot) Allocator.Error!void {
+        for (cache.repositories) |repository| {
+            const prs = repository.pull_requests orelse continue;
+            const index = self.findNode(repository.summary.slug) orelse continue;
+            const load = &self.nodes.items[index].pull_requests;
+            if (load.settled != .unknown) continue;
+            load.settled = .{ .cached = try PullRequestSummaries.copy(self.allocator, prs) };
+        }
+    }
+
     /// Fills the Browser from the Summary Cache, which the Browser then owns.
     /// Call it only before the first Repository list success. A cached
     /// Repository updates its node or adds one. A cached PullRequest list
@@ -562,12 +585,13 @@ pub const Browser = struct {
                 load.settled = .{ .loaded = summaries };
             },
             .failed => |reason| {
+                const cached = load.settled.fromCache();
                 var previous = load.settled.take();
                 if (dropsPrevious(reason)) if (previous) |owner| {
                     owner.destroy();
                     previous = null;
                 };
-                load.settled = .{ .failed = .{ .reason = reason, .previous = previous } };
+                load.settled = .{ .failed = .{ .reason = reason, .previous = previous, .cached = cached } };
             },
         }
     }
@@ -623,17 +647,22 @@ pub const Browser = struct {
         self.entries = next;
         const previous_index = self.cursor_index orelse self.fallback_row;
         self.fallback_row = null;
+        // A wheel scroll can leave the cursor off screen. A rebuild then keeps
+        // the scroll, unless it resolves the pending focus.
+        var reveal = if (self.cursor_index) |index| index >= self.scroll and index < self.scroll + self.viewport else true;
 
         if (self.pending_focus) |pending| {
             if (self.indexOf(pending) != null) {
                 self.cursor = pending;
                 self.pending_focus = null;
+                reveal = true;
             } else if (pending == .pull_request) {
                 const node = self.findNode(pending.repositorySlug());
                 const load = if (node) |index| self.nodes.items[index].pull_requests else PullRequestLoad{};
                 if (node != null and !load.loading() and load.settled != .unknown) {
                     self.cursor = .{ .repository = pending.pull_request.repository };
                     self.pending_focus = null;
+                    reveal = true;
                 }
             }
         }
@@ -651,7 +680,7 @@ pub const Browser = struct {
             self.cursor_index = self.nearestSelectable(anchor);
         }
         self.cursor = if (self.cursor_index) |index| self.selectionAt(index) else null;
-        self.keepCursorVisible();
+        if (reveal) self.keepCursorVisible() else self.scroll = @min(self.scroll, self.entries.len -| self.viewport);
     }
 
     fn nearestSelectable(self: *const Browser, anchor: usize) ?usize {
@@ -685,6 +714,7 @@ pub const Browser = struct {
         };
         errdefer self.sort = previous;
         try self.rebuild();
+        self.keepCursorVisible();
     }
 
     pub fn setViewport(self: *Browser, rows: usize) void {
@@ -704,12 +734,16 @@ pub const Browser = struct {
         const target: ?usize = switch (motion) {
             .down => self.selectableAfter(current),
             .up => self.selectableBefore(current),
-            .half_page_down => self.selectableAtOrBefore(@min(current + half, self.entries.len - 1)) orelse self.selectableAfter(current),
-            .half_page_up => self.selectableAtOrAfter(current -| half) orelse self.selectableBefore(current),
+            .half_page_down => progress(current, self.selectableAtOrBefore(@min(current + half, self.entries.len - 1))) orelse self.selectableAfter(current),
+            .half_page_up => progress(current, self.selectableAtOrAfter(current -| half)) orelse self.selectableBefore(current),
             .to_top => self.selectableAtOrAfter(0),
             .to_bottom => self.selectableAtOrBefore(self.entries.len - 1),
         };
         self.select(target orelse return);
+    }
+
+    fn progress(current: usize, target: ?usize) ?usize {
+        return if (target == current) null else target;
     }
 
     pub fn selectRepository(self: *Browser, node: usize) void {
@@ -1114,4 +1148,83 @@ test "M24 cache the Summary Cache fills only nodes with no settled list and copi
     try browser.replaceRepositories(try testRepositories(&.{.{ .slug = "api", .name = "API", .updated_on = 3 }}));
     try testing.expect(browser.cached == null);
     try testing.expectEqual(@as(u64, 5), browser.nodes.items[0].pull_requests.settled.list().?[0].id);
+}
+
+test "M24 cache a transient refresh failure keeps a cached list marked as cached" {
+    var browser = try Browser.create(testing.allocator, try testStart("repo", null), 10);
+    defer browser.destroy();
+    browser.nodes.items[0].pull_requests.settled = .{ .cached = try testPullRequests(&.{testPr(1, 1)}) };
+    browser.nodes.items[0].pull_requests.request = .{ .issued = 1 };
+    browser.storePullRequests(0, .{ .failed = error.ServerError });
+    try testing.expect(browser.nodes.items[0].pull_requests.settled.fromCache());
+
+    browser.nodes.items[0].pull_requests.request = .{ .issued = 2 };
+    browser.storePullRequests(0, .{ .loaded = try testPullRequests(&.{testPr(2, 1)}) });
+    browser.nodes.items[0].pull_requests.request = .{ .issued = 3 };
+    browser.storePullRequests(0, .{ .failed = error.ServerError });
+    try testing.expect(!browser.nodes.items[0].pull_requests.settled.fromCache());
+    try testing.expectEqual(@as(u64, 2), browser.nodes.items[0].pull_requests.settled.list().?[0].id);
+}
+
+test "M24 browser a background rebuild keeps a wheel scroll that left the cursor off screen" {
+    var browser = try Browser.create(testing.allocator, try testStart("repo", null), 3);
+    defer browser.destroy();
+    var items: [10]PullRequestSummary = undefined;
+    for (&items, 0..) |*item, index| item.* = testPr(index + 1, @intCast(100 - index));
+    browser.nodes.items[0].pull_requests.request = .{ .issued = 1 };
+    browser.storePullRequests(0, .{ .loaded = try testPullRequests(&items) });
+    try browser.rebuild();
+    browser.select(0);
+    browser.scrollBy(5);
+    try testing.expectEqual(@as(usize, 5), browser.scroll);
+    try browser.rebuild();
+    try testing.expectEqual(@as(usize, 5), browser.scroll);
+    try testing.expectEqual(@as(?usize, 0), browser.cursor_index);
+    browser.move(.down);
+    try testing.expectEqual(@as(usize, 1), browser.scroll);
+}
+
+test "M24 browser a half-page Motion moves past message entries" {
+    var browser = try Browser.create(testing.allocator, try testStart(null, null), 2);
+    defer browser.destroy();
+    try browser.replaceRepositories(try testRepositories(&.{
+        .{ .slug = "a", .name = "a", .updated_on = 3 },
+        .{ .slug = "b", .name = "b", .updated_on = 2 },
+    }));
+    browser.nodes.items[0].expanded = true;
+    browser.nodes.items[0].pull_requests.settled = .{ .loaded = try testPullRequests(&.{}) };
+    try browser.rebuild();
+    try testing.expect(browser.entries[1] == .message);
+    browser.select(0);
+    browser.move(.half_page_down);
+    try testing.expectEqual(@as(?usize, 2), browser.cursor_index);
+    browser.move(.half_page_up);
+    try testing.expectEqual(@as(?usize, 0), browser.cursor_index);
+    browser.move(.half_page_up);
+    try testing.expectEqual(@as(?usize, 0), browser.cursor_index);
+}
+
+test "M24 cache a Summary Cache after the Repository list fills only the lists that no load settled" {
+    var browser = try Browser.create(testing.allocator, try testStart(null, null), 10);
+    defer browser.destroy();
+    try browser.replaceRepositories(try testRepositories(&.{
+        .{ .slug = "api", .name = "API", .updated_on = 3 },
+        .{ .slug = "web", .name = "Web", .updated_on = 2 },
+    }));
+    browser.nodes.items[1].pull_requests.settled = .{ .loaded = try testPullRequests(&.{testPr(1, 1)}) };
+
+    const cache = try CachedSummaries.create(testing.allocator);
+    defer cache.destroy();
+    const a = cache.arena.allocator();
+    cache.snapshot = .{ .workspace = "check24", .repositories = try a.dupe(summary_cache.Repository, &.{
+        .{ .summary = .{ .slug = "api", .name = "Old", .updated_on = 1 }, .pull_requests = try a.dupe(PullRequestSummary, &.{testPr(7, 1)}) },
+        .{ .summary = .{ .slug = "web", .name = "Web", .updated_on = 1 }, .pull_requests = try a.dupe(PullRequestSummary, &.{testPr(8, 1)}) },
+        .{ .summary = .{ .slug = "lost", .name = "Lost", .updated_on = 1 }, .pull_requests = try a.dupe(PullRequestSummary, &.{testPr(9, 1)}) },
+    }) };
+    try browser.fillPullRequestsFromCache(cache.snapshot);
+    try testing.expectEqual(@as(usize, 2), browser.nodes.items.len);
+    try testing.expectEqualStrings("API", browser.nodes.items[0].summary.name);
+    try testing.expect(browser.nodes.items[0].pull_requests.settled == .cached);
+    try testing.expectEqual(@as(u64, 7), browser.nodes.items[0].pull_requests.settled.list().?[0].id);
+    try testing.expectEqual(@as(u64, 1), browser.nodes.items[1].pull_requests.settled.list().?[0].id);
 }

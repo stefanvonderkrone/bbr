@@ -2696,7 +2696,7 @@ pub fn drawBrowser(scratch: std.mem.Allocator, win: Canvas, projection: browser.
         switch (entry) {
             .repository => |node| drawBrowserRepository(scratch, content, row, projection.nodes[node], style),
             .pull_request => |pr| {
-                const cached = projection.nodes[pr.repository].pull_requests.settled == .cached;
+                const cached = projection.nodes[pr.repository].pull_requests.settled.fromCache();
                 drawBrowserPullRequest(scratch, content, row, projection.pullRequest(entry).?, if (cached) dimmed(style) else style);
             },
             .message => |message| drawBrowserMessage(scratch, content, row, message, style),
@@ -2725,7 +2725,7 @@ fn drawBrowserRepository(scratch: std.mem.Allocator, win: Canvas, row: u16, node
     const count = if (node.count()) |n| std.fmt.allocPrint(scratch, "{d}", .{n}) catch |err| switch (err) {
         error.OutOfMemory => "?",
     } else "?";
-    const count_style = if (node.pull_requests.settled == .cached) dimmed(style) else style;
+    const count_style = if (node.pull_requests.settled.fromCache()) dimmed(style) else style;
     const differs = !std.mem.eql(u8, node.summary.name, node.summary.slug);
     drawBrowserParts(scratch, win, row, 0, &.{
         .{ .text = if (node.expanded) "▾ " else "▸ ", .style = style },
@@ -2778,6 +2778,8 @@ fn drawBrowserMessage(scratch: std.mem.Allocator, win: Canvas, row: u16, message
     drawBrowserParts(scratch, win, row, indent, &.{.{ .text = text, .style = dimmed(style), .flexible = true }}, &.{});
 }
 
+const browser_min_title = 8;
+
 /// Paints `left` from `indent` and `right` against the right edge, one cell
 /// apart at least. The flexible part shrinks first.
 fn drawBrowserParts(scratch: std.mem.Allocator, win: Canvas, row: u16, indent: u16, left: []const BrowserPart, right: []const BrowserPart) void {
@@ -2787,6 +2789,13 @@ fn drawBrowserParts(scratch: std.mem.Allocator, win: Canvas, row: u16, indent: u
     };
     var right_width: usize = 0;
     for (right) |part| right_width += vaxis.gwidth.gwidth(part.text, .unicode);
+    var wanted: usize = 0;
+    for (left) |part| if (part.flexible) {
+        wanted += vaxis.gwidth.gwidth(part.text, .unicode);
+    };
+    // The right parts give way when they would leave the flexible part fewer
+    // than browser_min_title cells, so a long Branch never hides the title.
+    if (right_width > 0 and @as(usize, win.width) -| (fixed + right_width + 1) < @min(wanted, browser_min_title)) right_width = 0;
     if (right_width > 0) fixed += right_width + 1;
     const flexible_width = @as(usize, win.width) -| fixed;
     var col: u16 = indent;
@@ -6880,6 +6889,39 @@ test "M24 cache cached PullRequest rows paint dim while their refresh runs and l
     try testing.expect(!content.readCell(2, 1).?.style.dim);
     try testing.expect(!content.readCell(title_col, 1).?.style.dim);
     try testing.expect(!content.readCell(author_col, 1).?.style.dim);
+}
+
+test "M24 browser a PullRequest row keeps its title when a long Branch does not fit at 80 columns" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var screen = try vaxis.Screen.init(a, .{ .rows = 8, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(a);
+    const win = headlessWindow(&screen);
+    const content = childRect(win, @import("frame.zig").browserEntries(.{ .cols = 80, .rows = 8 }));
+    drawBrowserPullRequest(a, content, 0, .{
+        .id = 7,
+        .title = "Fix the cart",
+        .state = "OPEN",
+        .author_display_name = "Ada",
+        .source_branch = "renovate/" ++ "x" ** 70,
+        .destination_branch = "main",
+        .updated_on = 1793318400,
+    }, theme_dark.sidebar_item);
+    try testing.expectEqualStrings("  #7 Fix the cart", try browserRowText(a, content, 0));
+
+    drawBrowserPullRequest(a, content, 1, .{
+        .id = 8,
+        .title = "Fix the cart",
+        .state = "OPEN",
+        .author_display_name = "Ada",
+        .source_branch = "feature/cart",
+        .destination_branch = "main",
+        .updated_on = 1793318400,
+    }, theme_dark.sidebar_item);
+    const row = try browserRowText(a, content, 1);
+    try testing.expect(std.mem.startsWith(u8, row, "  #8 Fix the cart"));
+    try testing.expect(std.mem.endsWith(u8, row, "feature/cart → main  ✓0 ✗0"));
 }
 
 test "M24 browser entries show their facts and truncate the title first" {
