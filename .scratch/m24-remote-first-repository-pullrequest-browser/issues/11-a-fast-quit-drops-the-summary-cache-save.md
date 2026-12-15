@@ -1,6 +1,6 @@
 # 11: A fast quit drops the Summary Cache save
 
-Status: needs-info
+Status: wontfix
 Blocked by: none
 Spec: [M24 spec](../SPEC.md)
 
@@ -50,3 +50,10 @@ Fix only when the run shows which path drops the save.
 ### Rerun on 2026-12-15
 
 Three runs at commit `c870b0e9` pressed `q` at once after the first Browser rows. Each run saved the Summary Cache. The drop did not reproduce.
+
+### Operator decision on 2026-12-15
+
+The operator closed this ticket as not reproduced.
+The save and shutdown code at commit `151352c` is the same as at commit `c870b0e9`.
+One difference exists: at `151352c`, a failed Summary Cache write or encode left no record. Commit `ef748432` added the record.
+Reopen this ticket when a fast quit drops the save again, and attach the diagnostic record.
