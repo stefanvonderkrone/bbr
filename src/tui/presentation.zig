@@ -7844,8 +7844,9 @@ pub const Presentation = struct {
     surface: Surface = .review,
     /// Queued and issued `list_browser_pull_requests` commands.
     browser_pull_request_commands: usize = 0,
-    /// A save wanted while another save runs. Its completion queues a
-    /// Snapshot of the Browser at that time.
+    /// A save wanted while another save or the Summary Cache load runs. The
+    /// completion queues a Snapshot of the Browser at that time, also after
+    /// a quit.
     summary_cache_save_waiting: bool = false,
     configured_theme: ThemeId,
     help: ?help_mod.State = null,
@@ -16037,18 +16038,26 @@ pub const Presentation = struct {
         var input: OwnedInput = .{ .summary_cache_loaded = loaded };
         if (!self.consumeCommand(loaded.command_id, .load_summary_cache)) return input.deinit();
         const state = self.browser orelse return input.deinit();
-        const cache = loaded.cache orelse return self.saveSummaryCache(state);
+        const cache = loaded.cache orelse return self.saveAfterCacheLoad(state);
         if (state.repositories.loaded != null) {
             defer input.deinit();
             state.fillPullRequestsFromCache(cache.snapshot) catch |err| return self.reportFailure(.summary_cache, .prepare, err, @src());
             self.rebuildBrowser(state);
-            return self.saveSummaryCache(state);
+            return self.saveAfterCacheLoad(state);
         }
         state.fillFromCache(cache) catch |err| {
             self.reportFailure(.summary_cache, .prepare, err, @src());
             return input.deinit();
         };
         self.rebuildBrowser(state);
+    }
+
+    /// A save that waited for the load was requested before any quit, so it
+    /// still runs.
+    fn saveAfterCacheLoad(self: *Presentation, state: *const browser_mod.Browser) void {
+        if (!self.summary_cache_save_waiting) return self.saveSummaryCache(state);
+        self.summary_cache_save_waiting = false;
+        self.queueSummaryCacheSave(state);
     }
 
     /// A failed save changes nothing visible. The next save retries.
@@ -16073,9 +16082,11 @@ pub const Presentation = struct {
     /// lists it must keep.
     fn queueSummaryCacheSave(self: *Presentation, state: *const browser_mod.Browser) void {
         if (self.dependencies.summary_cache == null or state.repositories.loaded == null) return;
-        for (self.commands.items) |queued| if (queued == .load_summary_cache) return;
-        for (self.issued_commands.items) |issued| if (issued.target == .load_summary_cache) return;
-        for (self.issued_commands.items) |issued| if (issued.target == .save_summary_cache) {
+        for (self.commands.items) |queued| if (queued == .load_summary_cache) {
+            self.summary_cache_save_waiting = true;
+            return;
+        };
+        for (self.issued_commands.items) |issued| if (issued.target == .load_summary_cache or issued.target == .save_summary_cache) {
             self.summary_cache_save_waiting = true;
             return;
         };
@@ -49416,4 +49427,29 @@ test "M24 cache a quit keeps a queued save" {
     try testing.expectEqual(@as(usize, 1), queuedSummaryCacheSaves(&presentation));
     try presentation.dispatch(.request_shutdown);
     _ = try takeSaveSummaryCacheCommand(&presentation, arena.allocator());
+}
+
+test "M24 cache a quit while the Summary Cache load runs still saves after the load" {
+    for ([_]bool{ false, true }) |with_cache| {
+        var store = bbr.review.InMemoryStore.init(testing.allocator);
+        defer store.deinit();
+        var presentation = try browserTestPresentation(&store, .{ .reviews = undefined, .summary_cache = test_summary_cache_account });
+        defer presentation.deinit();
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        try browserKey(&presentation, 'b');
+        const load = try takeLoadSummaryCacheCommand(&presentation);
+        const repositories = try takeBrowserRepositoriesCommand(&presentation);
+        _ = try takeBrowserPullRequestsCommand(&presentation, "repo");
+        try completeBrowserRepositories(&presentation, repositories, &.{ "repo", "api" });
+        try expectNoCommand(&presentation);
+
+        try presentation.dispatch(.request_shutdown);
+        const cache = if (with_cache) try summaryCacheFixture("check24", &.{.{ .slug = "api", .name = "API", .ids = &.{7} }}) else null;
+        try presentation.dispatch(.{ .summary_cache_loaded = .{ .command_id = load.command_id, .cache = cache } });
+        const saved = try takeSaveSummaryCacheCommand(&presentation, arena.allocator());
+        if (with_cache) try testing.expectEqualSlices(u64, &.{7}, snapshotPullRequestIds(saved.snapshot, "api").?);
+        try presentation.dispatch(.{ .summary_cache_saved = .{ .command_id = saved.command_id, .saved = true } });
+        try expectNoCommand(&presentation);
+    }
 }
