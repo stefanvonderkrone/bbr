@@ -168,7 +168,8 @@ class GuardMutationBuildsTest(unittest.TestCase):
     def test_a_slow_runner_gives_its_entries_more_time_and_still_names_a_hang(self):
         """PR 85 run 49524998152: the baseline took 341.9 s, and m27-lazy-init, about 2.1 times its baseline, hit 600 s."""
         builds = FakeBuilds({None: (341.9, 0), "slow-entry": (730.0, 1), "hung-entry": (float("inf"), 1)})
-        out, problems = builds.report([(None, "grammars"), (fake_entry("slow-entry"), "grammars"), (fake_entry("hung-entry"), "grammars")])
+        # The entry comes first, so only a run that waits for the baseline gives it the longer limit.
+        out, problems = builds.report([(fake_entry("slow-entry"), "grammars"), (None, "grammars"), (fake_entry("hung-entry"), "grammars")])
         self.assertIn("caught    slow-entry (730.0s)", out)
         self.assertIn("TIMEOUT   hung-entry", out)
         self.assertIn("did not end within 1026 s. A test waits without a deadline", out)

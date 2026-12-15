@@ -73,6 +73,7 @@ The entries and their baselines slow down together, so the ratio stays below 3 a
 
 ### Verification
 
+- The slow-runner test lists the entry before its baseline. With the entries and baselines in one phase, it prints `TIMEOUT   slow-entry (600.0s)`, so it proves the phase split.
 - Before the change, the new test printed `TIMEOUT   slow-entry (600.0s)`. After it, the test prints `caught    slow-entry (730.0s)`.
 - `python3 tools/check_guard_mutations.py --only m33-pack-pin-check --jobs 1 --budget 5` reports both the baseline and the entry as TIMEOUT with the budget reason, and exits 1.
 - `python3 tools/check_guard_mutations.py --only m33-pack-pin-check --jobs 1 --budget 1700` reports `passes` and `caught`, and exits 0.
