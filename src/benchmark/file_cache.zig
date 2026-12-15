@@ -1460,7 +1460,7 @@ const Driver = struct {
         const group = &self.group;
         switch (command.*) {
             .enrich_file => |enrich| {
-                if (enrich.source != .remote) return self.unsupportedCommand(command.*);
+                if (enrich.source != .remote or enrich.rehighlight != null) return self.unsupportedCommand(command.*);
                 try self.span_fetches.ensureUnusedCapacity(self.env.gpa, 1);
                 try self.in_flight.ensureUnusedCapacity(self.env.gpa, 1);
                 try bbr.diagnostics.groupConcurrent(group, io, enrichmentWorker, .{ completion, io, self.client(), self.env.highlighter, enrich });
@@ -3132,6 +3132,22 @@ test "M28 cache an unsupported command kind fails the run and names the kind" {
     defer command.deinit();
     try testing.expectError(error.UnsupportedCommand, driver.executor().execute(driver.sink(), &command));
     try testing.expectEqual(std.meta.Tag(OwnedCommand).copy_clipboard, driver.unsupported.?);
+    var rehighlight: OwnedCommand = .{ .enrich_file = .{
+        .work_id = 1,
+        .session_epoch = 1,
+        .file_index = 0,
+        .source = .{ .remote = .{ .len = 0 } },
+        .source_commit = .{ .len = 0 },
+        .destination_commit = .{ .len = 0 },
+        .old_path = .{ .len = 0 },
+        .new_path = .{ .len = 0 },
+        .status = .modified,
+        .max_file_bytes = 0,
+        .rehighlight = .{ .old = .absent, .new = .absent },
+    } };
+    defer rehighlight.deinit();
+    try testing.expectError(error.UnsupportedCommand, driver.executor().execute(driver.sink(), &rehighlight));
+    try testing.expectEqual(std.meta.Tag(OwnedCommand).enrich_file, driver.unsupported.?);
 }
 
 test "M28 cache the Review Source worker releases its Session reference before it delivers" {
