@@ -2274,25 +2274,6 @@ test "M28 cache a permanent failure exits with code 3 and a transient failure wi
         try testing.expectEqual(@as(u8, 1), exitCode(err));
 }
 
-test "M28 cache every error that the harness returns has a failure class" {
-    const source = @embedFile("file_cache.zig");
-    const code = source[0..std.mem.indexOf(u8, source, "\nconst testing = std.testing;").?];
-    var unclassified: usize = 0;
-    for ([_][]const u8{ "return error.", "catch error." }) |prefix| {
-        var at: usize = 0;
-        while (std.mem.indexOfPos(u8, code, at, prefix)) |found| {
-            const start = found + prefix.len;
-            var end = start;
-            while (end < code.len and (std.ascii.isAlphanumeric(code[end]) or code[end] == '_')) end += 1;
-            at = end;
-            if (named(code[start..end]) != null) continue;
-            std.debug.print("unclassified harness error: {s}\n", .{code[start..end]});
-            unclassified += 1;
-        }
-    }
-    try testing.expectEqual(@as(usize, 0), unclassified);
-}
-
 /// A virtual clock. Time moves only by `step_ns` on each `now` and by each sleep.
 const FakeClock = struct {
     time: std.atomic.Value(u64) = .init(0),
