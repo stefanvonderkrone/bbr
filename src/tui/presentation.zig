@@ -12280,10 +12280,13 @@ pub const Presentation = struct {
     /// Closes the query input. A `restore` change that fails keeps the
     /// input open with the edited query.
     fn closeOverviewQuery(self: *Presentation, published: *Published, restore: ?comment_overview.Change) void {
-        if (restore) |change| published.changeOverview(self.authenticatedAccountUuid(), change) catch |err| {
-            self.failOverviewBuild(err, @src());
-            return;
-        };
+        if (restore) |change| {
+            published.changeOverview(self.authenticatedAccountUuid(), change) catch |err| {
+                self.failOverviewBuild(err, @src());
+                return;
+            };
+            self.clearError();
+        }
         published.overview_query_input = null;
         published.frame_revision += 1;
     }
@@ -41446,6 +41449,31 @@ test "M29 overview an allocation failure during a query edit keeps the previous 
     try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
     try testing.expectEqualStrings("", testOverviewQuery(&presentation));
     try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
+}
+
+test "M29 overview an Escape that restores the query after a failed restore clears out_of_memory" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewPresentation(&store, 3);
+    defer presentation.deinit();
+    const published = presentation.published.?;
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try typeOverviewKey(&presentation, "/");
+    try typeOverviewKey(&presentation, "review");
+
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    const listings = published.overview_listings;
+    published.overview_listings = ArenaRing(2).init(failing.allocator());
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
+    published.overview_listings.deinit();
+    published.overview_listings = listings;
+    try testing.expectEqual(@as(?ActionError, .out_of_memory), presentation.projection().action_error);
+    try testing.expectEqual(keymap_mod.InteractionContext.comment_overview_query, presentation.interactionContext());
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.escape } });
+    try testing.expectEqual(keymap_mod.InteractionContext.comment_overview, presentation.interactionContext());
+    try testing.expectEqualStrings("", testOverviewQuery(&presentation));
+    try testing.expectEqual(@as(?ActionError, null), presentation.projection().action_error);
 }
 
 test "M29 overview a failed Comment Overview input records the failure once" {
