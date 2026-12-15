@@ -9260,7 +9260,7 @@ pub const Presentation = struct {
     }
 
     fn landOnCard(self: *Presentation, published: *Published, row: usize) void {
-        self.showDiffPane(published) catch |err| return self.failCardDestination(published, .{ .diff_pane_failed = err }, @src());
+        showDiffPane(published) catch |err| return self.failCardDestination(published, .{ .diff_pane_failed = err }, @src());
         published.pending_review_location = null;
         if (published.buffer_search.active != null) {
             published.buffer_search.active = null;
@@ -9608,7 +9608,9 @@ pub const Presentation = struct {
             .toggle_directory, .focus_file => self.activateSidebarEntry(published),
             .focus_next_pane => self.togglePaneFocus(published),
             .show_comment_overview => _ = self.showCommentOverview(published, null),
-            .show_diff_pane => self.showDiffPane(published) catch |err| self.failDroppedInput(err, @src()),
+            .show_diff_pane => if (published.main_pane != .diff_pane) {
+                if (showDiffPane(published)) self.revealActiveFile(published) else |err| self.failDroppedInput(err, @src());
+            },
             .open_overview_entry => self.openOverviewEntry(published),
             .edit_overview_query => openOverviewQuery(published),
             .toggle_overview_unresolved => self.changeOverview(published, .unresolved_only),
@@ -12324,12 +12326,13 @@ pub const Presentation = struct {
     }
 
     /// A failure keeps the Main Pane and writes no record.
-    fn showDiffPane(self: *Presentation, published: *Published) error{OutOfMemory}!void {
+    /// The caller reveals the File it lands on. A jump to another File
+    /// must not reveal the File that was active before it.
+    fn showDiffPane(published: *Published) error{OutOfMemory}!void {
         if (published.main_pane == .diff_pane) return;
         const staged = try published.stageFileTree(.diff_pane, published.cursorIdentity(), published.file_reads.entries);
         staged.publish(published);
         published.showMainPane(.diff_pane);
-        self.revealActiveFile(published);
     }
 
     /// Rebuilds a stale index after any input while the Comment Overview
@@ -14852,7 +14855,7 @@ pub const Presentation = struct {
             )),
             // A File Jump always shows the DiffPane.
             .file => |index| if (self.published) |published| {
-                self.showDiffPane(published) catch |err| return self.failDroppedInput(err, @src());
+                showDiffPane(published) catch |err| return self.failDroppedInput(err, @src());
                 published.focus = .diff;
                 // No Action runs here, so the File Finder reveals its File
                 // itself, also when the File was active before.
@@ -42082,6 +42085,34 @@ test "M29 overview a File Jump shows the DiffPane" {
         try expectFileHeaderOnTop(frame, 0);
         try testing.expect(presentation.projection().action_error == null);
     }
+}
+
+test "M29 overview a File Jump to another File keeps the Directory of the old active File collapsed" {
+    var store = bbr.review.InMemoryStore.init(testing.allocator);
+    defer store.deinit();
+    var presentation = try testOverviewTreePresentation(&store);
+    defer presentation.deinit();
+    try presentation.dispatch(.{ .action = .next_file });
+    try testing.expectEqual(@as(?usize, 0), presentation.published.?.activeFile());
+    try presentation.dispatch(.{ .action = .show_comment_overview });
+    try presentation.dispatch(.{ .action = .focus_next_pane });
+    try presentation.dispatch(.{ .action = .down });
+    try expectFileTreeCursor(&presentation, .{ .directory = "src" });
+    try presentation.dispatch(.{ .action = .toggle_directory });
+    try testing.expect(!presentation.projection().review.?.frame.file_tree.entries[1].expanded);
+
+    try presentation.dispatch(.{ .key = .{ .codepoint = 'F', .text = "F" } });
+    try testing.expect(testListOverlay(&presentation, .file_finder) != null);
+    try presentation.dispatch(.{ .key = .{ .codepoint = 't', .text = "top" } });
+    try presentation.dispatch(.{ .key = .{ .codepoint = keymap_mod.special.enter } });
+    const frame = presentation.projection().review.?.frame;
+    try testing.expectEqual(MainPane.diff_pane, frame.main_pane);
+    try testing.expectEqual(@as(?usize, 2), presentation.published.?.activeFile());
+    try testing.expect(frame.file_tree.entries[0].identity.eql(.{ .directory = "src" }));
+    try testing.expect(!frame.file_tree.entries[0].expanded);
+    try expectFileTreeCursor(&presentation, .{ .file = 2 });
+    try expectFileHeaderOnTop(frame, 2);
+    try testing.expect(presentation.projection().action_error == null);
 }
 
 /// Opens Review Search with `g f`, scans `query`, and selects the first
