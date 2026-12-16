@@ -1,6 +1,6 @@
 # 03: Build the throwaway image prototype
 
-Status: ready-for-human
+Status: resolved
 Blocked by: 01, 02
 Spec: [M32 spec](../SPEC.md)
 
@@ -53,7 +53,7 @@ Do not call Bitbucket in this ticket.
 - [x] Every `M32 image` test from the spec exists and passes on the prototype branch.
 - [x] The Credential test with a redirect to another host passes.
 - [x] I9 and I10 give a failure state and no crash in a `ReleaseSafe` build.
-- [ ] Variant A and Variant B both show I1 in one kitty-protocol terminal.
+- [x] Variant A and Variant B both show I1 in one kitty-protocol terminal.
 - [x] One command or script sets up the fixture Review with R1 to R12.
 - [x] The probe log holds every event and key from the spec.
 - [x] The probe log holds no URL, query string, Comment text, or Credential.
@@ -235,3 +235,11 @@ The fix is `840e928` on `m32-image-prototype`. `ImageRow.shown` holds the image 
 Its render test collapses a card through an image. Before the fix, the placement had 4 rows where the card kept 2.
 The pass A summary showed `frees: 0` for each image. That is expected for step 1: bbr frees an inline image only when its rows leave the Buffer, on a Session replacement, or when the preview closes. A scroll frees nothing (see "Known gaps" in the run guide). Pass B shows `reason=overlay` frees.
 Run the steps on `840e928`.
+
+On 2026-12-16, the operator ran step 1 in Ghostty on `840e928`.
+Variant A showed I1 in the R1 card, and Variant B showed I1 in the image preview.
+Collapse and expand cropped the image at the card footer, and bbr did not crash.
+The first `summarize` line for I1 was `one placement: 45 output bytes, 3 rows x 41 cols, placement=direct` with `first transmit: 12886 output bytes, kitty direct`.
+The log `$TMPDIR/m32-ghostty-a.log` holds five appended runs, so the summary mixes Ghostty, tmux without images, and Apple Terminal.
+This ticket is resolved.
+Ticket 04 records the later runs, and the placeholder path in `82e9ca0`.

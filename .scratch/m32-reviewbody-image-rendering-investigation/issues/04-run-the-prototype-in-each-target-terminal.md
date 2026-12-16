@@ -83,6 +83,23 @@ Never store a screenshot of a real PullRequest in the repository.
 - [ ] The URL expiry check after one hour and one day is recorded.
 - [ ] No recorded text or screenshot holds a real image URL, Comment text, or Credential value.
 
+## Completion
+
+Prototype commits: `840e928` for the Ghostty, Apple Terminal, and first tmux runs, and `82e9ca0` for the placeholder runs.
+Versions: tmux 3.7. The Ghostty and herdr versions are not recorded yet.
+
+| Column | Result on 2026-12-16 |
+| --- | --- |
+| `ghostty` | Pass. I1 shows in Variant A and Variant B. Collapse and expand crop the image at the card footer. No crash. |
+| `apple-terminal` | No image, as expected. The cards show only the M23 fallback text. |
+| `tmux-ghostty`, passthrough on, direct placement | Fail, as ticket 03 predicted. The probe log has `event=detect mux=tmux reply=not_sent protocol=kitty passthrough=true`. Images show with the right rows but at the pane-local column, so they draw in the left pane. Log: `$TMPDIR/m32-tmux-on.log`. |
+| `tmux-ghostty`, placeholders | Not run yet. The operator asked for kitty Unicode placeholders first. `82e9ca0` builds them. |
+
+The operator decided to build kitty Unicode placeholders (`U=1`) before more tmux runs.
+`82e9ca0` adds them, with the switch `BBR_M32_PLACEMENT=direct|placeholder`. The default is `placeholder` in tmux and `direct` elsewhere.
+A headless tmux 3.7 check showed that tmux keeps U+10EEEE with three diacritics in one cell of width 1, and keeps the foreground `38:5:42`.
+The [operator script](../evidence/operator-script.md) has the commands for the placeholder runs.
+
 ## Comments
 
 ### Agent notes for the human run

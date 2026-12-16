@@ -14,7 +14,7 @@ In any terminal:
 
 ```sh
 cd /Volumes/Work/t3-code/m32-image-prototype   # the Worktree exists. If not: git worktree add /Volumes/Work/t3-code/m32-image-prototype m32-image-prototype
-git log -1 --format='%h %s'                     # expect: 840e928 m32: crop an inline image at a collapsed card footer
+git log -1 --format='%h %s'                     # expect: 82e9ca0 m32: draw inline images as kitty Unicode placeholders
 /Applications/Ghostty.app/Contents/MacOS/ghostty --version
 tmux -V
 herdr --version
@@ -78,6 +78,63 @@ For each column, write in ticket 04:
 - the startup delay,
 - whether images return after an External Edit (`r`, then `Ctrl-e` in the Composer),
 - the `event=proxy` line. It must say `result=direct`.
+
+## Step 2b: Placeholder runs (ticket 04)
+
+The prototype at `82e9ca0` draws kitty Unicode placeholders.
+`BBR_M32_PLACEMENT=placeholder` is the default in tmux. `BBR_M32_PLACEMENT=direct` brings back the old path.
+Each run writes its own log. Then run `python3 tools/m32/summarize.py --terminal <col> <log>`.
+The `detect` line and each `one placement` line must say `placement=placeholder`.
+
+**tmux in Ghostty, passthrough on.** In a new Ghostty window:
+
+```sh
+tmux -L m32 -f /dev/null new-session -s m32
+```
+
+In tmux, press `Ctrl-b %` to split side by side. Stay in the right pane and run:
+
+```sh
+tmux -L m32 set -g allow-passthrough on
+cd /Volumes/Work/t3-code/m32-image-prototype
+BBR_M32_TMUX_IMAGES=1 BBR_M32_PROBE_LOG="$TMPDIR/m32-tmux-ph-a.log" tools/m32/fixture_review.sh
+BBR_M32_TMUX_IMAGES=1 BBR_M32_VARIANT=preview BBR_M32_PROBE_LOG="$TMPDIR/m32-tmux-ph-b.log" tools/m32/fixture_review.sh
+```
+
+Check and record:
+
+1. Each image shows only in the right pane, inside its card.
+2. Scroll with `Ctrl-e` and `Ctrl-y`. The image moves with the card and is cut at the pane top and bottom.
+3. Collapse and expand R5 with `Enter`. A collapsed card shows only the rows above the footer.
+4. Open `?` over an image and close it. The image hides and returns.
+5. Resize the pane with `tmux -L m32 resize-pane -t m32:0.1 -L 10` from the left pane. The image keeps its rows and columns, and no stale copy stays.
+6. Zoom with `Ctrl-b z`, then zoom back. Open a new tmux window with `Ctrl-b c`, go back with `Ctrl-b n`. The image returns.
+7. Variant B: press `P` on R1. The preview shows I1 in the right pane only.
+
+**tmux in Ghostty, passthrough off.** Run `tmux -L m32 set -g allow-passthrough off`, then pass A with `BBR_M32_PROBE_LOG="$TMPDIR/m32-tmux-ph-off.log"`.
+The terminal gets no image data. Record what the placeholder cells show. Then run `tmux -L m32 kill-server`.
+
+**Plain Ghostty with placeholders.** In a new Ghostty window, without tmux:
+
+```sh
+cd /Volumes/Work/t3-code/m32-image-prototype
+BBR_M32_PLACEMENT=placeholder BBR_M32_PROBE_LOG="$TMPDIR/m32-ghostty-ph-a.log" tools/m32/fixture_review.sh
+BBR_M32_PLACEMENT=placeholder BBR_M32_VARIANT=preview BBR_M32_PROBE_LOG="$TMPDIR/m32-ghostty-ph-b.log" tools/m32/fixture_review.sh
+```
+
+Check the same items 1 to 4 and 7. Compare them with the direct path of step 1.
+
+**herdr in Ghostty.** Start herdr in Ghostty. In a herdr pane, run `echo "$HERDR_ENV $TERM_PROGRAM"` and record the output. Then:
+
+```sh
+cd /Volumes/Work/t3-code/m32-image-prototype
+BBR_M32_PLACEMENT=placeholder BBR_M32_PROBE_LOG="$TMPDIR/m32-herdr-ph-a.log" tools/m32/fixture_review.sh
+BBR_M32_PLACEMENT=direct BBR_M32_PROBE_LOG="$TMPDIR/m32-herdr-direct-a.log" tools/m32/fixture_review.sh
+```
+
+For each run, open a herdr popup over an image and close it, scroll, and resize the herdr pane. Record any stale image copy.
+
+Write each result into the `## Completion` table of ticket 04. Take the screenshots as in step 2, with the column slugs `tmux-ghostty-ph`, `ghostty-ph`, and `herdr-ghostty-ph`.
 
 ## Step 3: External-load check with I13 (ticket 04)
 
