@@ -4,8 +4,10 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +21,7 @@ spec.loader.exec_module(checker)
 def ocr_review_rules():
     text = re.sub(r"^\s*//.*$", "", (ROOT / "opencode.jsonc").read_text(encoding="utf-8"), flags=re.MULTILINE)
     rules = json.loads(text)["agents"]["ocr-review"]["permissions"]
-    return [(rule["action"], rule["resource"], rule["effect"]) for rule in rules if rule["action"] == "shell"]
+    return [("shell", rule["resource"], rule["effect"]) for rule in rules if rule["action"] in ("shell", "*")]
 
 
 class MatchesTest(unittest.TestCase):
@@ -45,6 +47,15 @@ class FailuresTest(unittest.TestCase):
     def test_a_deny_rule_over_an_allowed_command_fails(self):
         rules = checker.top_level_rules(ROOT) + [("shell", "zig build *", "deny")]
         self.assertIn("opencode.jsonc must not deny: zig build test --summary all", checker.failures(rules))
+
+
+class BuildStepsTest(unittest.TestCase):
+    def test_a_failed_step_listing_names_the_cause(self):
+        failure = subprocess.CalledProcessError(1, ["zig", "build", "-l"], stderr="build.zig:1:1: error: expected token")
+        with mock.patch.object(checker.subprocess, "run", side_effect=failure):
+            with self.assertRaises(SystemExit) as raised:
+                checker.build_steps(ROOT)
+        self.assertIn("build.zig:1:1: error: expected token", str(raised.exception.code))
 
 
 class OcrReviewRulesTest(unittest.TestCase):

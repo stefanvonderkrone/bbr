@@ -103,7 +103,11 @@ def build_steps(root):
     try:
         listing = subprocess.run(["zig", "build", "-l"], cwd=root, capture_output=True, text=True, check=True, timeout=600).stdout
     except (OSError, subprocess.SubprocessError) as error:
-        sys.exit(f"check_live_run_denial: `zig build -l` failed, so the build steps are unknown: {error}")
+        detail = (getattr(error, "stderr", None) or str(error)).strip()
+        sys.exit(
+            "check_live_run_denial: `zig build -l` failed, so the build steps are unknown. "
+            f"Put Zig 0.16 on PATH and fix build.zig until `zig build -l` passes.\n{detail}"
+        )
     return [line.split()[0] for line in listing.splitlines() if line.startswith("  ") and line.strip()]
 
 
