@@ -1075,9 +1075,7 @@ fn chain(env: Environment, options: Options, files: RunFiles, repository: []cons
         defer lines.deinit();
         var scenarios = segment.iterator();
         while (scenarios.next()) |scenario| try runScenario(env, options, files, &driver, scenario, pull_request_id, &lines.writer);
-        // A speculative fetch can still be in flight after the last wait. It must not give up after the commit.
-        try driver.quiesce();
-        if (files.measuring.failed()) |err| return err;
+        try driver.settle();
         try checkpoint.lines.appendSlice(gpa, lines.written());
         checkpoint.done.setUnion(segment);
         try checkpoint.write(gpa, env.io, files.dir, &driver);
@@ -1619,6 +1617,12 @@ const Driver = struct {
             } else input.deinit();
         }
         if (first) |err| return err;
+    }
+
+    /// Ends a segment. A speculative fetch can still be in flight after the last wait, and it must not give up after the commit.
+    fn settle(self: *Driver) !void {
+        try self.quiesce();
+        if (self.measuring.failed()) |err| return err;
     }
 
     /// Writes one `key=value` line to stderr after every worker delivered its completion.
@@ -3602,45 +3606,53 @@ test "M28 cache gives up after 8 attempts and a rerun resumes at the first unfin
     try testing.expect(try intField(output, "scenario=s8 ", "refetches") > 0);
 }
 
-/// Delays each failed call in real time, so a failing fetch is still in flight when its scenario ends.
-const SlowFailureHttpClient = struct {
-    inner: bbr.http.HttpClient,
-
-    fn httpClient(self: *SlowFailureHttpClient) bbr.http.HttpClient {
-        return .{ .ptr = self, .vtable = &.{ .send = send } };
-    }
-
-    fn send(ptr: *anyopaque, allocator: Allocator, request: bbr.http.client.Request) anyerror!bbr.http.client.Response {
-        const self: *SlowFailureHttpClient = @ptrCast(@alignCast(ptr));
-        return self.inner.send(allocator, request) catch |err| {
-            try testing.io.sleep(.fromMilliseconds(50), .awake);
-            return err;
-        };
-    }
-};
-
-test "M28 cache a speculative fetch that gives up after the last File Jump keeps the segment unfinished" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const path = try tmpPath(&tmp);
-    defer testing.allocator.free(path);
-    var options = withBudget(fixture_options, 1);
-    options.scenarios = .initOne(.s3);
-    // The last call of a healthy run is a speculative fetch of a neighbor that the last jump evicted.
+test "M28 cache a fetch that gives up after the last File Jump fails the segment before its commit" {
     const responses = fixtureResponses(matching_b);
     var fake: bbr.http.FakeHttpClient = .{ .responses = &responses };
-    var flaky: FlakyHttpClient = .{ .fake = &fake, .healthy_calls = try healthyCalls(options, &.{.s3}) - 1 };
+    var flaky: FlakyHttpClient = .{ .fake = &fake };
     defer flaky.deinit();
-    var slow: SlowFailureHttpClient = .{ .inner = flaky.httpClient() };
-    var transport: FakeTransport = .{ .client = slow.httpClient() };
+    var transport: FakeTransport = .{ .client = flaky.httpClient() };
+    var plain: bbr.highlight.PlainHighlighter = .{};
     var clock: FakeClock = .{};
-    var notes: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer notes.deinit();
-    try testing.expectError(error.RetriesExhausted, runIn(&transport, path, options, &clock, &notes.writer));
-    const kept = try tmp.dir.readFileAlloc(testing.io, "fixture-7-s3.txt", testing.allocator, .unlimited);
-    defer testing.allocator.free(kept);
-    try testing.expectEqual(@as(usize, 0), scenarioLineCount(kept));
-    try testing.expect(std.mem.indexOf(u8, kept, "progress done= ") != null);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var notes_text: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer notes_text.deinit();
+    var notes: Notes = .{ .io = testing.io, .writer = &notes_text.writer };
+    var window: RequestWindow = try .open(testing.io, tmp.dir, clock.clock(), &notes, 900);
+    defer window.deinit();
+    var prng: std.Random.DefaultPrng = .init(28);
+    var measuring: MeasuringHttpClient = .{ .io = testing.io, .inner = try transport.transport().open(), .clock = clock.clock(), .window = &window, .notes = &notes, .random = prng.random() };
+    defer measuring.deinit();
+    const env: Environment = .{
+        .gpa = testing.allocator,
+        .io = testing.io,
+        .clock = clock.clock(),
+        .transport = transport.transport(),
+        .credential = .{ .username = "u", .token = "t", .workspace = "ws" },
+        .highlighter = plain.highlighter(),
+        .bbr_version = "test",
+        .out = undefined,
+        .notes = undefined,
+        .random = prng.random(),
+    };
+    var driver: Driver = undefined;
+    try driver.init(env, fixture_options, &measuring, "repo", 7);
+    defer driver.deinit();
+    _ = try driver.start();
+    try driver.quiesce();
+    // Every worker delivered its completion, so no call is in flight. Each later call fails.
+    flaky.healthy_calls = flaky.calls;
+    const target = driver.file_count - 1;
+    try testing.expect(!driver.ui().published.?.session.enrichment.isTerminal(target));
+    try driver.ui().dispatch(.{ .action = .open_file_finder });
+    for (0..target) |_| try driver.ui().dispatch(.{ .key = .{ .codepoint = keymap.special.down } });
+    try driver.ui().dispatch(.{ .key = .{ .codepoint = keymap.special.enter } });
+    try driver.pump();
+    try testing.expect(driver.outstanding > 0);
+    try testing.expectError(error.RetriesExhausted, driver.settle());
+    try testing.expectEqual(@as(usize, 0), driver.outstanding);
+    try testing.expect(flaky.failed_urls.items.len > 0);
 }
 
 test "M28 cache a rerun of a finished run sends no request" {
