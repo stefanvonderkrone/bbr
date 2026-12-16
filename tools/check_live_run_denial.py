@@ -100,13 +100,16 @@ HERMETIC_STEPS = {
 
 def build_steps(root):
     """The step names that `zig build -l` prints, so a step from a loop or a helper counts too."""
-    listing = subprocess.run(["zig", "build", "-l"], cwd=root, capture_output=True, text=True, check=True).stdout
+    try:
+        listing = subprocess.run(["zig", "build", "-l"], cwd=root, capture_output=True, text=True, check=True, timeout=600).stdout
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"check_live_run_denial: `zig build -l` failed, so the build steps are unknown: {error}")
     return [line.split()[0] for line in listing.splitlines() if line.startswith("  ") and line.strip()]
 
 
 def top_level_rules(root):
     """The top-level `shell` and `read` rules of opencode.jsonc as (action, resource, effect) triples, in order."""
-    text = (root / "opencode.jsonc").read_text()
+    text = (root / "opencode.jsonc").read_text(encoding="utf-8")
     text = re.sub(r"^\s*//.*$", "", text, flags=re.MULTILINE)
     rules = json.loads(text).get("permissions", [])
     return [(rule["action"], rule["resource"], rule["effect"]) for rule in rules if rule["action"] in ("shell", "read")]

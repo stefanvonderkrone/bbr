@@ -2,6 +2,8 @@
 
 Research date: 1 December 2026. Repository: `bbr`, branch `m32-reviewbody-image-rendering-investigation`.
 
+The line numbers and file paths come from the branch before the merge of `main` on 16 December 2026. That merge deleted `docs/rules/`, the glossaries, and the `IMPLEMENTATION.md` files that this note cites. The live run rule now lives in `AGENTS.md` and `opencode.jsonc`.
+
 Each claim has a tag. **Verified** means that I read the cited file or page. **Inferred** means that I reasoned from the cited sources and did not run or test the claim.
 This document uses `<workspace>`, `<repo>`, `<id>`, and `<comment-id>` as placeholders. It names no real Workspace, Repository, PullRequest, or Comment.
 

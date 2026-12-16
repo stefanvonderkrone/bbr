@@ -11,6 +11,9 @@
     { "action": "chrome_devtools_*", "resource": "*", "effect": "deny" },
     { "action": "confluence_*", "resource": "*", "effect": "deny" },
     // These rules keep agents from starting bbr or reading the Credential. tools/check_live_run_denial.py lists each command they must decide.
+    // They match command text, so they block only common forms. Wrappers such as env, nohup, or `echo x; bbr`,
+    // `printenv`, and pipes after `cat .env` stay open. Do not add a rule for each form. A fake Bitbucket server is the fix
+    // (.scratch/bitbucket-fake-server/).
     { "action": "shell", "resource": "bbr *", "effect": "deny" },
     { "action": "shell", "resource": "*/bbr *", "effect": "deny" },
     { "action": "shell", "resource": "*=* bbr *", "effect": "deny" },
@@ -73,7 +76,7 @@
         { "action": "shell", "resource": "rg *", "effect": "allow" },
         { "action": "shell", "resource": "*--output*", "effect": "deny" },
         { "action": "shell", "resource": "*--background-file*", "effect": "deny" },
-        { "action": "shell", "resource": "* -B*", "effect": "deny" },
+        { "action": "shell", "resource": "ocr * -B*", "effect": "deny" },
         { "action": "shell", "resource": "*>*", "effect": "deny" },
         { "action": "shell", "resource": "rg *--pre*", "effect": "deny" },
         { "action": "shell", "resource": "rg *--hostname-bin*", "effect": "deny" }
