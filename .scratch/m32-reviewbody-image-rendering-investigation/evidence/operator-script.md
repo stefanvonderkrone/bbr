@@ -14,7 +14,7 @@ In any terminal:
 
 ```sh
 cd /Volumes/Work/t3-code/m32-image-prototype   # the Worktree exists. If not: git worktree add /Volumes/Work/t3-code/m32-image-prototype m32-image-prototype
-git log -1 --format='%h %s'                     # expect: da08e54 m32: write the cell size under the Runtime lock
+git log -1 --format='%h %s'                     # expect: 78c3433 m32: count a GIF sub-block size in usize
 /Applications/Ghostty.app/Contents/MacOS/ghostty --version
 tmux -V
 herdr --version

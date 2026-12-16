@@ -222,3 +222,8 @@ The prototype is built. Only the check in a kitty-protocol terminal is open.
 That check starts bbr and needs a human eye on a real terminal, so the ticket stays `ready-for-human`.
 The prototype branch was not rebuilt on the new `main`. It never merges, so the product build never gets it.
 Step 1 of the [operator script](../evidence/operator-script.md) closes this ticket.
+
+On 2026-12-16, the first human run in Ghostty showed I1 in the R1 card, but bbr aborted twice in pass A.
+The cause was an integer overflow in `skipSubBlocks` in `src/tui/m32_image.zig`: `i += 1 + size` added in `u8`, so a full 255-byte GIF sub-block overflowed on the fixture I7.
+The fix is `78c3433` on `m32-image-prototype`. Its test admits a GIF with one 255-byte data sub-block and panicked before the fix.
+Run the steps on `78c3433`, not on `da08e54`.
