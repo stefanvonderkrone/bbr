@@ -14,7 +14,7 @@ In any terminal:
 
 ```sh
 cd /Volumes/Work/t3-code/m32-image-prototype   # the Worktree exists. If not: git worktree add /Volumes/Work/t3-code/m32-image-prototype m32-image-prototype
-git log -1 --format='%h %s'                     # expect: 82e9ca0 m32: draw inline images as kitty Unicode placeholders
+git log -1 --format='%h %s'                     # expect: 8dec106 m32: write placeholder diacritics only on the first cell of a row
 /Applications/Ghostty.app/Contents/MacOS/ghostty --version
 tmux -V
 herdr --version
@@ -110,6 +110,23 @@ Check and record:
 5. Resize the pane with `tmux -L m32 resize-pane -t m32:0.1 -L 10` from the left pane. The image keeps its rows and columns, and no stale copy stays.
 6. Zoom with `Ctrl-b z`, then zoom back. Open a new tmux window with `Ctrl-b c`, go back with `Ctrl-b n`. The image returns.
 7. Variant B: press `P` on R1. The preview shows I1 in the right pane only.
+
+**Zoom check (check 6) and the A/B run.** Do this in a fresh Ghostty window and a fresh tmux server, because a freeze can lose the window.
+Before the zoom, note the Ghostty process id with `pgrep -x ghostty` in another terminal (Terminal.app works).
+
+1. Run pass A with the default (`BBR_M32_DIACRITICS=first`) and log `$TMPDIR/m32-tmux-ph-zoom-first.log`. Press `Ctrl-b z`, then `Ctrl-b z` again. Record whether the window stays responsive.
+2. Only if step 1 passes: kill the server with `tmux -L m32 kill-server`, start a new one, and run pass A with `BBR_M32_DIACRITICS=all` and log `$TMPDIR/m32-tmux-ph-zoom-all.log`. Press `Ctrl-b z`.
+3. If a window freezes, run these commands from Terminal.app before you close it, and keep the files out of the repository:
+
+```sh
+ps -M -p <ghostty-pid> | sort -k4 -nr | head -5
+sample <ghostty-pid> 3 -file "$TMPDIR/ghostty-freeze.txt"
+grep -n 'clearGrapheme\|io-reader' "$TMPDIR/ghostty-freeze.txt" | head
+tmux -L m32 list-clients
+```
+
+A thread at about 100% CPU in `clearGrapheme` confirms the Ghostty grapheme hang.
+If step 1 freezes too, the cause is not the grapheme count. Report the `sample` output.
 
 **tmux in Ghostty, passthrough off.** Run `tmux -L m32 set -g allow-passthrough off`, then pass A with `BBR_M32_PROBE_LOG="$TMPDIR/m32-tmux-ph-off.log"`.
 The terminal gets no image data. Record what the placeholder cells show. Then run `tmux -L m32 kill-server`.

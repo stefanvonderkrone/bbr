@@ -93,12 +93,28 @@ Versions: tmux 3.7. The Ghostty and herdr versions are not recorded yet.
 | `ghostty` | Pass. I1 shows in Variant A and Variant B. Collapse and expand crop the image at the card footer. No crash. |
 | `apple-terminal` | No image, as expected. The cards show only the M23 fallback text. |
 | `tmux-ghostty`, passthrough on, direct placement | Fail, as ticket 03 predicted. The probe log has `event=detect mux=tmux reply=not_sent protocol=kitty passthrough=true`. Images show with the right rows but at the pane-local column, so they draw in the left pane. Log: `$TMPDIR/m32-tmux-on.log`. |
-| `tmux-ghostty`, placeholders | Not run yet. The operator asked for kitty Unicode placeholders first. `82e9ca0` builds them. |
+| `tmux-ghostty`, placeholders, passthrough on, `82e9ca0` | Checks 1 to 4 pass: the image shows only in the right pane, scroll moves and clips it, collapse crops it, and `?` hides and restores it. Check 5 fails: `Ctrl-b z` froze the Ghostty window. Ghostty 1.4.0, tmux 3.7. Log: `$TMPDIR/m32-tmux-ph-a.log`. |
 
 The operator decided to build kitty Unicode placeholders (`U=1`) before more tmux runs.
 `82e9ca0` adds them, with the switch `BBR_M32_PLACEMENT=direct|placeholder`. The default is `placeholder` in tmux and `direct` elsewhere.
 A headless tmux 3.7 check showed that tmux keeps U+10EEEE with three diacritics in one cell of width 1, and keeps the foreground `38:5:42`.
 The [operator script](../evidence/operator-script.md) has the commands for the placeholder runs.
+
+### The zoom freeze on `82e9ca0`
+
+After the zoom, the tmux server and bbr ran normally. bbr painted frames 212 to 217 with no transmit and no new virtual placement, at most 26,904 bytes in one frame. `capture-pane` showed a normal bbr screen.
+`tmux list-clients` was empty, but the `tmux attach` process in Ghostty still ran at 0% CPU, and the Ghostty window was frozen.
+
+A headless tmux 3.7 check replayed the same byte shapes: a PNG transmit and a `U=1` virtual placement in the passthrough, then 12 rows of 41 placeholder cells.
+A scripted client stayed attached through `resize-pane -Z`. A second client that stopped reading for 30 seconds also stayed attached.
+So tmux alone neither drops the client nor breaks on these bytes, and the passthrough bytes follow the tmux rules that the existing tests check.
+
+The likely cause is a Ghostty hang, not proved. Ghostty has a reported ReleaseFast hang in `Page.clearGrapheme` (Ghostty discussion 10373), and reported crashes when it resizes or rewrites many grapheme cells (Ghostty issue 7536).
+On `82e9ca0`, every placeholder cell was a grapheme of four code points. The zoom made tmux rewrite all of them.
+
+`8dec106` writes the row, column, and id byte diacritics only on the first cell of each image row. Each later cell is a bare U+10EEEE, which continues the cell to its left under the kitty rules.
+The outer terminal then stores one grapheme per image row, not one per cell. The headless tmux check showed that tmux keeps this form through the zoom redraw.
+`BBR_M32_DIACRITICS=all` brings back the old cells, so an A/B run can confirm the cause.
 
 ## Comments
 
