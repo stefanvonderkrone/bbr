@@ -523,7 +523,7 @@ pub const MeasuringHttpClient = struct {
             if (result) |response| {
                 allocator.free(response.body);
                 retry_after_ns = (response.retry_after_ms orelse 0) *| std.time.ns_per_ms;
-                if (response.status == 429) try self.window.fill();
+                if (response.status == 429) self.window.fill() catch |err| return self.stop(err);
             } else |_| {}
             if (give_up) {
                 if (result) |response|
@@ -2931,6 +2931,42 @@ test "M28 cache a 429 marks the request window full" {
     defer testing.allocator.free(log);
     const expected = "0\n" ** 5 ++ std.fmt.comptimePrint("{d}\n", .{hour_ns});
     try testing.expectEqualStrings(expected, log);
+}
+
+/// Answers each call with a 429 and first makes the request log read-only, so the
+/// request gate already recorded the call but the 429 cannot fill the window.
+const ReadOnlyLogHttpClient = struct {
+    probe: *RetryProbe = undefined,
+    calls: usize = 0,
+
+    fn httpClient(self: *ReadOnlyLogHttpClient) bbr.http.HttpClient {
+        return .{ .ptr = self, .vtable = &.{ .send = send } };
+    }
+
+    fn send(ptr: *anyopaque, allocator: Allocator, _: bbr.http.client.Request) anyerror!bbr.http.client.Response {
+        const self: *ReadOnlyLogHttpClient = @ptrCast(@alignCast(ptr));
+        self.calls += 1;
+        const window = &self.probe.window;
+        window.file.close(testing.io);
+        window.file = try self.probe.tmp.dir.openFile(testing.io, "requests.log", .{});
+        return .{ .status = 429, .body = try allocator.dupe(u8, "") };
+    }
+};
+
+test "M28 cache a 429 that the request log cannot record stops the run and counts the sent request" {
+    var inner: ReadOnlyLogHttpClient = .{};
+    var zero_jitter: FixedRandom = .{ .value = 1 };
+    var probe_client: RetryProbe = undefined;
+    try probe_client.init(inner.httpClient(), zero_jitter.random(), .{}, 5);
+    defer probe_client.deinit();
+    inner.probe = &probe_client;
+    try testing.expectError(error.NotOpenForWriting, probe_client.get());
+    try testing.expectEqual(@as(?anyerror, error.NotOpenForWriting), probe_client.measuring.failed());
+    try testing.expectError(error.NotOpenForWriting, probe_client.get());
+    try testing.expectEqual(@as(usize, 1), inner.calls);
+    const traffic = try probe_client.measuring.since(testing.allocator, .{ .traffic = .{}, .latency_count = 0, .excluded_ns = 0 });
+    try testing.expectEqual(@as(usize, 1), traffic.requests);
+    try testing.expectEqual(@as(usize, 1), traffic.rate_limited);
 }
 
 test "M28 cache merged PullRequest check counts Hunk mismatch Files" {
