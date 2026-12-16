@@ -227,3 +227,11 @@ On 2026-12-16, the first human run in Ghostty showed I1 in the R1 card, but bbr 
 The cause was an integer overflow in `skipSubBlocks` in `src/tui/m32_image.zig`: `i += 1 + size` added in `u8`, so a full 255-byte GIF sub-block overflowed on the fixture I7.
 The fix is `78c3433` on `m32-image-prototype`. Its test admits a GIF with one 255-byte data sub-block and panicked before the fix.
 Run the steps on `78c3433`, not on `da08e54`.
+
+On 2026-12-16, the rerun in Ghostty on `78c3433` showed I1 in Variant A and in Variant B with no crash.
+A screenshot showed a new defect in Variant A: in a collapsed ReviewCard, the image ran past the card footer over the next card and the diff lines.
+The card kept only the first image rows, but `recordInline` placed the full image height, clipped only at the Pane bottom.
+The fix is `840e928` on `m32-image-prototype`. `ImageRow.shown` holds the image rows that the card keeps after the disclosure cut, and the placement uses it.
+Its render test collapses a card through an image. Before the fix, the placement had 4 rows where the card kept 2.
+The pass A summary showed `frees: 0` for each image. That is expected for step 1: bbr frees an inline image only when its rows leave the Buffer, on a Session replacement, or when the preview closes. A scroll frees nothing (see "Known gaps" in the run guide). Pass B shows `reason=overlay` frees.
+Run the steps on `840e928`.
