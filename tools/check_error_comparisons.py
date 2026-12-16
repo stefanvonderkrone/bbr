@@ -13,7 +13,10 @@ from check_diagnostics import joined, production
 from source_lines import zig_files
 
 COMPARISON = re.compile(r"(?:==|!=)\s*error\.|\berror\.\w+\s*(?:==|!=)")
-FIX = "Replace it with a switch on the error with named prongs and no else that drops a cause."
+FIX = (
+    "Replace it with a switch on the error with named prongs and no else that drops a cause. "
+    "A comparison against anyerror accepts names outside the real error set."
+)
 
 
 def violations(root):

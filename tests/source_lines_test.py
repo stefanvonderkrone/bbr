@@ -8,7 +8,13 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from source_lines import zig_code, zig_code_without_literals  # noqa: E402
+from source_lines import group_end, zig_code, zig_code_without_literals, zig_files  # noqa: E402
+from zig_facts import for_source
+from zig_fixture import fragment_sources
+
+
+def test_spans(source):
+    return [(node["span"]["start"], node["span"]["end"]) for node in for_source(source).tests]
 
 
 class ZigCodeTest(unittest.TestCase):
@@ -44,6 +50,33 @@ class ZigCodeTest(unittest.TestCase):
 
 
 class ZigCodeWithoutLiteralsTest(unittest.TestCase):
+    def test_comment_mode_masks_literals_but_keeps_reason_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "fixture.zig").write_text('call("https://a"); // "reason" { }\n', encoding="utf-8")
+            with fragment_sources(root):
+                self.assertEqual(list(zig_files(root, ("fixture.zig",), literals=False, comments=True)),
+                                 [(Path("fixture.zig"), ['call(""); // "reason" { }'])])
+
+    def test_balanced_call_stops_before_the_next_call(self):
+        self.assertEqual(group_end("f(g(), .{}) next()", 1), 11)
+
+    def test_test_blocks_cover_multiline_and_nested_declarations(self):
+        source = 'const S = struct {\ntest\n""\n{ f(.{}); }\n};\ntest { g(); }'
+        spans = test_spans(source)
+        self.assertEqual([source[start:end] for start, end in spans], ['test\n""\n{ f(.{}); }', 'test { g(); }'])
+
+    def test_all_test_name_forms_have_complete_spans(self):
+        for declaration in ('test {}', 'test "" {}', "test smoke {}"):
+            with self.subTest(declaration=declaration):
+                self.assertEqual(test_spans(declaration), [(0, len(declaration))])
+
+    def test_a_name_that_starts_with_test_is_not_a_test_block(self):
+        for source in ("fn f() testResult { g(); }", "const testing_x = T{};", 'test"" { g(); }'):
+            with self.subTest(source=source):
+                spans = test_spans(source)
+                self.assertEqual(bool(spans), source.startswith('test""'))
+
     def test_literals_are_emptied_and_code_stays(self):
         for line, code in (
             ('const help = "stdout().writer(";', 'const help = "";'),
@@ -58,13 +91,17 @@ class ZigCodeWithoutLiteralsTest(unittest.TestCase):
 
 NO_ZIG_SOURCE = {
     "check_agent_docs.py": "reads the Markdown agent documents, not Zig source",
-}
-# A checker here reads Zig source through zig_files and also reads a file that is not Zig source.
-NON_ZIG_READS = {
-    "check_live_run_denial.py": "reads the opencode.jsonc permission rules, which are not Zig source",
+    "check_grammar_library_delivery.py": "hashes and damages binary GrammarLibrary artifacts, not Zig source",
+    "check_grammar_library_delivery_test.py": "tests binary artifact reads in fixture programs. Zig enumeration uses source_lines.zig_files",
+    "check_live_run_denial.py": "reads the opencode.jsonc permission rules and the zig build -l step list, not Zig source",
+    "check_guard_mutations.py": "replaces an exact snippet in a scratch copy of the raw Zig source, so it needs the comments",
+    "check_review_rules.py": "compares generated JSON with its Python generator, not Zig source",
+    "check_vendored_grammars.py": "hashes the vendored Grammar files and parses the ZON manifest, not Zig code lines",
 }
 MARKDOWN_READERS = {
     "check_doc_symbols.py": "markdown_lines",
+    "check_scratch_paths.py": "python_paths",
+    "check_test_cache_home.py": "script_texts",
 }
 RAW_READS = ("read_text(", "read_bytes(", "open(", ".splitlines()")
 
@@ -82,7 +119,7 @@ def checker_problems(path):
         f"tools/{path.name}: read Zig source only with source_lines.zig_files, which drops comments outside literals. "
         f"A checker that reads no Zig source goes in NO_ZIG_SOURCE in tests/source_lines_test.py with its reason."
     )
-    problems = [] if path.name in NON_ZIG_READS else [f"{fix} It calls {raw}" for raw in RAW_READS if raw in text]
+    problems = [f"{fix} It calls {raw}" for raw in RAW_READS if raw in text]
     if "from source_lines import zig_files" not in text:
         problems.append(f"{fix} It does not import zig_files.")
     return problems
@@ -114,9 +151,8 @@ class CheckersTest(unittest.TestCase):
             self.assertTrue(any(isinstance(node, ast.FunctionDef) and node.name == reader for node in tree.body))
 
     def test_every_zig_checker_reads_lines_through_source_lines(self):
-        for table, names in (("NO_ZIG_SOURCE", NO_ZIG_SOURCE), ("NON_ZIG_READS", NON_ZIG_READS)):
-            for name in names:
-                self.assertTrue((TOOLS / name).is_file(), f"{table} names tools/{name}, which does not exist.")
+        for name in NO_ZIG_SOURCE:
+            self.assertTrue((TOOLS / name).is_file(), f"NO_ZIG_SOURCE names tools/{name}, which does not exist.")
         for path in sorted(TOOLS.glob("check_*.py")):
             if path.name in NO_ZIG_SOURCE:
                 continue

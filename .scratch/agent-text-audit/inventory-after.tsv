@@ -1,0 +1,46 @@
+group	path	bytes	sections	enforcement_paragraphs	no_check_notes
+repo-skill	.agents/skills/code-review/SKILL.md	7801	7	0	0
+vendored-skill	.agents/skills/implement-spec/SKILL.md	3520	1	0	0
+vendored-skill	.agents/skills/implement/SKILL.md	1238	0	0	0
+repo-skill	.agents/skills/open-code-review-delegate/SKILL.md	10135	13	0	0
+repo-skill	.agents/skills/verify-bbr/SKILL.md	6927	6	0	0
+repo-skill	.agents/skills/verify-bbr/features/README.md	2106	4	0	0
+repo-skill	.agents/skills/verify-bbr/features/drafts.md	3014	4	0	0
+repo-skill	.agents/skills/verify-bbr/features/help.md	1508	4	0	0
+repo-skill	.agents/skills/verify-bbr/features/local-diff.md	3414	4	0	0
+repo-skill	.agents/skills/verify-bbr/features/search.md	2600	4	0	0
+repo-skill	.agents/skills/zig/SKILL.md	2537	4	0	0
+repo-skill	.agents/skills/zig/build-performance.md	2822	3	0	0
+repo-skill	.agents/skills/zig/errors.md	2747	2	0	0
+repo-skill	.agents/skills/zig/runtime.md	5128	5	0	0
+repo-skill	.agents/skills/zig/stdlib.md	6217	7	0	0
+repo-skill	.agents/skills/zig/testing.md	1898	3	0	0
+review-rules	.opencodereview/rule.json	19912	0	0	0
+root-instructions	AGENTS.md	493	2	0	0
+product-docs	FEATURES.md	7121	9	0	0
+product-docs	README.md	22949	9	0	0
+product-docs	TODO.md	63302	36	0	0
+adr	docs/adr/0001-bitbucket-diff-is-authoritative-line-model.md	755	1	0	0
+adr	docs/adr/0002-client-side-pending-review-batch.md	1108	1	0	0
+adr	docs/adr/0003-swappable-seams-std-http-sqlite-treesitter.md	2286	2	0	0
+adr	docs/adr/0004-local-offline-review-via-diffsource-and-git-shell-out.md	4042	2	0	0
+adr	docs/adr/0005-comment-anchor-lifecycle.md	4546	2	0	0
+adr	docs/adr/0006-vendored-sqlite-amalgamation.md	2105	2	0	0
+adr	docs/adr/0007-draft-posted-is-transient-reconciliation.md	2843	3	0	0
+adr	docs/adr/0008-submit-worker-single-arena-no-reset.md	2140	3	0	0
+adr	docs/adr/0009-built-in-grammars-now-user-grammars-later.md	756	0	0	0
+adr	docs/adr/0010-file-enrichment-transfers-per-side-ownership.md	4794	1	0	0
+adr	docs/adr/0011-submission-run-liveness-uses-an-os-lock.md	1930	2	0	0
+adr	docs/adr/0012-presentation-is-a-typed-command-producing-state-machine.md	23922	19	0	0
+adr	docs/adr/0013-one-view-type-with-a-composition-union-lays-out-the-terminal.md	8484	5	0	0
+adr	docs/adr/0014-a-failure-is-recorded-once-and-error-reported-marks-it.md	16016	7	0	0
+repo-skill	skills/bbr/SKILL.md	9934	12	0	0
+repo-skill	skills/bbr/VERBS.md	7748	9	0	0
+
+group	files	bytes
+product-docs	3	93372
+repo-skill	16	76536
+adr	14	75727
+review-rules	1	19912
+vendored-skill	2	4758
+root-instructions	1	493

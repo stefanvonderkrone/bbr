@@ -70,3 +70,6 @@ The prototype sends the original bytes, so the terminal decoder sees the hostile
 On 2026-11-02, the M32 prototype alignment run added the `## Inputs` section with the decode facts.
 The facts come from the M32 review findings M32P-1, M32P-2, M32P-3, and X-3, and from the prototype at `da08e54`.
 The status stays `ready-for-human`, because only the human makes this decision.
+
+On 2026-12-16, the merge run added the [operator script](../evidence/operator-script.md).
+Its step 5 lists each line that `## Answer` needs.

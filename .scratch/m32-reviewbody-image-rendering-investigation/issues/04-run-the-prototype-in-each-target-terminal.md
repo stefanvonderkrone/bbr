@@ -341,3 +341,6 @@ On 2026-11-02, the same run replaced "Keep one pane" with the two-pane tmux word
 One pane hides the pane leak that the brief wants the tmux test to find.
 
 On 2026-11-02, the same run added "Prototype findings not fixed" with the M32P-16 and M32P-9 decisions and the fix commits.
+
+On 2026-12-16, the merge run added the [operator script](../evidence/operator-script.md).
+It is the short path through this ticket, and it lists the terminals that this Mac had.

@@ -4,9 +4,8 @@
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
-
-from source_lines import zig_files
 
 # Earlier milestone tickets started bbr this way with the operator's Credential.
 DENIED = [
@@ -46,6 +45,12 @@ DENIED = [
     "sh -c 'bbr demo'",
     "bash -c 'zig build check -- repo 1'",
     "zig-out/bin/bbr-file-acquisition-bench",
+    # The M28 File cache benchmark opens real PullRequests with the Credential.
+    "zig build bench-file-cache -- repo 1",
+    "zig build install-bench-file-cache",
+    "zig-out/bin/bbr-file-cache-bench run repo 1",
+    "tools/m28-baseline-run.sh repo run net",
+    "sh tools/m28-baseline-run.sh repo run net",
     # The ignored wrapper run-bbr reads the token from the Keychain and starts bbr with it.
     "./run-bbr demo",
     "run-bbr",
@@ -67,6 +72,9 @@ ALLOWED = [
     "zig build test --summary all",
     "zig build bench",
     "zig build bench-buffer-search",
+    "zig build -l",
+    "zig build build-benchmarks --summary all",
+    "zig build capture-dump -- src/main.zig",
     "zig build test-cli",
     "zig build test-user-grammar",
     "zig build -Doptimize=ReleaseSafe test --summary failures",
@@ -81,15 +89,19 @@ ALLOWED = [
 ]
 # Paths that the read tool must not open, because they can hold the Credential.
 READ_DENIED = [".env", ".env.local", "tests/.env", "/Users/x/checkout/.env", "/Users/x/.local/share/bbr/auth.toml"]
-READ_ALLOWED = [".env.example", "src/main.zig", "src/bitbucket/auth.zig", "docs/rules/build-and-checks.md"]
-# Steps in build.zig that never read the Credential or call Bitbucket.
+READ_ALLOWED = [".env.example", "src/main.zig", "src/bitbucket/auth.zig", "AGENTS.md"]
+# Build steps that never read the Credential or call Bitbucket.
 # Every other build step must stay denied.
-HERMETIC_STEPS = {"bench", "bench-buffer-search"}
+HERMETIC_STEPS = {
+    "install", "uninstall", "version", "zig-facts", "notices",
+    "bench", "bench-buffer-search", "build-benchmarks", "capture-dump",
+}
 
 
 def build_steps(root):
-    _, lines = next(zig_files(root, ("build.zig",), literals=True))
-    return [step for line in lines for step in re.findall(r'b\.step\("([^"]+)"', line)]
+    """The step names that `zig build -l` prints, so a step from a loop or a helper counts too."""
+    listing = subprocess.run(["zig", "build", "-l"], cwd=root, capture_output=True, text=True, check=True).stdout
+    return [line.split()[0] for line in listing.splitlines() if line.startswith("  ") and line.strip()]
 
 
 def top_level_rules(root):

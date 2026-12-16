@@ -81,3 +81,7 @@ On 2026-11-17, the milestone follow-up corrected the stale ADR numbers.
 On `main`, ADR-0014 is the record-once ADR, not an M27 ADR.
 ADR-0015 stays assigned to M32.
 M28 holds ADR-0016, M27 holds ADR-0017, M22 holds ADR-0018, and M33 plans ADR-0019.
+
+On 2026-12-16, the merge of `main` checked the ADR number again.
+`main` has ADR-0014 and ADR-0016 to ADR-0020, so ADR-0015 is still free.
+`main` also deleted the glossaries and the rule documents. The ADR defines its new terms itself.

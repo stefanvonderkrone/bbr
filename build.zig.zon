@@ -12,6 +12,10 @@
             .url = "git+https://github.com/natecraddock/zf#c35c421f84895193246db06c40683c1a30e616ef",
             .hash = "zf-0.11.0-OIRy8X-RAAAwaRXHMYpj2uvBnuGTZWEE_3V7acqHQNtW",
         },
+        .xz = .{
+            .url = "git+https://github.com/tukaani-project/xz#4ff438ec456af147cd881dc2e168c7d555ef5b51",
+            .hash = "N-V-__8AAE-6cQAbuqGT78PlJ98XowzdBt_Bs8y9lTUQuKd9",
+        },
     },
     .paths = .{
         "build.zig",

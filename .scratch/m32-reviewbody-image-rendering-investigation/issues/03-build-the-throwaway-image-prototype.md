@@ -216,3 +216,9 @@ On 2026-11-02, the M32 prototype alignment run updated this ticket to the harden
 It named the last commit, listed the review fix commits, and replaced the old limits, states, and switches.
 The `BBR_M32_PNG_PATH` switch and the zigimg decode path are gone.
 The Credential host rule now names only the `bitbucket.org` image path.
+
+On 2026-12-16, the merge run checked whether an agent can close this ticket.
+The prototype is built. Only the check in a kitty-protocol terminal is open.
+That check starts bbr and needs a human eye on a real terminal, so the ticket stays `ready-for-human`.
+The prototype branch was not rebuilt on the new `main`. It never merges, so the product build never gets it.
+Step 1 of the [operator script](../evidence/operator-script.md) closes this ticket.

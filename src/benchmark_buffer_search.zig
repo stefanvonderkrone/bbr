@@ -19,7 +19,7 @@ fn paint(allocator: std.mem.Allocator, review: presentation.ReviewProjection) !v
         .height = screen.height,
         .screen = &screen,
     };
-    render.drawReview(arena.allocator(), window, review, @import("tui/theme.zig").dark, 0);
+    render.drawReview(arena.allocator(), .init(window), review, @import("tui/theme.zig").dark, 0);
 }
 
 pub fn main(init: std.process.Init) !void {

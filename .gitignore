@@ -17,3 +17,4 @@ bbr-submit-response.log
 .opencode
 .scratch/performance-implementation/profiles
 .scratch/verify-bbr/
+/.convert_drops_build.zig

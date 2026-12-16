@@ -82,24 +82,24 @@ fn componentStr(c: std.Uri.Component) []const u8 {
 const testing = std.testing;
 
 test "web UI url" {
-    const r = try parse("https://bitbucket.org/check24/pr-webapp/pull-requests/1726");
+    const r = try parse("https://bitbucket.org/check24/sample/pull-requests/42");
     try testing.expectEqualStrings("check24", r.workspace);
-    try testing.expectEqualStrings("pr-webapp", r.repo_slug);
-    try testing.expectEqual(@as(u64, 1726), r.id);
+    try testing.expectEqualStrings("sample", r.repo_slug);
+    try testing.expectEqual(@as(u64, 42), r.id);
 }
 
 test "web UI url with trailing segment and query" {
-    const r = try parse("https://bitbucket.org/check24/pr-webapp/pull-requests/1726/diff?w=1#comment-42");
+    const r = try parse("https://bitbucket.org/check24/sample/pull-requests/42/diff?w=1#comment-42");
     try testing.expectEqualStrings("check24", r.workspace);
-    try testing.expectEqualStrings("pr-webapp", r.repo_slug);
-    try testing.expectEqual(@as(u64, 1726), r.id);
+    try testing.expectEqualStrings("sample", r.repo_slug);
+    try testing.expectEqual(@as(u64, 42), r.id);
 }
 
 test "rest api url" {
-    const r = try parse("https://api.bitbucket.org/2.0/repositories/check24/pr-webapp/pullrequests/1726");
+    const r = try parse("https://api.bitbucket.org/2.0/repositories/check24/sample/pullrequests/42");
     try testing.expectEqualStrings("check24", r.workspace);
-    try testing.expectEqualStrings("pr-webapp", r.repo_slug);
-    try testing.expectEqual(@as(u64, 1726), r.id);
+    try testing.expectEqualStrings("sample", r.repo_slug);
+    try testing.expectEqual(@as(u64, 42), r.id);
 }
 
 test "non-bitbucket host is rejected" {
@@ -107,21 +107,21 @@ test "non-bitbucket host is rejected" {
 }
 
 test "missing or malformed id" {
-    try testing.expectError(error.MalformedUrl, parse("https://bitbucket.org/check24/pr-webapp/pull-requests/"));
-    try testing.expectError(error.MalformedUrl, parse("https://bitbucket.org/check24/pr-webapp/pull-requests/abc"));
+    try testing.expectError(error.MalformedUrl, parse("https://bitbucket.org/check24/sample/pull-requests/"));
+    try testing.expectError(error.MalformedUrl, parse("https://bitbucket.org/check24/sample/pull-requests/abc"));
 }
 
 test "url without a PR marker is rejected" {
-    try testing.expectError(error.NotABitbucketPrUrl, parse("https://bitbucket.org/check24/pr-webapp"));
+    try testing.expectError(error.NotABitbucketPrUrl, parse("https://bitbucket.org/check24/sample"));
 }
 
 test "userinfo and an explicit port are tolerated (std.Uri handles them)" {
-    const r = try parse("https://user@bitbucket.org:443/check24/pr-webapp/pull-requests/9");
+    const r = try parse("https://user@bitbucket.org:443/check24/sample/pull-requests/9");
     try testing.expectEqualStrings("check24", r.workspace);
     try testing.expectEqual(@as(u64, 9), r.id);
 }
 
 test "a schemeless paste is rejected (std.Uri requires a scheme)" {
     // PR URLs people copy always carry https://; a bare host does not parse.
-    try testing.expectError(error.MalformedUrl, parse("bitbucket.org/check24/pr-webapp/pull-requests/9"));
+    try testing.expectError(error.MalformedUrl, parse("bitbucket.org/check24/sample/pull-requests/9"));
 }

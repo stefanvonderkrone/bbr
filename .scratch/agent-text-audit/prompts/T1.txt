@@ -1,0 +1,7 @@
+Fix a bug in the bbr TUI.
+
+The focus check stages a cache update, a Buffer rebuild that evicts File content while the File cache is over its budget. When the build of a cache update fails, Presentation shows `buffer_build_failed` and replaces any action error message that already shows.
+
+A cache update is maintenance work: the focus check stages it again later. A failed File Enrichment build already keeps a message that shows. A failed cache update build must do the same. When no message shows, it still shows `buffer_build_failed`.
+
+Fix this in the code, add a regression test, and make sure `zig build test` and `zig fmt --check src build.zig tests` pass. Do not commit. Work only in this directory.

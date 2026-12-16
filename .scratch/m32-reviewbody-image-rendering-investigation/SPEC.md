@@ -438,7 +438,7 @@ In a terminal with no image protocol, bbr sends no image request.
 Ticket 06 writes the ADR at the next free number in `docs/adr/`.
 On `main`, ADR-0014 is `0014-a-failure-is-recorded-once-and-error-reported-marks-it.md`.
 The operator assigned ADR-0015 to M32.
-The other milestones hold ADR-0016 (M28), ADR-0017 (M27), ADR-0018 (M22), and ADR-0019 (M33, planned).
+On `main` at the merge of 2026-12-16, `docs/adr/` has ADR-0014 and ADR-0016 to ADR-0020, so ADR-0015 is free.
 Ticket 06 takes the next free number when it runs, and expects 0015.
 
 The ADR records the decision, the rules, and the reopen conditions.
@@ -476,20 +476,21 @@ It records the reopen conditions in the ADR instead.
 ## Glossary changes
 
 M32 adds no glossary term while it researches.
-The ADR proposes these terms, and the implementation milestone adds the terms that it keeps.
+`main` deleted the glossary files, so the ADR defines these terms itself:
 
-- Image Reference, in the [Presentation glossary](../../src/tui/GLOSSARY.md): one `![alt](destination)` span of a ReviewBody.
-- Image Preview, in the Presentation glossary: the Overlay of Variant B, if the decision keeps it.
-- Bitbucket Host, in the [Bitbucket glossary](../../src/bitbucket/GLOSSARY.md): a host that may get the Credential.
-- The Credential entry gets the rule that only a Bitbucket Host gets it.
+- Image Reference: one `![alt](destination)` span of a ReviewBody.
+- Image Preview: the Overlay of Variant B, if the decision keeps it.
+- Bitbucket Host: a host that may get the Credential. Only a Bitbucket Host gets the Credential.
 
-The spec uses existing terms from the Review, Presentation, and Bitbucket glossaries.
+The spec uses existing terms of the Review, Presentation, and Bitbucket areas.
 Examples are Comment, Reply, Thread, Draft, ReviewBody, ReviewCard, Overlay, Session, Session Epoch, Credential, and LocalReview.
 
 ## AGENTS.md rules
 
 The prototype branch can break a rule, because it never merges.
-The implementation milestone must keep these existing rules:
+`main` deleted the rule documents that held these rules.
+Ticket 06 keeps only the rules that a type, a test, or a check on `main` still carries.
+The implementation milestone must keep these rules:
 
 - "`presentation.zig` does not import vaxis or `theme.zig`."
   Presentation can hold image state as data, such as an id, a state, and a cell size.

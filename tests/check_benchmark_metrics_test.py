@@ -12,6 +12,7 @@ sys.path.insert(0, str(TOOLS))
 spec = importlib.util.spec_from_file_location("check_benchmark_metrics", TOOLS / "check_benchmark_metrics.py")
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
+from zig_fixture import fragment_sources
 
 
 class BenchmarkMetricsTest(unittest.TestCase):
@@ -19,6 +20,7 @@ class BenchmarkMetricsTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        self.enterContext(fragment_sources(self.root))
         (self.root / "src/benchmark").mkdir(parents=True)
         (self.root / "src/benchmark_buffer_search.zig").write_text("", encoding="utf-8")
         self.source = self.root / "src/benchmark/p1_actions.zig"
@@ -38,6 +40,47 @@ class BenchmarkMetricsTest(unittest.TestCase):
     def test_a_named_bytes_metrics_is_rejected(self):
         self.source.write_text("const metrics = tui.cell_metrics.CellMetrics.bytes;\n", encoding="utf-8")
         self.assertEqual(len(list(checker.violations(self.root))), 1)
+
+    def test_build_without_options_and_build_with_missing_metrics_fail(self):
+        for call in (
+            "buffer_mod.build(a, diff, .unified)",
+            "tui.buffer.buildWithComments(a, diff, .unified, &.{}, .{})",
+            "Buffer\n.buildWithComments(a, diff, .unified, &.{}, .{\n.scratch_allocator = a,\n})",
+        ):
+            with self.subTest(call=call):
+                self.source.write_text(f"const b = {call};", encoding="utf-8")
+                found = list(checker.violations(self.root))
+                self.assertEqual(len(found), 1)
+                self.assertIn("Use buildWithComments with .cell_metrics = tui.terminal_cell_metrics", found[0])
+
+    def test_metrics_on_a_later_call_do_not_hide_an_omission(self):
+        self.source.write_text(
+            "buffer_mod.buildWithComments(a, diff, .unified, &.{}, .{});\n"
+            "buffer_mod.buildWithComments(a, diff, .unified, &.{}, .{\n"
+            " .cell_metrics = tui.terminal_cell_metrics,\n});\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(len(list(checker.violations(self.root))), 1)
+
+    def test_comments_and_strings_do_not_supply_metrics_or_calls(self):
+        self.source.write_text(
+            '// buffer_mod.build(a, diff, .unified);\n'
+            'const s = "buffer_mod.build(a, diff, .unified)";\n'
+            'buffer_mod.buildWithComments(a, diff, .unified, &.{}, .{\n'
+            '// .cell_metrics = tui.terminal_cell_metrics,\n'
+            '});\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(len(list(checker.violations(self.root))), 1)
+
+    def test_local_width_adapter_fails(self):
+        for call in ("vaxis.gwidth(text)", "vaxis.gwidth.gwidth(text, .unicode)",
+                     "vaxis\n .gwidth\n .gwidth(\ntext, .unicode)"):
+            with self.subTest(call=call):
+                self.source.write_text(f"return {call};", encoding="utf-8")
+                found = list(checker.violations(self.root))
+                self.assertEqual(len(found), 1)
+                self.assertIn("Use tui.terminal_cell_metrics instead of vaxis.gwidth", found[0])
 
     def test_terminal_metrics_fields_calls_comments_and_strings_are_allowed(self):
         self.source.write_text(

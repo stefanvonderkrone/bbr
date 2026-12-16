@@ -190,9 +190,9 @@ pub fn runCheck(init: std.process.Init, bb: bbr.bitbucket.Client, args: []const 
             try out.printJson(init, checked);
         }
     } else if (p.attributes) |attrs_s| {
-        try out.printLine(init, "ok: {s} size={d} attributes={s}", .{ checked.path, checked.size, attrs_s });
+        try out.printLine(init, "ok: {f} size={d} attributes={f}", .{ out.line(checked.path), checked.size, out.line(attrs_s) });
     } else {
-        try out.printLine(init, "ok: {s} size={d}", .{ checked.path, checked.size });
+        try out.printLine(init, "ok: {f} size={d}", .{ out.line(checked.path), checked.size });
     }
 }
 

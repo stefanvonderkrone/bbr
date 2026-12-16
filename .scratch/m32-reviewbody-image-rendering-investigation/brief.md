@@ -5,7 +5,7 @@ Milestone: M32
 
 This brief records the `in-your-own-words` restatement and the `sharpen` pass for M32.
 The requirements live in the M32 section of [TODO.md](../../TODO.md).
-The vocabulary lives in [the Review glossary](../../src/review/GLOSSARY.md) and [the Presentation glossary](../../src/tui/GLOSSARY.md).
+The vocabulary came from the Review and Presentation glossaries. `main` deleted them in the doc prune.
 
 ## In my own words
 

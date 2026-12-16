@@ -26,7 +26,7 @@ const TestHighlighter = struct {
         return .{ .ptr = self, .vtable = &.{ .highlight = highlight } };
     }
 
-    fn highlight(_: *anyopaque, allocator: std.mem.Allocator, _: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle) anyerror!bbr.highlight.HighlightResult {
+    fn highlight(_: *anyopaque, allocator: std.mem.Allocator, _: std.mem.Allocator, _: []const u8, _: []const u8, _: bbr.diagnostics.Handle, _: bbr.highlight.RequestKind) anyerror!bbr.highlight.HighlightResult {
         return .{ .spans = try allocator.dupe(bbr.highlight.Span, &.{.{
             .line = 1,
             .start = 0,
@@ -107,8 +107,8 @@ fn dispatchView(presentation: *Presentation, input: presentation_mod.OwnedInput)
     }
 }
 
-fn headlessWindow(screen: *vaxis.Screen) vaxis.Window {
-    return .{
+fn headlessWindow(screen: *vaxis.Screen) @import("terminal_text.zig").Canvas {
+    return .init(.{
         .x_off = 0,
         .y_off = 0,
         .parent_x_off = 0,
@@ -116,7 +116,7 @@ fn headlessWindow(screen: *vaxis.Screen) vaxis.Window {
         .width = screen.width,
         .height = screen.height,
         .screen = screen,
-    };
+    });
 }
 
 fn renderedFrameFingerprint(review: presentation_mod.ReviewProjection) !u64 {
@@ -322,7 +322,7 @@ test "M20 hardening renders zero narrow ordinary and wide DiffPane geometry" {
     const line_row = review.frame.panes.diff_content.y + 1;
     var accented_gutter = false;
     var highlighted_source = false;
-    for (review.frame.panes.version_marker.x..80) |col| if (window.readCell(@intCast(col), line_row)) |cell| {
+    for (review.frame.panes.version_marker.x..review.frame.panes.mark_column.x) |col| if (window.readCell(@intCast(col), line_row)) |cell| {
         if (std.mem.eql(u8, cell.char.grapheme, "▐")) {
             try testing.expectEqual(theme.accent, cell.style.fg);
             accented_gutter = true;
@@ -339,13 +339,16 @@ test "M20 hardening renders zero narrow ordinary and wide DiffPane geometry" {
 test "M20 hardening renders the selected renamed path in the DiffPane title" {
     var store = bbr.review.InMemoryStore.init(testing.allocator);
     defer store.deinit();
-    const session = try testSession(testing.allocator);
-    errdefer session.destroy();
-    const files = try session.arena.allocator().dupe(bbr.diff.File, session.diff.files);
-    files[0].old_path = "old.txt";
-    files[0].new_path = "new.txt";
-    files[0].status = .renamed;
-    session.diff.files = files;
+    const session = blk: {
+        const s = try testSession(testing.allocator);
+        errdefer s.destroy();
+        const files = try s.arena.allocator().dupe(bbr.diff.File, s.diff.files);
+        files[0].old_path = "old.txt";
+        files[0].new_path = "new.txt";
+        files[0].status = .renamed;
+        s.diff.files = files;
+        break :blk s;
+    };
     var presentation = try Presentation.init(testing.allocator, .{ .reviews = store.store() }, .{
         .initial = .{
             .key = try presentation_mod.OwnedReviewIdentity.init("workspace", "repo", 1),

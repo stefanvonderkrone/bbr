@@ -1,6 +1,6 @@
-//! XDG base directories. This module is the only reader of `XDG_CONFIG_HOME`,
-//! `XDG_DATA_HOME`, and `XDG_STATE_HOME`, and `tools/check_xdg_reads.py` fails on any other
-//! reader. The XDG Base Directory spec says to ignore an empty or relative
+//! XDG base directories and the temp root. This module is the only reader of `XDG_CONFIG_HOME`,
+//! `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, and `TMPDIR`, and `tools/check_xdg_reads.py`
+//! fails on any other reader. The XDG Base Directory spec says to ignore an empty or relative
 //! base, so a value like `relative/dir` never makes bbr read or create files
 //! under the working directory. The `HOME` fallback follows the same rule.
 
@@ -22,6 +22,27 @@ pub fn dataHome(allocator: Allocator, env: *const EnvMap) !?[]u8 {
 /// `$XDG_STATE_HOME`, else `$HOME/.local/state`, else `null`. Caller owns the result.
 pub fn stateHome(allocator: Allocator, env: *const EnvMap) !?[]u8 {
     return home(allocator, env, "XDG_STATE_HOME", ".local/state");
+}
+
+/// `$XDG_CACHE_HOME`, else `$HOME/.cache`, else `null`. Caller owns the result.
+pub fn cacheHome(allocator: Allocator, env: *const EnvMap) !?[]u8 {
+    return home(allocator, env, "XDG_CACHE_HOME", ".cache");
+}
+
+/// `$TMPDIR` when it is set, absolute, and an existing folder, else `/tmp`.
+/// The result borrows from `env` or is a literal.
+pub fn tempRoot(io: std.Io, env: *const EnvMap) []const u8 {
+    const fallback = "/tmp";
+    const value = env.get("TMPDIR") orelse return fallback;
+    if (!std.fs.path.isAbsolute(value)) return fallback;
+    const stat = std.Io.Dir.cwd().statFile(io, value, .{}) catch |err| switch (err) {
+        error.Canceled => {
+            io.recancel();
+            return fallback;
+        },
+        else => return fallback,
+    };
+    return if (stat.kind == .directory) value else fallback;
 }
 
 /// Path of bbr's `config.toml`, or `null` when no config home resolves.
@@ -105,4 +126,43 @@ test "an empty or relative HOME gives no fallback" {
     }
     try env.put("XDG_DATA_HOME", "/data");
     try expectResolved("/data", try dataHome(testing.allocator, &env));
+}
+
+test "the cache home follows the XDG rules of the other bases" {
+    var env = EnvMap.init(testing.allocator);
+    defer env.deinit();
+    try expectResolved(null, try cacheHome(testing.allocator, &env));
+    try env.put("HOME", "/home/ada");
+    try expectResolved("/home/ada/.cache", try cacheHome(testing.allocator, &env));
+    for ([_][]const u8{ "", "relative/dir", "./dir" }) |base| {
+        try env.put("XDG_CACHE_HOME", base);
+        try expectResolved("/home/ada/.cache", try cacheHome(testing.allocator, &env));
+    }
+    try env.put("XDG_CACHE_HOME", "/cache");
+    try expectResolved("/cache", try cacheHome(testing.allocator, &env));
+    try env.put("HOME", "relative/home");
+    try env.put("XDG_CACHE_HOME", "");
+    try expectResolved(null, try cacheHome(testing.allocator, &env));
+}
+
+test "the temp root is TMPDIR only when it is an absolute existing folder" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(folder);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "file", .data = "" });
+    const file = try std.fs.path.join(testing.allocator, &.{ folder, "file" });
+    defer testing.allocator.free(file);
+    const missing = try std.fs.path.join(testing.allocator, &.{ folder, "missing" });
+    defer testing.allocator.free(missing);
+
+    var env = EnvMap.init(testing.allocator);
+    defer env.deinit();
+    try testing.expectEqualStrings("/tmp", tempRoot(testing.io, &env));
+    try env.put("TMPDIR", folder);
+    try testing.expectEqualStrings(folder, tempRoot(testing.io, &env));
+    for ([_][]const u8{ "", "relative/tmp", "./tmp", file, missing }) |value| {
+        try env.put("TMPDIR", value);
+        try testing.expectEqualStrings("/tmp", tempRoot(testing.io, &env));
+    }
 }

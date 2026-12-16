@@ -570,6 +570,9 @@ test "unbinding a default can free its Leader for a shorter Action" {
         \\set_verdict_changes_requested = []
         \\set_verdict_none = []
         \\open_review_search = []
+        \\show_comment_overview = []
+        \\show_diff_pane = []
+        \\clear_buffer_search = []
         \\to_top = ["g"]
     ;
     var result = try parse(testing.allocator, source);
