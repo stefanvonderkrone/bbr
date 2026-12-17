@@ -85,15 +85,52 @@ Never store a screenshot of a real PullRequest in the repository.
 
 ## Completion
 
-Prototype commits: `840e928` for the Ghostty, Apple Terminal, and first tmux runs, and `82e9ca0` for the placeholder runs.
-Versions: tmux 3.7. The Ghostty and herdr versions are not recorded yet.
+Prototype commits: `840e928` for the first Ghostty, Apple Terminal, and tmux direct runs, `82e9ca0` for the first tmux placeholder run, and `8dec106` for the later runs.
+Versions: Ghostty 1.4.0, tmux 3.7. herdr reports `HERDR_ENV=1` and `TERM_PROGRAM=herdr`. The herdr version is not recorded.
+kitty, WezTerm, and iTerm2 were not available, so the columns `kitty`, `wezterm`, `iterm2`, `tmux-iterm2`, and `herdr-kitty` have no result.
 
-| Column | Result on 2026-12-16 |
+| Column | Result |
 | --- | --- |
-| `ghostty` | Pass. I1 shows in Variant A and Variant B. Collapse and expand crop the image at the card footer. No crash. |
+| `ghostty`, direct | Pass. I1 shows in the card and in the preview. A collapsed card crops the image at the footer. Expand and collapse work. No crash. |
+| `ghostty`, placeholder | Pass. Image, scroll, collapse and expand, and `?` hide and restore all work, the same as direct. |
 | `apple-terminal` | No image, as expected. The cards show only the M23 fallback text. |
-| `tmux-ghostty`, passthrough on, direct placement | Fail, as ticket 03 predicted. The probe log has `event=detect mux=tmux reply=not_sent protocol=kitty passthrough=true`. Images show with the right rows but at the pane-local column, so they draw in the left pane. Log: `$TMPDIR/m32-tmux-on.log`. |
-| `tmux-ghostty`, placeholders, passthrough on, `82e9ca0` | Checks 1 to 4 pass: the image shows only in the right pane, scroll moves and clips it, collapse crops it, and `?` hides and restores it. Check 5 fails: `Ctrl-b z` froze the Ghostty window. Ghostty 1.4.0, tmux 3.7. Log: `$TMPDIR/m32-tmux-ph-a.log`. |
+| `tmux-ghostty`, direct, passthrough on | Fail, a known limit. Images show with the right rows but at the pane-local column, so they draw in the left pane. |
+| `tmux-ghostty`, placeholder, passthrough on | Pass. The image shows only in the right pane. Scroll clips it, and collapse crops it. `?` hides and restores it. `resize-pane` leaves no stale copy. A window switch with `Ctrl-b c` and `Ctrl-b n` restores it. The preview `P` shows only in the right pane. Zoom: see "The zoom freeze" below. |
+| `tmux-ghostty`, placeholder, passthrough off | Fail. The card reserves the image rows but shows empty space. bbr sends no query in tmux, so it cannot see that passthrough is off. The `detect` line still says `passthrough=true`. |
+| `herdr-ghostty`, placeholder and direct | Pass for both. Image, scroll, a herdr popup over the image and its close, and a pane resize all work, with no stale copy. `detect` says `mux=herdr reply=kitty protocol=kitty`. |
+
+Not run yet: the I13 external-load check and the I15 Bitbucket check.
+
+### Probe log numbers
+
+Each line comes from `python3 tools/m32/summarize.py --terminal <column> <log>` and from the `event=frame` lines of the same log.
+"I1 placement" is the first placement of I1 that the summary prints.
+`m32-ghostty-a.log` and `m32-ghostty-b.log` hold appended runs from Ghostty, from tmux without images, and from Apple Terminal, so their numbers mix those runs.
+
+| Log | Placement | Frames | Max frame output | Paint median / max | I1 placement | Images sent, bytes | Frees |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `m32-ghostty-a.log` | direct | 180 | 47,698 B | 0.53 / 1.86 ms | 45 B, 3 x 41 | 2, 35,062 B | 0 |
+| `m32-ghostty-b.log` | direct | 54 | 19,874 B | 0.27 / 2.21 ms | 26 B, 15 x 50 (preview) | 1, 12,886 B | 2 |
+| `m32-ghostty-ph-a.log` | placeholder | 229 | 43,034 B | 0.70 / 1.50 ms | 557 B, 3 x 41 | 3, 35,306 B | 0 |
+| `m32-tmux-on.log` | direct | 36 | 29,692 B | 0.65 / 7.97 ms | 68 B, 2 x 23 | 2, 35,244 B | 2 |
+| `m32-tmux-ph-a.log` (`82e9ca0`) | placeholder | 217 | 192,404 B | 1.34 / 24.13 ms | 1,411 B, 3 x 41 | 6, 401,592 B | 0 |
+| `m32-tmux-ph-zoom-first.log` | placeholder | 44 | 44,045 B | 1.72 / 6.17 ms | 571 B, 3 x 41 | 2, 35,246 B | 0 |
+| `m32-tmux-ph-zoom-all.log` | placeholder, all diacritics | 148 | 46,565 B | 0.35 / 6.26 ms | 1,411 B, 3 x 41 | 2, 35,246 B | 5 |
+| `m32-tmux-ph-b.log` | placeholder | 20 | 19,690 B | 0.15 / 1.75 ms | 3,163 B, 15 x 50 (preview) | 1, 12,963 B | 1 |
+| `m32-tmux-ph-off.log` | placeholder | 61 | 36,195 B | 0.21 / 0.85 ms | 320 B, 2 x 31 | 2, 35,246 B | 0 |
+| `m32-herdr-ph-a.log` | placeholder | 58 | 40,600 B | 0.54 / 2.46 ms | 556 B, 3 x 41 | 3, 35,303 B | 0 |
+| `m32-herdr-direct-a.log` | direct | 85 | 39,430 B | 0.47 / 2.06 ms | 45 B, 3 x 41 | 2, 35,062 B | 0 |
+
+The kitty probe took 0.06 to 0.68 ms in Ghostty and herdr. In tmux, bbr sends no probe. In Apple Terminal, the probe took up to 2.4 ms and found no kitty reply.
+The peak retained image memory was 398,908 bytes in every log. The peak RSS was 17 MB to 22 MB.
+With diacritics on the first cell only, one I1 placement of 3 rows costs about 560 bytes, against 1,411 bytes with diacritics on every cell. A direct placement costs 45 bytes.
+
+### Findings for ticket 05
+
+- In tmux, only the placeholder path keeps images inside the pane. Direct placement leaks into the other pane.
+- With `allow-passthrough off`, the placeholder path shows empty rows. The product must check `allow-passthrough`, for example with `tmux show -gv allow-passthrough` or a query, and show the text fallback when it is off.
+- herdr works with both paths.
+- The zoom freeze stays open. See below.
 
 The operator decided to build kitty Unicode placeholders (`U=1`) before more tmux runs.
 `82e9ca0` adds them, with the switch `BBR_M32_PLACEMENT=direct|placeholder`. The default is `placeholder` in tmux and `direct` elsewhere.
@@ -115,6 +152,9 @@ On `82e9ca0`, every placeholder cell was a grapheme of four code points. The zoo
 `8dec106` writes the row, column, and id byte diacritics only on the first cell of each image row. Each later cell is a bare U+10EEEE, which continues the cell to its left under the kitty rules.
 The outer terminal then stores one grapheme per image row, not one per cell. The headless tmux check showed that tmux keeps this form through the zoom redraw.
 `BBR_M32_DIACRITICS=all` brings back the old cells, so an A/B run can confirm the cause.
+
+On `8dec106`, the operator toggled the zoom many times with `BBR_M32_DIACRITICS=first` and with `BBR_M32_DIACRITICS=all`. No freeze occurred in either run.
+So the A/B run did not reproduce the freeze, and it does not confirm the grapheme cause. The freeze on `82e9ca0` stays an open finding with an unknown cause.
 
 ## Comments
 
