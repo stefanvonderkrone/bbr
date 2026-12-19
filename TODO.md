@@ -425,6 +425,17 @@ holds the design, and the [M33 brief](.scratch/m33-builtin-grammar-libraries/bri
 - [x] Add `bbr grammar status`. The existing UserGrammar verbs stay as they are.
 - [x] Add hermetic tests for unpack, digest mismatch, the package folder, and concurrent first use. Measure the executable size, the first-use latency, and the steady-state Highlighting cost before and after.
 
+## M35 - Diff image files  ·  M/L  ·  needs M34
+Show the image of each image File that a PullRequest adds, changes, or deletes, instead of the binary File text.
+The [M35 SPEC](.scratch/m35-diff-image-files/SPEC.md) holds the request, the proposed shape, and the open questions.
+M35 reuses the M34 image path and the rules of ADR-0015.
+
+- [ ] Decide the open questions in the SPEC: side by side or stacked at 80 columns, size diff or pixel diff, large files, and Git LFS pointers.
+- [ ] Show PNG and JPEG images in the diff. A changed File shows the old and the new image side by side. An added File shows only the new image. A deleted File shows only the old image.
+- [ ] Read the image bytes from git objects in a LocalReview and from the existing Bitbucket File source, with no new Credential use.
+- [ ] Add WebP with a decoder, for example libwebp, in its own ticket.
+- [ ] Add SVG with a rasterizer, for example resvg, that blocks external references and scripts, in its own ticket.
+
 ### Closed historical deferrals
 
 The following notes remain in M0–M14 as implementation history but require no post-M14 work:
@@ -474,11 +485,11 @@ M0 ─ M1 ─ M2 ─┬─ M3 ─ M6 ─ M10    (authoring → submission)
               ├─ M15 ─ M21 ─ M29 (Comment Overview)
               ├─ M15 ─ M30       (viewer scrollbars)
               ├─ M17 ─ M27 ─ M33 (BuiltInGrammar libraries on demand)
-              └─ M23 ─ M32 ─ M34 (ReviewBody images)
+              └─ M23 ─ M32 ─ M34 (ReviewBody images) ─ M35 (diff image files)
 ```
 
 **MVP line:** M0–M3 gives a usable read-only reviewer; M4 makes it ergonomic; M6+M10 make it
 write-capable (the headline). M5/M7/M8/M9/M11/M12/M13 are parallelizable polish once M2 lands; M14 is the
-largest standalone feature and depends only on read + authoring, not submission. M15–M34 gather
+largest standalone feature and depends only on read + authoring, not submission. M15–M35 gather
 all still-actionable follow-ups recorded by the completed milestones, design open questions,
 ADRs, domain docs, and the local issue tracker.
