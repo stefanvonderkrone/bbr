@@ -182,6 +182,9 @@ The external-load rule needs to know if Bitbucket controls each host in a chain.
 | `api.media.atlassian.com` | Atlassian Media upload host. Possibly used by PullRequest attachments. | Atlassian controls it. No source shows it in a Comment image chain. | `unknown` | [S15][S19] |
 | `*.atl-paas.net` hosts, such as the avatar host | Atlassian platform assets. | Atlassian controls them. No source shows them in a Comment image chain. | `unknown` | [S15] |
 
+On 2026-12-19, I15 run 2 of ticket 04 observed one PullRequest Comment image: `bitbucket.org` answered the observed `/{}/{<uuid>}/images/` URL with `302` when bbr sent the Credential. The prototype blocked the target and did not log it, so the target host stays `unknown`.
+The prototype at `99bafa7` allows `bbuseruploads.s3.amazonaws.com`, `bbuseruploads.s3.<region>.amazonaws.com`, and `api.media.atlassian.com` for that one hop, with no Credential, and logs any refused target by host class and reason.
+
 The Atlassian domain list names `*.bitbucket.org`, `*.atlassian.com`, and `*.atl-paas.net` as first-party domains.
 It states that Atlassian operates and manages these domains directly. [S15]
 The list does not name `bbuseruploads.s3.amazonaws.com`.

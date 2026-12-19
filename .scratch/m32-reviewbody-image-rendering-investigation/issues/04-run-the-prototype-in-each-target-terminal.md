@@ -116,7 +116,29 @@ Prototype fixes:
 - `0c5eef8` accepts `/{}/{<uuid>}/images/<file>`, encoded with `%7B` and `%7D` or not, with a hex UUID in either case, on `https://bitbucket.org` with the default port and no query. It keeps the `/repo/<hash>/images/<file>` form. Every other path stays blocked, and its tests check ten near forms.
 - `2088259` hides a `{: ... }` attribute list that follows an image on the same line. The product needs the same rule, or a wider kramdown attribute rule, in the M23 inline parser.
 
-Run 2 on `2088259` is next. The C1 to C10 answers wait for it.
+### I15 Bitbucket check, run 2
+
+The operator ran the prototype at `2088259` on the same PullRequest, with no proxy, twice. The image still showed `[blocked]`. Both tries gave the same probe lines:
+
+```text
+event=hop hop=0 host=bitbucket_org host_class=bitbucket status=302 credential_sent=true
+event=acquisition host_class=bitbucket hops=1 status=blocked bytes=0 latency_ms=~250 credential_sent=true
+```
+
+Findings:
+
+- The path rule now accepts the observed form. `bitbucket.org` got the Credential and answered `302`. So the Credential did not cause a sign-in redirect on this Repository.
+- bbr refused the redirect target and wrote no hop line for it, so the run does not show the target host.
+- The research names `bbuseruploads.s3.amazonaws.com` only for Downloads, and marks the Comment image host `unknown`. The prototype allowed only that exact host, so any other S3 endpoint or a media host was blocked. This was a gap of the rule, not a Credential leak: the target got no request.
+
+Prototype fix `99bafa7`:
+
+- A refused redirect target now writes a hop line with `status=0`, `credential_sent=false`, a known host or a public suffix only (for example `amazonaws_suffix`, `atlassian_suffix`, `atl_paas_suffix`, or `other`), and a `reason` (`host_not_allowed`, `scheme`, `port`, `bitbucket_path`, `sign_in`, or `bad_url`). No URL, path, or query reaches the log.
+- Directly after a `bitbucket.org` image path, bbr accepts these storage hosts with `https`, port 443, the signed query, and no Credential: `bbuseruploads.s3.amazonaws.com`, `bbuseruploads.s3.<region>.amazonaws.com`, and `api.media.atlassian.com`. Every other host stays blocked. A storage host never gets a second hop.
+- Tests check the hop line of each reason, that the signed query never reaches the log, that the storage request carries no Authorization header, and three look-alike hosts.
+
+Run 3 on `99bafa7` is next. If the image is still blocked, the new hop line names the host class and the reason.
+The C1 to C10 answers wait for it.
 
 ### I13 external-load check
 
