@@ -38,8 +38,6 @@
     { "action": "shell", "resource": "*zig build * check*", "effect": "deny" },
     { "action": "shell", "resource": "*zig build bench-file-*", "effect": "deny" },
     { "action": "shell", "resource": "*zig build * bench-file-*", "effect": "deny" },
-    { "action": "shell", "resource": "*zig build install-bench-file-*", "effect": "deny" },
-    { "action": "shell", "resource": "*zig build * install-bench-file-*", "effect": "deny" },
     { "action": "shell", "resource": "*zig run *", "effect": "deny" }
   ],
   "agents": {

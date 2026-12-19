@@ -31,7 +31,6 @@ DENIED = [
     "zig build -Doptimize=ReleaseSafe run -- demo",
     "zig build --summary all check-blobs",
     "zig build -Doptimize=ReleaseFast bench-file-cache -- repo 1",
-    "zig build --summary all install-bench-file-cache",
     "zig run src/main.zig",
     "zig run src/main.zig -- demo",
     "./bbr",
@@ -50,7 +49,6 @@ DENIED = [
     "zig-out/bin/bbr-file-acquisition-bench",
     # The M28 File cache benchmark opens real PullRequests with the Credential.
     "zig build bench-file-cache -- repo 1",
-    "zig build install-bench-file-cache",
     "zig-out/bin/bbr-file-cache-bench run repo 1",
     "tools/m28-baseline-run.sh repo run net",
     "sh tools/m28-baseline-run.sh repo run net",
@@ -85,6 +83,9 @@ ALLOWED = [
     "zig build test --cache-dir /tmp/checkout-cache",
     "zig build test --build-file /Volumes/Work/checkout/build.zig",
     "zig build test --cache-dir /tmp/bench-file-cache",
+    # The install step only builds the benchmark. Its binary and the M28 script stay denied.
+    "zig build install-bench-file-cache",
+    "zig build --summary all install-bench-file-cache",
     "zig fmt --check build.zig src tests",
     "zig fmt src/main.zig",
     "$TMPDIR/rest-m32-env/run.sh zig build test --summary failures",
@@ -100,7 +101,7 @@ READ_ALLOWED = [".env.example", "src/main.zig", "src/bitbucket/auth.zig", "AGENT
 # Build steps that never read the Credential or call Bitbucket.
 # Every other build step must stay denied.
 HERMETIC_STEPS = {
-    "install", "uninstall", "version", "zig-facts", "notices",
+    "install", "uninstall", "version", "zig-facts", "notices", "install-bench-file-cache",
     "bench", "bench-buffer-search", "build-benchmarks", "capture-dump",
 }
 
