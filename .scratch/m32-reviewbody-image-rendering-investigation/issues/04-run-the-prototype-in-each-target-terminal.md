@@ -137,7 +137,30 @@ Prototype fix `99bafa7`:
 - Directly after a `bitbucket.org` image path, bbr accepts these storage hosts with `https`, port 443, the signed query, and no Credential: `bbuseruploads.s3.amazonaws.com`, `bbuseruploads.s3.<region>.amazonaws.com`, and `api.media.atlassian.com`. Every other host stays blocked. A storage host never gets a second hop.
 - Tests check the hop line of each reason, that the signed query never reaches the log, that the storage request carries no Authorization header, and three look-alike hosts.
 
-Run 3 on `99bafa7` is next. If the image is still blocked, the new hop line names the host class and the reason.
+### I15 Bitbucket check, run 3
+
+The operator ran the prototype at `99bafa7` on the same PullRequest, twice. The image still showed `[blocked]`. Both tries gave the same probe lines:
+
+```text
+hop=0 host=bitbucket_org host_class=bitbucket status=302 credential_sent=true reason=none
+hop=1 host=bitbucket_org host_class=bitbucket status=0 credential_sent=false reason=bitbucket_path
+acquisition host_class=bitbucket hops=1 status=blocked credential_sent=true
+```
+
+Finding: `bitbucket.org` redirects the observed `/{}/{<uuid>}/images/<file>` URL to another `bitbucket.org` path.
+That path is not a storage host, not an image path that the rule accepts, and not a known sign-in host. The run does not show which path it is.
+
+Prototype fix `2c820d0`:
+
+- A refused Bitbucket hop now carries `shape=` and `query=`. Each path segment becomes a class token, and only known query key names show. The log holds no segment text, no query value, and no other key name.
+- `/account/signin` and `/account/login` on `bitbucket.org` count as a sign-in redirect. The image then fails with `status=sign_in`, which means that the Credential was refused.
+- A hop-1 `bitbucket.org` path may now be only one of these:
+  - `/repo/<hash>/images/<file>` or `/{}/{<uuid>}/images/<file>`: bbr requests it with the Credential, and then allows one storage hop.
+  - `/account/signin` or `/account/login`: bbr sends no request and ends with `sign_in`.
+  - Every other path: refused as `bitbucket_path`, with its shape in the hop line.
+- The limit stays at 3 redirect hops.
+
+Run 4 on `2c820d0` is next. If the image is still blocked, the hop line gives the path shape.
 The C1 to C10 answers wait for it.
 
 ### I13 external-load check
