@@ -15,7 +15,7 @@ The note holds no real image URL and no Comment text.
 | Id | Answer | Mark |
 | --- | --- | --- |
 | Q1 | A pasted image becomes a Markdown image with an absolute URL on `bitbucket.org`. Older sources report `/repo/{repohash}/images/{number}-{filename}`. One PullRequest showed `/{}/{repository-uuid}/images/{number}-image.png`, percent-encoded, with a trailing kramdown attribute list. | `reported`, and `observed 2026-12-19, one PullRequest` |
-| Q2 | The image URL follows the Repository permissions. The Credential does not open it. It redirects to Amazon S3 with a signed URL that expires. | `reported` |
+| Q2 | The image URL follows the Repository permissions. The Credential does not open it. It redirects to Amazon S3 with a signed URL that expires. | `reported`. For a private Repository, `observed 2026-12-19, one private PullRequest`: the API Credential gets a `302` to the `bitbucket.org` sign-in page. |
 | Q3 | No source gives the base of a relative image reference. A Comment has no attachment form. Attachments exist only on the PullRequest. | `unknown` for the base, `reported` for attachments |
 | Q4 | The Bitbucket host list is exactly `api.bitbucket.org` and `bitbucket.org`. | `documented` for ownership, `reported` for the need |
 
@@ -120,6 +120,12 @@ The Cloud OpenAPI definition has no path that returns a Comment image. [S17]
 
 The bbr Credential is an Atlassian account email and an API token for HTTP Basic auth.
 No source reports a test with an API token.
+
+**Observed.** `observed 2026-12-19, one private PullRequest`.
+I15 run 4 of ticket 04 sent the bbr API Credential to the pasted image URL of a private Repository.
+`bitbucket.org` answered `302` to its own `/account/signin/` page with a `next` query.
+So the API token does not open a private Comment image. An operator `curl -u` request got `401`. That request may have used another Credential form.
+The redirect target was a `bitbucket.org` path, not `id.atlassian.com` or `auth.atlassian.com`.
 The REST docs mark app passwords as deprecated and name API tokens as their replacement. [S16]
 So ticket 04 must test the API token itself.
 

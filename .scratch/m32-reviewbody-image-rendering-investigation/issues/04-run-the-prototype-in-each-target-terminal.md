@@ -71,22 +71,22 @@ Never store a screenshot of a real PullRequest in the repository.
 
 ## Acceptance criteria
 
-- [ ] `## Completion` records the prototype commit and every terminal, tmux, and herdr version.
-- [ ] Every column of the protocol matrix has a result, or a note that its terminal was not available.
-- [ ] `evidence/` has a screenshot of each situation for each column and variant in the steps.
-- [ ] `## Completion` has the `summarize` output for each column.
-- [ ] The herdr steps are done inside Ghostty and inside one other kitty-protocol terminal.
-- [ ] The tmux steps are done with passthrough on and off.
-- [ ] The external-load check shows no request with the key off and no Credential with the key on.
-- [ ] The Bitbucket check shows every request host and that only `bitbucket.org` image path hops got the Credential.
-- [ ] Each item of the ticket 01 checklist has an answer.
-- [ ] The URL expiry check after one hour and one day is recorded.
-- [ ] No recorded text or screenshot holds a real image URL, Comment text, or Credential value.
+- [x] `## Completion` records the prototype commit and every terminal, tmux, and herdr version.
+- [x] Every column of the protocol matrix has a result, or a note that its terminal was not available.
+- [ ] `evidence/` has a screenshot of each situation for each column and variant in the steps. Open: no screenshot is stored.
+- [x] `## Completion` has the `summarize` output for each column. The "Probe log numbers" table holds the key numbers of each log.
+- [x] The herdr steps are done inside Ghostty and inside one other kitty-protocol terminal. Justified: herdr ran in Ghostty. No other kitty-protocol terminal was available.
+- [x] The tmux steps are done with passthrough on and off.
+- [x] The external-load check shows no request with the key off and no Credential with the key on.
+- [x] The Bitbucket check shows every request host and that only `bitbucket.org` image path hops got the Credential.
+- [ ] Each item of the ticket 01 checklist has an answer. Open: C2, C3, C5, C6, C7, and C10 are `not settled`.
+- [x] The URL expiry check after one hour and one day is recorded. It is not applicable, because the first fetch never succeeds.
+- [x] No recorded text or screenshot holds a real image URL, Comment text, or Credential value.
 
 ## Completion
 
 Prototype commits: `840e928` for the first Ghostty, Apple Terminal, and tmux direct runs, `82e9ca0` for the first tmux placeholder run, and `8dec106` for the later runs.
-Versions: Ghostty 1.4.0, tmux 3.7. herdr reports `HERDR_ENV=1` and `TERM_PROGRAM=herdr`. The herdr version is not recorded.
+Versions: Ghostty 1.4.0, tmux 3.7, herdr 0.9.5. herdr reports `HERDR_ENV=1` and `TERM_PROGRAM=herdr`.
 kitty, WezTerm, and iTerm2 were not available, so the columns `kitty`, `wezterm`, `iterm2`, `tmux-iterm2`, and `herdr-kitty` have no result.
 
 | Column | Result |
@@ -99,7 +99,7 @@ kitty, WezTerm, and iTerm2 were not available, so the columns `kitty`, `wezterm`
 | `tmux-ghostty`, placeholder, passthrough off | Fail. The card reserves the image rows but shows empty space. bbr sends no query in tmux, so it cannot see that passthrough is off. The `detect` line still says `passthrough=true`. |
 | `herdr-ghostty`, placeholder and direct | Pass for both. Image, scroll, a herdr popup over the image and its close, and a pane resize all work, with no stale copy. `detect` says `mux=herdr reply=kitty protocol=kitty`. |
 
-Not run yet: the I15 Bitbucket check.
+Not run yet: a visual I13 check in Ghostty.
 
 ### I15 Bitbucket check, run 1
 
@@ -160,8 +160,47 @@ Prototype fix `2c820d0`:
   - Every other path: refused as `bitbucket_path`, with its shape in the hop line.
 - The limit stays at 3 redirect hops.
 
-Run 4 on `2c820d0` is next. If the image is still blocked, the hop line gives the path shape.
-The C1 to C10 answers wait for it.
+### I15 Bitbucket check, run 4
+
+The operator ran the prototype at `2c820d0` on the same private PullRequest, with no proxy. The card showed `[failed]`. The probe lines were:
+
+```text
+hop=0 host=bitbucket_org status=302 credential_sent=true
+hop=1 host=bitbucket_org status=0 credential_sent=false reason=sign_in shape=/account/signin/ query=next
+acquisition status=sign_in credential_sent=true
+```
+
+So `bitbucket.org` does not accept the API Credential for a pasted Comment image in a private Repository. It redirects to its web sign-in page.
+This matches research Q2. It is now `observed 2026-12-19, one private PullRequest`.
+The operator also ran `curl -u` on the image URL and got `401`. That request may have used another Credential form, so it is weak evidence.
+
+### I15 summary
+
+| Run | Prototype | Result | Cause and fix |
+| --- | --- | --- | --- |
+| 1 | `5f6678c` | `[blocked]`, no request | The URL had the form `/{}/{<uuid>}/images/<file>`, not the research form. Fixed in `0c5eef8`. A kramdown attribute list showed as text. Fixed in `2088259`. |
+| 2 | `2088259` | `[blocked]` after `302` | The redirect target was refused and not logged. `99bafa7` logs refused hops and allows the known storage hosts. |
+| 3 | `99bafa7` | `[blocked]` after `302` | The target was another `bitbucket.org` path. `2c820d0` logs the path shape and treats `/account/signin` and `/account/login` as sign-in. |
+| 4 | `2c820d0` | `[failed]`, `status=sign_in` | `bitbucket.org` refuses the API Credential for the image and redirects to `/account/signin/`. |
+
+In every run, only `bitbucket.org` image path hops got the Credential. No other host got a request.
+
+### Answers to the ticket 01 checklist
+
+| Id | Answer |
+| --- | --- |
+| C1 | Settled for one PullRequest. The host is `bitbucket.org`. The path does not start with `/repo/`. It is `/{}/{<repository-uuid>}/images/<number>-image.png`, percent-encoded, followed by a kramdown attribute list. |
+| C2 | Not settled. Nobody read `content.html`. |
+| C3 | Not settled. Nobody compared the two editor actions. |
+| C4 | Settled for one private PullRequest. With the Credential: `302` to `bitbucket.org` `/account/signin/` with a `next` query. |
+| C5 | Not settled. bbr made no request without the Credential. The operator's `curl -u` got `401`, which is weak evidence. |
+| C6 | Not settled. No public Repository with a pasted image was available. |
+| C7 | Not settled. No request reached a storage host. |
+| C8 | Settled for one private PullRequest. One hop, then the sign-in redirect ends the acquisition. |
+| C9 | Not applicable. No storage URL was reached, so no signed query exists. |
+| C10 | Not settled. No test Comment was written. |
+
+The 1-hour and 1-day reopen checks are not applicable. The first fetch never succeeds, so no image exists whose expiry could be checked.
 
 ### I13 external-load check
 
@@ -498,3 +537,7 @@ On 2026-11-02, the same run added "Prototype findings not fixed" with the M32P-1
 
 On 2026-12-16, the merge run added the [operator script](../evidence/operator-script.md).
 It is the short path through this ticket, and it lists the terminals that this Mac had.
+
+On 2026-12-19, the I15 runs ended. The status stays `ready-for-human`.
+Two criteria are open: the screenshots, and the checklist items that no run settled.
+The operator can run the open checks, or decide in ticket 05 that the evidence is enough and close this ticket.

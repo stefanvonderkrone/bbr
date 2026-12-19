@@ -51,6 +51,23 @@ So the "decode with `zigimg`" PNG path in the acceptance criteria is unsafe for 
 Not proved: whether a hostile image can crash the terminal itself.
 The prototype sends the original bytes, so the terminal decoder sees the hostile input.
 
+### Bitbucket image facts
+
+Ticket 04, I15 runs 1 to 4, observed one private PullRequest on 2026-12-19:
+
+- A pasted image in a private Repository does not load with the API Credential. `bitbucket.org` redirects the request to its web sign-in page.
+- So the product shows the fallback text for a Bitbucket-hosted image in a private Repository. A different authentication path would be needed to show it. That path is out of scope for M32, because bbr must not use a browser session cookie.
+- Only external public images, with the external-load key on, and images in public Repositories can load. The public Repository case is not tested.
+- The observed URL form is `/{}/{<repository-uuid>}/images/<file>`, with a kramdown attribute list after the image. The product must recognize this form and hide the list.
+
+### Terminal facts
+
+Ticket 04 also found:
+
+- In tmux, only kitty Unicode placeholders keep an image inside its pane.
+- With `allow-passthrough off`, placeholder rows stay empty. The product must detect this and show the fallback text.
+- A zoom in tmux froze Ghostty once on `82e9ca0`. It did not happen again on `8dec106`. The cause is open.
+
 ## Acceptance criteria
 
 - [ ] `## Answer` names one decision and gives the reason from the evidence.
