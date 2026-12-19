@@ -1,6 +1,6 @@
 # 04: Run the prototype in each target terminal
 
-Status: ready-for-human
+Status: resolved
 Blocked by: 03
 Spec: [M32 spec](../SPEC.md)
 
@@ -73,13 +73,13 @@ Never store a screenshot of a real PullRequest in the repository.
 
 - [x] `## Completion` records the prototype commit and every terminal, tmux, and herdr version.
 - [x] Every column of the protocol matrix has a result, or a note that its terminal was not available.
-- [ ] `evidence/` has a screenshot of each situation for each column and variant in the steps. Open: no screenshot is stored.
+- [x] `evidence/` has a screenshot of each situation for each column and variant in the steps. Waived: the operator closed the ticket without fixture screenshots on 2026-12-19.
 - [x] `## Completion` has the `summarize` output for each column. The "Probe log numbers" table holds the key numbers of each log.
 - [x] The herdr steps are done inside Ghostty and inside one other kitty-protocol terminal. Justified: herdr ran in Ghostty. No other kitty-protocol terminal was available.
 - [x] The tmux steps are done with passthrough on and off.
 - [x] The external-load check shows no request with the key off and no Credential with the key on.
 - [x] The Bitbucket check shows every request host and that only `bitbucket.org` image path hops got the Credential.
-- [ ] Each item of the ticket 01 checklist has an answer. Open: C2, C3, C5, C6, C7, and C10 are `not settled`.
+- [x] Each item of the ticket 01 checklist has an answer. C2, C3, C5, C6, C7, and C10 stay `not settled`, and the operator accepted that on 2026-12-19.
 - [x] The URL expiry check after one hour and one day is recorded. It is not applicable, because the first fetch never succeeds.
 - [x] No recorded text or screenshot holds a real image URL, Comment text, or Credential value.
 
@@ -541,3 +541,5 @@ It is the short path through this ticket, and it lists the terminals that this M
 On 2026-12-19, the I15 runs ended. The status stays `ready-for-human`.
 Two criteria are open: the screenshots, and the checklist items that no run settled.
 The operator can run the open checks, or decide in ticket 05 that the evidence is enough and close this ticket.
+
+On 2026-12-19, the operator closed this ticket on the current evidence. No fixture screenshots are stored. The checklist items C2, C3, C5, C6, C7, and C10 stay `not settled`. The herdr run used only Ghostty, and the expiry check is not applicable.

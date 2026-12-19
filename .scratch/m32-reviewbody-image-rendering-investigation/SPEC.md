@@ -1,6 +1,6 @@
 # M32 ReviewBody image rendering investigation
 
-Status: ready-for-agent
+Status: resolved
 Milestone: M32
 
 The [M32 brief](brief.md) records the approved decisions.

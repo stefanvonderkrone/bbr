@@ -400,14 +400,14 @@ Decide how reviewers can follow or preview product references in a ReviewBody, s
 - [ ] Compare navigation to the destination with an in-place preview. Define the Actions, return behavior, loading state, and failure behavior for the selected approach.
 - [ ] Review concrete examples with a human and record the decision before planning implementation.
 
-## M32 - ReviewBody image rendering investigation  ·  S/M  ·  needs M23
+## M32 - ReviewBody image rendering investigation  ·  S/M  ·  needs M23  ·  ✅ done
 Decide whether bbr can show images from ReviewBody image references in the terminal.
 M23 shows an image label, alternative text, and the authored destination.
 
-- [ ] Investigate terminal image protocols and text fallbacks across the supported terminals. Check compatibility with the existing terminal adapter.
-- [ ] Investigate image acquisition for absolute URLs, relative references, and Bitbucket attachments. Define the context each source needs and the behavior when acquisition fails.
-- [ ] Compare inline images with a separate image preview. Review sizing, aspect ratio, scrolling, Reply indentation, and ReviewCard disclosure with a human.
-- [ ] Evaluate acquisition latency, image decoding, memory limits, and cache lifetime. Record the selected behavior and evidence before planning implementation.
+- [x] Investigate terminal image protocols and text fallbacks across the supported terminals. Check compatibility with the existing terminal adapter.
+- [x] Investigate image acquisition for absolute URLs, relative references, and Bitbucket attachments. Define the context each source needs and the behavior when acquisition fails.
+- [x] Compare inline images with a separate image preview. Review sizing, aspect ratio, scrolling, Reply indentation, and ReviewCard disclosure with a human.
+- [x] Evaluate acquisition latency, image decoding, memory limits, and cache lifetime. Record the selected behavior and evidence before planning implementation.
 
 ## M33 - BuiltInGrammar libraries on demand  ·  L  ·  needs M27
 Make the bbr executable small again. M27 grew the ReleaseSafe executable from 13 MB to 57.5 MB,
@@ -433,6 +433,17 @@ M4/M7 async Picker loading → M7; M5 true whole-file scope → M9; M8 per-File 
 M9/M13 File Enrichment; M11 config loading → M12; M13 grammar delivery → ADR-0009.
 
 ---
+
+
+## M34 - ReviewBody images  ·  M  ·  needs M32
+[ADR-0015](docs/adr/0015-reviewbody-images-load-inline-with-a-clickable-link.md) holds the decision and the rules.
+bbr shows each ReviewBody image inline in its ReviewCard, with the authored link as a clickable OSC 8 hyperlink.
+
+- [ ] Get the operator's answer to the open question of ADR-0015: the default of the external-load key. Confirm the proposed values of M32 ticket 05.
+- [ ] Load each image under the Credential path rule and the redirect rule, with a loopback server test for the redirect transport.
+- [ ] Place images directly in kitty-protocol terminals and herdr. In tmux, write Unicode placeholders only when `allow-passthrough` is on.
+- [ ] Show the M23 text, a clickable link, and the state for every image. Hide a `{: ... }` attribute list after an image.
+- [ ] Enforce the limits, the cache lifetime, and the free rules with tests.
 
 ## Sequencing at a glance
 
@@ -460,11 +471,12 @@ M0 ─ M1 ─ M2 ─┬─ M3 ─ M6 ─ M10    (authoring → submission)
               ├─ M17 ─ M21 ─ M28 (full-Review File cache evaluation)
               ├─ M15 ─ M21 ─ M29 (Comment Overview)
               ├─ M15 ─ M30       (viewer scrollbars)
-              └─ M17 ─ M27 ─ M33 (BuiltInGrammar libraries on demand)
+              ├─ M17 ─ M27 ─ M33 (BuiltInGrammar libraries on demand)
+              └─ M23 ─ M32 ─ M34 (ReviewBody images)
 ```
 
 **MVP line:** M0–M3 gives a usable read-only reviewer; M4 makes it ergonomic; M6+M10 make it
 write-capable (the headline). M5/M7/M8/M9/M11/M12/M13 are parallelizable polish once M2 lands; M14 is the
-largest standalone feature and depends only on read + authoring, not submission. M15–M33 gather
+largest standalone feature and depends only on read + authoring, not submission. M15–M34 gather
 all still-actionable follow-ups recorded by the completed milestones, design open questions,
 ADRs, domain docs, and the local issue tracker.

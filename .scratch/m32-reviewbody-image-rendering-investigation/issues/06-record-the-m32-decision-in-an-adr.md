@@ -1,6 +1,6 @@
 # 06: Record the M32 decision in an ADR
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 05
 Spec: [M32 spec](../SPEC.md)
 
@@ -85,3 +85,9 @@ M28 holds ADR-0016, M27 holds ADR-0017, M22 holds ADR-0018, and M33 plans ADR-00
 On 2026-12-16, the merge of `main` checked the ADR number again.
 `main` has ADR-0014 and ADR-0016 to ADR-0020, so ADR-0015 is still free.
 `main` also deleted the glossaries and the rule documents. The ADR defines its new terms itself.
+
+On 2026-12-19, the agent wrote [ADR-0015](../../../docs/adr/0015-reviewbody-images-load-inline-with-a-clickable-link.md).
+`origin/main` has ADR-0014 and ADR-0016 to ADR-0020, so 0015 was free.
+The ADR records the redirect rule, the Credential path rule, and the decoder rule. The Zig 0.16 flate panic stays with [the UserGrammar archive ticket](../../user-grammar-archive-decoder-panic/issues/01-stop-the-flate-panic-in-readarchive.md), and the Credential transport fix stays with [its ticket](../../credential-transport-hardening/issues/01-port-the-http-credential-fixes-to-main.md).
+`TODO.md` has M34 for the implementation.
+The external-load default is an open question in the ADR.
