@@ -99,7 +99,26 @@ kitty, WezTerm, and iTerm2 were not available, so the columns `kitty`, `wezterm`
 | `tmux-ghostty`, placeholder, passthrough off | Fail. The card reserves the image rows but shows empty space. bbr sends no query in tmux, so it cannot see that passthrough is off. The `detect` line still says `passthrough=true`. |
 | `herdr-ghostty`, placeholder and direct | Pass for both. Image, scroll, a herdr popup over the image and its close, and a pane resize all work, with no stale copy. `detect` says `mux=herdr reply=kitty protocol=kitty`. |
 
-Not run yet: the I13 external-load check and the I15 Bitbucket check.
+Not run yet: the I15 Bitbucket check, and a visual I13 check in Ghostty.
+
+### I13 external-load check
+
+The agent ran this check on `8dec106` at the operator's request, in a headless tmux server (`-L m32i13`, 200 x 60, passthrough on, `BBR_M32_TMUX_IMAGES=1`, placeholder path).
+The server was the `mkcert` server on `localhost:8443`. `curl` got status 200 from it.
+
+| Run | Result |
+| --- | --- |
+| Key off, `m32-i13-probe.log` | Pass. The card shows `[blocked]` after the I13 text. The probe has `acquisition image=#13 host_class=external status=blocked credential_sent=false`. The server printed no line. |
+| Key on, `BBR_M32_ALLOW_EXTERNAL=1`, `m32-i13-on.log` and `m32-i13-on2.log` | Pass for the network criteria. The server printed `request status=200 authorization=no` once per run. The probe has one `hop` with `host_class=external status=200 credential_sent=false`, `acquisition image=#13 status=ok bytes=9620` (10.8 ms), and `decode image=#13 type=png width_px=800 height_px=500 result=ok`. So the Zig TLS check trusts the `mkcert` root. |
+| I14 | Pass. The card shows `[failed]`. The probe has `acquisition image=#14 status=relative`, and bbr sent no request. |
+
+No `transmit` or `place` line for `#13` appeared. This is not a prototype defect.
+In the states card on line 70, I13 is the sixth body row. The default budget of 6 rows cuts the card right below the I13 text, so the collapsed card hides the image rows.
+Prototype commit `5f6678c` adds a test: a ready external image in that card gets no placement while the card is collapsed, and one placement when the card is expanded. The test passed without a code change.
+A visual check is still open: in Ghostty, expand the line 70 card with `Enter` on its footer and look for I13.
+
+The probe log names a non-fixture image `#<n>`, where `n` is the order in which the Session first saw it. This is by design, because a probe line never holds a URL.
+`summarize.py` groups these lines under `#13` and `#14`, not under `I13` and `I14`. The number 13 matches I13 only because the fixture Review lists I13 as the thirteenth image.
 
 ### Probe log numbers
 
