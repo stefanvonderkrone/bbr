@@ -99,7 +99,7 @@ kitty, WezTerm, and iTerm2 were not available, so the columns `kitty`, `wezterm`
 | `tmux-ghostty`, placeholder, passthrough off | Fail. The card reserves the image rows but shows empty space. bbr sends no query in tmux, so it cannot see that passthrough is off. The `detect` line still says `passthrough=true`. |
 | `herdr-ghostty`, placeholder and direct | Pass for both. Image, scroll, a herdr popup over the image and its close, and a pane resize all work, with no stale copy. `detect` says `mux=herdr reply=kitty protocol=kitty`. |
 
-Not run yet: the I15 Bitbucket check, and a visual I13 check in Ghostty.
+Not run yet: the I15 Bitbucket check.
 
 ### I13 external-load check
 
@@ -115,7 +115,7 @@ The server was the `mkcert` server on `localhost:8443`. `curl` got status 200 fr
 No `transmit` or `place` line for `#13` appeared. This is not a prototype defect.
 In the states card on line 70, I13 is the sixth body row. The default budget of 6 rows cuts the card right below the I13 text, so the collapsed card hides the image rows.
 Prototype commit `5f6678c` adds a test: a ready external image in that card gets no placement while the card is collapsed, and one placement when the card is expanded. The test passed without a code change.
-A visual check is still open: in Ghostty, expand the line 70 card with `Enter` on its footer and look for I13.
+Visual check on 2026-12-19 in Ghostty: after the line 70 card is expanded, I13 shows below its text. The probe log has `transmit image=#13` and `place image=#13 placement=direct`, and the server printed one `request status=200 authorization=no`.
 
 The probe log names a non-fixture image `#<n>`, where `n` is the order in which the Session first saw it. This is by design, because a probe line never holds a URL.
 `summarize.py` groups these lines under `#13` and `#14`, not under `I13` and `I14`. The number 13 matches I13 only because the fixture Review lists I13 as the thirteenth image.
