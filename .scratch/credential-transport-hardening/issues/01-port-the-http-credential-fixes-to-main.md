@@ -66,3 +66,9 @@ Port the behavior and the tests. Do not cherry-pick, because the prototype branc
 
 The M32 review fix run filed this ticket.
 M32 records the redirect finding but does not fix production code, so this ticket owns the fix.
+
+### 2026-12-20
+
+A review of the M32 PullRequest asked whether a refused `CONNECT` can leak the Credential to a proxy.
+`StdHttpClient` on `main` still puts `authorization` into `extra_headers`, lets std follow redirects, and has no plain-proxy guard. So paths 1 and 3 are still open for the API requests.
+ADR-0015 and M34 now require the same proxy guard and test for the image transport. M34 needs this ticket first, or it builds the guards itself.
