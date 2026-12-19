@@ -548,6 +548,11 @@ The prototype tests use these seams:
 - Screenshots of the fixture Review hold only synthetic data, so they can live in `evidence/` in this directory.
   Screenshots of a real PullRequest never enter the repository.
 
+## Decision of 2026-12-19
+
+[ADR-0015](../../docs/adr/0015-reviewbody-images-load-inline-with-a-clickable-link.md) and the `## Answer` of [ticket 05](issues/05-decide-the-reviewbody-image-behavior.md) replace this spec where they differ.
+The main changes: GIF animates where the terminal supports kitty animation, JPEG and GIF decode to RGBA, the image path has a second form, and a sign-in redirect shows `open in browser`.
+
 ## Choices this spec records
 
 The brief does not answer these questions.
@@ -561,7 +566,7 @@ The human can change a choice at ticket 05.
 5. A storage host that Bitbucket redirects to: not an external load when ticket 01 shows that Bitbucket controls it.
 6. LocalReview: bbr reads no Credential, so a Bitbucket-hosted image loads without it or falls back.
 7. Starting limits: 10 MiB body, 8192 px per side, 33,177,600 px total, two images at a time.
-8. Allowed types: PNG, JPEG, and the first frame of a GIF. No SVG.
+8. Allowed types: PNG, JPEG, and the first frame of a GIF. No SVG. Changed on 2026-12-19: GIF animates where the terminal supports kitty animation.
 9. Cache: memory only, for one Session. No disk cache.
 10. Starting inline size: the card content width, at most 12 rows, no upscale.
 11. Fallback: the M23 text, plus a short state that ticket 05 accepts or removes.

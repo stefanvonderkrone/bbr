@@ -439,10 +439,11 @@ M9/M13 File Enrichment; M11 config loading → M12; M13 grammar delivery → ADR
 [ADR-0015](docs/adr/0015-reviewbody-images-load-inline-with-a-clickable-link.md) holds the decision and the rules.
 bbr shows each ReviewBody image inline in its ReviewCard, with the authored link as a clickable OSC 8 hyperlink.
 
-- [ ] Get the operator's answer to the open question of ADR-0015: the default of the external-load key. Confirm the proposed values of M32 ticket 05.
-- [ ] Load each image under the Credential path rule and the redirect rule, with a loopback server test for the redirect transport.
+- [ ] Load each Bitbucket-hosted image under the Credential path rule and the redirect rule, with a loopback server test for the redirect transport. Add `[images] allow_external`, default off.
+- [ ] Send PNG as `f=100` bytes. Decode JPEG and GIF to RGBA, with fuzz tests and broken-file tests for each decoder.
+- [ ] Animate a GIF with kitty `a=f` and `a=a` where the terminal supports it. Check it with a fixture run in Ghostty, tmux with placeholders, and herdr. Else show the first frame.
 - [ ] Place images directly in kitty-protocol terminals and herdr. In tmux, write Unicode placeholders only when `allow-passthrough` is on.
-- [ ] Show the M23 text, a clickable link, and the state for every image. Hide a `{: ... }` attribute list after an image.
+- [ ] Show the M23 text, a clickable link, and the state for every image, `open in browser` for a sign-in redirect. Hide a `{: ... }` attribute list after an image.
 - [ ] Enforce the limits, the cache lifetime, and the free rules with tests.
 
 ## Sequencing at a glance
