@@ -101,6 +101,23 @@ kitty, WezTerm, and iTerm2 were not available, so the columns `kitty`, `wezterm`
 
 Not run yet: the I15 Bitbucket check.
 
+### I15 Bitbucket check, run 1
+
+The operator ran the prototype at `5f6678c` in Ghostty on a real PullRequest with a pasted screenshot, with no proxy.
+The card showed `[blocked]`. The probe has `acquisition host_class=bitbucket hops=0 status=blocked credential_sent=false`, `proxy result=direct`, and `detect protocol=kitty`. bbr sent no request.
+
+Finding: the image URL had the form `https://bitbucket.org/%7B%7D/%7B<repository-uuid>%7D/images/<number>-image.png`, not the `/repo/<hash>/images/<file>` form of research Q1.
+The Credential path rule accepted only the research form, so it blocked the image. The rule worked as written. The research form was incomplete.
+The Markdown also had a kramdown attribute list `{: data-layout='center' }` after the image, which bbr showed as text.
+[Research Q1](../research/bitbucket-comment-images.md#q1-url-form-of-a-pasted-image) records the observed form.
+
+Prototype fixes:
+
+- `0c5eef8` accepts `/{}/{<uuid>}/images/<file>`, encoded with `%7B` and `%7D` or not, with a hex UUID in either case, on `https://bitbucket.org` with the default port and no query. It keeps the `/repo/<hash>/images/<file>` form. Every other path stays blocked, and its tests check ten near forms.
+- `2088259` hides a `{: ... }` attribute list that follows an image on the same line. The product needs the same rule, or a wider kramdown attribute rule, in the M23 inline parser.
+
+Run 2 on `2088259` is next. The C1 to C10 answers wait for it.
+
 ### I13 external-load check
 
 The agent ran this check on `8dec106` at the operator's request, in a headless tmux server (`-L m32i13`, 200 x 60, passthrough on, `BBR_M32_TMUX_IMAGES=1`, placeholder path).

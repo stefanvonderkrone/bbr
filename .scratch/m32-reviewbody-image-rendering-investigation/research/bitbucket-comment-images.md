@@ -14,7 +14,7 @@ The note holds no real image URL and no Comment text.
 
 | Id | Answer | Mark |
 | --- | --- | --- |
-| Q1 | A pasted image becomes a Markdown image with an absolute URL of the form `https://bitbucket.org/repo/{repohash}/images/{number}-{filename}`. | `reported` |
+| Q1 | A pasted image becomes a Markdown image with an absolute URL on `bitbucket.org`. Older sources report `/repo/{repohash}/images/{number}-{filename}`. One PullRequest showed `/{}/{repository-uuid}/images/{number}-image.png`, percent-encoded, with a trailing kramdown attribute list. | `reported`, and `observed 2026-12-19, one PullRequest` |
 | Q2 | The image URL follows the Repository permissions. The Credential does not open it. It redirects to Amazon S3 with a signed URL that expires. | `reported` |
 | Q3 | No source gives the base of a relative image reference. A Comment has no attachment form. Attachments exist only on the PullRequest. | `unknown` for the base, `reported` for attachments |
 | Q4 | The Bitbucket host list is exactly `api.bitbucket.org` and `bitbucket.org`. | `documented` for ownership, `reported` for the need |
@@ -57,6 +57,19 @@ An Atlassian knowledge base article documents the path form `https://bitbucket.o
 That article is about the issue tracker, not about PullRequest Comments. [S1]
 Three public reports show the same form for PullRequest descriptions and Comments. [S3][S4][S10]
 A GitLab importer change uses the prefix `https://bitbucket.org/repo/` to find Bitbucket images in PullRequest text. [S11]
+
+**Observed form.** `observed 2026-12-19, one PullRequest`.
+The first I15 run of ticket 04 read a Comment with a pasted screenshot. Its Markdown had this shape, with synthetic values here:
+
+```markdown
+![](https://bitbucket.org/%7B%7D/%7B00000000-0000-4000-8000-000000000000%7D/images/1234567890-image.png){: data-layout='center' }
+```
+
+- The path is `/{}/{<repository-uuid>}/images/<number>-image.png`, percent-encoded. `%7B%7D` is an empty `{}` segment, and the second segment is the Repository UUID in braces.
+- The alternative text is empty, and the file name is `image.png` after the number.
+- A kramdown attribute list `{: data-layout='center' }` follows the image. The M23 text showed it as plain text.
+- This form does not start with `/repo/`, so the prototype at `5f6678c` blocked it and sent no request.
+- One PullRequest is one sample. The research does not know if the editor writes both forms, or which editor mode writes which form.
 
 **Limits.**
 
