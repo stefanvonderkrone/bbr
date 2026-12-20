@@ -546,6 +546,10 @@ pub fn build(b: *std.Build) void {
         terminal_text_step.dependOn(&b.addRunArtifact(terminal_text_tests).step);
     }
 
+    const credential_transport_tests = b.addTest(.{ .name = "credential-transport-tests", .root_module = mod, .filters = &.{"credential transport:"} });
+    const credential_transport_step = b.step("test-credential-transport", "Run the loopback Credential redirect and proxy tests");
+    credential_transport_step.dependOn(&b.addRunArtifact(credential_transport_tests).step);
+
     const container_tests = b.addTest(.{
         .name = "container-tests",
         .root_module = test_exe.root_module,

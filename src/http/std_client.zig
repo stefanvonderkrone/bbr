@@ -468,3 +468,151 @@ fn serveOne(stream: std.Io.net.Stream, release: *std.atomic.Value(bool), accepte
     try writer.interface.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     try writer.interface.flush();
 }
+
+const credential_value = "Basic Y3JlZGVudGlhbC1tYXJrZXI=";
+const credential_marker = "Y3JlZGVudGlhbC1tYXJrZXI";
+
+/// One accepted connection of a fake peer. The peer answers the Nth request
+/// head on the connection with `replies[N]` and records every byte it reads.
+const PeerConnection = struct {
+    replies: []const []const u8,
+    received: [8192]u8 = undefined,
+    received_len: usize = 0,
+
+    fn bytes(self: *const PeerConnection) []const u8 {
+        return self.received[0..self.received_len];
+    }
+};
+
+fn servePeer(server: *std.Io.net.Server, connections: []PeerConnection, io: Io) !void {
+    for (connections) |*connection| {
+        const stream = try server.accept(io);
+        defer stream.close(io);
+        var read_buffer: [1024]u8 = undefined;
+        var reader = stream.reader(io, &read_buffer);
+        var write_buffer: [256]u8 = undefined;
+        var writer = stream.writer(io, &write_buffer);
+        var answered: usize = 0;
+        while (answered < connection.replies.len) {
+            const line = reader.interface.takeDelimiterInclusive('\n') catch break;
+            const free = connection.received.len - connection.received_len;
+            const kept = @min(free, line.len);
+            @memcpy(connection.received[connection.received_len..][0..kept], line[0..kept]);
+            connection.received_len += kept;
+            if (!std.mem.eql(u8, line, "\r\n")) continue;
+            try writer.interface.writeAll(connection.replies[answered]);
+            try writer.interface.flush();
+            answered += 1;
+        }
+    }
+}
+
+fn credentialGet(http_client: HttpClient, url: []const u8) anyerror!Response {
+    return http_client.send(std.testing.allocator, .{
+        .method = .GET,
+        .url = url,
+        .headers = &.{.{ .name = "authorization", .value = credential_value }},
+    });
+}
+
+const ok_close = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+
+fn expectCredentialProxyRefusal(connect_replies: []const []const u8) !void {
+    const io = std.testing.io;
+    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    var connections = [_]PeerConnection{ .{ .replies = connect_replies }, .{ .replies = &.{ok_close} } };
+    var peer = try io.concurrent(servePeer, .{ &server, &connections, io });
+    defer _ = peer.cancel(io) catch {};
+
+    var environment = std.process.Environ.Map.init(std.testing.allocator);
+    defer environment.deinit();
+    const proxy_url = try std.fmt.allocPrint(std.testing.allocator, "http://127.0.0.1:{d}", .{server.socket.address.getPort()});
+    defer std.testing.allocator.free(proxy_url);
+    try environment.put("https_proxy", proxy_url);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var transport = StdHttpClient.init(std.testing.allocator, io);
+    defer transport.deinit();
+    try transport.initDefaultProxies(arena.allocator(), &environment);
+    // A set clock skips the system certificate scan, so the test reads no host state.
+    transport.inner.now = Io.Clock.real.now(io);
+
+    const result = credentialGet(transport.httpClient(), "https://api.bitbucket.org/2.0/user");
+    if (result) |response| std.testing.allocator.free(response.body) else |_| {}
+    _ = peer.cancel(io) catch {};
+    for (connections) |connection|
+        try std.testing.expect(std.mem.indexOf(u8, connection.bytes(), credential_marker) == null);
+    try std.testing.expectError(error.InsecureProxy, result);
+}
+
+test "credential transport: a proxy that refuses CONNECT never receives the Credential" {
+    try expectCredentialProxyRefusal(&.{"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n"});
+}
+
+test "credential transport: a CONNECT tunnel without TLS never carries the Credential" {
+    try expectCredentialProxyRefusal(&.{ "HTTP/1.1 200 Connection established\r\n\r\n", ok_close });
+}
+
+fn redirectTo(allocator: Allocator, port: u16, path: []const u8) ![]u8 {
+    return std.fmt.allocPrint(allocator, "HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:{d}{s}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", .{ port, path });
+}
+
+test "credential transport: a redirect to another origin gets no Credential" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var origin = try address.listen(io, .{});
+    defer origin.deinit(io);
+    var other = try address.listen(io, .{});
+    defer other.deinit(io);
+    const redirect = try redirectTo(allocator, other.socket.address.getPort(), "/next");
+    defer allocator.free(redirect);
+    var origin_connections = [_]PeerConnection{.{ .replies = &.{redirect} }};
+    var other_connections = [_]PeerConnection{.{ .replies = &.{ok_close} }};
+    var origin_peer = try io.concurrent(servePeer, .{ &origin, &origin_connections, io });
+    defer _ = origin_peer.cancel(io) catch {};
+    var other_peer = try io.concurrent(servePeer, .{ &other, &other_connections, io });
+    defer _ = other_peer.cancel(io) catch {};
+
+    var transport = StdHttpClient.init(allocator, io);
+    defer transport.deinit();
+    const url = try std.fmt.allocPrint(allocator, "http://127.0.0.1:{d}/start", .{origin.socket.address.getPort()});
+    defer allocator.free(url);
+    const response = try credentialGet(transport.httpClient(), url);
+    defer allocator.free(response.body);
+    _ = origin_peer.cancel(io) catch {};
+    _ = other_peer.cancel(io) catch {};
+
+    try std.testing.expect(std.mem.indexOf(u8, origin_connections[0].bytes(), "authorization: " ++ credential_value ++ "\r\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, other_connections[0].bytes(), "GET /next ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, other_connections[0].bytes(), credential_marker) == null);
+    try std.testing.expectEqual(@as(u16, 200), response.status);
+}
+
+test "credential transport: a redirect on the same origin keeps the Credential" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var origin = try address.listen(io, .{});
+    defer origin.deinit(io);
+    const port = origin.socket.address.getPort();
+    const redirect = try redirectTo(allocator, port, "/next");
+    defer allocator.free(redirect);
+    var connections = [_]PeerConnection{ .{ .replies = &.{redirect} }, .{ .replies = &.{ok_close} } };
+    var peer = try io.concurrent(servePeer, .{ &origin, &connections, io });
+    defer _ = peer.cancel(io) catch {};
+
+    var transport = StdHttpClient.init(allocator, io);
+    defer transport.deinit();
+    const url = try std.fmt.allocPrint(allocator, "http://127.0.0.1:{d}/start", .{port});
+    defer allocator.free(url);
+    const response = try credentialGet(transport.httpClient(), url);
+    defer allocator.free(response.body);
+    _ = peer.cancel(io) catch {};
+
+    try std.testing.expect(std.mem.indexOf(u8, connections[1].bytes(), "GET /next ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, connections[1].bytes(), "authorization: " ++ credential_value ++ "\r\n") != null);
+    try std.testing.expectEqual(@as(u16, 200), response.status);
+}
