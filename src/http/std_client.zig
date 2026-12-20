@@ -616,14 +616,14 @@ fn credentialGet(http_client: HttpClient, url: []const u8) anyerror!Response {
 const ok_close = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
 const tunnel_open = "HTTP/1.1 200 Connection established\r\n\r\n";
 
-fn expectCredentialProxyRefusal(variable: []const u8, url: []const u8, connections: []PeerConnection) !void {
+fn expectCredentialProxyRefusal(variable: []const u8, proxy_scheme: []const u8, url: []const u8, connections: []PeerConnection) !void {
     const io = std.testing.io;
     var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
     var server = try address.listen(io, .{});
     defer server.deinit(io);
     var environment = std.process.Environ.Map.init(std.testing.allocator);
     defer environment.deinit();
-    const proxy_url = try std.fmt.allocPrint(std.testing.allocator, "http://127.0.0.1:{d}", .{server.socket.address.getPort()});
+    const proxy_url = try std.fmt.allocPrint(std.testing.allocator, "{s}://127.0.0.1:{d}", .{ proxy_scheme, server.socket.address.getPort() });
     defer std.testing.allocator.free(proxy_url);
     try environment.put(variable, proxy_url);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -649,17 +649,23 @@ test "credential transport: a proxy that refuses CONNECT never receives the Cred
         .{ .replies = &.{"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n"} },
         .{ .replies = &.{ok_close} },
     };
-    try expectCredentialProxyRefusal("https_proxy", "https://api.bitbucket.org/2.0/user", &connections);
+    try expectCredentialProxyRefusal("https_proxy", "http", "https://api.bitbucket.org/2.0/user", &connections);
 }
 
 test "credential transport: a CONNECT tunnel without TLS never carries the Credential" {
     var connections = [_]PeerConnection{.{ .replies = &.{ tunnel_open, ok_close } }};
-    try expectCredentialProxyRefusal("https_proxy", "https://api.bitbucket.org/2.0/user", &connections);
+    try expectCredentialProxyRefusal("https_proxy", "http", "https://api.bitbucket.org/2.0/user", &connections);
+}
+
+test "credential transport: an https proxy never receives the Credential" {
+    // std ends TLS at the proxy and never starts TLS to the origin inside the tunnel.
+    var connections = [_]PeerConnection{.{ .replies = &.{} }};
+    try expectCredentialProxyRefusal("https_proxy", "https", "https://api.bitbucket.org/2.0/user", &connections);
 }
 
 test "credential transport: an http proxy never receives the Credential of an http request" {
     var connections = [_]PeerConnection{.{ .replies = &.{ tunnel_open, ok_close } }};
-    try expectCredentialProxyRefusal("http_proxy", "http://bitbucket.test/2.0/user", &connections);
+    try expectCredentialProxyRefusal("http_proxy", "http", "http://bitbucket.test/2.0/user", &connections);
 }
 
 fn redirectTo(allocator: Allocator, port: u16, path: []const u8) ![]u8 {
