@@ -30,6 +30,17 @@ class MatchesTest(unittest.TestCase):
         self.assertTrue(checker.matches("shell", "bbr *", "bbr demo"))
         self.assertFalse(checker.matches("shell", "bbr *", "bbrx"))
 
+    def test_each_subcommand_is_matched_on_its_own(self):
+        rules = [("shell", "./bbr *", "deny")]
+        for command in ["cd /tmp/checkout&&./bbr demo", "cd x;./bbr demo", "true|./bbr", "true||./bbr", "true&./bbr", "true\n./bbr"]:
+            self.assertEqual(checker.decision(rules, "shell", command), "deny", command)
+        self.assertEqual(checker.decision(rules, "shell", "echo './bbr; x'"), "allow")
+
+    def test_the_whole_text_of_a_compound_command_is_not_matched(self):
+        rules = [("shell", "*sh -c *bbr*", "deny")]
+        self.assertEqual(checker.decision(rules, "shell", "sh -c true; echo bbr"), "allow")
+        self.assertEqual(checker.decision(rules, "shell", "sh -c 'true; bbr'"), "deny")
+
     def test_last_matching_rule_wins(self):
         rules = [("read", "*.env.*", "deny"), ("read", "*.env.example", "allow")]
         self.assertEqual(checker.decision(rules, "read", ".env.example"), "allow")
