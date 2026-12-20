@@ -117,11 +117,11 @@ pub const StdHttpClient = struct {
             var response = try request.receiveHead(&.{});
             const status: u16 = @intFromEnum(response.head.status);
             if (isRedirect(status) and !method.requestHasBody() and req.body == null) {
+                // The redirect body is not needed, so the connection is not reused.
+                request.connection.?.closing = true;
                 const location = response.head.location orelse return error.HttpRedirectLocationMissing;
                 if (redirects == max_redirects) return error.TooManyHttpRedirects;
                 const next = try redirectTarget(uri, location, &unused_location);
-                // The redirect body is not needed, so the connection is not reused.
-                request.connection.?.closing = true;
                 if (status == 303) method = .GET;
                 uri = next;
                 redirects += 1;
