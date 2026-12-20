@@ -34,6 +34,12 @@ A worktree folder or a checkout path that ends in `/bbr` gets the same false ref
 
 ## Resolution
 
-The rules `*bin/bbr *` and `./bbr *` replace `*/bbr *`. OpenCode anchors the match at both ends, and `*` crosses `/`. A trailing ` *` also matches no arguments, so `*bin/bbr` and `./bbr` need no rules of their own. `*zig-out/bin/bbr*` adds nothing, because `*bin/bbr *` covers it, and it would also refuse `./zig-out/bin/bbr-bench`. The checker fails on a rule that decides no listed command, so the set has no spare rule.
+Five rules replace `*/bbr *`: `*/bin/bbr *`, `bin/bbr *`, `* bin/bbr *`, `./bbr *`, and `* ./bbr *`. OpenCode anchors the match at both ends, and `*` crosses `/`. A trailing ` *` also matches no arguments, so a path with no arguments needs no rule of its own.
 
-The known limits are in the comment in `opencode.jsonc`. A bbr binary outside a `bin` folder, such as `~/src/bbr/bbr`, stays open. A command that only names the bbr binary, such as `ls zig-out/bin/bbr`, is refused.
+- `bin` must start a word or follow `/`. A first try with `*bin/bbr *` also refused slugs and folders such as `robin/bbr`.
+- The `* ./bbr *` and `* bin/bbr *` rules keep the coverage that `*/bbr *` gave after a prefix, such as `timeout 5 ./bbr demo`, `FOO=1 ./bbr demo`, and `cd x && ./bbr demo`. A plain word `bbr` still needs the `*=* bbr *` and `timeout * bbr *` forms, because `* bbr *` would refuse `grep bbr src/main.zig`.
+- `*zig-out/bin/bbr*` adds nothing and would also refuse `./zig-out/bin/bbr-bench`.
+
+The checker fails on a rule that decides no listed command, so the set has no spare rule.
+
+The known limits are in the comment in `opencode.jsonc`. A bbr binary outside a `bin` folder, such as `~/src/bbr/bbr`, stays open. A command that only names the path, such as `ls ./bbr`, is refused.

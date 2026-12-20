@@ -14,11 +14,15 @@
     // They match command text, so they block only common forms. Wrappers such as env, nohup, or `echo x; bbr`,
     // `printenv`, and pipes after `cat .env` stay open. Do not add a rule for each form. A fake Bitbucket server is the fix
     // (.scratch/bitbucket-fake-server/).
-    // A path to bbr must end in bin/bbr or be ./bbr, so a repo slug or a folder that ends in /bbr stays allowed.
-    // Limit: a bbr binary in another folder, such as ~/src/bbr/bbr, stays open, and `ls zig-out/bin/bbr` is refused.
+    // A path to bbr is a word that is bin/bbr, ends in /bin/bbr, or is ./bbr. So a repo slug or a folder that ends in /bbr,
+    // such as robin/bbr, stays allowed. Limit: a bbr binary in another folder, such as ~/src/bbr/bbr, stays open,
+    // and a command that only names the path, such as `ls ./bbr`, is refused.
     { "action": "shell", "resource": "bbr *", "effect": "deny" },
-    { "action": "shell", "resource": "*bin/bbr *", "effect": "deny" },
+    { "action": "shell", "resource": "*/bin/bbr *", "effect": "deny" },
+    { "action": "shell", "resource": "bin/bbr *", "effect": "deny" },
+    { "action": "shell", "resource": "* bin/bbr *", "effect": "deny" },
     { "action": "shell", "resource": "./bbr *", "effect": "deny" },
+    { "action": "shell", "resource": "* ./bbr *", "effect": "deny" },
     { "action": "shell", "resource": "*=* bbr *", "effect": "deny" },
     { "action": "shell", "resource": "timeout * bbr *", "effect": "deny" },
     { "action": "shell", "resource": "*sh -c *bbr*", "effect": "deny" },
