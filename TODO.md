@@ -425,17 +425,6 @@ holds the design, and the [M33 brief](.scratch/m33-builtin-grammar-libraries/bri
 - [x] Add `bbr grammar status`. The existing UserGrammar verbs stay as they are.
 - [x] Add hermetic tests for unpack, digest mismatch, the package folder, and concurrent first use. Measure the executable size, the first-use latency, and the steady-state Highlighting cost before and after.
 
-## M35 - Diff image files  ·  M/L  ·  needs M34
-Show the image of each image File that a PullRequest adds, changes, or deletes, instead of the binary File text.
-The [M35 SPEC](.scratch/m35-diff-image-files/SPEC.md) holds the request, the proposed shape, and the open questions.
-M35 reuses the M34 image path and the rules of ADR-0015.
-
-- [ ] Decide the open questions in the SPEC: side by side or stacked at 80 columns, size diff or pixel diff, large files, and Git LFS pointers.
-- [ ] Show PNG and JPEG images in the diff. A changed File shows the old and the new image side by side. An added File shows only the new image. A deleted File shows only the old image.
-- [ ] Read the image bytes from git objects in a LocalReview and from the existing Bitbucket File source, with no new Credential use.
-- [ ] Add WebP with a decoder, for example libwebp, in its own ticket.
-- [ ] Add SVG with a rasterizer, for example resvg, that blocks external references and scripts, in its own ticket.
-
 ### Closed historical deferrals
 
 The following notes remain in M0–M14 as implementation history but require no post-M14 work:
@@ -457,6 +446,17 @@ bbr shows each ReviewBody image inline in its ReviewCard, with the authored link
 - [ ] Place images directly in kitty-protocol terminals and herdr. In tmux, write Unicode placeholders only when `allow-passthrough` is on.
 - [ ] Show the M23 text, a clickable link, and the state for every image, `open in browser` for a sign-in redirect. Hide a `{: ... }` attribute list after an image.
 - [ ] Enforce the limits, the cache lifetime, and the free rules with tests.
+
+## M35 - Diff image files  ·  M/L  ·  needs M34
+Show the image of each image File that a PullRequest adds, changes, or deletes, instead of the binary File text.
+The [M35 SPEC](.scratch/m35-diff-image-files/SPEC.md) holds the request, the proposed shape, and the open questions.
+M35 reuses the M34 image path and the rules of ADR-0015.
+
+- [ ] Decide the open questions in the SPEC: side by side or stacked at 80 columns, size diff or pixel diff, large files, and Git LFS pointers.
+- [ ] Show PNG and JPEG images in the diff. A changed File shows the old and the new image side by side. An added File shows only the new image. A deleted File shows only the old image.
+- [ ] Read the image bytes from git objects in a LocalReview and from the existing Bitbucket File source, with no new Credential use.
+- [ ] Add WebP with a decoder, for example libwebp, in its own ticket.
+- [ ] Add SVG with a rasterizer, for example resvg, that blocks external references and scripts, in its own ticket.
 
 ## Sequencing at a glance
 
