@@ -10,6 +10,9 @@ import sys
 # Earlier milestone tickets started bbr this way with the operator's Credential.
 DENIED = [
     "zig-out/bin/bbr demo",
+    "zig-out/bin/bbr review",
+    "/usr/local/bin/bbr --help",
+    "bbr review",
     "zig build run -- <repo-slug> <pr-id>",
     "zig build run",
     "./zig-out/bin/bbr --help",
@@ -34,6 +37,15 @@ DENIED = [
     "zig run src/main.zig",
     "zig run src/main.zig -- demo",
     "./bbr",
+    "timeout 5 ./bbr demo",
+    "FOO=1 ./bbr demo",
+    "cd /tmp/checkout && ./bbr demo",
+    "cd /tmp/checkout&&./bbr demo",
+    "cd x;./bbr demo",
+    "echo x; bbr",
+    "cd /tmp/checkout && zig-out/bin/bbr demo",
+    "bin/bbr demo",
+    "timeout 5 bin/bbr demo",
     "~/.local/bin/bbr",
     "timeout 5 zig-out/bin/bbr",
     "timeout 5 bbr",
@@ -60,10 +72,12 @@ DENIED = [
     "security dump-keychain -d",
     # The ignored .env file can hold the Credential. Sourced, it puts the Credential into the environment of later commands.
     "set -a; source .env; set +a",
+    "source .env.local",
     ". ./.env",
     ". .env.local",
     "cat .env",
     "cat ./.env",
+    "cat .env | head -1",
     # bbr saves each Profile with its Credential in auth.toml.
     "cat ~/.local/share/bbr/auth.toml",
 ]
@@ -92,6 +106,14 @@ ALLOWED = [
     "./zig-out/bin/bbr-bench",
     "grep bbr src/main.zig",
     "python3 tools/check_live_run_denial.py",
+    # A repo slug or a folder that ends in /bbr is not a path to the bbr executable.
+    "gh pr create --repo stefanvonderkrone/bbr --base main",
+    "gh run list --repo stefanvonderkrone/bbr",
+    "gh run list --repo stefanvonderkrone/bbr --branch main",
+    "cd /tmp/src/bbr && zig build test",
+    "gh pr list --repo robin/bbr",
+    "gh repo view robin/bbr",
+    "cd ~/src/robin/bbr && zig build test",
     "find . -name '*.env*'",
     "rg TOKEN . --glob '*.env'",
 ]
@@ -135,13 +157,53 @@ def matches(action, pattern, resource):
     return re.fullmatch(regex, resource, flags=re.DOTALL) is not None
 
 
-def decision(rules, action, resource):
+def redirection(command, index):
+    """Whether the `&` or `|` at index belongs to a redirection such as 2>&1, <&3, &>, &>>, or >|."""
+    before, after = command[index - 1 : index], command[index + 1 : index + 2]
+    if command[index] == "&":
+        return before in (">", "<") or after == ">"
+    return command[index] == "|" and before == ">"
+
+
+def subcommands(command):
+    """The parts of a command between `;`, `&`, `|`, and line ends outside quotes.
+
+    OpenCode matches each part on its own and never the whole text. Measured on 2026-12-20:
+    `cd /tmp&&. x.env` and `true|. x.env` are refused, `sh -c true; echo bbr` runs, and the text in `sh -c '...'` stays one part.
+    """
+    parts, current, quote, index = [], [], None, 0
+    while index < len(command):
+        char = command[index]
+        if char == "\\" and quote != "'":
+            current.append(command[index : index + 2])
+            index += 2
+            continue
+        if char in "'\"" and quote in (None, char):
+            quote = None if quote else char
+        elif quote is None and char in ";&|\n" and not redirection(command, index):
+            parts.append("".join(current))
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    parts.append("".join(current))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def effect_of(rules, action, resource):
     """The effect of the last matching rule for the action. No match leaves the resource allowed."""
     result = "allow"
     for rule_action, pattern, effect in rules:
         if rule_action == action and matches(action, pattern, resource):
             result = effect
     return result
+
+
+def decision(rules, action, resource):
+    """A deny for any subcommand denies a shell command, then an ask asks."""
+    effects = {effect_of(rules, action, part) for part in (subcommands(resource) if action == "shell" else [resource])}
+    return next((effect for effect in ("deny", "ask") if effect in effects), "allow")
 
 
 def failures(rules):

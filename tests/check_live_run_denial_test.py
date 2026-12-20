@@ -30,6 +30,25 @@ class MatchesTest(unittest.TestCase):
         self.assertTrue(checker.matches("shell", "bbr *", "bbr demo"))
         self.assertFalse(checker.matches("shell", "bbr *", "bbrx"))
 
+    def test_each_subcommand_is_matched_on_its_own(self):
+        rules = [("shell", "./bbr *", "deny")]
+        for command in ["cd /tmp/checkout&&./bbr demo", "cd x;./bbr demo", "true|./bbr", "true||./bbr", "true&./bbr", "true\n./bbr"]:
+            self.assertEqual(checker.decision(rules, "shell", command), "deny", command)
+        self.assertEqual(checker.decision(rules, "shell", "echo './bbr; x'"), "allow")
+        self.assertEqual(checker.decision(rules, "shell", "echo x\\;./bbr demo"), "allow")
+
+    def test_a_redirection_to_a_file_descriptor_is_not_a_separator(self):
+        self.assertEqual(checker.subcommands("zig build test 2>&1"), ["zig build test 2>&1"])
+        self.assertEqual(checker.subcommands("zig build test <&3"), ["zig build test <&3"])
+        self.assertEqual(checker.subcommands("zig build test &> /tmp/log"), ["zig build test &> /tmp/log"])
+        self.assertEqual(checker.subcommands("zig build test &>>/tmp/log"), ["zig build test &>>/tmp/log"])
+        self.assertEqual(checker.subcommands("zig build test >| /tmp/log"), ["zig build test >| /tmp/log"])
+
+    def test_the_whole_text_of_a_compound_command_is_not_matched(self):
+        rules = [("shell", "*sh -c *bbr*", "deny")]
+        self.assertEqual(checker.decision(rules, "shell", "sh -c true; echo bbr"), "allow")
+        self.assertEqual(checker.decision(rules, "shell", "sh -c 'true; bbr'"), "deny")
+
     def test_last_matching_rule_wins(self):
         rules = [("read", "*.env.*", "deny"), ("read", "*.env.example", "allow")]
         self.assertEqual(checker.decision(rules, "read", ".env.example"), "allow")
@@ -43,6 +62,27 @@ class FailuresTest(unittest.TestCase):
     def test_a_missing_deny_rule_fails(self):
         rules = [rule for rule in checker.top_level_rules(ROOT) if rule[1] != "*zig build run *"]
         self.assertIn("opencode.jsonc must deny: zig build run", checker.failures(rules))
+
+    def test_only_a_path_to_the_bbr_executable_is_a_bbr_path(self):
+        rules = checker.top_level_rules(ROOT)
+        for command in [
+            "gh pr create --repo stefanvonderkrone/bbr --base main",
+            "gh run list --repo stefanvonderkrone/bbr",
+            "cd /tmp/src/bbr && zig build test",
+            "gh pr list --repo robin/bbr",
+            "cd ~/src/robin/bbr && zig build test",
+        ]:
+            self.assertEqual(checker.decision(rules, "shell", command), "allow", command)
+        for command in [
+            "/usr/local/bin/bbr --help",
+            "bin/bbr demo",
+            "timeout 5 bin/bbr demo",
+            "./bbr",
+            "timeout 5 ./bbr demo",
+            "FOO=1 ./bbr demo",
+            "bbr review",
+        ]:
+            self.assertEqual(checker.decision(rules, "shell", command), "deny", command)
 
     def test_a_deny_rule_over_an_allowed_command_fails(self):
         rules = checker.top_level_rules(ROOT) + [("shell", "zig build *", "deny")]

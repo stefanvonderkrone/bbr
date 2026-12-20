@@ -11,11 +11,18 @@
     { "action": "chrome_devtools_*", "resource": "*", "effect": "deny" },
     { "action": "confluence_*", "resource": "*", "effect": "deny" },
     // These rules keep agents from starting bbr or reading the Credential. tools/check_live_run_denial.py lists each command they must decide.
-    // They match command text, so they block only common forms. Wrappers such as env, nohup, or `echo x; bbr`,
-    // `printenv`, and pipes after `cat .env` stay open. Do not add a rule for each form. A fake Bitbucket server is the fix
-    // (.scratch/bitbucket-fake-server/).
+    // OpenCode matches each subcommand between ;, &&, ||, |, &, and line ends on its own, so `echo x; bbr` is refused.
+    // They match command text, so they block only common forms. Wrappers such as env or nohup, and `printenv`, stay open.
+    // Do not add a rule for each form. A fake Bitbucket server is the fix (.scratch/bitbucket-fake-server/).
+    // A path to bbr is a word that is bin/bbr, ends in /bin/bbr, or is ./bbr. So a repo slug or a folder that ends in /bbr,
+    // such as robin/bbr, stays allowed. Limit: a bbr binary outside a bin folder stays open through any path but ./bbr,
+    // such as ../bbr or ~/src/bbr/bbr, and a command that only names the path, such as `ls ./bbr`, is refused.
     { "action": "shell", "resource": "bbr *", "effect": "deny" },
-    { "action": "shell", "resource": "*/bbr *", "effect": "deny" },
+    { "action": "shell", "resource": "*/bin/bbr *", "effect": "deny" },
+    { "action": "shell", "resource": "bin/bbr *", "effect": "deny" },
+    { "action": "shell", "resource": "* bin/bbr *", "effect": "deny" },
+    { "action": "shell", "resource": "./bbr *", "effect": "deny" },
+    { "action": "shell", "resource": "* ./bbr *", "effect": "deny" },
     { "action": "shell", "resource": "*=* bbr *", "effect": "deny" },
     { "action": "shell", "resource": "timeout * bbr *", "effect": "deny" },
     { "action": "shell", "resource": "*sh -c *bbr*", "effect": "deny" },
