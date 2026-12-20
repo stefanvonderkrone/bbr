@@ -441,6 +441,7 @@ bbr shows each ReviewBody image inline in its ReviewCard, with the authored link
 
 - [ ] Load each Bitbucket-hosted image under the Credential path rule and the redirect rule, with a loopback server test for the redirect transport. Add `[images] allow_external`, default off.
 - [ ] Refuse a plain-proxy fallback for every Credential request. A fake proxy test that refuses `CONNECT` proves that the proxy never receives the origin `Authorization` header. The [Credential transport ticket](.scratch/credential-transport-hardening/issues/01-port-the-http-credential-fixes-to-main.md) owns the same fix for the API requests.
+- [ ] Reuse the transport guards of `StdHttpClient.send`, but add a redirect policy hook that decides each hop under the redirect rule, and a streaming body limit that stops a read at 10 MiB. `send` follows same-origin redirects itself and reads the whole body, so the image path cannot call it as it is.
 - [ ] Send PNG as `f=100` bytes. Decode JPEG and GIF to RGBA, with fuzz tests and broken-file tests for each decoder.
 - [ ] Animate a GIF with kitty `a=f` and `a=a` where the terminal supports it. Check it with a fixture run in Ghostty, tmux with placeholders, and herdr. Else show the first frame.
 - [ ] Place images directly in kitty-protocol terminals and herdr. In tmux, write Unicode placeholders only when `allow-passthrough` is on.
