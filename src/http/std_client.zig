@@ -707,6 +707,26 @@ test "credential transport: a redirect on the same origin keeps the Credential" 
     try std.testing.expectEqual(@as(u16, 200), response.status);
 }
 
+test "credential transport: a redirect with no Location retires its connection" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var origin = try address.listen(io, .{});
+    defer origin.deinit(io);
+    const url = try std.fmt.allocPrint(allocator, "http://127.0.0.1:{d}/start", .{origin.socket.address.getPort()});
+    defer allocator.free(url);
+    var transport = StdHttpClient.init(allocator, io);
+    defer transport.deinit();
+
+    var connections = [_]PeerConnection{.{ .replies = &.{"HTTP/1.1 302 Found\r\ncontent-length: 0\r\n\r\n"} }};
+    var peer = try diagnostics.concurrent(io, servePeer, .{ &origin, &connections, io });
+    const result = credentialGet(transport.httpClient(), url);
+    try finishPeer(&peer, &origin, connections.len);
+
+    try std.testing.expectError(error.HttpRedirectLocationMissing, result);
+    try std.testing.expectEqual(@as(usize, 0), transport.inner.connection_pool.free_len);
+}
+
 test "credential transport: a redirect from https to http fails" {
     var buffer: [256]u8 = undefined;
     var unused: []u8 = &buffer;
