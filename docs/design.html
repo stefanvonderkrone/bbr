@@ -471,10 +471,10 @@ DraftState = union(enum){ draft, submitting, posted: CommentId, failed: ApiError
       <code>bbr logout --all</code> deletes <code>auth.toml</code>. Logout does not clear environment overrides.</li>
     <li><code>auth.toml</code> is the only allowed Credential store for bbr. bbr never stores Credential data in SQLite or state files.</li>
     <li>bbr never prints Credential data, Authorization values, proxy authentication, or token-bearing URLs.</li>
-    <li><b>Proxy support:</b> <code>std.http.Client</code> auto-reads <code>HTTPS_PROXY</code>/<code>ALL_PROXY</code>,
-      does CONNECT tunneling, and supports Basic-auth proxies. It does <b>not</b> support
-      NTLM/Kerberos or TLS-intercepting proxies — if check24's network needs those, we swap in
-      libcurl behind the <span class="seam">HttpClient</span> seam (ADR-0003).</li>
+    <li><b>Proxy support:</b> none. Zig 0.16 <code>std.http.Client</code> never starts TLS to the origin inside a
+      CONNECT tunnel, so bbr fails with <code>InsecureProxy</code> when a proxy is set for an https request
+      or a Credential request. If check24's network needs a proxy, we swap in libcurl behind the
+      <span class="seam">HttpClient</span> seam (ADR-0003).</li>
     <li>No <code>NO_PROXY</code> support in std; irrelevant for a single external host.</li>
   </ul>
 </section>
