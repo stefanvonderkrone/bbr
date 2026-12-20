@@ -43,6 +43,22 @@ pub const Request = struct {
     phase: ?*Phase = null,
 };
 
+/// Scheme, host, and port match. A missing port is the scheme's default.
+pub fn sameOrigin(a: std.Uri, b: std.Uri) !bool {
+    var a_host: [std.Io.net.HostName.max_len]u8 = undefined;
+    var b_host: [std.Io.net.HostName.max_len]u8 = undefined;
+    return std.ascii.eqlIgnoreCase(a.scheme, b.scheme) and
+        std.ascii.eqlIgnoreCase((try a.getHost(&a_host)).bytes, (try b.getHost(&b_host)).bytes) and
+        originPort(a) == originPort(b);
+}
+
+fn originPort(uri: std.Uri) ?u16 {
+    if (uri.port) |port| return port;
+    if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) return 443;
+    if (std.ascii.eqlIgnoreCase(uri.scheme, "http")) return 80;
+    return null;
+}
+
 pub const Response = struct {
     /// Raw HTTP status code (200, 401, …). The Bitbucket adapter classifies it.
     status: u16,

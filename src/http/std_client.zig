@@ -78,7 +78,7 @@ pub const StdHttpClient = struct {
             // std keeps `extra_headers` on a redirect to another host, so bbr
             // follows each hop itself. Once a hop leaves the origin, no later
             // hop carries the Credential.
-            if (!try sameOrigin(uri, origin)) credential = null;
+            if (!try client.sameOrigin(uri, origin)) credential = null;
             const headers = if (credential) |value| headers: {
                 extra[req.headers.len] = .{ .name = "authorization", .value = value };
                 break :headers extra;
@@ -190,22 +190,6 @@ pub const StdHttpClient = struct {
             301, 302, 303, 307, 308 => true,
             else => false,
         };
-    }
-
-    /// Scheme, host, and port match. A missing port is the scheme's default.
-    fn sameOrigin(a: std.Uri, b: std.Uri) !bool {
-        var a_host: [std.Io.net.HostName.max_len]u8 = undefined;
-        var b_host: [std.Io.net.HostName.max_len]u8 = undefined;
-        return std.ascii.eqlIgnoreCase(a.scheme, b.scheme) and
-            std.ascii.eqlIgnoreCase((try a.getHost(&a_host)).bytes, (try b.getHost(&b_host)).bytes) and
-            originPort(a) == originPort(b);
-    }
-
-    fn originPort(uri: std.Uri) ?u16 {
-        if (uri.port) |port| return port;
-        if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) return 443;
-        if (std.ascii.eqlIgnoreCase(uri.scheme, "http")) return 80;
-        return null;
     }
 
     fn toStdMethod(m: client.Method) http.Method {
@@ -742,5 +726,5 @@ test "credential transport: an origin is the scheme, the host, and the port" {
         .{ .url = "http://api.bitbucket.org/2.0/user", .same = false },
     };
     for (cases) |case|
-        try std.testing.expectEqual(case.same, try StdHttpClient.sameOrigin(origin, try std.Uri.parse(case.url)));
+        try std.testing.expectEqual(case.same, try client.sameOrigin(origin, try std.Uri.parse(case.url)));
 }

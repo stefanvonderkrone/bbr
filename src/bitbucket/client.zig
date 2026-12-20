@@ -515,10 +515,9 @@ pub const Client = struct {
             }
             const next = jsonPath(parsed.value, "next") orelse break;
             if (next != .string) break;
-            try followed.follow(self.diagnostic, allocator, url, next.string);
-            const next_url = try allocator.dupe(u8, next.string);
+            const next_url = try followed.follow(self.diagnostic, allocator, url, next.string);
             allocator.free(url);
-            url = next_url;
+            url = next_url.owned;
         }
         return null;
     }
@@ -1439,10 +1438,9 @@ pub const Client = struct {
                 if (counted >= limit) break;
             }
             const next = parsed.value.next orelse break;
-            try followed.follow(page.diagnostic, allocator, url, next);
-            const next_url = try allocator.dupe(u8, next);
+            const next_url = try followed.follow(page.diagnostic, allocator, url, next);
             allocator.free(url);
-            url = next_url;
+            url = next_url.owned;
         }
         if (Item == Comment) {
             var write: usize = 0;
@@ -1945,6 +1943,13 @@ const PagePosition = struct {
     }
 };
 
+/// A `next` link that `FollowedPages.follow` accepted. A page request carries the Credential,
+/// so a pager requests only a URL that it builds from `base_url` or one of these.
+const ApiPageUrl = struct { owned: []u8 };
+
+const api_origin = std.Uri.parse(base_url) catch |err| @compileError(@errorName(err));
+const off_api_origin: diagnostics.Cause = .{ .zig = error.PageLinkOffApiOrigin };
+
 /// The page URLs that one list followed `next` from. A `next` link that repeats one of them
 /// would page forever, because nothing else ends a list without a limit or with empty pages.
 const FollowedPages = struct {
@@ -1956,14 +1961,28 @@ const FollowedPages = struct {
         self.urls.deinit(allocator);
     }
 
-    /// Records `url`, the page that links to `next`, and rejects a `next` that repeats a recorded page.
-    fn follow(self: *FollowedPages, diagnostic: diagnostics.Handle, allocator: Allocator, url: []const u8, next: []const u8) !void {
+    /// Records `url`, the page that links to `next`, and returns an owned copy of `next`.
+    /// Rejects a `next` off the origin of `base_url` and a `next` that repeats a recorded page.
+    fn follow(self: *FollowedPages, diagnostic: diagnostics.Handle, allocator: Allocator, url: []const u8, next: []const u8) !ApiPageUrl {
+        if (!onApiOrigin(next)) return noted(diagnostic, error.MalformedResponse, .validate, off_api_origin);
         if (std.mem.eql(u8, url, next) or self.urls.contains(next)) return noted(diagnostic, error.MalformedResponse, .validate, null);
+        const followed = try allocator.dupe(u8, next);
+        errdefer allocator.free(followed);
         const owned = try allocator.dupe(u8, url);
         errdefer allocator.free(owned);
         try self.urls.putNoClobber(allocator, owned, {});
+        return .{ .owned = followed };
     }
 };
+
+fn onApiOrigin(url: []const u8) bool {
+    const next = std.Uri.parse(url) catch |err| switch (err) {
+        error.UnexpectedCharacter, error.InvalidFormat, error.InvalidPort, error.InvalidHostName => return false,
+    };
+    return httpc.sameOrigin(api_origin, next) catch |err| switch (err) {
+        error.UriMissingHost => false,
+    };
+}
 
 /// The coordinator state of `listPagesConcurrent`.
 fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytype, comptime deinitItem: fn (Allocator, Item) void) type {
@@ -1989,7 +2008,7 @@ fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytyp
             /// Pages that have a URL: numbered pages from `size`, then one `next` link at a time.
             known: u32 = 1,
             /// The `next` link that addresses page `known` when that page is not numbered.
-            link: ?[]u8 = null,
+            link: ?ApiPageUrl = null,
             /// The last page of the list: the first page without `next`.
             last: ?u32 = null,
             /// One state for each launched page, in page order.
@@ -2059,7 +2078,7 @@ fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytyp
                     self.release(page);
                 }
                 list.pages.deinit(self.allocator);
-                if (list.link) |link| self.allocator.free(link);
+                if (list.link) |link| self.allocator.free(link.owned);
                 list.followed.deinit(self.allocator);
             }
             self.allocator.free(self.lists);
@@ -2118,7 +2137,7 @@ fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytyp
             if (number == 1) return self.allocator.dupe(u8, list.first);
             if (list.link) |link| {
                 list.link = null;
-                return link;
+                return link.owned;
             }
             return std.fmt.allocPrint(self.allocator, "{s}&page={d}", .{ list.first, number });
         }
@@ -2174,8 +2193,7 @@ fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytyp
                 if (number < list.known) {
                     if (!numberedNext(next, list.first, page_number + 1)) return noted(diagnostic, error.MalformedResponse, .validate, null);
                 } else {
-                    try list.followed.follow(diagnostic, self.allocator, slot.url, next);
-                    list.link = try self.allocator.dupe(u8, next);
+                    list.link = try list.followed.follow(diagnostic, self.allocator, slot.url, next);
                     list.known = number + 1;
                 }
             } else list.last = @min(list.last orelse number, number);

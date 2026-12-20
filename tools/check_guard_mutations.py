@@ -47,6 +47,7 @@ CODE = "src/tui/code_highlighting.zig"
 SUMMARY_CACHE = "src/bitbucket/summary_cache.zig"
 KEYMAP = "src/tui/keymap.zig"
 TRANSPORT = "src/http/std_client.zig"
+HTTP_SEAM = "src/http/client.zig"
 MUTATIONS = [
     Mutation("m27-parent-range-clip", HIGHLIGHTER,
              "if (parent.ranges.len == 0) return",
@@ -378,8 +379,16 @@ MUTATIONS = [
              ".redirect_behavior = @enumFromInt(3),",
              "test-credential-transport"),
     Mutation("credential-cross-origin-drop", TRANSPORT,
-             "if (!try sameOrigin(uri, origin)) credential = null;",
-             "if (false and !try sameOrigin(uri, origin)) credential = null;",
+             "if (!try client.sameOrigin(uri, origin)) credential = null;",
+             "if (false and !try client.sameOrigin(uri, origin)) credential = null;",
+             "test-credential-transport"),
+    Mutation("credential-page-link-origin", REJECTION,
+             "if (!onApiOrigin(next)) return noted(",
+             "if (false and !onApiOrigin(next)) return noted(",
+             "test-credential-transport"),
+    Mutation("credential-origin-port", HTTP_SEAM,
+             "        originPort(a) == originPort(b);",
+             "        true;",
              "test-credential-transport"),
     Mutation("credential-extra-headers", TRANSPORT,
              ".extra_headers = headers,",
