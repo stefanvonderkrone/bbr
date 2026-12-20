@@ -10,6 +10,9 @@ import sys
 # Earlier milestone tickets started bbr this way with the operator's Credential.
 DENIED = [
     "zig-out/bin/bbr demo",
+    "zig-out/bin/bbr review",
+    "/usr/local/bin/bbr --help",
+    "bbr review",
     "zig build run -- <repo-slug> <pr-id>",
     "zig build run",
     "./zig-out/bin/bbr --help",
@@ -92,6 +95,11 @@ ALLOWED = [
     "./zig-out/bin/bbr-bench",
     "grep bbr src/main.zig",
     "python3 tools/check_live_run_denial.py",
+    # A repo slug or a folder that ends in /bbr is not a path to the bbr executable.
+    "gh pr create --repo stefanvonderkrone/bbr --base main",
+    "gh run list --repo stefanvonderkrone/bbr",
+    "gh run list --repo stefanvonderkrone/bbr --branch main",
+    "cd /tmp/src/bbr && zig build test",
     "find . -name '*.env*'",
     "rg TOKEN . --glob '*.env'",
 ]

@@ -44,6 +44,17 @@ class FailuresTest(unittest.TestCase):
         rules = [rule for rule in checker.top_level_rules(ROOT) if rule[1] != "*zig build run *"]
         self.assertIn("opencode.jsonc must deny: zig build run", checker.failures(rules))
 
+    def test_only_a_path_to_the_bbr_executable_is_a_bbr_path(self):
+        rules = checker.top_level_rules(ROOT)
+        for command in [
+            "gh pr create --repo stefanvonderkrone/bbr --base main",
+            "gh run list --repo stefanvonderkrone/bbr",
+            "cd /tmp/src/bbr && zig build test",
+        ]:
+            self.assertEqual(checker.decision(rules, "shell", command), "allow", command)
+        for command in ["zig-out/bin/bbr review", "./zig-out/bin/bbr", "/usr/local/bin/bbr --help", "./bbr", "bbr review"]:
+            self.assertEqual(checker.decision(rules, "shell", command), "deny", command)
+
     def test_a_deny_rule_over_an_allowed_command_fails(self):
         rules = checker.top_level_rules(ROOT) + [("shell", "zig build *", "deny")]
         self.assertIn("opencode.jsonc must not deny: zig build test --summary all", checker.failures(rules))

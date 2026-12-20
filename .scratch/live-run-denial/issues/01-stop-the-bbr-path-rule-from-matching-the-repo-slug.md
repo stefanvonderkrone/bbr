@@ -1,6 +1,6 @@
 # Stop the bbr path rule from matching the repo slug
 
-Status: needs-triage
+Status: resolved
 Blocked by: none
 
 ## Problem
@@ -26,8 +26,14 @@ A worktree folder or a checkout path that ends in `/bbr` gets the same false ref
 
 ## Acceptance criteria
 
-- [ ] `gh pr create --repo stefanvonderkrone/bbr --base main` and `gh run list --repo stefanvonderkrone/bbr` are in `ALLOWED`, and the check passes for them.
-- [ ] `cd /tmp/src/bbr && zig build test` is in `ALLOWED`.
-- [ ] `zig-out/bin/bbr review`, `./zig-out/bin/bbr`, `/usr/local/bin/bbr --help`, and `bbr review` stay in `DENIED`.
-- [ ] `tests/check_live_run_denial_test.py` fails before the rule change and passes after it.
-- [ ] `python3 tools/check_live_run_denial.py` and `python3 tools/check_agent_docs.py` pass.
+- [x] `gh pr create --repo stefanvonderkrone/bbr --base main` and `gh run list --repo stefanvonderkrone/bbr` are in `ALLOWED`, and the check passes for them.
+- [x] `cd /tmp/src/bbr && zig build test` is in `ALLOWED`.
+- [x] `zig-out/bin/bbr review`, `./zig-out/bin/bbr`, `/usr/local/bin/bbr --help`, and `bbr review` stay in `DENIED`.
+- [x] `tests/check_live_run_denial_test.py` fails before the rule change and passes after it.
+- [x] `python3 tools/check_live_run_denial.py` and `python3 tools/check_agent_docs.py` pass.
+
+## Resolution
+
+The rules `*bin/bbr *` and `./bbr *` replace `*/bbr *`. OpenCode anchors the match at both ends, and `*` crosses `/`. A trailing ` *` also matches no arguments, so `*bin/bbr` and `./bbr` need no rules of their own. `*zig-out/bin/bbr*` adds nothing, because `*bin/bbr *` covers it, and it would also refuse `./zig-out/bin/bbr-bench`. The checker fails on a rule that decides no listed command, so the set has no spare rule.
+
+The known limits are in the comment in `opencode.jsonc`. A bbr binary outside a `bin` folder, such as `~/src/bbr/bbr`, stays open. A command that only names the bbr binary, such as `ls zig-out/bin/bbr`, is refused.
