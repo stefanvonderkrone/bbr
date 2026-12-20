@@ -35,6 +35,11 @@ class MatchesTest(unittest.TestCase):
         for command in ["cd /tmp/checkout&&./bbr demo", "cd x;./bbr demo", "true|./bbr", "true||./bbr", "true&./bbr", "true\n./bbr"]:
             self.assertEqual(checker.decision(rules, "shell", command), "deny", command)
         self.assertEqual(checker.decision(rules, "shell", "echo './bbr; x'"), "allow")
+        self.assertEqual(checker.decision(rules, "shell", "echo x\\;./bbr demo"), "allow")
+
+    def test_a_redirection_to_a_file_descriptor_is_not_a_separator(self):
+        self.assertEqual(checker.subcommands("zig build test 2>&1"), ["zig build test 2>&1"])
+        self.assertEqual(checker.subcommands("zig build test <&3"), ["zig build test <&3"])
 
     def test_the_whole_text_of_a_compound_command_is_not_matched(self):
         rules = [("shell", "*sh -c *bbr*", "deny")]
