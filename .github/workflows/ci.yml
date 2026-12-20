@@ -127,6 +127,9 @@ jobs:
       - name: Build bbr
         if: matrix.target == 'linux-x86_64'
         run: zig build --summary all
+      - name: Check the live bbr run denial
+        if: matrix.target == 'linux-x86_64'
+        run: python3 tools/check_live_run_denial.py
       - name: Tests that need CI tools
         if: matrix.target == 'linux-x86_64'
         run: |

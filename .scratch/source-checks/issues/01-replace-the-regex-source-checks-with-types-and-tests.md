@@ -35,7 +35,7 @@ These tools read source text and use `re` or `tools/zig_facts.py`. Each one need
 - `check_xdg_reads.py`
 
 These tools check data or build output, not source lines. They stay out of scope unless the audit finds a line match on Zig source:
-`check_agent_docs.py`, `check_benchmark_builds.py`, `check_dependency_pins.py`, `check_grammar_library_delivery.py`, `check_guard_mutations.py`, `check_review_rules.py`, `check_vendored_grammars.py`.
+`check_agent_docs.py`, `check_benchmark_builds.py`, `check_live_run_denial.py`, `check_dependency_pins.py`, `check_grammar_library_delivery.py`, `check_guard_mutations.py`, `check_review_rules.py`, `check_vendored_grammars.py`.
 
 ## What to build
 
