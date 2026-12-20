@@ -7139,6 +7139,78 @@ test "M24 acquisition the Browser shape check rejects a next link that repeats a
     try testing.expectEqual(@as(usize, 2), fake.call_count);
 }
 
+const off_origin_next_links = [_][]const u8{
+    "https://attacker.example/2.0/repositories/check24?page=2",
+    "http://api.bitbucket.org/2.0/repositories/check24?page=2",
+    "https://api.bitbucket.org:8443/2.0/repositories/check24?page=2",
+    "https://api.bitbucket.org.attacker.example/2.0/repositories/check24?page=2",
+    "/2.0/repositories/check24?page=2",
+};
+
+test "credential transport: a sequential page list fails at a next link off the API origin" {
+    const a = testing.allocator;
+    for (off_origin_next_links) |next| {
+        const body = try std.fmt.allocPrint(a, "{{\"values\":[],\"next\":\"{s}\"}}", .{next});
+        defer a.free(body);
+        const responses = [_]httpc_fixture.Canned{ .{ .body = body }, .{ .body = "{\"values\":[]}" } };
+        var fake: FakeHttpClient = .{ .responses = &responses };
+        try testing.expectError(error.MalformedResponse, Client.init(fake.httpClient(), testCredential()).listTasks(a, "repo", 7, .{}));
+        try testing.expectEqual(@as(usize, 1), fake.call_count);
+    }
+}
+
+test "credential transport: a concurrent page list fails at a next link off the API origin" {
+    const a = testing.allocator;
+    for (off_origin_next_links) |next| {
+        const body = try std.fmt.allocPrint(a, "{{\"values\":[],\"next\":\"{s}\"}}", .{next});
+        defer a.free(body);
+        const responses = [_]httpc_fixture.Canned{ .{ .body = body }, .{ .body = "{\"values\":[]}" } };
+        var fake: FakeHttpClient = .{ .responses = &responses };
+        try testing.expectError(error.MalformedResponse, Client.init(fake.httpClient(), testCredential()).listWorkspaceMembersConcurrent(testing.io, a, 100, 8));
+        try testing.expectEqual(@as(usize, 1), fake.call_count);
+    }
+}
+
+test "credential transport: the Browser shape check fails at a next link off the API origin" {
+    const a = testing.allocator;
+    const value = "{\"slug\":\"sample\",\"name\":\"Sample\",\"updated_on\":null}";
+    for (off_origin_next_links) |next| {
+        const body = try std.mem.concat(a, u8, &.{ "{\"values\":[" ++ value ++ "],\"next\":\"", next, "\"}" });
+        defer a.free(body);
+        const responses = [_]httpc_fixture.Canned{ .{ .body = body }, .{ .body = "{\"values\":[" ++ value ++ "]}" } };
+        var fake: FakeHttpClient = .{ .responses = &responses, .status = 500 };
+        try testing.expectError(error.MalformedResponse, Client.init(fake.httpClient(), testCredential()).checkBrowserShape(a, null));
+        try testing.expectEqual(@as(usize, 1), fake.call_count);
+    }
+}
+
+test "credential transport: an off-origin next link names its cause in the diagnostic record" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(home);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("XDG_STATE_HOME", home);
+    var sink = diagnostics.Sink.init(testing.allocator, testing.io, &env);
+    defer sink.deinit();
+    try testing.expect(sink.setEnabled(true) == .on);
+    const responses = [_]httpc_fixture.Canned{
+        .{ .body = "{\"values\":[],\"next\":\"https://attacker.example/2.0/tasks?page=2\"}" },
+        .{ .body = "{\"values\":[]}" },
+    };
+    var fake: FakeHttpClient = .{ .responses = &responses };
+    var leaf: ?diagnostics.Leaf = null;
+    const boundary = sink.handle(.api, .{}).withLeaf(&leaf);
+    const bb = Client.init(fake.httpClient(), testCredential()).withDiagnostics(boundary);
+    try testing.expectError(error.MalformedResponse, bb.listTasks(testing.allocator, "repo", 7, .{}));
+    _ = boundary.failure(.execute, .{ .zig = error.MalformedResponse }, @src());
+    const bytes = try sinkRecords(tmp, &sink);
+    defer testing.allocator.free(bytes);
+    try testing.expect(std.mem.indexOf(u8, bytes, "phase=validate ") != null);
+    try testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, bytes, "\n"), " cause=zig error=PageLinkOffApiOrigin"));
+}
+
 test "M24 acquisition the Browser shape check uses the named Repository" {
     const responses = [_]@import("../http/fake_client.zig").Canned{
         .{ .body = "{\"values\":[]}" }, .{ .body = "{\"values\":[]}" }, .{ .body = "{\"values\":[]}" }, .{ .body = "{\"values\":[]}" },
