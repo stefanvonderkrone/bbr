@@ -47,7 +47,7 @@ The I15 check on one private PullRequest showed that `bitbucket.org` answers the
 ## Consequences
 
 - The implementation milestone M34 builds the image path from this ADR. It reads the prototype as a reference and merges none of its commits.
-- M34 needs the [Credential transport ticket](../../.scratch/credential-transport-hardening/issues/01-port-the-http-credential-fixes-to-main.md) first, or it builds the same redirect and proxy guards for the image transport.
+- The [Credential transport ticket](../../.scratch/credential-transport-hardening/issues/01-port-the-http-credential-fixes-to-main.md) built the redirect and proxy guards in `StdHttpClient`. M34 reuses them and adds the redirect policy hook and the streaming body limit.
 - Tests must carry the rules: a loopback server test in `src/http/std_client.zig` proves that a redirect to another host gets no `Authorization` header. A `FakeHttpClient` test counts external requests. A test with a body one byte above the limit proves that the read stops. Tests cover each Credential path form and the near forms that stay blocked.
 - `presentation.zig` holds image state only as data. Only `render.zig` and `app.zig` call the vaxis image API.
 - In most private Repositories, a reviewer sees `[open in browser]` and the link, not the image.
