@@ -84,6 +84,7 @@ pub const StdHttpClient = struct {
                 break :headers extra;
             } else extra[0..req.headers.len];
             phase.* = .connect;
+            try self.refuseProxy(uri, credential != null);
             var request = try self.inner.request(method, uri, .{
                 .extra_headers = headers,
                 .headers = .{ .accept_encoding = .omit },
@@ -91,7 +92,6 @@ pub const StdHttpClient = struct {
             });
             if (self.track_connection_count) self.recordConnectionCount();
             defer request.deinit();
-            try self.refuseProxyRoute(&request, credential != null);
             request.accept_encoding = @splat(false);
             request.accept_encoding[@intFromEnum(http.ContentEncoding.identity)] = true;
             phase.* = .send_body;
@@ -161,21 +161,14 @@ pub const StdHttpClient = struct {
         }
     }
 
-    /// Fail before bbr writes a request that a proxy could read. Zig 0.16
-    /// never starts TLS inside a CONNECT tunnel, and after a refused
-    /// `CONNECT` it sends the whole request to the proxy in plain text. So an
-    /// `https` request must use a direct TLS connection, and the Credential
-    /// must use a direct connection.
-    fn refuseProxyRoute(self: *StdHttpClient, request: *http.Client.Request, carries_credential: bool) error{InsecureProxy}!void {
-        const connection = request.connection.?;
-        const https = std.ascii.eqlIgnoreCase(request.uri.scheme, "https");
-        const direct = !connection.proxied and if (https)
-            connection.protocol == .tls
-        else
-            connection.protocol == .plain and self.inner.http_proxy == null;
-        if (direct or !https and !carries_credential) return;
-        connection.closing = true;
-        return error.InsecureProxy;
+    /// Fail before bbr connects when a proxy could read the request. Zig 0.16
+    /// never starts TLS to the origin inside a CONNECT tunnel, and after a
+    /// refused `CONNECT` it sends the whole request to the proxy in plain
+    /// text. So an `https` request and a Credential request never use a proxy.
+    fn refuseProxy(self: *StdHttpClient, uri: std.Uri, carries_credential: bool) error{InsecureProxy}!void {
+        const https = std.ascii.eqlIgnoreCase(uri.scheme, "https");
+        const proxy = if (https) self.inner.https_proxy else self.inner.http_proxy;
+        if (proxy != null and (https or carries_credential)) return error.InsecureProxy;
     }
 
     /// Resolve `location` against `current` in `unused`, which keeps the URI
@@ -659,6 +652,7 @@ test "credential transport: a CONNECT tunnel without TLS never carries the Crede
 
 test "credential transport: an https proxy never receives the Credential" {
     // std ends TLS at the proxy and never starts TLS to the origin inside the tunnel.
+    // bbr refuses before it connects, so the peer gets only the empty connection of finishPeer.
     var connections = [_]PeerConnection{.{ .replies = &.{} }};
     try expectCredentialProxyRefusal("https_proxy", "https", "https://api.bitbucket.org/2.0/user", &connections);
 }
