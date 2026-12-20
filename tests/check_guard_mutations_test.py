@@ -6,6 +6,7 @@ import importlib.util
 import io
 import os
 import queue
+import re
 import signal
 import subprocess
 from pathlib import Path
@@ -25,7 +26,7 @@ spec.loader.exec_module(checker)
 
 
 def fake_entry(name):
-    return checker.Mutation(name, "a.zig", "", "", "grammars")
+    return checker.Mutation(name, "a.zig", "", "", "grammars", 1)
 
 
 class FakeBuilds:
@@ -70,7 +71,7 @@ class GuardMutationSnippetsTest(unittest.TestCase):
     def test_a_changed_guard_names_its_entry(self):
         with tempfile.TemporaryDirectory() as temp:
             Path(temp, "a.zig").write_text("if (ready) return;\n", encoding="utf-8")
-            mutation = checker.Mutation("demo", "a.zig", "if (done) return;", "", "test")
+            mutation = checker.Mutation("demo", "a.zig", "if (done) return;", "", "test", 1)
             found = list(checker.snippet_problems(Path(temp), [mutation]))
         self.assertEqual(len(found), 1)
         self.assertIn("demo: the original snippet matches 0 times in a.zig", found[0])
@@ -83,6 +84,28 @@ class GuardMutationShardsTest(unittest.TestCase):
             ids = [m.id for shard in shards for m in shard]
             self.assertEqual(sorted(ids), sorted(m.id for m in checker.MUTATIONS), f"{count} shards")
             self.assertTrue(all(shards), f"{count} shards leave a shard empty")
+
+    def test_the_slowest_entry_gets_a_shard_of_its_own(self):
+        entries = [checker.Mutation(name, "a.zig", "", "", "step", seconds)
+                   for name, seconds in [("quick-1", 10), ("quick-2", 10), ("quick-3", 10), ("slow", 30)]]
+        with unittest.mock.patch.dict(checker.BASELINE_SECONDS, {"step": 0}):
+            shards = [[m.id for m in checker.shard(entries, index, 2)] for index in (1, 2)]
+        self.assertEqual(shards, [["slow"], ["quick-1", "quick-2", "quick-3"]])
+
+    def test_every_step_has_a_baseline_time(self):
+        self.assertEqual({m.step for m in checker.MUTATIONS} - set(checker.BASELINE_SECONDS), set(),
+                         "add the step to BASELINE_SECONDS in tools/check_guard_mutations.py")
+
+    def test_every_ci_shard_ends_inside_the_run_budget_on_a_slow_runner(self):
+        """Shard 7/8 ran out of the 1700 s budget on slow runners in PRs 89, 91 and 93. On the CI runs of
+        the shard split by count, a shard took up to 2.29 times its `shard_seconds` divided by the jobs."""
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        count = len(re.search(r"shard: \[([\d, ]+)\]", workflow).group(1).split(","))
+        jobs, budget = map(int, re.search(r"--jobs (\d+) --budget (\d+)", workflow).groups())
+        for index in range(1, count + 1):
+            slow_runner = 2.3 * checker.shard_seconds(checker.shard(checker.MUTATIONS, index, count)) / jobs
+            self.assertLess(slow_runner, budget, f"shard {index}/{count} needs about {slow_runner:.0f} s on a slow runner. "
+                            "Add a shard in .github/workflows/ci.yml.")
 
     def test_a_shard_outside_the_count_is_refused(self):
         for value in ["0/3", "4/3", "1/0", "3", "a/b"]:
@@ -141,8 +164,8 @@ class GuardMutationBuildsTest(unittest.TestCase):
     def test_a_hung_entry_fails_the_run_with_its_id_and_the_next_entry_still_runs(self):
         """A test that waits without a deadline hangs its build. The shard must still end, and
         name the entry, well before the CI job limit."""
-        hung = checker.Mutation("hung-entry", "a.zig", "", "", "hang")
-        quick = checker.Mutation("quick-entry", "a.zig", "", "", "fail")
+        hung = checker.Mutation("hung-entry", "a.zig", "", "", "hang", 1)
+        quick = checker.Mutation("quick-entry", "a.zig", "", "", "fail", 1)
         commands = {"base": "exit 0", "hang": "sleep 60", "fail": "exit 1"}
         timeouts = {}
 
