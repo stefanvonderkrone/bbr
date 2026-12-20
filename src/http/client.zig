@@ -11,8 +11,22 @@ pub const Phase = @import("../diagnostic.zig").Phase;
 
 pub const Method = enum { GET, POST, PUT, DELETE };
 
+/// The request headers bbr sends. The Credential is not one of them: it goes
+/// in `Request.credential`, so only the transport decides where it is sent.
+pub const HeaderName = enum {
+    accept,
+    content_type,
+
+    pub fn wire(name: HeaderName) []const u8 {
+        return switch (name) {
+            .accept => "accept",
+            .content_type => "content-type",
+        };
+    }
+};
+
 pub const Header = struct {
-    name: []const u8,
+    name: HeaderName,
     value: []const u8,
 };
 
@@ -20,6 +34,9 @@ pub const Request = struct {
     method: Method,
     /// Absolute URL.
     url: []const u8,
+    /// The `Authorization` value. The transport sends it only to the origin
+    /// of `url`, and only on a direct connection.
+    credential: ?[]const u8 = null,
     headers: []const Header = &.{},
     body: ?[]const u8 = null,
     /// When set, `send` writes each step here before it begins it.

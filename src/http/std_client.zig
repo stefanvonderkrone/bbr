@@ -53,81 +53,166 @@ pub const StdHttpClient = struct {
 
     const vtable: HttpClient.VTable = .{ .send = send };
 
+    /// The redirect hops `send` follows for a request without a body, as std did before.
+    const max_redirects = 3;
+
     fn send(ptr: *anyopaque, allocator: Allocator, req: Request) anyerror!Response {
         const self: *StdHttpClient = @ptrCast(@alignCast(ptr));
         var unused: client.Phase = .prepare;
         const phase = req.phase orelse &unused;
         phase.* = .prepare;
-        // Translate our headers into std's borrowed-header slice.
-        const extra = try allocator.alloc(http.Header, req.headers.len);
+        // Translate our headers into std's borrowed-header slice. The last
+        // slot holds the Credential on a hop that may carry it.
+        const extra = try allocator.alloc(http.Header, req.headers.len + 1);
         defer allocator.free(extra);
-        for (req.headers, extra) |h, *out| out.* = .{ .name = h.name, .value = h.value };
+        for (req.headers, extra[0..req.headers.len]) |h, *out| out.* = .{ .name = h.name.wire(), .value = h.value };
         phase.* = .uri;
-        const uri = try std.Uri.parse(req.url);
-        phase.* = .connect;
-        var request = try self.inner.request(toStdMethod(req.method), uri, .{
-            .extra_headers = extra,
-            .headers = .{ .accept_encoding = .omit },
-            .redirect_behavior = if (req.body == null) @enumFromInt(3) else .unhandled,
-        });
-        if (self.track_connection_count) self.recordConnectionCount();
-        defer request.deinit();
-        request.accept_encoding = @splat(false);
-        request.accept_encoding[@intFromEnum(http.ContentEncoding.identity)] = true;
-        phase.* = .send_body;
-        if (req.body) |payload| {
-            request.transfer_encoding = .{ .content_length = payload.len };
-            var request_body = try request.sendBodyUnflushed(&.{});
-            try request_body.writer.writeAll(payload);
-            try request_body.end();
-            try request.connection.?.flush();
-        } else if (toStdMethod(req.method).requestHasBody()) {
-            // POST/PUT with no payload (resolve, approve): std.http refuses a
-            // bodiless request for these methods, so send an empty body with
-            // an explicit zero length instead.
-            request.transfer_encoding = .{ .content_length = 0 };
-            var request_body = try request.sendBodyUnflushed(&.{});
-            try request_body.end();
-            try request.connection.?.flush();
-        } else {
-            try request.sendBodiless();
-        }
+        const origin = try std.Uri.parse(req.url);
+        var uri = origin;
+        var method = toStdMethod(req.method);
+        var credential = req.credential;
+        var redirects: usize = 0;
+        var location_buffer: [8 * 1024]u8 = undefined;
+        var unused_location: []u8 = &location_buffer;
+        while (true) {
+            // std keeps `extra_headers` on a redirect to another host, so bbr
+            // follows each hop itself. Once a hop leaves the origin, no later
+            // hop carries the Credential.
+            if (!try sameOrigin(uri, origin)) credential = null;
+            const headers = if (credential) |value| headers: {
+                extra[req.headers.len] = .{ .name = "authorization", .value = value };
+                break :headers extra;
+            } else extra[0..req.headers.len];
+            phase.* = .connect;
+            var request = try self.inner.request(method, uri, .{
+                .extra_headers = headers,
+                .headers = .{ .accept_encoding = .omit },
+                .redirect_behavior = .unhandled,
+            });
+            if (self.track_connection_count) self.recordConnectionCount();
+            defer request.deinit();
+            try self.refuseProxyRoute(&request, credential != null);
+            request.accept_encoding = @splat(false);
+            request.accept_encoding[@intFromEnum(http.ContentEncoding.identity)] = true;
+            phase.* = .send_body;
+            if (req.body) |payload| {
+                request.transfer_encoding = .{ .content_length = payload.len };
+                var request_body = try request.sendBodyUnflushed(&.{});
+                try request_body.writer.writeAll(payload);
+                try request_body.end();
+                try request.connection.?.flush();
+            } else if (method.requestHasBody()) {
+                // POST/PUT with no payload (resolve, approve): std.http refuses a
+                // bodiless request for these methods, so send an empty body with
+                // an explicit zero length instead.
+                request.transfer_encoding = .{ .content_length = 0 };
+                var request_body = try request.sendBodyUnflushed(&.{});
+                try request_body.end();
+                try request.connection.?.flush();
+            } else {
+                try request.sendBodiless();
+            }
 
-        var redirect_buffer: [8 * 1024]u8 = undefined;
-        phase.* = .receive_head;
-        var response = try request.receiveHead(&redirect_buffer);
-        const status: u16 = @intFromEnum(response.head.status);
-        const retry_after_ms = if (status == 429 or status >= 500 and status <= 599)
-            retryAfterFromHead(response.head, Io.Clock.real.now(self.inner.io).toSeconds())
-        else
-            null;
+            phase.* = .receive_head;
+            var response = try request.receiveHead(&.{});
+            const status: u16 = @intFromEnum(response.head.status);
+            if (isRedirect(status) and !method.requestHasBody() and req.body == null) {
+                const location = response.head.location orelse return error.HttpRedirectLocationMissing;
+                if (redirects == max_redirects) return error.TooManyHttpRedirects;
+                const next = try redirectTarget(uri, location, &unused_location);
+                // The redirect body is not needed, so the connection is not reused.
+                request.connection.?.closing = true;
+                if (status == 303) method = .GET;
+                uri = next;
+                redirects += 1;
+                continue;
+            }
+            const retry_after_ms = if (status == 429 or status >= 500 and status <= 599)
+                retryAfterFromHead(response.head, Io.Clock.real.now(self.inner.io).toSeconds())
+            else
+                null;
 
-        var body: Io.Writer.Allocating = .init(allocator);
-        errdefer body.deinit();
-        // 1xx/204/304 never carry a body (RFC 9110 §15): std's reader keys
-        // off the request method, so it would wait on a keep-alive
-        // connection for bytes that never come. Skip the read entirely, and
-        // retire the connection: Request.deinit would otherwise drain the
-        // (absent) body the same way before pooling it.
-        const has_body = !(status == 204 or status == 304 or (status >= 100 and status < 200));
-        if (!has_body) request.connection.?.closing = true;
-        if (has_body) {
-            phase.* = .receive_body;
-            var transfer_buffer: [64]u8 = undefined;
-            const reader = response.reader(&transfer_buffer);
-            _ = reader.streamRemaining(&body.writer) catch |err| switch (err) {
-                error.ReadFailed => return @as(anyerror!Response, response.bodyErr().?),
-                else => |e| return @as(anyerror!Response, e),
+            var body: Io.Writer.Allocating = .init(allocator);
+            errdefer body.deinit();
+            // 1xx/204/304 never carry a body (RFC 9110 §15): std's reader keys
+            // off the request method, so it would wait on a keep-alive
+            // connection for bytes that never come. Skip the read entirely, and
+            // retire the connection: Request.deinit would otherwise drain the
+            // (absent) body the same way before pooling it.
+            const has_body = !(status == 204 or status == 304 or (status >= 100 and status < 200));
+            if (!has_body) request.connection.?.closing = true;
+            if (has_body) {
+                phase.* = .receive_body;
+                var transfer_buffer: [64]u8 = undefined;
+                const reader = response.reader(&transfer_buffer);
+                _ = reader.streamRemaining(&body.writer) catch |err| switch (err) {
+                    error.ReadFailed => return @as(anyerror!Response, response.bodyErr().?),
+                    else => |e| return @as(anyerror!Response, e),
+                };
+            }
+
+            const response_body = try body.toOwnedSlice();
+
+            return .{
+                .status = status,
+                .body = response_body,
+                .retry_after_ms = retry_after_ms,
             };
         }
+    }
 
-        const response_body = try body.toOwnedSlice();
+    /// Fail before bbr writes a request that a proxy could read. Zig 0.16
+    /// never starts TLS inside a CONNECT tunnel, and after a refused
+    /// `CONNECT` it sends the whole request to the proxy in plain text. So an
+    /// `https` request must use a direct TLS connection, and the Credential
+    /// must use a direct connection.
+    fn refuseProxyRoute(self: *StdHttpClient, request: *http.Client.Request, carries_credential: bool) error{InsecureProxy}!void {
+        const connection = request.connection.?;
+        const https = std.ascii.eqlIgnoreCase(request.uri.scheme, "https");
+        const direct = !connection.proxied and if (https)
+            connection.protocol == .tls
+        else
+            connection.protocol == .plain and self.inner.http_proxy == null;
+        if (direct or !https and !carries_credential) return;
+        connection.closing = true;
+        return error.InsecureProxy;
+    }
 
-        return .{
-            .status = status,
-            .body = response_body,
-            .retry_after_ms = retry_after_ms,
+    /// Resolve `location` against `current` in `unused`, which keeps the URI
+    /// bytes. A hop from `https` to any other scheme fails.
+    fn redirectTarget(current: std.Uri, location: []const u8, unused: *[]u8) !std.Uri {
+        if (location.len > unused.len) return error.HttpRedirectLocationOversize;
+        @memcpy(unused.*[0..location.len], location);
+        const next = current.resolveInPlace(location.len, unused) catch |err| switch (err) {
+            error.NoSpaceLeft => return error.HttpRedirectLocationOversize,
+            error.UnexpectedCharacter, error.InvalidFormat, error.InvalidPort, error.InvalidHostName => return error.HttpRedirectLocationInvalid,
         };
+        if (std.ascii.eqlIgnoreCase(current.scheme, "https") and !std.ascii.eqlIgnoreCase(next.scheme, "https"))
+            return error.InsecureRedirect;
+        return next;
+    }
+
+    fn isRedirect(status: u16) bool {
+        return switch (status) {
+            301, 302, 303, 307, 308 => true,
+            else => false,
+        };
+    }
+
+    /// Scheme, host, and port match. A missing port is the scheme's default.
+    fn sameOrigin(a: std.Uri, b: std.Uri) !bool {
+        var a_host: [std.Io.net.HostName.max_len]u8 = undefined;
+        var b_host: [std.Io.net.HostName.max_len]u8 = undefined;
+        return std.ascii.eqlIgnoreCase(a.scheme, b.scheme) and
+            std.ascii.eqlIgnoreCase((try a.getHost(&a_host)).bytes, (try b.getHost(&b_host)).bytes) and
+            originPort(a) == originPort(b);
+    }
+
+    fn originPort(uri: std.Uri) ?u16 {
+        if (uri.port) |port| return port;
+        if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) return 443;
+        if (std.ascii.eqlIgnoreCase(uri.scheme, "http")) return 80;
+        return null;
     }
 
     fn toStdMethod(m: client.Method) http.Method {
@@ -474,6 +559,7 @@ const credential_marker = "Y3JlZGVudGlhbC1tYXJrZXI";
 
 /// One accepted connection of a fake peer. The peer answers the Nth request
 /// head on the connection with `replies[N]` and records every byte it reads.
+/// A cancel does not reliably end a blocked `accept`, so `finishPeer` ends it.
 const PeerConnection = struct {
     replies: []const []const u8,
     received: [8192]u8 = undefined,
@@ -494,7 +580,11 @@ fn servePeer(server: *std.Io.net.Server, connections: []PeerConnection, io: Io) 
         var writer = stream.writer(io, &write_buffer);
         var answered: usize = 0;
         while (answered < connection.replies.len) {
-            const line = reader.interface.takeDelimiterInclusive('\n') catch break;
+            // The client closes a connection that it refuses before it writes.
+            const line = reader.interface.takeDelimiterInclusive('\n') catch |err| switch (err) {
+                error.EndOfStream, error.ReadFailed => break,
+                error.StreamTooLong => return err,
+            };
             const free = connection.received.len - connection.received_len;
             const kept = @min(free, line.len);
             @memcpy(connection.received[connection.received_len..][0..kept], line[0..kept]);
@@ -507,30 +597,35 @@ fn servePeer(server: *std.Io.net.Server, connections: []PeerConnection, io: Io) 
     }
 }
 
+/// Wait for a peer after the client returns. The client opened its
+/// connections already, so one empty connection per listed connection ends
+/// each `accept` that the client did not reach. Spare ones stay unaccepted.
+fn finishPeer(peer: anytype, server: *std.Io.net.Server, connections: usize) !void {
+    const io = std.testing.io;
+    for (0..connections) |_| {
+        const stream = try server.socket.address.connect(io, .{ .mode = .stream });
+        stream.close(io);
+    }
+    try peer.await(io);
+}
+
 fn credentialGet(http_client: HttpClient, url: []const u8) anyerror!Response {
-    return http_client.send(std.testing.allocator, .{
-        .method = .GET,
-        .url = url,
-        .headers = &.{.{ .name = "authorization", .value = credential_value }},
-    });
+    return http_client.send(std.testing.allocator, .{ .method = .GET, .url = url, .credential = credential_value });
 }
 
 const ok_close = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+const tunnel_open = "HTTP/1.1 200 Connection established\r\n\r\n";
 
-fn expectCredentialProxyRefusal(connect_replies: []const []const u8) !void {
+fn expectCredentialProxyRefusal(variable: []const u8, url: []const u8, connections: []PeerConnection) !void {
     const io = std.testing.io;
     var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
     var server = try address.listen(io, .{});
     defer server.deinit(io);
-    var connections = [_]PeerConnection{ .{ .replies = connect_replies }, .{ .replies = &.{ok_close} } };
-    var peer = try io.concurrent(servePeer, .{ &server, &connections, io });
-    defer _ = peer.cancel(io) catch {};
-
     var environment = std.process.Environ.Map.init(std.testing.allocator);
     defer environment.deinit();
     const proxy_url = try std.fmt.allocPrint(std.testing.allocator, "http://127.0.0.1:{d}", .{server.socket.address.getPort()});
     defer std.testing.allocator.free(proxy_url);
-    try environment.put("https_proxy", proxy_url);
+    try environment.put(variable, proxy_url);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var transport = StdHttpClient.init(std.testing.allocator, io);
@@ -539,20 +634,32 @@ fn expectCredentialProxyRefusal(connect_replies: []const []const u8) !void {
     // A set clock skips the system certificate scan, so the test reads no host state.
     transport.inner.now = Io.Clock.real.now(io);
 
-    const result = credentialGet(transport.httpClient(), "https://api.bitbucket.org/2.0/user");
+    var peer = try diagnostics.concurrent(io, servePeer, .{ &server, connections, io });
+    const result = credentialGet(transport.httpClient(), url);
     if (result) |response| std.testing.allocator.free(response.body) else |_| {}
-    _ = peer.cancel(io) catch {};
+    try finishPeer(&peer, &server, connections.len);
     for (connections) |connection|
         try std.testing.expect(std.mem.indexOf(u8, connection.bytes(), credential_marker) == null);
     try std.testing.expectError(error.InsecureProxy, result);
 }
 
 test "credential transport: a proxy that refuses CONNECT never receives the Credential" {
-    try expectCredentialProxyRefusal(&.{"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n"});
+    // std opens a second connection for its plain proxy fallback.
+    var connections = [_]PeerConnection{
+        .{ .replies = &.{"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n"} },
+        .{ .replies = &.{ok_close} },
+    };
+    try expectCredentialProxyRefusal("https_proxy", "https://api.bitbucket.org/2.0/user", &connections);
 }
 
 test "credential transport: a CONNECT tunnel without TLS never carries the Credential" {
-    try expectCredentialProxyRefusal(&.{ "HTTP/1.1 200 Connection established\r\n\r\n", ok_close });
+    var connections = [_]PeerConnection{.{ .replies = &.{ tunnel_open, ok_close } }};
+    try expectCredentialProxyRefusal("https_proxy", "https://api.bitbucket.org/2.0/user", &connections);
+}
+
+test "credential transport: an http proxy never receives the Credential of an http request" {
+    var connections = [_]PeerConnection{.{ .replies = &.{ tunnel_open, ok_close } }};
+    try expectCredentialProxyRefusal("http_proxy", "http://bitbucket.test/2.0/user", &connections);
 }
 
 fn redirectTo(allocator: Allocator, port: u16, path: []const u8) ![]u8 {
@@ -569,21 +676,20 @@ test "credential transport: a redirect to another origin gets no Credential" {
     defer other.deinit(io);
     const redirect = try redirectTo(allocator, other.socket.address.getPort(), "/next");
     defer allocator.free(redirect);
-    var origin_connections = [_]PeerConnection{.{ .replies = &.{redirect} }};
-    var other_connections = [_]PeerConnection{.{ .replies = &.{ok_close} }};
-    var origin_peer = try io.concurrent(servePeer, .{ &origin, &origin_connections, io });
-    defer _ = origin_peer.cancel(io) catch {};
-    var other_peer = try io.concurrent(servePeer, .{ &other, &other_connections, io });
-    defer _ = other_peer.cancel(io) catch {};
-
-    var transport = StdHttpClient.init(allocator, io);
-    defer transport.deinit();
     const url = try std.fmt.allocPrint(allocator, "http://127.0.0.1:{d}/start", .{origin.socket.address.getPort()});
     defer allocator.free(url);
-    const response = try credentialGet(transport.httpClient(), url);
+    var transport = StdHttpClient.init(allocator, io);
+    defer transport.deinit();
+
+    var origin_connections = [_]PeerConnection{.{ .replies = &.{redirect} }};
+    var other_connections = [_]PeerConnection{.{ .replies = &.{ok_close} }};
+    var origin_peer = try diagnostics.concurrent(io, servePeer, .{ &origin, &origin_connections, io });
+    var other_peer = try diagnostics.concurrent(io, servePeer, .{ &other, &other_connections, io });
+    const result = credentialGet(transport.httpClient(), url);
+    try finishPeer(&origin_peer, &origin, origin_connections.len);
+    try finishPeer(&other_peer, &other, other_connections.len);
+    const response = try result;
     defer allocator.free(response.body);
-    _ = origin_peer.cancel(io) catch {};
-    _ = other_peer.cancel(io) catch {};
 
     try std.testing.expect(std.mem.indexOf(u8, origin_connections[0].bytes(), "authorization: " ++ credential_value ++ "\r\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, other_connections[0].bytes(), "GET /next ") != null);
@@ -600,19 +706,41 @@ test "credential transport: a redirect on the same origin keeps the Credential" 
     const port = origin.socket.address.getPort();
     const redirect = try redirectTo(allocator, port, "/next");
     defer allocator.free(redirect);
-    var connections = [_]PeerConnection{ .{ .replies = &.{redirect} }, .{ .replies = &.{ok_close} } };
-    var peer = try io.concurrent(servePeer, .{ &origin, &connections, io });
-    defer _ = peer.cancel(io) catch {};
-
-    var transport = StdHttpClient.init(allocator, io);
-    defer transport.deinit();
     const url = try std.fmt.allocPrint(allocator, "http://127.0.0.1:{d}/start", .{port});
     defer allocator.free(url);
-    const response = try credentialGet(transport.httpClient(), url);
+    var transport = StdHttpClient.init(allocator, io);
+    defer transport.deinit();
+
+    var connections = [_]PeerConnection{ .{ .replies = &.{redirect} }, .{ .replies = &.{ok_close} } };
+    var peer = try diagnostics.concurrent(io, servePeer, .{ &origin, &connections, io });
+    const result = credentialGet(transport.httpClient(), url);
+    try finishPeer(&peer, &origin, connections.len);
+    const response = try result;
     defer allocator.free(response.body);
-    _ = peer.cancel(io) catch {};
 
     try std.testing.expect(std.mem.indexOf(u8, connections[1].bytes(), "GET /next ") != null);
     try std.testing.expect(std.mem.indexOf(u8, connections[1].bytes(), "authorization: " ++ credential_value ++ "\r\n") != null);
     try std.testing.expectEqual(@as(u16, 200), response.status);
+}
+
+test "credential transport: a redirect from https to http fails" {
+    var buffer: [256]u8 = undefined;
+    var unused: []u8 = &buffer;
+    const current = try std.Uri.parse("https://api.bitbucket.org/2.0/user");
+    try std.testing.expectError(error.InsecureRedirect, StdHttpClient.redirectTarget(current, "http://api.bitbucket.org/2.0/user", &unused));
+    const next = try StdHttpClient.redirectTarget(current, "/2.0/users/me", &unused);
+    try std.testing.expectEqualStrings("https", next.scheme);
+    try std.testing.expectEqualStrings("/2.0/users/me", next.path.percent_encoded);
+}
+
+test "credential transport: an origin is the scheme, the host, and the port" {
+    const origin = try std.Uri.parse("https://api.bitbucket.org/2.0/user");
+    const cases = [_]struct { url: []const u8, same: bool }{
+        .{ .url = "https://API.bitbucket.org:443/2.0/repositories", .same = true },
+        .{ .url = "https://api.bitbucket.org:8443/2.0/user", .same = false },
+        .{ .url = "https://bitbucket.org/2.0/user", .same = false },
+        .{ .url = "http://api.bitbucket.org/2.0/user", .same = false },
+    };
+    for (cases) |case|
+        try std.testing.expectEqual(case.same, try StdHttpClient.sameOrigin(origin, try std.Uri.parse(case.url)));
 }

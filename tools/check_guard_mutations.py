@@ -46,6 +46,7 @@ APP = "src/tui/app.zig"
 CODE = "src/tui/code_highlighting.zig"
 SUMMARY_CACHE = "src/bitbucket/summary_cache.zig"
 KEYMAP = "src/tui/keymap.zig"
+TRANSPORT = "src/http/std_client.zig"
 MUTATIONS = [
     Mutation("m27-parent-range-clip", HIGHLIGHTER,
              "if (parent.ranges.len == 0) return",
@@ -372,6 +373,34 @@ MUTATIONS = [
              ".detecting => action == .quit,",
              ".detecting => action == .quit or action == .open_browser,",
              "test-browser"),
+    Mutation("credential-redirects-unhandled", TRANSPORT,
+             ".redirect_behavior = .unhandled,",
+             ".redirect_behavior = @enumFromInt(3),",
+             "test-credential-transport"),
+    Mutation("credential-cross-origin-drop", TRANSPORT,
+             "if (!try sameOrigin(uri, origin)) credential = null;",
+             "if (false and !try sameOrigin(uri, origin)) credential = null;",
+             "test-credential-transport"),
+    Mutation("credential-extra-headers", TRANSPORT,
+             ".extra_headers = headers,",
+             ".extra_headers = extra[0..req.headers.len],\n                .privileged_headers = headers[req.headers.len..],",
+             "test-credential-transport"),
+    Mutation("credential-insecure-redirect", TRANSPORT,
+             "if (std.ascii.eqlIgnoreCase(current.scheme, \"https\") and !std.ascii.eqlIgnoreCase(next.scheme, \"https\"))",
+             "if (false and std.ascii.eqlIgnoreCase(current.scheme, \"https\") and !std.ascii.eqlIgnoreCase(next.scheme, \"https\"))",
+             "test-credential-transport"),
+    Mutation("credential-proxy-route", TRANSPORT,
+             "if (direct or !https and !carries_credential) return;",
+             "if (true or direct or !https and !carries_credential) return;",
+             "test-credential-transport"),
+    Mutation("credential-tunnel-protocol", TRANSPORT,
+             "        connection.protocol == .tls\n",
+             "        true\n",
+             "test-credential-transport"),
+    Mutation("credential-plain-tunnel", TRANSPORT,
+             "connection.protocol == .plain and self.inner.http_proxy == null;",
+             "connection.protocol == .plain and (self.inner.http_proxy == null or true);",
+             "test-credential-transport"),
 ]
 
 # A fixed version keeps the build independent of Git, which the scratch copy lacks.

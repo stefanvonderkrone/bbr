@@ -102,7 +102,7 @@ pub const Client = struct {
             };
         }
 
-        fn record(self: *ErrorDetail, reason: ApiError, body: []const u8, token: []const u8, headers: []const httpc.Header) void {
+        fn record(self: *ErrorDetail, reason: ApiError, body: []const u8, token: []const u8, credential: ?[]const u8) void {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             self.deinit();
@@ -115,7 +115,7 @@ pub const Client = struct {
             const missing = missingTokenScopes(api_error.detail, &scope_buffer);
             var out: std.Io.Writer.Allocating = .init(self.allocator);
             defer out.deinit();
-            redact(self.allocator, &out.writer, api_error.message orelse "", token, headers) catch |err| switch (err) {
+            redact(self.allocator, &out.writer, api_error.message orelse "", token, credential) catch |err| switch (err) {
                 error.OutOfMemory, error.WriteFailed => return,
             };
             if (missing.len != 0) {
@@ -125,7 +125,7 @@ pub const Client = struct {
                     error.OutOfMemory => return,
                 };
                 defer self.allocator.free(hint);
-                redact(self.allocator, &out.writer, hint, token, headers) catch |err| switch (err) {
+                redact(self.allocator, &out.writer, hint, token, credential) catch |err| switch (err) {
                     error.OutOfMemory, error.WriteFailed => return,
                 };
             }
@@ -148,7 +148,7 @@ pub const Client = struct {
         /// joined and is redacted again, for a credential that a deleted
         /// sequence or a line break joins. No pass reads a marker, so a short
         /// credential cannot match inside one.
-        fn redact(allocator: Allocator, writer: *std.Io.Writer, text: []const u8, token: []const u8, headers: []const httpc.Header) error{ OutOfMemory, WriteFailed }!void {
+        fn redact(allocator: Allocator, writer: *std.Io.Writer, text: []const u8, token: []const u8, credential: ?[]const u8) error{ OutOfMemory, WriteFailed }!void {
             var protected: std.Io.Writer.Allocating = .init(allocator);
             defer protected.deinit();
             var position: usize = 0;
@@ -157,7 +157,7 @@ pub const Client = struct {
                     position += placeholder.len;
                     continue;
                 }
-                const end = secretEnd(text, position, token, headers);
+                const end = secretEnd(text, position, token, credential);
                 if (end != position) {
                     try protected.writer.writeAll(placeholder);
                     position = end;
@@ -173,7 +173,7 @@ pub const Client = struct {
             var start: usize = 0;
             while (true) {
                 const end = std.mem.indexOfPos(u8, result, start, placeholder) orelse result.len;
-                try redactRun(writer, joinLines(result[start..end]), token, headers);
+                try redactRun(writer, joinLines(result[start..end]), token, credential);
                 if (end == result.len) return;
                 try writer.writeAll("[redacted]");
                 start = end + placeholder.len;
@@ -192,11 +192,11 @@ pub const Client = struct {
             return text[0..end];
         }
 
-        fn redactRun(writer: *std.Io.Writer, run: []const u8, token: []const u8, headers: []const httpc.Header) std.Io.Writer.Error!void {
+        fn redactRun(writer: *std.Io.Writer, run: []const u8, token: []const u8, credential: ?[]const u8) std.Io.Writer.Error!void {
             var start: usize = 0;
             var position: usize = 0;
             while (position < run.len) {
-                const end = secretEnd(run, position, token, headers);
+                const end = secretEnd(run, position, token, credential);
                 if (end == position) {
                     position += 1;
                     continue;
@@ -212,19 +212,18 @@ pub const Client = struct {
         /// Return the end of the credentials that start at `position`, or
         /// `position` when none starts there. A credential that starts inside
         /// a match extends it, so an overlapping echo leaves no tail.
-        fn secretEnd(text: []const u8, position: usize, token: []const u8, headers: []const httpc.Header) usize {
-            var end = position + secretLen(text[position..], token, headers);
+        fn secretEnd(text: []const u8, position: usize, token: []const u8, credential: ?[]const u8) usize {
+            var end = position + secretLen(text[position..], token, credential);
             var probe = position + 1;
-            while (probe < end) : (probe += 1) end = @max(end, probe + secretLen(text[probe..], token, headers));
+            while (probe < end) : (probe += 1) end = @max(end, probe + secretLen(text[probe..], token, credential));
             return end;
         }
 
-        fn secretLen(remaining: []const u8, token: []const u8, headers: []const httpc.Header) usize {
+        fn secretLen(remaining: []const u8, token: []const u8, credential: ?[]const u8) usize {
             var len: usize = if (std.mem.startsWith(u8, remaining, token)) token.len else 0;
-            for (headers) |header| {
-                if (!std.mem.eql(u8, header.name, "authorization") and !std.mem.eql(u8, header.name, "proxy-authorization")) continue;
-                const start = if (std.mem.indexOfScalar(u8, header.value, ' ')) |space| space + 1 else 0;
-                const value = header.value[start..];
+            if (credential) |authorization| {
+                const start = if (std.mem.indexOfScalar(u8, authorization, ' ')) |space| space + 1 else 0;
+                const value = authorization[start..];
                 if (std.mem.startsWith(u8, remaining, value)) len = @max(len, value.len);
             }
             return len;
@@ -251,7 +250,7 @@ pub const Client = struct {
         };
         classify(response.status) catch |reason| {
             self.diagnostic.note(.{ .err = reason, .phase = .rejection, .cause = .{ .http = .{ .status = response.status, .classification = httpClass(reason) } } });
-            if (self.error_detail) |detail| detail.record(reason, response.body, self.cred.token, request.headers);
+            if (self.error_detail) |detail| detail.record(reason, response.body, self.cred.token, request.credential);
         };
         return response;
     }
@@ -273,9 +272,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -386,14 +385,14 @@ pub const Client = struct {
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
         const headers = [_]httpc.Header{
-            .{ .name = "authorization", .value = auth },
-            .{ .name = "accept", .value = "application/json" },
-            .{ .name = "content-type", .value = "application/json" },
+            .{ .name = .accept, .value = "application/json" },
+            .{ .name = .content_type, .value = "application/json" },
         };
         const response = try self.send(allocator, .{
             .method = method,
             .url = url,
-            .headers = headers[0..if (body != null) 3 else 2],
+            .credential = auth,
+            .headers = headers[0..if (body != null) 2 else 1],
             .body = body,
         });
         errdefer allocator.free(response.body);
@@ -544,9 +543,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "text/plain" },
+                .{ .name = .accept, .value = "text/plain" },
             },
         });
         errdefer allocator.free(res.body);
@@ -634,9 +633,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = if (metadata) "application/json" else "text/plain" },
+                .{ .name = .accept, .value = if (metadata) "application/json" else "text/plain" },
             },
         });
         classify(res.status) catch |reason| {
@@ -721,10 +720,10 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .POST,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
-                .{ .name = "content-type", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
+                .{ .name = .content_type, .value = "application/json" },
             },
             .body = body,
         });
@@ -779,9 +778,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -801,9 +800,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -891,9 +890,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = method,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -919,10 +918,10 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .PUT,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
-                .{ .name = "content-type", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
+                .{ .name = .content_type, .value = "application/json" },
             },
             .body = body,
         });
@@ -946,9 +945,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .DELETE,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -972,9 +971,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         errdefer allocator.free(res.body);
@@ -1001,9 +1000,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         errdefer allocator.free(res.body);
@@ -1242,9 +1241,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1308,9 +1307,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1405,9 +1404,9 @@ pub const Client = struct {
             const res = try page.send(allocator, .{
                 .method = .GET,
                 .url = url,
+                .credential = auth,
                 .headers = &.{
-                    .{ .name = "authorization", .value = auth },
-                    .{ .name = "accept", .value = "application/json" },
+                    .{ .name = .accept, .value = "application/json" },
                 },
             });
             defer allocator.free(res.body);
@@ -1478,9 +1477,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "text/plain" },
+                .{ .name = .accept, .value = "text/plain" },
             },
         });
         errdefer allocator.free(res.body);
@@ -1505,9 +1504,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1532,9 +1531,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .POST,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1556,9 +1555,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .DELETE,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1594,9 +1593,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1633,10 +1632,10 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .POST,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
-                .{ .name = "content-type", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
+                .{ .name = .content_type, .value = "application/json" },
             },
             .body = body,
         });
@@ -1676,10 +1675,10 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .PUT,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
-                .{ .name = "content-type", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
+                .{ .name = .content_type, .value = "application/json" },
             },
             .body = body,
         });
@@ -1705,9 +1704,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .DELETE,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -2037,9 +2036,9 @@ fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytyp
                 const response = try bb.send(a, .{
                     .method = .GET,
                     .url = url,
+                    .credential = auth,
                     .headers = &.{
-                        .{ .name = "authorization", .value = auth },
-                        .{ .name = "accept", .value = "application/json" },
+                        .{ .name = .accept, .value = "application/json" },
                     },
                 });
                 try classify(response.status);
@@ -3735,14 +3734,13 @@ const LifecycleHeaderClient = struct {
 
     fn send(ptr: *anyopaque, a: Allocator, request: httpc.Request) !httpc.Response {
         const self: *LifecycleHeaderClient = @ptrCast(@alignCast(ptr));
-        var authorization = false;
+        const authorization = std.mem.eql(u8, request.credential orelse "", "Basic dTp0");
         var accept = false;
         var content_type = false;
-        for (request.headers) |header| {
-            if (std.mem.eql(u8, header.name, "authorization")) authorization = std.mem.eql(u8, header.value, "Basic dTp0");
-            if (std.mem.eql(u8, header.name, "accept")) accept = std.mem.eql(u8, header.value, "application/json");
-            if (std.mem.eql(u8, header.name, "content-type")) content_type = std.mem.eql(u8, header.value, "application/json");
-        }
+        for (request.headers) |header| switch (header.name) {
+            .accept => accept = std.mem.eql(u8, header.value, "application/json"),
+            .content_type => content_type = std.mem.eql(u8, header.value, "application/json"),
+        };
         try testing.expect(authorization and accept);
         try testing.expectEqual(request.body != null, content_type);
         return self.fake.httpClient().send(a, request);
@@ -7229,12 +7227,7 @@ test "diagnostics coordinator allocation failures keep every joined page failure
 test "terminal text: a rejection message never shows a credential next to, inside, or around a control sequence" {
     const token = "WQZKWQ";
     const basic = "ZKQWZQ";
-    const bearer = "KWZQKW";
-    const headers = [_]httpc.Header{
-        .{ .name = "authorization", .value = "Basic " ++ basic },
-        .{ .name = "proxy-authorization", .value = "Bearer " ++ bearer },
-    };
-    const credentials = [_][]const u8{ token, basic, bearer };
+    const credentials = [_][]const u8{ token, basic };
     const pieces = [_][]const u8{
         "\x1b",         "[",      "]",            "P",        "X",             "^",      "_",        "\\",   "\x07",    "\u{9c}",
         "\u{90}",       "\u{98}", "\u{9d}",       "\u{9e}",   "\u{9f}",        "\u{9b}", "0",        ";",    "?",       " ",
@@ -7270,7 +7263,7 @@ test "terminal text: a rejection message never shows a credential next to, insid
         defer testing.allocator.free(body);
         var detail: Client.ErrorDetail = .{ .allocator = testing.allocator, .io = testing.io };
         defer detail.deinit();
-        detail.record(error.BadRequest, body, token, &headers);
+        detail.record(error.BadRequest, body, token, "Basic " ++ basic);
         var buffer: [1024]u8 = undefined;
         var writer = std.Io.Writer.fixed(&buffer);
         if (detail.message) |stored| try terminal_text.writeJoinedLines(stored, &writer);
