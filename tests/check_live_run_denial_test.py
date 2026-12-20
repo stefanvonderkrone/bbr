@@ -40,6 +40,9 @@ class MatchesTest(unittest.TestCase):
     def test_a_redirection_to_a_file_descriptor_is_not_a_separator(self):
         self.assertEqual(checker.subcommands("zig build test 2>&1"), ["zig build test 2>&1"])
         self.assertEqual(checker.subcommands("zig build test <&3"), ["zig build test <&3"])
+        self.assertEqual(checker.subcommands("zig build test &> /tmp/log"), ["zig build test &> /tmp/log"])
+        self.assertEqual(checker.subcommands("zig build test &>>/tmp/log"), ["zig build test &>>/tmp/log"])
+        self.assertEqual(checker.subcommands("zig build test >| /tmp/log"), ["zig build test >| /tmp/log"])
 
     def test_the_whole_text_of_a_compound_command_is_not_matched(self):
         rules = [("shell", "*sh -c *bbr*", "deny")]

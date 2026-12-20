@@ -157,6 +157,14 @@ def matches(action, pattern, resource):
     return re.fullmatch(regex, resource, flags=re.DOTALL) is not None
 
 
+def redirection(command, index):
+    """Whether the `&` or `|` at index belongs to a redirection such as 2>&1, <&3, &>, &>>, or >|."""
+    before, after = command[index - 1 : index], command[index + 1 : index + 2]
+    if command[index] == "&":
+        return before in (">", "<") or after == ">"
+    return command[index] == "|" and before == ">"
+
+
 def subcommands(command):
     """The parts of a command between `;`, `&`, `|`, and line ends outside quotes.
 
@@ -172,7 +180,7 @@ def subcommands(command):
             continue
         if char in "'\"" and quote in (None, char):
             quote = None if quote else char
-        elif quote is None and char in ";&|\n" and not (char == "&" and command[index - 1 : index] in (">", "<")):
+        elif quote is None and char in ";&|\n" and not redirection(command, index):
             parts.append("".join(current))
             current = []
             index += 1
