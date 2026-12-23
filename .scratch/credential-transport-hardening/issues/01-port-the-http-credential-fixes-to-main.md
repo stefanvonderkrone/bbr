@@ -1,6 +1,6 @@
 # 01: Port the HTTP Credential fixes to main
 
-Status: needs-triage
+Status: resolved
 Blocked by: none
 
 ## Problem
@@ -41,19 +41,19 @@ Port the behavior and the tests. Do not cherry-pick, because the prototype branc
 
 ## Acceptance criteria
 
-- [ ] `StdHttpClient` sets `redirect_behavior = .unhandled` and follows each redirect hop itself.
-- [ ] Each hop checks the scheme, the host, and the port. A hop to another authority sends no `authorization` header.
-- [ ] A hop from `https` to `http` fails with an error and sends no request.
-- [ ] A hop to the same authority keeps the `authorization` header, so Bitbucket API requests still authenticate.
-- [ ] An `https` request on a plain proxy fallback fails before bbr writes the request.
-- [ ] `listPages` and the Workspace Member pagination accept a `next` link only with the API base URL scheme, host, and port.
-- [ ] A loopback server test in `src/http/std_client.zig` sends `authorization` to `localhost`, redirects to `127.0.0.1`, and asserts that the second connection has no `authorization` line.
-- [ ] A loopback server test in `src/http/std_client.zig` asserts that the first request carries the `authorization` line. This test fails when the Credential moves into `privileged_headers`.
-- [ ] A fake proxy test in `src/http/std_client.zig` refuses `CONNECT` and asserts that the proxy never receives the Credential value.
-- [ ] A `FakeHttpClient` test in `src/bitbucket/client.zig` returns a `next` link on another host and asserts an error and no second request.
-- [ ] Each new guard has one mutation run that removes the guard and shows the test fails.
-- [ ] `AGENTS.md` gets a rule that names the loopback tests as its enforcement.
-- [ ] `zig build test` passes.
+- [x] `StdHttpClient` sets `redirect_behavior = .unhandled` and follows each redirect hop itself.
+- [x] Each hop checks the scheme, the host, and the port. A hop to another authority sends no `authorization` header.
+- [x] A hop from `https` to `http` fails with an error and sends no request.
+- [x] A hop to the same authority keeps the `authorization` header, so Bitbucket API requests still authenticate.
+- [x] An `https` request on a plain proxy fallback fails before bbr writes the request.
+- [ ] `listPages` and the Workspace Member pagination accept a `next` link only with the API base URL scheme, host, and port. Moved to [ticket 02](02-follow-next-links-only-on-the-api-origin.md).
+- [x] A loopback server test in `src/http/std_client.zig` sends `authorization` to one origin, redirects to another origin, and asserts that the second connection has no `authorization` line. The test uses two ports on `127.0.0.1`, because `localhost` can resolve to `::1` first.
+- [x] A loopback server test in `src/http/std_client.zig` asserts that the first request carries the `authorization` line. This test fails when the Credential moves into `privileged_headers`.
+- [x] A fake proxy test in `src/http/std_client.zig` refuses `CONNECT` and asserts that the proxy never receives the Credential value.
+- [ ] A `FakeHttpClient` test in `src/bitbucket/client.zig` returns a `next` link on another host and asserts an error and no second request. Moved to [ticket 02](02-follow-next-links-only-on-the-api-origin.md).
+- [x] Each new guard has one mutation run that removes the guard and shows the test fails.
+- [ ] `AGENTS.md` gets a rule that names the loopback tests as its enforcement. Wontfix: commit `ea8c4eb1` removed the rule lines from `AGENTS.md`, and checks carry their reason in the failure message. A type and the guard mutations enforce this rule instead.
+- [x] `zig build test` passes.
 
 ## Triage questions
 
@@ -72,3 +72,19 @@ M32 records the redirect finding but does not fix production code, so this ticke
 A review of the M32 PullRequest asked whether a refused `CONNECT` can leak the Credential to a proxy.
 `StdHttpClient` on `main` still puts `authorization` into `extra_headers`, lets std follow redirects, and has no plain-proxy guard. So paths 1 and 3 are still open for the API requests.
 ADR-0015 and M34 now require the same proxy guard and test for the image transport. M34 needs this ticket first, or it builds the guards itself.
+
+## Completion
+
+2026-12-20, branch `credential-proxy-fallback`.
+
+Scope: paths 1 and 3. Path 2 and the triage questions moved to [ticket 02](02-follow-next-links-only-on-the-api-origin.md).
+
+- The triage found a fourth path. Zig 0.16 `connectProxied` returns the tunnel connection with the protocol of the proxy, so std never starts TLS inside a `CONNECT` tunnel to an `https` origin. A proxy that accepts `CONNECT` then reads the request and the `authorization` header in plain text. The fake proxy test showed it on `main`.
+- `Request.credential` holds the `Authorization` value. `Header.name` is the `HeaderName` enum, which has no `authorization` member, so a caller cannot put the Credential into `headers`.
+- `StdHttpClient.send` sets `redirect_behavior = .unhandled` and follows at most three hops for a request without a body. A hop to another scheme, host, or port drops the Credential for the rest of the request. A hop from `https` to another scheme fails with `error.InsecureRedirect`.
+- Before each hop connects, `refuseProxy` fails with `error.InsecureProxy` when a proxy is set for an `https` request or for a Credential request. A first version checked the connection after std connected. The review found that an `https://` proxy passed it, because std ends TLS at the proxy and the connection looks direct. The check before the connection covers every proxy kind and sends no `CONNECT`.
+- So with Zig 0.16, bbr cannot reach an `https` origin through a proxy. ADR-0003 and ADR-0015 now say this. Before this change, such a request either leaked the Credential or failed on the TLS server.
+- A redirect of a POST or PUT request now returns the redirect status to the caller. Before, std followed some of them.
+- `zig build test-credential-transport` runs the nine `credential transport:` tests. Seven entries in `tools/check_guard_mutations.py` remove one guard each.
+- A live check against Bitbucket was not run. The Atlassian spec documents a `302` from the PullRequest diff path to a `/diff/{spec}` path. We infer that this path is on the API origin, so the redirect keeps the Credential. A redirect to another host now gets no Credential, so Bitbucket would answer 401. [Ticket 03](03-confirm-the-diff-redirect-keeps-the-credential.md) holds this live check for a human.
+- Proxy support for `https` needs TLS inside the `CONNECT` tunnel, which Zig 0.16 std does not do. No ticket tracks it yet.

@@ -74,11 +74,11 @@ gate_cases = (
     (["check-mutation", "record-once", "7"], {}, b"bbr: refusing destructive check without BBR_ALLOW_LIVE_MUTATION=1\n", "arguments", "LiveGateClosed"),
     (["check-verdict", "record-once", "7"], {}, b"bbr: refusing destructive check without BBR_ALLOW_LIVE_MUTATION=1\n", "arguments", "LiveGateClosed"),
 )
-# A proxy on a closed local port refuses the connection, so the transport fails without network access.
+# bbr refuses every https request through a proxy before it connects, so the transport fails without network access.
 with socket.socket() as probe:
     probe.bind(("127.0.0.1", 0))
     refused_proxy = dict(credentials, https_proxy=f"http://127.0.0.1:{probe.getsockname()[1]}")
-# check-blobs validates every fixture group before its first request. A request would add a ConnectionRefused record.
+# check-blobs validates every fixture group before its first request. A request would add an InsecureProxy record.
 blob_args = ["check-blobs", "record-once", "7"]
 usage_cases += (
     (blob_args + ["record-once-class", "old", "record-once-path", "-"], refused_proxy, usage, "arguments", "UnknownBlobFixtureClass"),
@@ -89,12 +89,12 @@ usage_cases += (
 )
 cases += usage_cases + gate_cases + credential_cases
 cases += (
-    (["api", "whoami"], refused_proxy, b"bbr api whoami: ConnectionRefused\n", "api", "ConnectionRefused"),
+    (["api", "whoami"], refused_proxy, b"bbr api whoami: InsecureProxy\n", "api", "InsecureProxy"),
     (
         ["api", "set-verdict", "--repository=record-once", "--pull-request-id=1", "--verdict=approved", "--expected-source-commit=abc123"],
-        refused_proxy, b"bbr api set-verdict: ConnectionRefused\n", "api", "ConnectionRefused",
+        refused_proxy, b"bbr api set-verdict: InsecureProxy\n", "api", "InsecureProxy",
     ),
-    (["auth", "status"], refused_proxy, b"bbr: status failed: transport (ConnectionRefused)\n", "auth", "ConnectionRefused"),
+    (["auth", "status"], refused_proxy, b"bbr: status failed: transport (InsecureProxy)\n", "auth", "InsecureProxy"),
 )
 # These run with an invalid auth file in the data home.
 invalid_auth_cases = (
@@ -161,11 +161,11 @@ with tempfile.TemporaryDirectory(prefix="bbr-record-once-cli-") as directory:
             assert len(write_failures) == 1, (args, records)
             assert write_failures[0].endswith(" error=NotOpenForWriting"), (args, records)
         assert f" operation={operation} " in original[0], (args, original)
-        if cause == "ConnectionRefused":
+        if cause == "InsecureProxy":
             assert " phase=connect " in original[0], (args, original)
-    # The transport phase reaches the one record of a refused connection.
+    # The transport phase reaches the one record of a refused proxy.
     for args in (["api", "whoami"], ["auth", "status"]):
-        check(args, refused_proxy, b"ConnectionRefused", "api" if args[0] == "api" else "auth", "ConnectionRefused", evidence=" phase=connect ")
+        check(args, refused_proxy, b"InsecureProxy", "api" if args[0] == "api" else "auth", "InsecureProxy", evidence=" phase=connect ")
     repository = root / "repository"
     repository.mkdir()
     git = ["git", "-c", "user.name=bbr", "-c", "user.email=bbr@example.invalid", "-c", "commit.gpgsign=false"]

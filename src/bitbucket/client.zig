@@ -102,7 +102,7 @@ pub const Client = struct {
             };
         }
 
-        fn record(self: *ErrorDetail, reason: ApiError, body: []const u8, token: []const u8, headers: []const httpc.Header) void {
+        fn record(self: *ErrorDetail, reason: ApiError, body: []const u8, token: []const u8, credential: ?[]const u8) void {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             self.deinit();
@@ -115,7 +115,7 @@ pub const Client = struct {
             const missing = missingTokenScopes(api_error.detail, &scope_buffer);
             var out: std.Io.Writer.Allocating = .init(self.allocator);
             defer out.deinit();
-            redact(self.allocator, &out.writer, api_error.message orelse "", token, headers) catch |err| switch (err) {
+            redact(self.allocator, &out.writer, api_error.message orelse "", token, credential) catch |err| switch (err) {
                 error.OutOfMemory, error.WriteFailed => return,
             };
             if (missing.len != 0) {
@@ -125,7 +125,7 @@ pub const Client = struct {
                     error.OutOfMemory => return,
                 };
                 defer self.allocator.free(hint);
-                redact(self.allocator, &out.writer, hint, token, headers) catch |err| switch (err) {
+                redact(self.allocator, &out.writer, hint, token, credential) catch |err| switch (err) {
                     error.OutOfMemory, error.WriteFailed => return,
                 };
             }
@@ -148,7 +148,7 @@ pub const Client = struct {
         /// joined and is redacted again, for a credential that a deleted
         /// sequence or a line break joins. No pass reads a marker, so a short
         /// credential cannot match inside one.
-        fn redact(allocator: Allocator, writer: *std.Io.Writer, text: []const u8, token: []const u8, headers: []const httpc.Header) error{ OutOfMemory, WriteFailed }!void {
+        fn redact(allocator: Allocator, writer: *std.Io.Writer, text: []const u8, token: []const u8, credential: ?[]const u8) error{ OutOfMemory, WriteFailed }!void {
             var protected: std.Io.Writer.Allocating = .init(allocator);
             defer protected.deinit();
             var position: usize = 0;
@@ -157,7 +157,7 @@ pub const Client = struct {
                     position += placeholder.len;
                     continue;
                 }
-                const end = secretEnd(text, position, token, headers);
+                const end = secretEnd(text, position, token, credential);
                 if (end != position) {
                     try protected.writer.writeAll(placeholder);
                     position = end;
@@ -173,7 +173,7 @@ pub const Client = struct {
             var start: usize = 0;
             while (true) {
                 const end = std.mem.indexOfPos(u8, result, start, placeholder) orelse result.len;
-                try redactRun(writer, joinLines(result[start..end]), token, headers);
+                try redactRun(writer, joinLines(result[start..end]), token, credential);
                 if (end == result.len) return;
                 try writer.writeAll("[redacted]");
                 start = end + placeholder.len;
@@ -192,11 +192,11 @@ pub const Client = struct {
             return text[0..end];
         }
 
-        fn redactRun(writer: *std.Io.Writer, run: []const u8, token: []const u8, headers: []const httpc.Header) std.Io.Writer.Error!void {
+        fn redactRun(writer: *std.Io.Writer, run: []const u8, token: []const u8, credential: ?[]const u8) std.Io.Writer.Error!void {
             var start: usize = 0;
             var position: usize = 0;
             while (position < run.len) {
-                const end = secretEnd(run, position, token, headers);
+                const end = secretEnd(run, position, token, credential);
                 if (end == position) {
                     position += 1;
                     continue;
@@ -212,19 +212,18 @@ pub const Client = struct {
         /// Return the end of the credentials that start at `position`, or
         /// `position` when none starts there. A credential that starts inside
         /// a match extends it, so an overlapping echo leaves no tail.
-        fn secretEnd(text: []const u8, position: usize, token: []const u8, headers: []const httpc.Header) usize {
-            var end = position + secretLen(text[position..], token, headers);
+        fn secretEnd(text: []const u8, position: usize, token: []const u8, credential: ?[]const u8) usize {
+            var end = position + secretLen(text[position..], token, credential);
             var probe = position + 1;
-            while (probe < end) : (probe += 1) end = @max(end, probe + secretLen(text[probe..], token, headers));
+            while (probe < end) : (probe += 1) end = @max(end, probe + secretLen(text[probe..], token, credential));
             return end;
         }
 
-        fn secretLen(remaining: []const u8, token: []const u8, headers: []const httpc.Header) usize {
+        fn secretLen(remaining: []const u8, token: []const u8, credential: ?[]const u8) usize {
             var len: usize = if (std.mem.startsWith(u8, remaining, token)) token.len else 0;
-            for (headers) |header| {
-                if (!std.mem.eql(u8, header.name, "authorization") and !std.mem.eql(u8, header.name, "proxy-authorization")) continue;
-                const start = if (std.mem.indexOfScalar(u8, header.value, ' ')) |space| space + 1 else 0;
-                const value = header.value[start..];
+            if (credential) |authorization| {
+                const start = if (std.mem.indexOfScalar(u8, authorization, ' ')) |space| space + 1 else 0;
+                const value = authorization[start..];
                 if (std.mem.startsWith(u8, remaining, value)) len = @max(len, value.len);
             }
             return len;
@@ -251,7 +250,7 @@ pub const Client = struct {
         };
         classify(response.status) catch |reason| {
             self.diagnostic.note(.{ .err = reason, .phase = .rejection, .cause = .{ .http = .{ .status = response.status, .classification = httpClass(reason) } } });
-            if (self.error_detail) |detail| detail.record(reason, response.body, self.cred.token, request.headers);
+            if (self.error_detail) |detail| detail.record(reason, response.body, self.cred.token, request.credential);
         };
         return response;
     }
@@ -273,9 +272,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -386,14 +385,14 @@ pub const Client = struct {
         const auth = try self.cred.basicAuthHeader(allocator);
         defer allocator.free(auth);
         const headers = [_]httpc.Header{
-            .{ .name = "authorization", .value = auth },
-            .{ .name = "accept", .value = "application/json" },
-            .{ .name = "content-type", .value = "application/json" },
+            .{ .name = .accept, .value = "application/json" },
+            .{ .name = .content_type, .value = "application/json" },
         };
         const response = try self.send(allocator, .{
             .method = method,
             .url = url,
-            .headers = headers[0..if (body != null) 3 else 2],
+            .credential = auth,
+            .headers = headers[0..if (body != null) 2 else 1],
             .body = body,
         });
         errdefer allocator.free(response.body);
@@ -516,10 +515,9 @@ pub const Client = struct {
             }
             const next = jsonPath(parsed.value, "next") orelse break;
             if (next != .string) break;
-            try followed.follow(self.diagnostic, allocator, url, next.string);
-            const next_url = try allocator.dupe(u8, next.string);
+            const next_url = try followed.follow(self.diagnostic, allocator, url, next.string);
             allocator.free(url);
-            url = next_url;
+            url = next_url.owned;
         }
         return null;
     }
@@ -544,9 +542,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "text/plain" },
+                .{ .name = .accept, .value = "text/plain" },
             },
         });
         errdefer allocator.free(res.body);
@@ -634,9 +632,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = if (metadata) "application/json" else "text/plain" },
+                .{ .name = .accept, .value = if (metadata) "application/json" else "text/plain" },
             },
         });
         classify(res.status) catch |reason| {
@@ -721,10 +719,10 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .POST,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
-                .{ .name = "content-type", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
+                .{ .name = .content_type, .value = "application/json" },
             },
             .body = body,
         });
@@ -779,9 +777,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -801,9 +799,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -891,9 +889,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = method,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -919,10 +917,10 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .PUT,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
-                .{ .name = "content-type", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
+                .{ .name = .content_type, .value = "application/json" },
             },
             .body = body,
         });
@@ -946,9 +944,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .DELETE,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -972,9 +970,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         errdefer allocator.free(res.body);
@@ -1001,9 +999,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         errdefer allocator.free(res.body);
@@ -1242,9 +1240,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1308,9 +1306,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1405,9 +1403,9 @@ pub const Client = struct {
             const res = try page.send(allocator, .{
                 .method = .GET,
                 .url = url,
+                .credential = auth,
                 .headers = &.{
-                    .{ .name = "authorization", .value = auth },
-                    .{ .name = "accept", .value = "application/json" },
+                    .{ .name = .accept, .value = "application/json" },
                 },
             });
             defer allocator.free(res.body);
@@ -1440,10 +1438,9 @@ pub const Client = struct {
                 if (counted >= limit) break;
             }
             const next = parsed.value.next orelse break;
-            try followed.follow(page.diagnostic, allocator, url, next);
-            const next_url = try allocator.dupe(u8, next);
+            const next_url = try followed.follow(page.diagnostic, allocator, url, next);
             allocator.free(url);
-            url = next_url;
+            url = next_url.owned;
         }
         if (Item == Comment) {
             var write: usize = 0;
@@ -1478,9 +1475,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "text/plain" },
+                .{ .name = .accept, .value = "text/plain" },
             },
         });
         errdefer allocator.free(res.body);
@@ -1505,9 +1502,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1532,9 +1529,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .POST,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1556,9 +1553,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .DELETE,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1594,9 +1591,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .GET,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1633,10 +1630,10 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .POST,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
-                .{ .name = "content-type", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
+                .{ .name = .content_type, .value = "application/json" },
             },
             .body = body,
         });
@@ -1676,10 +1673,10 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .PUT,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
-                .{ .name = "content-type", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
+                .{ .name = .content_type, .value = "application/json" },
             },
             .body = body,
         });
@@ -1705,9 +1702,9 @@ pub const Client = struct {
         const res = try self.send(allocator, .{
             .method = .DELETE,
             .url = url,
+            .credential = auth,
             .headers = &.{
-                .{ .name = "authorization", .value = auth },
-                .{ .name = "accept", .value = "application/json" },
+                .{ .name = .accept, .value = "application/json" },
             },
         });
         defer allocator.free(res.body);
@@ -1946,6 +1943,13 @@ const PagePosition = struct {
     }
 };
 
+/// A `next` link that `FollowedPages.follow` accepted. A page request carries the Credential,
+/// so a pager requests only a URL that it builds from `base_url` or one of these.
+const ApiPageUrl = struct { owned: []u8 };
+
+const api_origin = std.Uri.parse(base_url) catch |err| @compileError(@errorName(err));
+const off_api_origin: diagnostics.Cause = .{ .zig = error.PageLinkOffApiOrigin };
+
 /// The page URLs that one list followed `next` from. A `next` link that repeats one of them
 /// would page forever, because nothing else ends a list without a limit or with empty pages.
 const FollowedPages = struct {
@@ -1957,14 +1961,28 @@ const FollowedPages = struct {
         self.urls.deinit(allocator);
     }
 
-    /// Records `url`, the page that links to `next`, and rejects a `next` that repeats a recorded page.
-    fn follow(self: *FollowedPages, diagnostic: diagnostics.Handle, allocator: Allocator, url: []const u8, next: []const u8) !void {
+    /// Records `url`, the page that links to `next`, and returns an owned copy of `next`.
+    /// Rejects a `next` off the origin of `base_url` and a `next` that repeats a recorded page.
+    fn follow(self: *FollowedPages, diagnostic: diagnostics.Handle, allocator: Allocator, url: []const u8, next: []const u8) !ApiPageUrl {
+        if (!onApiOrigin(next)) return noted(diagnostic, error.MalformedResponse, .validate, off_api_origin);
         if (std.mem.eql(u8, url, next) or self.urls.contains(next)) return noted(diagnostic, error.MalformedResponse, .validate, null);
+        const followed = try allocator.dupe(u8, next);
+        errdefer allocator.free(followed);
         const owned = try allocator.dupe(u8, url);
         errdefer allocator.free(owned);
         try self.urls.putNoClobber(allocator, owned, {});
+        return .{ .owned = followed };
     }
 };
+
+fn onApiOrigin(url: []const u8) bool {
+    const next = std.Uri.parse(url) catch |err| switch (err) {
+        error.UnexpectedCharacter, error.InvalidFormat, error.InvalidPort, error.InvalidHostName => return false,
+    };
+    return httpc.sameOrigin(api_origin, next) catch |err| switch (err) {
+        error.UriMissingHost => false,
+    };
+}
 
 /// The coordinator state of `listPagesConcurrent`.
 fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytype, comptime deinitItem: fn (Allocator, Item) void) type {
@@ -1990,7 +2008,7 @@ fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytyp
             /// Pages that have a URL: numbered pages from `size`, then one `next` link at a time.
             known: u32 = 1,
             /// The `next` link that addresses page `known` when that page is not numbered.
-            link: ?[]u8 = null,
+            link: ?ApiPageUrl = null,
             /// The last page of the list: the first page without `next`.
             last: ?u32 = null,
             /// One state for each launched page, in page order.
@@ -2037,9 +2055,9 @@ fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytyp
                 const response = try bb.send(a, .{
                     .method = .GET,
                     .url = url,
+                    .credential = auth,
                     .headers = &.{
-                        .{ .name = "authorization", .value = auth },
-                        .{ .name = "accept", .value = "application/json" },
+                        .{ .name = .accept, .value = "application/json" },
                     },
                 });
                 try classify(response.status);
@@ -2060,7 +2078,7 @@ fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytyp
                     self.release(page);
                 }
                 list.pages.deinit(self.allocator);
-                if (list.link) |link| self.allocator.free(link);
+                if (list.link) |link| self.allocator.free(link.owned);
                 list.followed.deinit(self.allocator);
             }
             self.allocator.free(self.lists);
@@ -2119,7 +2137,7 @@ fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytyp
             if (number == 1) return self.allocator.dupe(u8, list.first);
             if (list.link) |link| {
                 list.link = null;
-                return link;
+                return link.owned;
             }
             return std.fmt.allocPrint(self.allocator, "{s}&page={d}", .{ list.first, number });
         }
@@ -2175,8 +2193,7 @@ fn PagedLists(comptime Item: type, comptime Value: type, comptime decode: anytyp
                 if (number < list.known) {
                     if (!numberedNext(next, list.first, page_number + 1)) return noted(diagnostic, error.MalformedResponse, .validate, null);
                 } else {
-                    try list.followed.follow(diagnostic, self.allocator, slot.url, next);
-                    list.link = try self.allocator.dupe(u8, next);
+                    list.link = try list.followed.follow(diagnostic, self.allocator, slot.url, next);
                     list.known = number + 1;
                 }
             } else list.last = @min(list.last orelse number, number);
@@ -3735,14 +3752,13 @@ const LifecycleHeaderClient = struct {
 
     fn send(ptr: *anyopaque, a: Allocator, request: httpc.Request) !httpc.Response {
         const self: *LifecycleHeaderClient = @ptrCast(@alignCast(ptr));
-        var authorization = false;
+        const authorization = std.mem.eql(u8, request.credential orelse "", "Basic dTp0");
         var accept = false;
         var content_type = false;
-        for (request.headers) |header| {
-            if (std.mem.eql(u8, header.name, "authorization")) authorization = std.mem.eql(u8, header.value, "Basic dTp0");
-            if (std.mem.eql(u8, header.name, "accept")) accept = std.mem.eql(u8, header.value, "application/json");
-            if (std.mem.eql(u8, header.name, "content-type")) content_type = std.mem.eql(u8, header.value, "application/json");
-        }
+        for (request.headers) |header| switch (header.name) {
+            .accept => accept = std.mem.eql(u8, header.value, "application/json"),
+            .content_type => content_type = std.mem.eql(u8, header.value, "application/json"),
+        };
         try testing.expect(authorization and accept);
         try testing.expectEqual(request.body != null, content_type);
         return self.fake.httpClient().send(a, request);
@@ -7141,6 +7157,78 @@ test "M24 acquisition the Browser shape check rejects a next link that repeats a
     try testing.expectEqual(@as(usize, 2), fake.call_count);
 }
 
+const off_origin_next_links = [_][]const u8{
+    "https://attacker.example/2.0/repositories/check24?page=2",
+    "http://api.bitbucket.org/2.0/repositories/check24?page=2",
+    "https://api.bitbucket.org:8443/2.0/repositories/check24?page=2",
+    "https://api.bitbucket.org.attacker.example/2.0/repositories/check24?page=2",
+    "/2.0/repositories/check24?page=2",
+};
+
+test "credential transport: a sequential page list fails at a next link off the API origin" {
+    const a = testing.allocator;
+    for (off_origin_next_links) |next| {
+        const body = try std.fmt.allocPrint(a, "{{\"values\":[],\"next\":\"{s}\"}}", .{next});
+        defer a.free(body);
+        const responses = [_]httpc_fixture.Canned{ .{ .body = body }, .{ .body = "{\"values\":[]}" } };
+        var fake: FakeHttpClient = .{ .responses = &responses };
+        try testing.expectError(error.MalformedResponse, Client.init(fake.httpClient(), testCredential()).listTasks(a, "repo", 7, .{}));
+        try testing.expectEqual(@as(usize, 1), fake.call_count);
+    }
+}
+
+test "credential transport: a concurrent page list fails at a next link off the API origin" {
+    const a = testing.allocator;
+    for (off_origin_next_links) |next| {
+        const body = try std.fmt.allocPrint(a, "{{\"values\":[],\"next\":\"{s}\"}}", .{next});
+        defer a.free(body);
+        const responses = [_]httpc_fixture.Canned{ .{ .body = body }, .{ .body = "{\"values\":[]}" } };
+        var fake: FakeHttpClient = .{ .responses = &responses };
+        try testing.expectError(error.MalformedResponse, Client.init(fake.httpClient(), testCredential()).listWorkspaceMembersConcurrent(testing.io, a, 100, 8));
+        try testing.expectEqual(@as(usize, 1), fake.call_count);
+    }
+}
+
+test "credential transport: the Browser shape check fails at a next link off the API origin" {
+    const a = testing.allocator;
+    const value = "{\"slug\":\"sample\",\"name\":\"Sample\",\"updated_on\":null}";
+    for (off_origin_next_links) |next| {
+        const body = try std.mem.concat(a, u8, &.{ "{\"values\":[" ++ value ++ "],\"next\":\"", next, "\"}" });
+        defer a.free(body);
+        const responses = [_]httpc_fixture.Canned{ .{ .body = body }, .{ .body = "{\"values\":[" ++ value ++ "]}" } };
+        var fake: FakeHttpClient = .{ .responses = &responses, .status = 500 };
+        try testing.expectError(error.MalformedResponse, Client.init(fake.httpClient(), testCredential()).checkBrowserShape(a, null));
+        try testing.expectEqual(@as(usize, 1), fake.call_count);
+    }
+}
+
+test "credential transport: an off-origin next link names its cause in the diagnostic record" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(home);
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("XDG_STATE_HOME", home);
+    var sink = diagnostics.Sink.init(testing.allocator, testing.io, &env);
+    defer sink.deinit();
+    try testing.expect(sink.setEnabled(true) == .on);
+    const responses = [_]httpc_fixture.Canned{
+        .{ .body = "{\"values\":[],\"next\":\"https://attacker.example/2.0/tasks?page=2\"}" },
+        .{ .body = "{\"values\":[]}" },
+    };
+    var fake: FakeHttpClient = .{ .responses = &responses };
+    var leaf: ?diagnostics.Leaf = null;
+    const boundary = sink.handle(.api, .{}).withLeaf(&leaf);
+    const bb = Client.init(fake.httpClient(), testCredential()).withDiagnostics(boundary);
+    try testing.expectError(error.MalformedResponse, bb.listTasks(testing.allocator, "repo", 7, .{}));
+    _ = boundary.failure(.execute, .{ .zig = error.MalformedResponse }, @src());
+    const bytes = try sinkRecords(tmp, &sink);
+    defer testing.allocator.free(bytes);
+    try testing.expect(std.mem.indexOf(u8, bytes, "phase=validate ") != null);
+    try testing.expect(std.mem.endsWith(u8, std.mem.trimEnd(u8, bytes, "\n"), " cause=zig error=PageLinkOffApiOrigin"));
+}
+
 test "M24 acquisition the Browser shape check uses the named Repository" {
     const responses = [_]@import("../http/fake_client.zig").Canned{
         .{ .body = "{\"values\":[]}" }, .{ .body = "{\"values\":[]}" }, .{ .body = "{\"values\":[]}" }, .{ .body = "{\"values\":[]}" },
@@ -7229,12 +7317,7 @@ test "diagnostics coordinator allocation failures keep every joined page failure
 test "terminal text: a rejection message never shows a credential next to, inside, or around a control sequence" {
     const token = "WQZKWQ";
     const basic = "ZKQWZQ";
-    const bearer = "KWZQKW";
-    const headers = [_]httpc.Header{
-        .{ .name = "authorization", .value = "Basic " ++ basic },
-        .{ .name = "proxy-authorization", .value = "Bearer " ++ bearer },
-    };
-    const credentials = [_][]const u8{ token, basic, bearer };
+    const credentials = [_][]const u8{ token, basic };
     const pieces = [_][]const u8{
         "\x1b",         "[",      "]",            "P",        "X",             "^",      "_",        "\\",   "\x07",    "\u{9c}",
         "\u{90}",       "\u{98}", "\u{9d}",       "\u{9e}",   "\u{9f}",        "\u{9b}", "0",        ";",    "?",       " ",
@@ -7270,7 +7353,7 @@ test "terminal text: a rejection message never shows a credential next to, insid
         defer testing.allocator.free(body);
         var detail: Client.ErrorDetail = .{ .allocator = testing.allocator, .io = testing.io };
         defer detail.deinit();
-        detail.record(error.BadRequest, body, token, &headers);
+        detail.record(error.BadRequest, body, token, "Basic " ++ basic);
         var buffer: [1024]u8 = undefined;
         var writer = std.Io.Writer.fixed(&buffer);
         if (detail.message) |stored| try terminal_text.writeJoinedLines(stored, &writer);
