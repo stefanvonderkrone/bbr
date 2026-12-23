@@ -1,6 +1,6 @@
 # 03: Confirm that the diff redirect keeps the Credential
 
-Status: ready-for-human
+Status: resolved
 Blocked by: none
 
 ## Problem
@@ -11,5 +11,13 @@ No agent may run bbr against Bitbucket, so a human must confirm this.
 
 ## Acceptance criteria
 
-- [ ] With a build of the branch `credential-proxy-fallback` or later, open one PullRequest in bbr and see its diff load with no 401.
-- [ ] With no proxy variable set, `bbr api` reads one PullRequest with no `InsecureProxy` error.
+- [x] With a build of the branch `credential-proxy-fallback` or later, open one PullRequest in bbr and see its diff load with no 401.
+- [x] With no proxy variable set, `bbr api` reads one PullRequest with no `InsecureProxy` error.
+
+## Completion
+
+2026-12-23, branch `credential-proxy-fallback`, a `ReleaseSafe` build of `4883f5eb`. The user ran the checks against Bitbucket and reported a pass for each one.
+
+- The diff of one PullRequest loaded in the TUI with no 401.
+- `bbr api get-pull-request` read one PullRequest with no `InsecureProxy` error.
+- `bbr api list-pull-requests` was an extra check of the pagination `next` links. It gave no `MalformedResponse`.
