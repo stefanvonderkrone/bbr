@@ -35,6 +35,7 @@ pub const Configuration = struct {
     mouse_enabled: bool,
     mouse_vertical_scroll_rows: usize,
     external_edit_max_bytes: usize,
+    images_allow_external: bool,
 
     pub fn deinit(self: *Configuration, allocator: std.mem.Allocator) void {
         self.keymap.deinit(allocator);
@@ -101,6 +102,7 @@ fn defaults(allocator: std.mem.Allocator) !Configuration {
         .mouse_enabled = true,
         .mouse_vertical_scroll_rows = 3,
         .external_edit_max_bytes = Configuration.default_external_edit_max_bytes,
+        .images_allow_external = false,
     };
 }
 
@@ -271,7 +273,9 @@ fn parse(allocator: std.mem.Allocator, source: []const u8) !Result {
     var external_edit_max_bytes = Configuration.default_external_edit_max_bytes;
     var external_edit_seen = false;
     var external_edit_line: usize = 1;
-    var section: enum { root, keymap, highlight, files_cache, comments, input_mouse, external_edit, user_grammar, logging, unknown } = .root;
+    var images_allow_external = false;
+    var images_allow_external_seen = false;
+    var section: enum { root, keymap, highlight, files_cache, comments, input_mouse, external_edit, images, user_grammar, logging, unknown } = .root;
 
     var lines = std.mem.splitScalar(u8, source, '\n');
     var line_number: usize = 0;
@@ -283,7 +287,7 @@ fn parse(allocator: std.mem.Allocator, source: []const u8) !Result {
         if (parser.peek() == '[') {
             const parsed_section = parser.section() catch |err| switch (err) {
                 error.ExpectedClose, error.ExpectedSection => {
-                    try diagnostics.append(allocator, .{ .line = line_number, .column = parser.column(), .message = "malformed table header", .hint = "use [keymap], [highlight], [files.cache], [comments], [input.mouse], or [external_edit]" });
+                    try diagnostics.append(allocator, .{ .line = line_number, .column = parser.column(), .message = "malformed table header", .hint = "use [keymap], [highlight], [files.cache], [comments], [input.mouse], [external_edit], or [images]" });
                     section = .unknown;
                     continue;
                 },
@@ -294,9 +298,9 @@ fn parse(allocator: std.mem.Allocator, source: []const u8) !Result {
                 section = .logging;
                 continue;
             }
-            if (std.mem.eql(u8, parsed_section, "keymap")) section = .keymap else if (std.mem.eql(u8, parsed_section, "highlight")) section = .highlight else if (std.mem.eql(u8, parsed_section, "files.cache")) section = .files_cache else if (std.mem.eql(u8, parsed_section, "comments")) section = .comments else if (std.mem.eql(u8, parsed_section, "input.mouse")) section = .input_mouse else if (std.mem.eql(u8, parsed_section, "external_edit")) section = .external_edit else if (std.mem.startsWith(u8, parsed_section, "grammars.") and parsed_section.len > "grammars.".len) section = .user_grammar else {
+            if (std.mem.eql(u8, parsed_section, "keymap")) section = .keymap else if (std.mem.eql(u8, parsed_section, "highlight")) section = .highlight else if (std.mem.eql(u8, parsed_section, "files.cache")) section = .files_cache else if (std.mem.eql(u8, parsed_section, "comments")) section = .comments else if (std.mem.eql(u8, parsed_section, "input.mouse")) section = .input_mouse else if (std.mem.eql(u8, parsed_section, "external_edit")) section = .external_edit else if (std.mem.eql(u8, parsed_section, "images")) section = .images else if (std.mem.startsWith(u8, parsed_section, "grammars.") and parsed_section.len > "grammars.".len) section = .user_grammar else {
                 section = .unknown;
-                try diagnostics.append(allocator, .{ .line = line_number, .column = 2, .message = "unknown table", .hint = "use [keymap], [highlight], [files.cache], [comments], [input.mouse], or [external_edit]" });
+                try diagnostics.append(allocator, .{ .line = line_number, .column = 2, .message = "unknown table", .hint = "use [keymap], [highlight], [files.cache], [comments], [input.mouse], [external_edit], or [images]" });
             }
             continue;
         }
@@ -385,6 +389,12 @@ fn parse(allocator: std.mem.Allocator, source: []const u8) !Result {
             } else parser.unsigned() catch |err| switch (err) {
                 error.ExpectedUnsigned => {
                     try diagnostics.append(allocator, .{ .line = line_number, .column = parser.column(), .message = "expected a non-negative integer byte count" });
+                    continue;
+                },
+            },
+            .images => parser.boolean() catch |err| switch (err) {
+                error.ExpectedBoolean => {
+                    try diagnostics.append(allocator, .{ .line = line_number, .column = parser.column(), .message = "expected true or false" });
                     continue;
                 },
             },
@@ -504,6 +514,14 @@ fn parse(allocator: std.mem.Allocator, source: []const u8) !Result {
                 };
                 external_edit_seen = true;
             },
+            .images => if (!std.mem.eql(u8, key, "allow_external")) {
+                try diagnostics.append(allocator, .{ .line = line_number, .column = 1, .message = "unknown Images key", .hint = "use allow_external" });
+            } else if (images_allow_external_seen) {
+                try diagnostics.append(allocator, .{ .line = line_number, .column = 1, .message = "duplicate 'allow_external' key", .hint = "keep exactly one external image switch" });
+            } else {
+                images_allow_external = std.mem.eql(u8, value, "true");
+                images_allow_external_seen = true;
+            },
             .user_grammar, .logging => unreachable,
             .unknown => {},
         }
@@ -537,6 +555,7 @@ fn parse(allocator: std.mem.Allocator, source: []const u8) !Result {
         .mouse_enabled = mouse_enabled,
         .mouse_vertical_scroll_rows = mouse_vertical_scroll_rows,
         .external_edit_max_bytes = external_edit_max_bytes,
+        .images_allow_external = images_allow_external,
     } };
 }
 
@@ -728,6 +747,37 @@ test "Mouse input defaults on with three-row scrolling and accepts opt-out and r
     try testing.expect(duplicate_after_zero == .invalid);
     try testing.expectEqual(@as(usize, 3), duplicate_after_zero.invalid[0].line);
     try testing.expectEqual(@as(usize, 2), duplicate_after_zero.invalid[1].line);
+}
+
+test "external images default to off and take one boolean" {
+    var default_result = try parse(testing.allocator, "");
+    defer default_result.deinit(testing.allocator);
+    try testing.expect(!default_result.ok.images_allow_external);
+
+    var configured = try parse(testing.allocator,
+        \\[images]
+        \\allow_external = true # tracking pixels can load
+    );
+    defer configured.deinit(testing.allocator);
+    try testing.expect(configured.ok.images_allow_external);
+
+    const invalid = [_]struct { source: []const u8, line: usize, message: []const u8 }{
+        .{ .source = "[images]\nallow = true", .line = 2, .message = "unknown Images key" },
+        .{ .source = "[images]\nallow_external = false\nallow_external = true", .line = 3, .message = "duplicate 'allow_external' key" },
+        .{ .source = "[images]\nallow_external = 1", .line = 2, .message = "expected true or false" },
+        .{ .source = "[images]\nallow_external = true false", .line = 2, .message = "unexpected text after value" },
+    };
+    for (invalid) |case| {
+        var result = try parse(testing.allocator, case.source);
+        defer result.deinit(testing.allocator);
+        try testing.expectEqual(@as(usize, 1), result.invalid.len);
+        try testing.expectEqual(case.line, result.invalid[0].line);
+        try testing.expectEqualStrings(case.message, result.invalid[0].message);
+    }
+
+    var unknown = try parse(testing.allocator, "[image]\nallow_external = true");
+    defer unknown.deinit(testing.allocator);
+    try testing.expect(std.mem.indexOf(u8, unknown.invalid[0].hint.?, "[images]") != null);
 }
 
 test "External Edit defaults to 1 MiB and rejects zero or unknown keys" {
