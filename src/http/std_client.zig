@@ -229,9 +229,11 @@ pub const StdHttpClient = struct {
             const status: u16 = @intFromEnum(response.head.status);
             if (isRedirect(status)) {
                 const location = response.head.location orelse return error.HttpRedirectLocationMissing;
-                if (redirects == max_redirects) return error.TooManyHttpRedirects;
                 switch (ImageTarget.redirect(target, try redirectTarget(target.uri, location, &unused_location))) {
-                    .follow => |next| target = next,
+                    .follow => |next| {
+                        if (redirects == max_redirects) return error.TooManyHttpRedirects;
+                        target = next;
+                    },
                     .open_in_browser => return .open_in_browser,
                     .blocked => return .blocked,
                     .refused => return error.ImageRedirectRefused,
@@ -1039,6 +1041,13 @@ test "credential transport: image three redirects load and a fourth fails" {
     var four = [_]PeerConnection{ .{ .replies = &.{next} }, .{ .replies = &.{next} }, .{ .replies = &.{next} }, .{ .replies = &.{next} }, .{ .replies = &.{image_ok} } };
     try expectFailed(try fetchImageLoopback(&.{.{ .name = "bitbucket.org", .connections = &four }}, .{ .url = test_image_url }), error.TooManyHttpRedirects);
     try std.testing.expectEqual(@as(usize, 0), four[4].bytes().len);
+}
+
+test "credential transport: image a sign-in redirect after three redirects opens in the browser" {
+    const next = found("/repo/a1b2c3d4e5/images/next.png");
+    var bitbucket = [_]PeerConnection{ .{ .replies = &.{next} }, .{ .replies = &.{next} }, .{ .replies = &.{next} }, .{ .replies = &.{found("/account/signin/")} } };
+    const outcome = try fetchImageLoopback(&.{.{ .name = "bitbucket.org", .connections = &bitbucket }}, .{ .url = test_image_url, .credential = credential_value });
+    try std.testing.expectEqual(ImageOutcome.open_in_browser, outcome);
 }
 
 test "credential transport: image a redirect from https to http fails" {
