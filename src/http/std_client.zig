@@ -75,25 +75,8 @@ pub const StdHttpClient = struct {
         var location_buffer: [8 * 1024]u8 = undefined;
         var unused_location: []u8 = &location_buffer;
         while (true) {
-            // std keeps `extra_headers` on a redirect to another host, so bbr
-            // follows each hop itself. Once a hop leaves the origin, no later
-            // hop carries the Credential.
-            if (!try client.sameOrigin(uri, origin)) credential = null;
-            const headers = if (credential) |value| headers: {
-                extra[req.headers.len] = .{ .name = "authorization", .value = value };
-                break :headers extra;
-            } else extra[0..req.headers.len];
-            phase.* = .connect;
-            try self.refuseProxy(uri, credential != null);
-            var request = try self.inner.request(method, uri, .{
-                .extra_headers = headers,
-                .headers = .{ .accept_encoding = .omit },
-                .redirect_behavior = .unhandled,
-            });
-            if (self.track_connection_count) self.recordConnectionCount();
+            var request = try self.openHop(phase, method, uri, origin, &credential, extra, .{ .accept_encoding = .omit }, true);
             defer request.deinit();
-            request.accept_encoding = @splat(false);
-            request.accept_encoding[@intFromEnum(http.ContentEncoding.identity)] = true;
             phase.* = .send_body;
             if (req.body) |payload| {
                 request.transfer_encoding = .{ .content_length = payload.len };
@@ -159,6 +142,40 @@ pub const StdHttpClient = struct {
                 .retry_after_ms = retry_after_ms,
             };
         }
+    }
+
+    /// Open one hop with identity encoding only. `extra` ends with one free
+    /// slot for the Credential. std keeps `extra_headers` on a redirect to
+    /// another host, so bbr follows each hop itself. Once a hop leaves the
+    /// origin, `credential` stays null for every later hop.
+    fn openHop(
+        self: *StdHttpClient,
+        phase: *client.Phase,
+        method: http.Method,
+        uri: std.Uri,
+        origin: std.Uri,
+        credential: *?[]const u8,
+        extra: []http.Header,
+        std_headers: http.Client.Request.Headers,
+        keep_alive: bool,
+    ) !http.Client.Request {
+        if (!try client.sameOrigin(uri, origin)) credential.* = null;
+        const headers = if (credential.*) |value| headers: {
+            extra[extra.len - 1] = .{ .name = "authorization", .value = value };
+            break :headers extra;
+        } else extra[0 .. extra.len - 1];
+        phase.* = .connect;
+        try self.refuseProxy(uri, credential.* != null);
+        var request = try self.inner.request(method, uri, .{
+            .extra_headers = headers,
+            .headers = std_headers,
+            .keep_alive = keep_alive,
+            .redirect_behavior = .unhandled,
+        });
+        if (self.track_connection_count) self.recordConnectionCount();
+        request.accept_encoding = @splat(false);
+        request.accept_encoding[@intFromEnum(http.ContentEncoding.identity)] = true;
+        return request;
     }
 
     /// Fail before bbr connects when a proxy could read the request. Zig 0.16
