@@ -344,8 +344,7 @@ pub const StdHttpClient = struct {
 };
 
 /// The rest of `reader`, at most `max_bytes`. It fails with `error.StreamTooLong`
-/// at byte `max_bytes + 1` and never reads past it. Ticket 02 of
-/// credential-transport-hardening will use it for API requests.
+/// at byte `max_bytes + 1` and never reads past it.
 pub fn readCapped(allocator: Allocator, reader: *Io.Reader, max_bytes: usize) Io.Reader.LimitedAllocError![]u8 {
     return reader.allocRemaining(allocator, .limited(max_bytes + 1));
 }
