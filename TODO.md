@@ -438,6 +438,7 @@ M9/M13 File Enrichment; M11 config loading → M12; M13 grammar delivery → ADR
 ## M34 - ReviewBody images  ·  M  ·  needs M32
 [ADR-0015](docs/adr/0015-reviewbody-images-load-inline-with-a-clickable-link.md) holds the decision and the rules.
 bbr shows each ReviewBody image inline in its ReviewCard, with the authored link as a clickable OSC 8 hyperlink.
+The [M34 SPEC](.scratch/m34-reviewbody-images/SPEC.md) orders the work in five slices, and its tickets hold the acceptance criteria.
 
 - [ ] Load each Bitbucket-hosted image under the Credential path rule and the redirect rule, with a loopback server test for the redirect transport. Add `[images] allow_external`, default off.
 - [ ] Refuse a plain-proxy fallback for every Credential request. A fake proxy test that refuses `CONNECT` proves that the proxy never receives the origin `Authorization` header. The [Credential transport ticket](.scratch/credential-transport-hardening/issues/01-port-the-http-credential-fixes-to-main.md) made this fix for the API requests, so M34 reuses its guard.
