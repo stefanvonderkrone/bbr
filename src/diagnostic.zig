@@ -160,7 +160,8 @@ pub const State = union(enum) {
     unavailable: Failure,
 };
 
-fn assertSafe(comptime T: type) void {
+/// Fails the build when `T` can hold text, such as a URL or a Credential.
+pub fn assertSafe(comptime T: type) void {
     switch (@typeInfo(T)) {
         .@"struct" => |info| inline for (info.fields) |field| assertSafe(field.type),
         .@"union" => |info| inline for (info.fields) |field| assertSafe(field.type),

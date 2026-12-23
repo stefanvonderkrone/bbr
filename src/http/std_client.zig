@@ -8,6 +8,9 @@ const Io = std.Io;
 const http = std.http;
 const client = @import("client.zig");
 const diagnostics = @import("../diagnostics.zig");
+const image = @import("image.zig");
+const ImageOutcome = image.ImageOutcome;
+const ImageTarget = image.ImageTarget;
 const HttpClient = client.HttpClient;
 const Request = client.Request;
 const Response = client.Response;
@@ -144,6 +147,116 @@ pub const StdHttpClient = struct {
         }
     }
 
+    /// Fetch one ReviewBody image under the ADR-0015 rules. Every failure is an
+    /// outcome, and the outcome holds no URL and no Credential.
+    pub fn fetchImage(self: *StdHttpClient, allocator: Allocator, req: image.ImageRequest) error{ Canceled, OutOfMemory }!ImageOutcome {
+        return self.fetchImageVia(Direct, .{}, allocator, req);
+    }
+
+    /// Production dials the URI that the rules checked.
+    const Direct = struct {
+        fn dial(_: Direct, uri: std.Uri) error{}!std.Uri {
+            return uri;
+        }
+    };
+
+    /// `route` maps a checked URI to the URI that bbr dials. Only a test dials another one.
+    fn fetchImageVia(self: *StdHttpClient, comptime Route: type, route: Route, allocator: Allocator, req: image.ImageRequest) error{ Canceled, OutOfMemory }!ImageOutcome {
+        const first = ImageTarget.authored(req.url, req.allow_external) orelse return .blocked;
+        const Fetch = struct {
+            fn run(transport: *StdHttpClient, hop_route: Route, gpa: Allocator, request: image.ImageRequest, target: ImageTarget, phase: *client.Phase) error{ Canceled, OutOfMemory }!ImageOutcome {
+                return transport.imageHops(hop_route, gpa, request, target, phase) catch |err| switch (err) {
+                    error.Canceled => error.Canceled,
+                    error.OutOfMemory => error.OutOfMemory,
+                    else => .{ .failed = .{ .phase = phase.*, .err = err } },
+                };
+            }
+        };
+        const Race = union(enum) {
+            fetched: error{ Canceled, OutOfMemory }!ImageOutcome,
+            expired: Io.Cancelable!void,
+        };
+        var phase: client.Phase = .prepare;
+        var buffer: [2]Race = undefined;
+        var select: Io.Select(Race) = .init(self.inner.io, &buffer);
+        defer while (select.cancel()) |late| freeLate(allocator, late);
+        diagnostics.selectConcurrent(&select, .fetched, Fetch.run, .{ self, route, allocator, req, first, &phase }) catch |err|
+            return .{ .failed = .{ .phase = .prepare, .err = err } };
+        diagnostics.selectConcurrent(&select, .expired, Io.sleep, .{ self.inner.io, req.timeout, .awake }) catch |err|
+            return .{ .failed = .{ .phase = .prepare, .err = err } };
+        switch (try select.await()) {
+            .fetched => |result| return result,
+            .expired => |result| {
+                try result;
+                while (select.cancel()) |late| freeLate(allocator, late);
+                return .{ .failed = .{ .phase = phase, .err = error.Timeout } };
+            },
+        }
+    }
+
+    fn freeLate(allocator: Allocator, late: anytype) void {
+        switch (late) {
+            .fetched => |result| if (result) |outcome| switch (outcome) {
+                .loaded => |bytes| allocator.free(bytes),
+                else => {},
+            } else |_| {},
+            .expired => {},
+        }
+    }
+
+    fn imageHops(self: *StdHttpClient, route: anytype, allocator: Allocator, req: image.ImageRequest, first: ImageTarget, phase: *client.Phase) !ImageOutcome {
+        phase.* = .uri;
+        const origin = try route.dial(first.uri);
+        var target = first;
+        var credential = req.credential;
+        var extra: [1]http.Header = undefined;
+        var redirects: usize = 0;
+        var location_buffer: [8 * 1024]u8 = undefined;
+        var unused_location: []u8 = &location_buffer;
+        while (true) {
+            if (target.kind != .bitbucket_image) credential = null;
+            phase.* = .uri;
+            const uri = try route.dial(target.uri);
+            var request = try self.openHop(phase, .GET, uri, origin, &credential, &extra, .{ .accept_encoding = .{ .override = "identity" } }, false);
+            defer request.deinit();
+            // No image connection goes back to the pool, also after a failed
+            // write, and `Request.deinit` drains nothing.
+            request.connection.?.closing = true;
+            phase.* = .send_body;
+            try request.sendBodiless();
+            phase.* = .receive_head;
+            var response = try request.receiveHead(&.{});
+            const status: u16 = @intFromEnum(response.head.status);
+            if (isRedirect(status)) {
+                const location = response.head.location orelse return error.HttpRedirectLocationMissing;
+                if (redirects == max_redirects) return error.TooManyHttpRedirects;
+                switch (ImageTarget.redirect(target, try redirectTarget(target.uri, location, &unused_location))) {
+                    .follow => |next| target = next,
+                    .open_in_browser => return .open_in_browser,
+                    .blocked => return .blocked,
+                    .refused => return error.ImageRedirectRefused,
+                }
+                redirects += 1;
+                continue;
+            }
+            if (status != 200) return .{ .failed = .{ .phase = .receive_head, .err = error.ImageStatusRejected, .status = status } };
+            if (response.head.content_length) |length| if (length > req.max_body_bytes) return .too_large;
+            phase.* = .receive_body;
+            var transfer_buffer: [64]u8 = undefined;
+            const body = readCapped(allocator, response.reader(&transfer_buffer), req.max_body_bytes) catch |err| switch (err) {
+                error.StreamTooLong => return .too_large,
+                error.ReadFailed => return response.bodyErr() orelse err,
+                error.OutOfMemory => return err,
+            };
+            // std ends a Content-Length body at the end of the stream without an error.
+            if (response.head.content_length) |length| if (body.len != length) {
+                allocator.free(body);
+                return error.HttpBodyTruncated;
+            };
+            return .{ .loaded = body };
+        }
+    }
+
     /// Open one hop with identity encoding only. `extra` ends with one free
     /// slot for the Credential. std keeps `extra_headers` on a redirect to
     /// another host, so bbr follows each hop itself. Once a hop leaves the
@@ -229,6 +342,13 @@ pub const StdHttpClient = struct {
         if (count > previous) self.max_connection_count.store(count, .release);
     }
 };
+
+/// The rest of `reader`, at most `max_bytes`. It fails with `error.StreamTooLong`
+/// at byte `max_bytes + 1` and never reads past it. Ticket 02 of
+/// credential-transport-hardening will use it for API requests.
+pub fn readCapped(allocator: Allocator, reader: *Io.Reader, max_bytes: usize) Io.Reader.LimitedAllocError![]u8 {
+    return reader.allocRemaining(allocator, .limited(max_bytes + 1));
+}
 
 fn validateProxyEnvironment(environ_map: *const std.process.Environ.Map) !void {
     const proxy_names = [_][]const u8{
@@ -607,10 +727,15 @@ fn credentialGet(http_client: HttpClient, url: []const u8) anyerror!Response {
     return http_client.send(std.testing.allocator, .{ .method = .GET, .url = url, .credential = credential_value });
 }
 
+fn credentialSend(transport: *StdHttpClient, url: []const u8) anyerror!void {
+    const response = try credentialGet(transport.httpClient(), url);
+    std.testing.allocator.free(response.body);
+}
+
 const ok_close = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
 const tunnel_open = "HTTP/1.1 200 Connection established\r\n\r\n";
 
-fn expectCredentialProxyRefusal(variable: []const u8, proxy_scheme: []const u8, url: []const u8, connections: []PeerConnection) !void {
+fn expectCredentialProxyRefusal(variable: []const u8, proxy_scheme: []const u8, url: []const u8, connections: []PeerConnection, comptime request: fn (*StdHttpClient, []const u8) anyerror!void) !void {
     const io = std.testing.io;
     var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
     var server = try address.listen(io, .{});
@@ -629,8 +754,7 @@ fn expectCredentialProxyRefusal(variable: []const u8, proxy_scheme: []const u8, 
     transport.inner.now = Io.Clock.real.now(io);
 
     var peer = try diagnostics.concurrent(io, servePeer, .{ &server, connections, io });
-    const result = credentialGet(transport.httpClient(), url);
-    if (result) |response| std.testing.allocator.free(response.body) else |_| {}
+    const result = request(&transport, url);
     try finishPeer(&peer, &server, connections.len);
     for (connections) |connection|
         try std.testing.expect(std.mem.indexOf(u8, connection.bytes(), credential_marker) == null);
@@ -643,24 +767,24 @@ test "credential transport: a proxy that refuses CONNECT never receives the Cred
         .{ .replies = &.{"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n"} },
         .{ .replies = &.{ok_close} },
     };
-    try expectCredentialProxyRefusal("https_proxy", "http", "https://api.bitbucket.org/2.0/user", &connections);
+    try expectCredentialProxyRefusal("https_proxy", "http", "https://api.bitbucket.org/2.0/user", &connections, credentialSend);
 }
 
 test "credential transport: a CONNECT tunnel without TLS never carries the Credential" {
     var connections = [_]PeerConnection{.{ .replies = &.{ tunnel_open, ok_close } }};
-    try expectCredentialProxyRefusal("https_proxy", "http", "https://api.bitbucket.org/2.0/user", &connections);
+    try expectCredentialProxyRefusal("https_proxy", "http", "https://api.bitbucket.org/2.0/user", &connections, credentialSend);
 }
 
 test "credential transport: an https proxy never receives the Credential" {
     // std ends TLS at the proxy and never starts TLS to the origin inside the tunnel.
     // bbr refuses before it connects, so the peer gets only the empty connection of finishPeer.
     var connections = [_]PeerConnection{.{ .replies = &.{} }};
-    try expectCredentialProxyRefusal("https_proxy", "https", "https://api.bitbucket.org/2.0/user", &connections);
+    try expectCredentialProxyRefusal("https_proxy", "https", "https://api.bitbucket.org/2.0/user", &connections, credentialSend);
 }
 
 test "credential transport: an http proxy never receives the Credential of an http request" {
     var connections = [_]PeerConnection{.{ .replies = &.{ tunnel_open, ok_close } }};
-    try expectCredentialProxyRefusal("http_proxy", "http", "http://bitbucket.test/2.0/user", &connections);
+    try expectCredentialProxyRefusal("http_proxy", "http", "http://bitbucket.test/2.0/user", &connections, credentialSend);
 }
 
 fn redirectTo(allocator: Allocator, port: u16, path: []const u8) ![]u8 {
@@ -764,4 +888,397 @@ test "credential transport: an origin is the scheme, the host, and the port" {
     };
     for (cases) |case|
         try std.testing.expectEqual(case.same, try client.sameOrigin(origin, try std.Uri.parse(case.url)));
+}
+
+/// Dials each listed host at a loopback port over plain http, so the rules
+/// still see the real `https` URI. An unrouted host fails.
+const TestRoute = struct {
+    hosts: []const Entry,
+
+    const Entry = struct { host: []const u8, port: u16 };
+
+    fn dial(route: TestRoute, uri: std.Uri) !std.Uri {
+        const host = switch (uri.host.?) {
+            .raw, .percent_encoded => |bytes| bytes,
+        };
+        for (route.hosts) |entry| if (std.ascii.eqlIgnoreCase(entry.host, host))
+            return .{ .scheme = "http", .host = .{ .raw = "127.0.0.1" }, .port = entry.port, .path = uri.path, .query = uri.query };
+        return error.UnroutedHost;
+    }
+};
+
+const ImageHost = struct {
+    name: []const u8,
+    connections: []PeerConnection,
+};
+
+const max_image_hosts = 3;
+
+fn fetchImageLoopback(hosts: []const ImageHost, req: image.ImageRequest) !ImageOutcome {
+    const io = std.testing.io;
+    var transport = StdHttpClient.init(std.testing.allocator, io);
+    defer transport.deinit();
+    var servers: [max_image_hosts]std.Io.net.Server = undefined;
+    var entries: [max_image_hosts]TestRoute.Entry = undefined;
+    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    for (hosts, 0..) |host, index| {
+        servers[index] = try address.listen(io, .{});
+        entries[index] = .{ .host = host.name, .port = servers[index].socket.address.getPort() };
+    }
+    defer for (servers[0..hosts.len]) |*server| server.deinit(io);
+    var peers: [max_image_hosts]std.Io.Future(@typeInfo(@TypeOf(servePeer)).@"fn".return_type.?) = undefined;
+    for (hosts, 0..) |host, index| peers[index] = try diagnostics.concurrent(io, servePeer, .{ &servers[index], host.connections, io });
+    const outcome = try transport.fetchImageVia(TestRoute, .{ .hosts = entries[0..hosts.len] }, std.testing.allocator, req);
+    for (hosts, 0..) |host, index| try finishPeer(&peers[index], &servers[index], host.connections.len);
+    return outcome;
+}
+
+fn expectFailed(outcome: ImageOutcome, err: anyerror) !void {
+    switch (outcome) {
+        .failed => |failed| try std.testing.expectEqual(err, failed.err),
+        else => {
+            std.debug.print("expected failed {t}, got {any}\n", .{ err, outcome });
+            return error.TestExpectedFailed;
+        },
+    }
+}
+
+fn expectLoaded(outcome: ImageOutcome, body: []const u8) !void {
+    switch (outcome) {
+        .loaded => |bytes| {
+            defer std.testing.allocator.free(bytes);
+            try std.testing.expectEqualStrings(body, bytes);
+        },
+        else => {
+            std.debug.print("expected loaded, got {any}\n", .{outcome});
+            return error.TestExpectedLoaded;
+        },
+    }
+}
+
+fn contains(haystack: []const u8, needle: []const u8) bool {
+    return std.mem.indexOf(u8, haystack, needle) != null;
+}
+
+const test_image_url = "https://bitbucket.org/repo/a1b2c3d4e5/images/shot.png";
+const test_image_path = "/repo/a1b2c3d4e5/images/shot.png";
+const storage_url = "https://bbuseruploads.s3.amazonaws.com/f0e1d2c3?Signature=fake-signature";
+const image_ok = "HTTP/1.1 200 OK\r\ncontent-length: 3\r\n\r\npng";
+const authorization_line = "authorization: " ++ credential_value ++ "\r\n";
+
+fn found(comptime location: []const u8) []const u8 {
+    return "HTTP/1.1 302 Found\r\nlocation: " ++ location ++ "\r\ncontent-length: 0\r\n\r\n";
+}
+
+test "credential transport: image the Bitbucket image hop gets the Credential and storage gets none" {
+    var bitbucket = [_]PeerConnection{.{ .replies = &.{found(storage_url)} }};
+    var storage = [_]PeerConnection{.{ .replies = &.{image_ok} }};
+    const outcome = try fetchImageLoopback(&.{
+        .{ .name = "bitbucket.org", .connections = &bitbucket },
+        .{ .name = "bbuseruploads.s3.amazonaws.com", .connections = &storage },
+    }, .{ .url = test_image_url, .credential = credential_value });
+    try expectLoaded(outcome, "png");
+    try std.testing.expect(contains(bitbucket[0].bytes(), "GET " ++ test_image_path ++ " "));
+    try std.testing.expect(contains(bitbucket[0].bytes(), authorization_line));
+    try std.testing.expect(contains(bitbucket[0].bytes(), "accept-encoding: identity\r\n"));
+    try std.testing.expect(contains(bitbucket[0].bytes(), "connection: close\r\n"));
+    try std.testing.expect(contains(storage[0].bytes(), "GET /f0e1d2c3?Signature=fake-signature "));
+    try std.testing.expect(!contains(storage[0].bytes(), credential_marker));
+}
+
+test "credential transport: image a second storage hop is refused with no request" {
+    var bitbucket = [_]PeerConnection{.{ .replies = &.{found(storage_url)} }};
+    var storage = [_]PeerConnection{ .{ .replies = &.{found("https://bbuseruploads.s3.amazonaws.com/other?Signature=fake")} }, .{ .replies = &.{image_ok} } };
+    const outcome = try fetchImageLoopback(&.{
+        .{ .name = "bitbucket.org", .connections = &bitbucket },
+        .{ .name = "bbuseruploads.s3.amazonaws.com", .connections = &storage },
+    }, .{ .url = test_image_url, .credential = credential_value });
+    try expectFailed(outcome, error.ImageRedirectRefused);
+    try std.testing.expect(!contains(storage[0].bytes(), credential_marker));
+    try std.testing.expectEqual(@as(usize, 0), storage[1].bytes().len);
+}
+
+test "credential transport: image a storage host as the authored URL sends nothing with external off" {
+    var storage = [_]PeerConnection{.{ .replies = &.{image_ok} }};
+    const outcome = try fetchImageLoopback(&.{.{ .name = "bbuseruploads.s3.amazonaws.com", .connections = &storage }}, .{ .url = storage_url, .credential = credential_value });
+    try std.testing.expectEqual(ImageOutcome.blocked, outcome);
+    try std.testing.expectEqual(@as(usize, 0), storage[0].bytes().len);
+}
+
+test "credential transport: image an external host after an image path gets no request" {
+    var bitbucket = [_]PeerConnection{.{ .replies = &.{found("https://images.example.com/shot.png")} }};
+    var external = [_]PeerConnection{.{ .replies = &.{image_ok} }};
+    const outcome = try fetchImageLoopback(&.{
+        .{ .name = "bitbucket.org", .connections = &bitbucket },
+        .{ .name = "images.example.com", .connections = &external },
+    }, .{ .url = test_image_url, .credential = credential_value, .allow_external = true });
+    try expectFailed(outcome, error.ImageRedirectRefused);
+    try std.testing.expectEqual(@as(usize, 0), external[0].bytes().len);
+}
+
+test "credential transport: image sign-in redirects open in the browser with no request" {
+    for ([_][]const u8{
+        found("https://bitbucket.org/account/signin/?next=/repo/a1b2c3d4e5/images/shot.png"),
+        found("/account/login"),
+        found("https://id.atlassian.com/login"),
+        found("https://auth.atlassian.com/authorize"),
+    }) |reply| {
+        var bitbucket = [_]PeerConnection{ .{ .replies = &.{reply} }, .{ .replies = &.{image_ok} } };
+        const outcome = try fetchImageLoopback(&.{.{ .name = "bitbucket.org", .connections = &bitbucket }}, .{ .url = test_image_url, .credential = credential_value });
+        try std.testing.expectEqual(ImageOutcome.open_in_browser, outcome);
+        try std.testing.expectEqual(@as(usize, 0), bitbucket[1].bytes().len);
+    }
+}
+
+test "credential transport: image three redirects load and a fourth fails" {
+    const next = found("/repo/a1b2c3d4e5/images/next.png");
+    var three = [_]PeerConnection{ .{ .replies = &.{next} }, .{ .replies = &.{next} }, .{ .replies = &.{next} }, .{ .replies = &.{image_ok} } };
+    try expectLoaded(try fetchImageLoopback(&.{.{ .name = "bitbucket.org", .connections = &three }}, .{ .url = test_image_url, .credential = credential_value }), "png");
+    try std.testing.expect(contains(three[3].bytes(), "GET /repo/a1b2c3d4e5/images/next.png "));
+    try std.testing.expect(contains(three[3].bytes(), authorization_line));
+
+    var four = [_]PeerConnection{ .{ .replies = &.{next} }, .{ .replies = &.{next} }, .{ .replies = &.{next} }, .{ .replies = &.{next} }, .{ .replies = &.{image_ok} } };
+    try expectFailed(try fetchImageLoopback(&.{.{ .name = "bitbucket.org", .connections = &four }}, .{ .url = test_image_url }), error.TooManyHttpRedirects);
+    try std.testing.expectEqual(@as(usize, 0), four[4].bytes().len);
+}
+
+test "credential transport: image a redirect from https to http fails" {
+    var bitbucket = [_]PeerConnection{ .{ .replies = &.{found("http://bitbucket.org/repo/a1b2c3d4e5/images/next.png")} }, .{ .replies = &.{image_ok} } };
+    const outcome = try fetchImageLoopback(&.{.{ .name = "bitbucket.org", .connections = &bitbucket }}, .{ .url = test_image_url, .credential = credential_value });
+    try expectFailed(outcome, error.InsecureRedirect);
+    try std.testing.expectEqual(@as(usize, 0), bitbucket[1].bytes().len);
+}
+
+test "credential transport: image external hosts open no connection while the setting is off" {
+    var external = [_]PeerConnection{.{ .replies = &.{image_ok} }};
+    const outcome = try fetchImageLoopback(&.{.{ .name = "images.example.com", .connections = &external }}, .{ .url = "https://images.example.com/shot.png", .credential = credential_value });
+    try std.testing.expectEqual(ImageOutcome.blocked, outcome);
+    try std.testing.expectEqual(@as(usize, 0), external[0].bytes().len);
+}
+
+test "credential transport: image an external host never gets the Credential" {
+    var external = [_]PeerConnection{.{ .replies = &.{image_ok} }};
+    const outcome = try fetchImageLoopback(&.{.{ .name = "images.example.com", .connections = &external }}, .{ .url = "https://images.example.com/shot.png?w=1", .credential = credential_value, .allow_external = true });
+    try expectLoaded(outcome, "png");
+    try std.testing.expect(contains(external[0].bytes(), "GET /shot.png?w=1 "));
+    try std.testing.expect(!contains(external[0].bytes(), credential_marker));
+}
+
+test "credential transport: image an external redirect to a private host is blocked with no connection" {
+    for ([_][]const u8{
+        found("https://127.0.0.1/shot.png"),
+        found("https://localhost/shot.png"),
+        found("https://intranet/shot.png"),
+        found("https://images.example.com:8443/shot.png"),
+    }) |reply| {
+        var external = [_]PeerConnection{ .{ .replies = &.{reply} }, .{ .replies = &.{image_ok} } };
+        const outcome = try fetchImageLoopback(&.{.{ .name = "images.example.com", .connections = &external }}, .{ .url = "https://images.example.com/shot.png", .allow_external = true });
+        try std.testing.expectEqual(ImageOutcome.blocked, outcome);
+        try std.testing.expectEqual(@as(usize, 0), external[1].bytes().len);
+    }
+    // std refuses the IPv6 literal while it resolves the Location, before the rules see it.
+    var external = [_]PeerConnection{ .{ .replies = &.{found("https://[::1]/shot.png")} }, .{ .replies = &.{image_ok} } };
+    const outcome = try fetchImageLoopback(&.{.{ .name = "images.example.com", .connections = &external }}, .{ .url = "https://images.example.com/shot.png", .allow_external = true });
+    try expectFailed(outcome, error.HttpRedirectLocationInvalid);
+    try std.testing.expectEqual(@as(usize, 0), external[1].bytes().len);
+}
+
+test "credential transport: image a proxy that refuses CONNECT never receives the Credential" {
+    var connections = [_]PeerConnection{
+        .{ .replies = &.{"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n"} },
+        .{ .replies = &.{ok_close} },
+    };
+    try expectCredentialProxyRefusal("https_proxy", "http", test_image_url, &connections, credentialImage);
+}
+
+fn credentialImage(transport: *StdHttpClient, url: []const u8) anyerror!void {
+    switch (try transport.fetchImage(std.testing.allocator, .{ .url = url, .credential = credential_value })) {
+        .loaded => |bytes| std.testing.allocator.free(bytes),
+        .failed => |failed| return failed.err,
+        else => {},
+    }
+}
+
+test "image transport: the default limits are 10 MiB and 20 s" {
+    const defaults: image.ImageRequest = .{ .url = test_image_url };
+    try std.testing.expectEqual(@as(usize, 10 * 1024 * 1024), defaults.max_body_bytes);
+    try std.testing.expectEqual(Io.Duration.fromSeconds(20), defaults.timeout);
+}
+
+fn fetchOne(reply: []const u8, max_body_bytes: usize) !ImageOutcome {
+    // A second reply that never comes keeps the peer reading, so the peer never closes first.
+    var bitbucket = [_]PeerConnection{.{ .replies = &.{ reply, "" } }};
+    return fetchImageLoopback(&.{.{ .name = "bitbucket.org", .connections = &bitbucket }}, .{
+        .url = test_image_url,
+        .max_body_bytes = max_body_bytes,
+        .timeout = .fromSeconds(5),
+    });
+}
+
+test "image transport: a Content-Length above the limit is too large before any body byte" {
+    try std.testing.expectEqual(ImageOutcome.too_large, try fetchOne("HTTP/1.1 200 OK\r\ncontent-length: 17\r\n\r\n", 16));
+}
+
+test "image transport: a chunked body of exactly the limit loads" {
+    try expectLoaded(try fetchOne("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n", 16), "0123456789abcdef");
+}
+
+test "image transport: a chunked body one byte above the limit stops the read" {
+    try std.testing.expectEqual(ImageOutcome.too_large, try fetchOne("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n11\r\n0123456789abcdefg\r\n", 16));
+}
+
+test "image transport: a compressed body fails" {
+    try expectFailed(try fetchOne("HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\ncontent-length: 3\r\n\r\npng", 16), error.HttpContentEncodingUnsupported);
+}
+
+test "image transport: a body shorter than its Content-Length fails" {
+    var bitbucket = [_]PeerConnection{.{ .replies = &.{"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\npng"} }};
+    const outcome = try fetchImageLoopback(&.{.{ .name = "bitbucket.org", .connections = &bitbucket }}, .{ .url = test_image_url, .timeout = .fromSeconds(5) });
+    switch (outcome) {
+        .failed => |failed| try std.testing.expectEqual(client.Phase.receive_body, failed.phase),
+        else => {
+            std.debug.print("expected failed, got {any}\n", .{outcome});
+            return error.TestExpectedFailed;
+        },
+    }
+}
+
+test "image transport: a status other than 200 fails with the status" {
+    const outcome = try fetchOne("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n", 16);
+    try expectFailed(outcome, error.ImageStatusRejected);
+    try std.testing.expectEqual(@as(?u16, 404), outcome.failed.status);
+}
+
+/// Accepts one connection, reads until the client closes it, and never answers.
+fn serveSilent(server: *std.Io.net.Server, accepted: *std.atomic.Value(usize), io: Io) !void {
+    const stream = try server.accept(io);
+    defer stream.close(io);
+    _ = accepted.fetchAdd(1, .release);
+    var read_buffer: [1024]u8 = undefined;
+    var reader = stream.reader(io, &read_buffer);
+    _ = reader.interface.discardRemaining() catch |err| switch (err) {
+        error.ReadFailed => {},
+    };
+}
+
+/// Ends the `accept` of `serveSilent` when the client never connected, then waits for the peer.
+fn finishSilent(peer: anytype, server: *std.Io.net.Server, accepted: *std.atomic.Value(usize)) !void {
+    if (accepted.load(.acquire) == 0) (try server.socket.address.connect(std.testing.io, .{ .mode = .stream })).close(std.testing.io);
+    try peer.await(std.testing.io);
+}
+
+test "image transport: the time limit ends a fetch from a peer that never answers" {
+    const io = std.testing.io;
+    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    var accepted: std.atomic.Value(usize) = .init(0);
+    var peer = try diagnostics.concurrent(io, serveSilent, .{ &server, &accepted, io });
+    var transport = StdHttpClient.init(std.testing.allocator, io);
+    defer transport.deinit();
+    const route: TestRoute = .{ .hosts = &.{.{ .host = "bitbucket.org", .port = server.socket.address.getPort() }} };
+    const outcome = transport.fetchImageVia(TestRoute, route, std.testing.allocator, .{ .url = test_image_url, .timeout = .fromMilliseconds(200) });
+    try finishSilent(&peer, &server, &accepted);
+    const failed = switch (try outcome) {
+        .failed => |failed| failed,
+        else => |other| {
+            std.debug.print("expected failed, got {any}\n", .{other});
+            return error.TestExpectedFailed;
+        },
+    };
+    try std.testing.expectEqual(ImageOutcome.Failed{ .phase = .receive_head, .err = error.Timeout }, failed);
+}
+
+test "image transport: the time limit ends a fetch that stalls in the body" {
+    const stalled = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\npng";
+    var bitbucket = [_]PeerConnection{.{ .replies = &.{ stalled, "" } }};
+    const outcome = try fetchImageLoopback(&.{.{ .name = "bitbucket.org", .connections = &bitbucket }}, .{ .url = test_image_url, .timeout = .fromMilliseconds(200) });
+    try std.testing.expectEqual(ImageOutcome.Failed{ .phase = .receive_body, .err = error.Timeout }, outcome.failed);
+}
+
+fn fetchRouted(transport: *StdHttpClient, route: TestRoute) error{ Canceled, OutOfMemory }!ImageOutcome {
+    return transport.fetchImageVia(TestRoute, route, std.testing.allocator, .{ .url = test_image_url });
+}
+
+test "image transport: a cancel of the caller returns error.Canceled" {
+    const io = std.testing.io;
+    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    var accepted: std.atomic.Value(usize) = .init(0);
+    var peer = try diagnostics.concurrent(io, serveSilent, .{ &server, &accepted, io });
+    var transport = StdHttpClient.init(std.testing.allocator, io);
+    defer transport.deinit();
+    const route: TestRoute = .{ .hosts = &.{.{ .host = "bitbucket.org", .port = server.socket.address.getPort() }} };
+    var fetch = try diagnostics.concurrent(io, fetchRouted, .{ &transport, route });
+    const reached = spinUntilAtLeast(&accepted, 1);
+    const result = fetch.cancel(io);
+    try finishSilent(&peer, &server, &accepted);
+    try reached;
+    if (result) |outcome| {
+        std.debug.print("expected error.Canceled, got {any}\n", .{outcome});
+        if (outcome == .loaded) std.testing.allocator.free(outcome.loaded);
+        return error.TestExpectedCanceled;
+    } else |err| try std.testing.expectEqual(error.Canceled, err);
+}
+
+test "credential transport: image outcomes and records hold no URL and no Credential" {
+    const sentinels = [_][]const u8{ "SentinelHash", "SentinelFile", "SentinelSignature", credential_marker };
+    const authored = "https://bitbucket.org/repo/SentinelHash/images/SentinelFile.png";
+    const signed = found("https://bbuseruploads.s3.amazonaws.com/x?Signature=SentinelSignature");
+    var not_found = [_]PeerConnection{.{ .replies = &.{signed} }};
+    var not_found_storage = [_]PeerConnection{.{ .replies = &.{"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"} }};
+    var refused = [_]PeerConnection{.{ .replies = &.{signed} }};
+    var refused_storage = [_]PeerConnection{.{ .replies = &.{found("https://bbuseruploads.s3.amazonaws.com/y?Signature=SentinelSignature")} }};
+    var insecure = [_]PeerConnection{.{ .replies = &.{found("http://bitbucket.org/repo/SentinelHash/images/SentinelFile.png")} }};
+    var sign_in = [_]PeerConnection{.{ .replies = &.{found("https://bitbucket.org/account/signin/?next=SentinelFile")} }};
+    const req: image.ImageRequest = .{ .url = authored, .credential = credential_value, .timeout = .fromSeconds(5) };
+    const outcomes = [_]ImageOutcome{
+        try fetchImageLoopback(&.{ .{ .name = "bitbucket.org", .connections = &not_found }, .{ .name = "bbuseruploads.s3.amazonaws.com", .connections = &not_found_storage } }, req),
+        try fetchImageLoopback(&.{ .{ .name = "bitbucket.org", .connections = &refused }, .{ .name = "bbuseruploads.s3.amazonaws.com", .connections = &refused_storage } }, req),
+        try fetchImageLoopback(&.{.{ .name = "bitbucket.org", .connections = &insecure }}, req),
+        try fetchImageLoopback(&.{.{ .name = "bitbucket.org", .connections = &sign_in }}, req),
+        try fetchImageLoopback(&.{}, .{ .url = "https://api.bitbucket.org/SentinelHash/SentinelFile", .credential = credential_value }),
+    };
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const state_home = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(state_home);
+    var environment = std.process.Environ.Map.init(std.testing.allocator);
+    defer environment.deinit();
+    try environment.put("XDG_STATE_HOME", state_home);
+    var sink = diagnostics.Sink.init(std.testing.allocator, std.testing.io, &environment);
+    defer sink.deinit();
+    try std.testing.expect(sink.setEnabled(true) == .on);
+    var printed: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer printed.deinit();
+    var failures: usize = 0;
+    for (outcomes) |outcome| {
+        try printed.writer.print("{any}\n", .{outcome});
+        switch (outcome) {
+            .failed => |failed| {
+                failures += 1;
+                const cause: diagnostics.Cause = if (failed.status) |status| .{ .http = .{ .status = status, .classification = .not_found } } else .{ .zig = failed.err };
+                _ = sink.handle(.http, .{}).failure(failed.phase, cause, @src());
+            },
+            .loaded => return error.TestUnexpectedLoaded,
+            else => {},
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 3), failures);
+    _ = sink.setEnabled(false);
+    var dir = try tmp.dir.openDir(std.testing.io, "bbr/diagnostics", .{ .iterate = true });
+    defer dir.close(std.testing.io);
+    var iterator = dir.iterate();
+    const entry = (try iterator.next(std.testing.io)).?;
+    const record = try dir.readFileAlloc(std.testing.io, entry.name, std.testing.allocator, .limited(8192));
+    defer std.testing.allocator.free(record);
+    try std.testing.expect(contains(record, "cause=http status=404"));
+    try std.testing.expect(contains(record, "error=ImageRedirectRefused"));
+    try std.testing.expect(contains(record, "error=InsecureRedirect"));
+    for (sentinels) |sentinel| {
+        try std.testing.expect(!contains(record, sentinel));
+        try std.testing.expect(!contains(printed.written(), sentinel));
+    }
 }

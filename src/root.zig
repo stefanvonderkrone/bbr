@@ -6,6 +6,7 @@ pub const cli_failure = @import("cli_failure.zig");
 
 pub const http = struct {
     pub const client = @import("http/client.zig");
+    pub const image = @import("http/image.zig");
     pub const HttpClient = client.HttpClient;
     pub const StdHttpClient = @import("http/std_client.zig").StdHttpClient;
     pub const FakeHttpClient = @import("http/fake_client.zig").FakeHttpClient;
@@ -217,6 +218,7 @@ test {
     _ = @import("logging_config.zig");
     _ = @import("config_source.zig");
     _ = @import("http/client.zig");
+    _ = @import("http/image.zig");
     _ = @import("http/fake_client.zig");
     _ = @import("http/std_client.zig");
     _ = @import("bitbucket/credential.zig");
