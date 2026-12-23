@@ -38,6 +38,7 @@ Loader:
 - [ ] At most 2 fetches run at one time, at most 64 images load per Session, and bbr keeps at most 128 MiB of image bytes. Each limit has a test at the limit and one above it.
 - [ ] A fetch is an owned command. Its completion passes the Session Epoch check, and a stale completion frees its bytes.
 - [ ] A Session replacement and a quit cancel each fetch and join it.
+- [ ] `fetchImage` allocates the body on another thread, so its allocator is safe for threads.
 - [ ] A fetch never delays Candidate Session acquisition or File Enrichment.
 - [ ] A LocalReview sends no Credential.
 - [ ] With `allow_external` off, a fake image source counts no external request.

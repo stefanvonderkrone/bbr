@@ -21,6 +21,7 @@ Never record a URL path, a query, Comment text, or a Repository name, because th
    Make sure that the image shows inline. No M32 run reached a storage host, so a failure here can be a storage host that ADR-0015 does not list.
 3. External image. With no setting, make sure that the line shows `[blocked]`. With `[images] allow_external = true`, make sure that a PNG loads.
    Scroll, resize, open and close an Overlay, collapse and expand the card, and run an External Edit. Look for stale image parts. Remove the setting after the check.
+   Open the PullRequest once with the network off. Make sure that each image shows `[failed]` after at most 20 s, because no loopback test covers a slow name lookup or a slow TLS handshake.
 4. JPEG, GIF, and SVG. Repeat step 3 with a JPEG, a GIF, and an SVG that has text.
 5. tmux in Ghostty with two panes. Check once with `allow-passthrough` on and once with it off. Zoom and unzoom the pane ten times, because one M32 run froze after a zoom.
    herdr in Ghostty. Repeat the scroll, the resize, and the Overlay.
