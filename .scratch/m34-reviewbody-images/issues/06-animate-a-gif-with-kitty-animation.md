@@ -1,7 +1,7 @@
-# 05: Animate a GIF with kitty animation
+# 06: Animate a GIF with kitty animation
 
 Status: ready-for-agent
-Blocked by: 03, 04
+Blocked by: 03, 05
 Spec: [M34 spec](../SPEC.md)
 
 ## What to build
@@ -13,7 +13,7 @@ The terminal plays the animation, and bbr has no timer.
 
 - The Ghostty 1.4.0 release notes list kitty animation, but no M32 run tested it.
 - iTerm2 supports the kitty graphics protocol without animation. A terminal can accept `a=f` and still show only the first frame.
-- An agent must not start bbr. So the agent makes the fixture and the byte tests, and [ticket 06](06-check-images-in-the-live-environment.md) holds the runs in Ghostty, tmux, and herdr.
+- An agent must not start bbr. So the agent makes the fixture and the byte tests, and [ticket 07](07-check-images-in-the-live-environment.md) holds the runs in Ghostty, tmux, and herdr.
 
 ## Acceptance criteria
 

@@ -17,7 +17,7 @@ Build and test that path first. Add the inline PNG after it.
 1. Hide a `{: ... }` attribute list that follows an image.
 2. Add the image seam that Presentation calls, with a fake. Add the loader, its limits, and the states.
 3. Paint the state after the text and the link.
-4. Detect the terminal with the [M32 detection rule](../../m32-reviewbody-image-rendering-investigation/research/terminal-image-protocols.md). tmux gives the text fallback until [ticket 04](04-show-images-in-tmux-with-unicode-placeholders.md).
+4. Detect the terminal with the [M32 detection rule](../../m32-reviewbody-image-rendering-investigation/research/terminal-image-protocols.md). tmux gives the text fallback until [ticket 05](05-show-images-in-tmux-with-unicode-placeholders.md).
 5. Check the PNG structure and dimensions, then place the PNG.
 6. Remove the README sentence that says that `[images] allow_external` has no effect yet.
 

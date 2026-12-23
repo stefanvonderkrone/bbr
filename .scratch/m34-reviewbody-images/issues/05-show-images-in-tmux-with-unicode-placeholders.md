@@ -1,4 +1,4 @@
-# 04: Show images in tmux with Unicode placeholders
+# 05: Show images in tmux with Unicode placeholders
 
 Status: ready-for-agent
 Blocked by: 02
