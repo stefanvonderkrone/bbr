@@ -51,6 +51,7 @@ SUMMARY_CACHE = "src/bitbucket/summary_cache.zig"
 KEYMAP = "src/tui/keymap.zig"
 TRANSPORT = "src/http/std_client.zig"
 HTTP_SEAM = "src/http/client.zig"
+IMAGE_RULES = "src/http/image.zig"
 MUTATIONS = [
     Mutation("m27-parent-range-clip", HIGHLIGHTER,
              "if (parent.ranges.len == 0) return",
@@ -382,8 +383,8 @@ MUTATIONS = [
              ".redirect_behavior = @enumFromInt(3),",
              "test-credential-transport", 4),
     Mutation("credential-cross-origin-drop", TRANSPORT,
-             "if (!try client.sameOrigin(uri, origin)) credential = null;",
-             "if (false and !try client.sameOrigin(uri, origin)) credential = null;",
+             "if (!try client.sameOrigin(uri, origin)) credential.* = null;",
+             "if (false and !try client.sameOrigin(uri, origin)) credential.* = null;",
              "test-credential-transport", 4),
     Mutation("credential-page-link-origin", REJECTION,
              "if (!onApiOrigin(next)) return noted(",
@@ -395,7 +396,7 @@ MUTATIONS = [
              "test-credential-transport", 4),
     Mutation("credential-extra-headers", TRANSPORT,
              ".extra_headers = headers,",
-             ".extra_headers = extra[0..req.headers.len],\n                .privileged_headers = headers[req.headers.len..],",
+             ".extra_headers = extra[0 .. extra.len - 1],\n            .privileged_headers = headers[extra.len - 1 ..],",
              "test-credential-transport", 4),
     Mutation("credential-insecure-redirect", TRANSPORT,
              "if (std.ascii.eqlIgnoreCase(current.scheme, \"https\") and !std.ascii.eqlIgnoreCase(next.scheme, \"https\"))",
@@ -416,6 +417,30 @@ MUTATIONS = [
     Mutation("credential-proxy-credential", TRANSPORT,
              "if (proxy != null and (https or carries_credential)) return error.InsecureProxy;",
              "if (proxy != null and (https or carries_credential and false)) return error.InsecureProxy;",
+             "test-credential-transport", 4),
+    Mutation("image-credential-image-path-only", TRANSPORT,
+             "if (target.kind != .bitbucket_image) credential = null;",
+             "if (false and target.kind != .bitbucket_image) credential = null;",
+             "test-credential-transport", 4),
+    Mutation("image-storage-after-image-path-only", IMAGE_RULES,
+             ".storage => return .refused,",
+             ".storage => return if (isStorage(host)) .{ .follow = .{ .uri = uri, .kind = .storage } } else .refused,",
+             "test-credential-transport", 4),
+    Mutation("image-external-off", IMAGE_RULES,
+             "if (!allow_external or !isPublic(host)) return null;",
+             "if (false and !allow_external or !isPublic(host)) return null;",
+             "test-credential-transport", 4),
+    Mutation("image-redirect-public-host", IMAGE_RULES,
+             "if (!isPublic(host)) return .blocked;",
+             "if (false and !isPublic(host)) return .blocked;",
+             "test-credential-transport", 4),
+    Mutation("image-plain-segment", IMAGE_RULES,
+             "'/', '\\\\', ';', '%', 0...0x1f, 0x7f => return false,",
+             "0...0x1f, 0x7f => return false,",
+             "test-credential-transport", 4),
+    Mutation("image-no-userinfo", IMAGE_RULES,
+             "if (uri.user != null or uri.password != null) return null;",
+             "if (false and uri.user != null or uri.password != null) return null;",
              "test-credential-transport", 4),
 ]
 # The median time of each baseline on a fast CI runner. A shard runs the baseline of each step that it holds.

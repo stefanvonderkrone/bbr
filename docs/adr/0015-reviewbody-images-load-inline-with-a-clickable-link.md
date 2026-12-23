@@ -14,6 +14,13 @@ A ReviewBody can hold Markdown images. M23 shows each one as text: `image: `, th
 - A sign-in redirect from `bitbucket.org` shows `[open in browser]`, with the clickable link.
 - Any other failure, and any terminal without a supported protocol, gives the text fallback.
 
+## Amendment 2026-12-23: SVG
+
+- The user asked for SVG on 2026-12-23. bbr also shows an SVG of a ReviewBody inline. It rasterizes the SVG to RGBA and sends the pixels with `f=32`.
+- The SVG loads no external reference, runs no script, and reads no system file. A hostile SVG must never stop bbr.
+- The Credential, redirect, external image, size, limit, and cache rules below apply to an SVG too.
+- The rasterizer choice is open. The [M34 spec](../../.scratch/m34-reviewbody-images/SPEC.md#svg-rasterizer) holds the comparison and the recommendation, and the user decides.
+
 ## Rules
 
 - **Credential path rule.** bbr sends the Credential only to `https://bitbucket.org` on port 443, with no query, to one of these paths: `/repo/<hash>/images/<file>` or `/{}/{<uuid>}/images/<file>`, percent-encoded or not. Every other Bitbucket URL, `api.bitbucket.org` included, gets no image request.

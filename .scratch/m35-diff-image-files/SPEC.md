@@ -42,6 +42,7 @@ It uses the M34 path and the ADR-0015 rules for these parts:
 - Placement. Direct placement in terminals with the kitty graphics protocol and in herdr. Unicode placeholders in tmux, only when `allow-passthrough` is on. Fallback text in every other terminal.
 - Escape sequences. PNG goes as its original bytes with `f=100`. A decoded JPEG goes as RGBA with `f=32`.
 - Decoding. The M34 JPEG decoder, with its header checks, fuzz tests, and broken-file tests. A decode must never stop bbr.
+- SVG. The M34 rasterizer, with its child process, limits, font, and hostile-file tests. [M34 ticket 04](../m34-reviewbody-images/issues/04-show-svg-images.md) lands it first, because the user asked for SVG in ReviewBodies on 2026-12-23. The rasterizer choice is still open there.
 - Limits. The ADR-0015 limits on body size, pixels per side, and total pixels apply to each side of an image File.
 - Cache and free rules. Memory only, for one Session. bbr frees a terminal image when its rows leave the Buffer, on a Session replacement, and after an External Edit.
 
@@ -66,10 +67,11 @@ It sends the Credential only where bbr already sends it for File bytes.
 | PNG | 1 | No decode. Send the bytes with `f=100`. | Low. Header and dimension checks only. |
 | JPEG | 1 | Use the M34 decoder. | The M34 decoder risks, which M34 owns. |
 | WebP | 2 | Needs a decoder. Lossy WebP is a large decoder. libwebp is a realistic path. | A new C library in the build, with fuzz tests and broken-file tests. |
-| SVG | 3 | Needs a rasterizer, for example resvg. | The rasterizer must block external references and scripts. A new library in the build. |
+| SVG | 3 | Use the M34 rasterizer. | The M34 rasterizer risks, which M34 owns. |
 
 WebP and SVG each get a separate ticket.
-Each ticket records its library choice, the build cost, and the security checks before any code.
+The WebP ticket records its library choice, the build cost, and the security checks before any code.
+The SVG ticket adds no library.
 
 ## Open questions
 

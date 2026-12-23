@@ -351,6 +351,9 @@ vertical_scroll_rows = 3
 [external_edit]
 max_bytes = 1048576
 
+[images]
+allow_external = false
+
 [logging]
 enabled = false
 ```
@@ -432,6 +435,12 @@ Inside any Composer, `Ctrl-E` hands the exact current body to the first non-empt
 `VISUAL`, or `EDITOR`. External Edit returns to the same open Composer without saving or publishing.
 `[external_edit].max_bytes` is the local limit for the file returned by that program; it defaults
 to 1 MiB and must be greater than zero.
+
+`[images].allow_external` lets bbr load a ReviewBody image from a host other than Bitbucket.
+It is off by default, because each load shows your IP address to that host.
+Such an image can also be a tracking pixel that tells its owner when you read the Comment.
+bbr never sends your Credential to such a host.
+This version of bbr shows no images yet, so the setting has no effect yet.
 
 Enter also opens and closes the disclosure at the cursor: resolved Threads, context Folds,
 Outdated sections, and over-limit ReviewCards retain independent disclosure state within the
